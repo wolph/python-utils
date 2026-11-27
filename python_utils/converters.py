@@ -594,8 +594,8 @@ def _remap_float_arithmetic(
 ) -> float | None:
     """Remap finite floats as 4.2.2 did, or return ``None``.
 
-    ``None`` means that float arithmetic lost the result on the way: the
-    offset or a range left the float range.
+    ``None`` means that float arithmetic lost the result on the way: an
+    intermediate value left the float range, or the product rounded to zero.
     """
     offset: float = value - old_min
     old_range: float = old_max - old_min
@@ -608,28 +608,15 @@ def _remap_float_arithmetic(
         return None
 
     product: float = offset * new_range
-    if (
-        (math.isinf(product) or product == 0)
-        and offset
-        and all(math.isfinite(part) for part in (offset, old_range, new_range))
-    ):
-        # Reordering float operations can still round a subnormal result
-        # twice. Compute this exceptional quotient exactly, then round
-        # once. Ordinary calculations do not need the fractions import.
-        from fractions import Fraction
+    if not math.isfinite(product) or (offset != 0 and product == 0):
+        return None
 
-        scaled: Fraction = (
-            Fraction(offset) * Fraction(new_range) / Fraction(old_range)
-        )
-        try:
-            rounded: float = float(scaled)
-        except OverflowError:
-            # A genuinely overflowing quotient keeps the original result.
-            pass
-        else:
-            return rounded + new_min
+    quotient: float = product / old_range
+    result: float = quotient + new_min
+    if not (math.isfinite(quotient) and math.isfinite(result)):
+        return None
 
-    return product / old_range + new_min
+    return result
 
 
 def _remap_nonfinite_value(
@@ -936,6 +923,12 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
 
     >>> remap(0.0, -1e308, 1e308, 0.0, 1.0)
     0.5
+
+    Such a result is calculated exactly and rounded once, so it is also kept
+    when only the sum with ``new_min`` brings it back into the float range:
+
+    >>> remap(1.5, 0.0, 1.0, -1.7e308, 0.0)
+    8.5e+307
 
     I added using decimal.Decimal so floating point math errors can be avoided.
     Here is an example of a floating point math error

@@ -139,6 +139,12 @@
   `inf` and now returns `0.0`. A result that is itself beyond the float
   range is still infinity, and a `value` that is nan or infinite keeps its
   result.
+- Keep a finite result in `remap` when the product or the quotient
+  overflows and the sum with `new_min` brings it back.
+  `remap(1.5, 0.0, 1.0, -1.7e308, 0.0)` and
+  `remap(1.0, 0.0, 0.5, -1e308, 0.0)` returned `inf` in 4.2.2 and now return
+  `8.5e+307` and `1e+308`. The exact result is rounded to a float once,
+  after `new_min` is added.
 
 ## 4.2.2 - 2026-11-13
 
