@@ -7,6 +7,8 @@ import fractions
 import functools
 import inspect
 import logging
+import os
+import subprocess
 import sys
 import typing
 
@@ -41,6 +43,20 @@ FORMAT_CASES: tuple[tuple[str, tuple[object, ...], str], ...] = (
     ('pct %s', (), 'pct %s'),
     ('100%', (), '100%'),
 )
+
+
+@pytest.fixture(autouse=True)
+def shared_logger_is_left_alone() -> collections.abc.Iterator[None]:
+    """Check that a test leaves the sinks of loguru as it found them.
+
+    loguru has one logger for the whole process. A test that removes its
+    sinks changes what every later test logs to, and loguru cannot put a
+    removed sink back (PR4-08). The representation of the logger lists its
+    sinks with their identifiers and levels.
+    """
+    before: str = repr(loguru_lib.logger)
+    yield
+    assert repr(loguru_lib.logger) == before
 
 
 @pytest.fixture
@@ -294,31 +310,35 @@ class Stateful:
         return self.texts[self.conversions - 1]
 
 
-@pytest.fixture
-def info_only() -> collections.abc.Iterator[list[str]]:
-    """Leave loguru with a single sink, which starts at ``INFO``.
+def run_alone(scenario: str) -> None:
+    """Run a scenario function of this module in a process of its own.
 
-    The sink that loguru installs itself takes ``DEBUG`` records. It is
-    replaced afterwards by a new sink on standard error.
+    A scenario replaces the sinks of loguru, which cannot be undone, so it
+    gets a logger that no other test shares (PR4-08). Its assertions run
+    in the child, and a failure comes back with the traceback.
+
+    Args:
+        scenario: The name of a function in this module without arguments.
     """
+    environment: dict[str, str] = dict(os.environ)
+    environment['PYTHONPATH'] = os.pathsep.join(sys.path)
+    program: str = f'import {__name__} as module; module.{scenario}()'
+    child: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-c', program],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+
+
+def filtered_call_scenario() -> None:
+    """Log below the level of the only sink, which starts at ``INFO``."""
     collected: list[str] = []
     loguru_lib.logger.remove()
-    sink_id: int = loguru_lib.logger.add(
-        collected.append, format='{message}', level='INFO'
-    )
-    yield collected
-    loguru_lib.logger.remove(sink_id)
-    loguru_lib.logger.add(sys.stderr)
-
-
-def test_logurud_leaves_a_filtered_call_alone(info_only: list[str]) -> None:
-    """Convert nothing for a record that no sink takes (R4-03).
-
-    ``logging`` formats a record after its level check, and loguru formats
-    after its own. A ``debug`` call below every sink must not call
-    ``__str__`` on the message or on an argument, which can be slow or
-    can raise.
-    """
+    loguru_lib.logger.add(collected.append, format='{message}', level='INFO')
 
     class MyClass(loguru.Logurud):
         pass
@@ -332,8 +352,9 @@ def test_logurud_leaves_a_filtered_call_alone(info_only: list[str]) -> None:
     my_class.debug(message, 'eggs')
     my_class.debug('spam', 5)
     my_class.log(logging.DEBUG, '%s', Explosive())
+    my_class.debug(Explosive(), extra={'bacon': 1})
     assert message.conversions == 0
-    assert info_only == []
+    assert collected == []
 
     with pytest.raises(RuntimeError, match='converted to a string'):
         my_class.info('%s', Explosive())
@@ -341,14 +362,29 @@ def test_logurud_leaves_a_filtered_call_alone(info_only: list[str]) -> None:
     with pytest.raises(RuntimeError, match='converted to a string'):
         my_class.info(Explosive(), 'eggs')
 
+    with pytest.raises(RuntimeError, match='converted to a string'):
+        my_class.info(Explosive())
+
     my_class.info(message, 'eggs')
-    assert info_only == ['spam eggs\n']
+    assert collected == ['spam eggs\n']
 
 
-def test_logurud_leaves_a_disabled_module_alone(
-    records: list[typing.Any],
-) -> None:
-    """Convert nothing for a module that loguru has disabled (R4-03)."""
+def test_logurud_leaves_a_filtered_call_alone() -> None:
+    """Convert nothing for a record that no sink takes (R4-03).
+
+    ``logging`` formats a record after its level check, and loguru formats
+    after its own. A ``debug`` call below every sink must not call
+    ``__str__`` on the message or on an argument, which can be slow or
+    can raise.
+    """
+    run_alone('filtered_call_scenario')
+
+
+def disabled_module_scenario() -> None:
+    """Log from a module that loguru has disabled, and enable it again."""
+    collected: list[str] = []
+    loguru_lib.logger.remove()
+    loguru_lib.logger.add(collected.append, format='{message}', level=0)
 
     class MyClass(loguru.Logurud):
         pass
@@ -356,19 +392,58 @@ def test_logurud_leaves_a_disabled_module_alone(
     my_class: loguru.Logurud = MyClass()
     message: Stateful = Stateful('spam %s')
     loguru_lib.logger.disable(__name__)
-    try:
-        my_class.error('%s', Explosive())
-        my_class.error(Explosive(), 'eggs')
-        my_class.error(message, 'eggs')
-        my_class.error('spam', 5)
-    finally:
-        loguru_lib.logger.enable(__name__)
-
-    assert message.conversions == 0
-    assert records == []
-
+    my_class.error('%s', Explosive())
+    my_class.error(Explosive(), 'eggs')
+    my_class.error(Explosive())
     my_class.error(message, 'eggs')
-    assert [record['message'] for record in records] == ['spam eggs']
+    my_class.error('spam', 5)
+    assert message.conversions == 0
+    assert collected == []
+
+    loguru_lib.logger.enable(__name__)
+    my_class.error(message, 'eggs')
+    assert collected == ['spam eggs\n']
+
+
+def test_logurud_leaves_a_disabled_module_alone() -> None:
+    """Convert nothing for a module that loguru has disabled (R4-03)."""
+    run_alone('disabled_module_scenario')
+
+
+def no_sink_scenario() -> None:
+    """Log without any sink, which is loguru with ``LOGURU_AUTOINIT=False``."""
+    loguru_lib.logger.remove()
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: typing.Any = MyClass()
+    message: Stateful = Stateful('spam %s')
+    my_class.critical('%s', Explosive())
+    my_class.critical(Explosive())
+    my_class.critical(message, 'eggs')
+    my_class.critical('spam', 5)
+    my_class.log(logging.CRITICAL, 'spam')
+    assert message.conversions == 0
+
+    with pytest.raises(TypeError, match='level must be an int or a str'):
+        my_class.log(20.0, 'spam')
+
+
+def test_logurud_without_a_sink() -> None:
+    """Convert nothing without a sink, and still check the level (PR4-02)."""
+    run_alone('no_sink_scenario')
+
+
+def failing_scenario() -> None:
+    """Fail, to show that a failure in a scenario reaches the test."""
+    raise AssertionError('the scenario ran')
+
+
+def test_a_failing_scenario_fails_its_test() -> None:
+    """Report the failure of a scenario with its traceback."""
+    with pytest.raises(AssertionError, match='the scenario ran'):
+        run_alone('failing_scenario')
 
 
 @pytest.mark.parametrize(
