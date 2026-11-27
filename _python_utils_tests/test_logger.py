@@ -519,7 +519,7 @@ def test_logurud_log_names_the_logging_levels(
 
 
 def test_logurud_log_keeps_the_level_errors_of_loguru() -> None:
-    """Leave a level that loguru rejects to loguru."""
+    """Leave an ``int`` or ``str`` level that loguru rejects to loguru."""
 
     class MyClass(loguru.Logurud):
         pass
@@ -530,28 +530,31 @@ def test_logurud_log_keeps_the_level_errors_of_loguru() -> None:
         with pytest.raises(ValueError, match='positive integer'):
             my_class.log(-1, 'spam')
 
-        with pytest.raises(TypeError, match='Invalid level'):
-            my_class.log(2.5, 'spam')
+        with pytest.raises(ValueError, match='does not exist'):
+            my_class.log('SPAM', 'spam')
     finally:
         loguru_lib.logger.remove(sink_id)
 
 
-@pytest.mark.parametrize(
-    'level',
-    [
-        20.0,
-        decimal.Decimal(20),
-        fractions.Fraction(20),
-        20 + 0j,
-        [20],
-        {20},
-    ],
-    ids=repr,
+#: Levels that equal the ``int`` 20 or hold it, without being a level.
+NOT_A_LEVEL: tuple[object, ...] = (
+    20.0,
+    2.5,
+    decimal.Decimal(20),
+    fractions.Fraction(20),
+    20 + 0j,
+    [20],
+    {20},
+    None,
+    b'INFO',
 )
+
+
+@pytest.mark.parametrize('level', NOT_A_LEVEL, ids=repr)
 def test_logurud_log_translates_integers_only(
     records: list[typing.Any], level: object
 ) -> None:
-    """Leave a level that is not an ``int`` to loguru (R4-04).
+    """Reject a level that is not an ``int`` or a ``str`` (R4-04).
 
     A float, ``Decimal``, ``Fraction`` or complex 20 equals the ``int`` 20
     and has its hash, so a dictionary of level numbers finds ``INFO`` for
@@ -562,10 +565,87 @@ def test_logurud_log_translates_integers_only(
         pass
 
     my_class: typing.Any = MyClass()
-    with pytest.raises(TypeError, match='Invalid level'):
+    with pytest.raises(TypeError, match='level must be an int or a str'):
         my_class.log(level, 'spam')
 
     assert records == []
+
+
+@pytest.mark.parametrize('level', [20.0, 25.0, decimal.Decimal(25)], ids=repr)
+def test_logurud_log_rejects_a_level_that_loguru_has_cached(
+    records: list[typing.Any], level: typing.Any
+) -> None:
+    """Reject a level of the wrong type whatever loguru has seen (PR4-02).
+
+    loguru looks a level up in a dictionary before it checks the type.
+    Once the ``int`` has been logged, a float that equals it finds that
+    entry, and loguru emits the record.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: typing.Any = MyClass()
+    loguru_lib.logger.log(int(level), 'warm')
+    loguru_lib.logger.log(level, 'taken by loguru')
+    assert [record['message'] for record in records] == [
+        'warm',
+        'taken by loguru',
+    ]
+    del records[:]
+
+    with pytest.raises(TypeError, match='level must be an int or a str'):
+        my_class.log(level, 'spam')
+
+    with pytest.raises(TypeError, match=r'got \w+: '):
+        MyClass.log(level, '%s', 'spam', extra={'eggs': 1})
+
+    assert records == []
+
+
+class Recorder:
+    """A stand-in for a loguru logger that records every call.
+
+    Attributes:
+        calls: The name of every method that was called.
+    """
+
+    def __init__(self) -> None:
+        """Start without calls."""
+        self.calls: list[str] = []
+
+    def opt(self, **options: object) -> 'Recorder':
+        """Record the call and stay the same logger."""
+        self.calls.append('opt')
+        return self
+
+    def log(self, level: object, message: object, *args: object) -> None:
+        """Record the call."""
+        self.calls.append('log')
+
+
+@pytest.mark.parametrize('level', NOT_A_LEVEL, ids=repr)
+def test_logurud_log_checks_the_level_before_loguru(level: object) -> None:
+    """Raise for a level of the wrong type before loguru is asked (PR4-02).
+
+    loguru returns early when it has no sink, so its own check depends on
+    how it is configured as well.
+    """
+    recorder: Recorder = Recorder()
+    stand_in: typing.Any = recorder
+
+    class MyClass(loguru.Logurud):
+        logger = stand_in
+
+    my_class: typing.Any = MyClass
+    with pytest.raises(TypeError, match='level must be an int or a str'):
+        my_class.log(level, 'spam')
+
+    assert recorder.calls == []
+    my_class.log('INFO', 'spam')
+    my_class.log(20, 'spam')
+    my_class.log(True, 'spam')
+    assert recorder.calls.count('log') == 3
 
 
 def test_logurud_new_forwards_arguments() -> None:

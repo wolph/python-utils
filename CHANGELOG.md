@@ -88,9 +88,13 @@
     leaves it out now.
   - `l.log(logging.INFO, 'x')` had the level name `'Level 20'` in 4.2.2 and
     has `'INFO'` now. The same goes for `DEBUG`, `WARNING`, `ERROR` and
-    `CRITICAL`. Other numbers keep their anonymous `loguru` level. Only an
-    `int` is translated: `l.log(20.0, 'x')` raises the `TypeError` of
-    `loguru` for a level that is not an integer, as it did in 4.2.2.
+    `CRITICAL`. Other numbers keep their anonymous `loguru` level, and the
+    name of a level is passed on as before. A level that is not an `int`
+    or a `str` now raises `TypeError` before `loguru` is called.
+    `l.log(20.0, 'x')` was passed on in 4.2.2, where `loguru` raised its
+    own `TypeError` for it until level 20 had been logged once and logged
+    the record under `'Level 20'` from then on, and did nothing at all
+    without a sink.
   - `stack_info` and `stacklevel` are still ignored, which the class
     docstring states. A `loguru` logger from the class body keeps its bound
     values and patchers, and its other `opt()` options are not used.
