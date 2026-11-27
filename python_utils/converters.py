@@ -392,7 +392,18 @@ def scale_1024(
     (16.0, 102)
 
     Every ``numbers.Integral`` counts as an integer input, which includes the
-    integer scalars of numpy.
+    integer scalars of numpy. Any other number is converted to ``float``
+    first. Infinity takes the largest prefix, a positive number that rounds
+    to ``0.0`` is not scaled, and nan raises ``ValueError``:
+
+    >>> scale_1024(float('inf'), 9)
+    (inf, 8)
+    >>> scale_1024(decimal.Decimal('1E-400'), 9)
+    (0.0, 0)
+    >>> scale_1024(float('nan'), 9)
+    Traceback (most recent call last):
+    ...
+    ValueError: cannot scale nan
 
     >>> scale_1024(310, 3)
     (310.0, 0)
@@ -405,37 +416,45 @@ def scale_1024(
     >>> scale_1024(1, 2)
     (1.0, 0)
     """
+    exact: int | float
     if isinstance(x, numbers.Integral):
         # An integer type that is not an ``int``, such as ``numpy.int64``,
         # is as exact as an ``int`` and takes the same path.
-        x = operator.index(x)
+        exact = operator.index(x)
+    else:
+        # Anything else is converted to float once, as 4.1.4 did, so a
+        # numeric type without ``__lt__`` keeps working.
+        try:
+            exact = float(x)
+        except OverflowError:
+            # A number that is too large for a float, such as
+            # ``Fraction(10**400)``, counts as infinity with its own sign.
+            exact = -math.inf if x < 0 else math.inf
 
-    if x <= 0:
+        if math.isnan(exact):
+            raise ValueError('cannot scale nan')
+
+    power: int
+    if exact <= 0:
         power = 0
+    elif exact == math.inf:
+        # Infinity has no logarithm to pick a prefix with, and dividing it
+        # by a large power of 1024 would fail. It takes the largest prefix.
+        return exact, max(n_prefixes - 1, 0)
     else:
         # Never below zero: a number under 1 has a negative logarithm, and a
         # negative power would index the prefixes from the wrong end.
-        power = max(min(int(math.log(x, 2) / 10), n_prefixes - 1), 0)
+        power = max(min(int(math.log(exact, 2) / 10), n_prefixes - 1), 0)
         # A logarithm can round a value just below a prefix boundary up to
-        # that boundary. Compare with the exact integer power before the
-        # input itself is rounded to float. Only an int needs the exact
-        # comparison: anything else goes through float(), as 4.1.4 did, so
-        # a numeric type without `__lt__` keeps working.
-        exact: int | float = x if isinstance(x, int) else float(x)
+        # that boundary. Compare with the exact integer power, which for an
+        # integer input happens before the input is rounded to float.
         if power and exact < 2 ** (10 * power):
             power -= 1
 
-    divisor: int = 2 ** (10 * power)
-    scaled: float
-    if isinstance(x, int):
-        # Int true division rounds the exact quotient once, so an int above
-        # the float range still scales. Where ``float(x)`` exists the result
-        # is the same, because dividing by a power of two is exact.
-        scaled = x / divisor
-    else:
-        scaled = float(x) / divisor
-
-    return scaled, power
+    # Int true division rounds the exact quotient once, so an int above the
+    # float range still scales. Where ``float(x)`` exists the result is the
+    # same, because dividing by a power of two is exact.
+    return exact / 2 ** (10 * power), power
 
 
 @typing.overload
