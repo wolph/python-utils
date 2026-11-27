@@ -144,8 +144,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeTerminal:
     """Replace every source of a terminal size with a ``FakeTerminal``.
 
     IPython, ``blessings`` and the Windows console are switched off,
-    ``COLUMNS`` and ``LINES`` are unset and no standard stream is a
-    terminal. A test switches on what it needs.
+    ``COLUMNS``, ``LINES`` and ``TERM`` are unset and no standard stream is
+    a terminal. A test switches on what it needs.
     """
     fake_terminal: FakeTerminal = FakeTerminal()
     real_open: collections.abc.Callable[..., int] = os.open
@@ -178,6 +178,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeTerminal:
 
     monkeypatch.delenv('COLUMNS', raising=False)
     monkeypatch.delenv('LINES', raising=False)
+    monkeypatch.delenv('TERM', raising=False)
     monkeypatch.setitem(sys.modules, 'IPython', None)
     monkeypatch.setitem(sys.modules, 'blessings', None)
     monkeypatch.setitem(sys.modules, 'fcntl', fcntl)
@@ -264,10 +265,10 @@ def test_tput_needs_a_stream_that_is_a_terminal(
     monkeypatch: pytest.MonkeyPatch,
     ttys: tuple[int, ...],
 ) -> None:
-    """Leave ``tput`` alone when no standard stream is a terminal (R4-08).
+    """Leave ``tput`` alone when nothing points at a terminal (R4-08).
 
-    Without a terminal ``tput`` prints the size of the terminfo entry that
-    ``TERM`` names, which a detached process would report as measured.
+    Without a terminal ``tput`` prints the size of a terminfo entry, which
+    a detached process would report as measured. ``TERM`` is not set here.
     """
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
@@ -281,8 +282,66 @@ def test_tput_needs_a_stream_that_is_a_terminal(
         assert fake.tput_calls == []
 
 
-def test_tput_stays_unused_where_the_ioctl_exists(fake: FakeTerminal) -> None:
+@pytest.mark.parametrize('term', ['xterm-256color', 'cygwin', 'dumb'])
+def test_tput_for_a_terminal_behind_pipes(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, term: str
+) -> None:
+    """Ask ``tput`` when only ``TERM`` tells of a terminal (PR4-05).
+
+    A Windows Python in a Cygwin or mintty terminal without a pseudo
+    console has pipes for its standard streams, so ``os.isatty`` is false
+    for all three, and the terminal sets ``TERM``. That is the platform
+    that the ``tput`` branch exists for.
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    monkeypatch.setenv('TERM', term)
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (99, 40)
+    assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
+    assert [process.timeouts for process in fake.processes] == [[1.0], [1.0]]
+
+
+@pytest.mark.parametrize('term', [None, ''])
+def test_tput_stays_unused_for_pipes_without_term(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, term: str | None
+) -> None:
+    """Tell redirected pipes from a terminal behind pipes (PR4-05).
+
+    A detached Windows process has pipes or nothing for its standard
+    streams as well, and no ``TERM``, or an empty one. It keeps the
+    default size and starts no process.
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    if term is not None:
+        monkeypatch.setenv('TERM', term)
+
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.tput_calls == []
+
+
+def test_tput_that_hangs_behind_pipes_is_given_up(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the timeout for the ``tput`` call that ``TERM`` allows."""
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    monkeypatch.setenv('TERM', 'xterm')
+    fake.tput = (b'100\n', b'40\n')
+    fake.tput_hangs = 1
+    assert terminal.get_terminal_size() == (79, 24)
+    (process,) = fake.processes
+    assert process.killed
+    assert process.timeouts == [1.0, 1.0]
+
+
+def test_tput_stays_unused_where_the_ioctl_exists(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Keep the ioctl as the authority where the platform has it."""
+    monkeypatch.setenv('TERM', 'xterm')
     fake.ttys = {0, 1, 2}
     fake.tput = (b'100\n', b'40\n')
     assert terminal.get_terminal_size() == (79, 24)
