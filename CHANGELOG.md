@@ -103,6 +103,11 @@
   `acount(0, 0, stop=3)` and `acount(float('nan'), stop=3)` never stopped
   in 4.2.2. Int counts are unchanged, and `Decimal` or `Fraction` arguments
   count in their own arithmetic by the same formula.
+- Stop `acount` from yielding one value too many for a float step.
+  `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
+  `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
+  themselves no longer carry the added-up error: the ninth is `0.8` where
+  it was `0.7999999999999999`.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first
