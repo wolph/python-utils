@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import decimal
 import math
+import numbers
+import operator
 import re
 import typing
 
@@ -389,6 +391,9 @@ def scale_1024(
     >>> scale_1024(2**1024, 200)
     (16.0, 102)
 
+    Every ``numbers.Integral`` counts as an integer input, which includes the
+    integer scalars of numpy.
+
     >>> scale_1024(310, 3)
     (310.0, 0)
     >>> scale_1024(2048, 3)
@@ -400,6 +405,11 @@ def scale_1024(
     >>> scale_1024(1, 2)
     (1.0, 0)
     """
+    if isinstance(x, numbers.Integral):
+        # An integer type that is not an ``int``, such as ``numpy.int64``,
+        # is as exact as an ``int`` and takes the same path.
+        x = operator.index(x)
+
     if x <= 0:
         power = 0
     else:

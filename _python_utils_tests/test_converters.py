@@ -2,6 +2,7 @@
 
 import decimal
 import math
+import numbers
 import re
 import sys
 import typing
@@ -366,3 +367,38 @@ def test_scale_1024_scaled_int_beyond_float_range() -> None:
     """Keep ``OverflowError`` when the scaled value itself has no float."""
     with pytest.raises(OverflowError):
         converters.scale_1024(2**2000, 9)
+
+
+class _IntegralStub:
+    """An integer type that is not an ``int``, as ``numpy.int64`` is."""
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __index__(self) -> int:
+        return self.value
+
+    def __float__(self) -> float:
+        return float(self.value)
+
+    def __le__(self, other: int) -> bool:
+        return self.value <= other
+
+    def __lt__(self, other: int) -> bool:
+        return self.value < other
+
+
+numbers.Integral.register(_IntegralStub)
+
+
+@pytest.mark.parametrize('power', range(1, 9))
+def test_scale_1024_integral_type(power: int) -> None:
+    """Give any ``numbers.Integral`` the exact comparison of an int (C10)."""
+    boundary: int = 1024**power
+    for value in (boundary - 1, boundary, boundary + 1):
+        assert _scale_1024(_IntegralStub(value), 9) == converters.scale_1024(
+            value, 9
+        )
+
+    assert _scale_1024(_IntegralStub(2**60 - 1), 9) == (1024.0, 5)
+    assert _scale_1024(_IntegralStub(2**1024), 200) == (16.0, 102)

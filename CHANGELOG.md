@@ -68,6 +68,9 @@
   with int true division instead of being converted to `float` first.
   `scale_1024(2**1024, 200)` raised `OverflowError` in 4.2.2 and now returns
   `(16.0, 102)`. Ints inside the float range give the result they gave.
+- Choose the prefix in `scale_1024` exactly for every `numbers.Integral`,
+  not only for `int`. `scale_1024(numpy.int64(2**60 - 1), 9)` returned
+  `(1.0, 6)` in 4.2.2 and now returns `(1024.0, 5)`, as the equal `int` does.
 
 ## 4.2.2 - 2026-11-13
 
