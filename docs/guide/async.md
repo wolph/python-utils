@@ -94,7 +94,9 @@ infinite raise `ValueError`. The multiplier is converted to a float, so a
 finite one that no float can hold, such as `Fraction(10**400)`, counts as
 infinite. A sleep of more than `2**31 - 1` seconds, which
 a growing interval can reach, becomes a sleep until the `timeout`. Without a
-finite `timeout` it raises `ValueError` when it is due.
+finite `timeout` it raises `ValueError` when it is due. The sleep function is
+never asked for more than `2**22` seconds, about 48 days, in one request: a
+longer sleep is requested in consecutive pieces.
 
 ## `aio_generator_timeout_detector` — fail fast on a stalled generator
 

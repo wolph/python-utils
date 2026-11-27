@@ -266,6 +266,13 @@ async def test_aio_timeout_generator_huge_int_timeout_is_no_deadline(
 #: The longest sleep the timeout generators request in one piece.
 MAX_SLEEP: float = float(2**31 - 1)
 
+#: The longest single request to the sleep function, in seconds.
+MAX_REQUEST: float = float(2**22)
+
+#: What `time.sleep` takes on Windows before Python 3.11: it counts in
+#: milliseconds and raises `OverflowError` above `ULONG_MAX` of them.
+PLATFORM_LIMIT: float = 4294967.295
+
 #: Both timeout generators, which have to behave the same.
 VARIANTS: types.List[str] = ['sync', 'async']
 
@@ -327,6 +334,24 @@ async def run_timeout_generator(
     finally:
         await generator.aclose()
     return items
+
+
+@pytest.fixture
+def limited_clock(
+    fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> clock.FakeClock:
+    """Make the fake clock refuse a sleep that the strictest platform does."""
+    unlimited_sleep: types.Callable[[float], None] = fake_clock.sleep
+
+    def sleep(seconds: float) -> None:
+        """Sleep on the fake clock, or overflow as ``time.sleep`` does."""
+        if seconds > PLATFORM_LIMIT:
+            raise OverflowError('sleep length is too large')
+        unlimited_sleep(seconds)
+
+    # The asynchronous sleep of the clock goes through this one as well.
+    monkeypatch.setattr(fake_clock, 'sleep', sleep)
+    return fake_clock
 
 
 @pytest.mark.asyncio
@@ -449,16 +474,23 @@ async def test_timeout_generators_oversized_sleep_ends_at_deadline(
 @pytest.mark.asyncio
 @pytest.mark.parametrize('variant', VARIANTS)
 async def test_timeout_generators_infinite_sleep_in_pieces(
-    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+    variant: str,
+    limited_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Request the whole wait in pieces of the longest sleep, then end."""
+    """Request the whole wait in pieces of the longest request, then end."""
+    timeout: float = 2.5 * MAX_SLEEP
     items: types.List[int] = await run_timeout_generator(
-        variant, fake_clock, monkeypatch, 2.5 * MAX_SLEEP, float('inf')
+        variant, limited_clock, monkeypatch, timeout, float('inf')
     )
 
     # The complete sequence of requests: no piece is longer than the
-    # longest sleep, the last one is what was left, and nothing follows.
-    assert fake_clock.sleeps == [MAX_SLEEP, MAX_SLEEP, 0.5 * MAX_SLEEP]
+    # longest request, the last one is what was left, and nothing follows.
+    pieces: int = int(timeout // MAX_REQUEST)
+    assert limited_clock.sleeps == [MAX_REQUEST] * pieces + [
+        timeout - pieces * MAX_REQUEST
+    ]
+    assert limited_clock.now == timeout
     assert items == [0, 1]
 
 
@@ -487,7 +519,7 @@ class FirstSleepError(Exception):
 async def test_timeout_generators_astronomical_timeout_requests_maximum(
     variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Request exactly the longest sleep for a wait of 1e100 seconds."""
+    """Request exactly the longest piece for a wait of 1e100 seconds."""
     requests: types.List[float] = []
 
     def sleep(seconds: float) -> None:
@@ -504,7 +536,7 @@ async def test_timeout_generators_astronomical_timeout_requests_maximum(
             variant, fake_clock, monkeypatch, 1e100, 1e100
         )
 
-    assert requests == [MAX_SLEEP]
+    assert requests == [MAX_REQUEST]
 
 
 @pytest.mark.asyncio
@@ -545,15 +577,36 @@ async def test_timeout_generators_oversized_sleep_without_deadline(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('variant', VARIANTS)
-async def test_timeout_generators_longest_sleep_is_passed_on(
-    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    'interval,requests',
+    [
+        # One request, as it always was.
+        (MAX_REQUEST, [MAX_REQUEST]),
+        (MAX_REQUEST + 0.5, [MAX_REQUEST, 0.5]),
+        # The call of the review: 5,000,000 seconds overflow on Windows.
+        (5_000_000, [MAX_REQUEST, 5_000_000 - MAX_REQUEST]),
+        (2.5 * MAX_REQUEST, [MAX_REQUEST, MAX_REQUEST, 0.5 * MAX_REQUEST]),
+        # The longest sleep that is still slept in full.
+        (MAX_SLEEP, [MAX_REQUEST] * 511 + [MAX_REQUEST - 1]),
+    ],
+    ids=['one_request', 'just_above', '5_000_000', 'two_pieces', 'longest'],
+)
+async def test_timeout_generators_long_sleep_is_slept_in_requests(
+    variant: str,
+    limited_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval: float,
+    requests: types.List[float],
 ) -> None:
-    """Hand the longest sleep over as it is, past the deadline, as before."""
+    """Sleep a long interval in full, past the deadline, in small requests."""
     items: types.List[int] = await run_timeout_generator(
-        variant, fake_clock, monkeypatch, 10, MAX_SLEEP
+        variant, limited_clock, monkeypatch, 100, interval
     )
 
-    assert fake_clock.sleeps == [MAX_SLEEP]
+    # No request is above what the platform takes, and together they are
+    # the whole interval: the sleep is not shortened to the timeout.
+    assert limited_clock.sleeps == requests
+    assert limited_clock.now == interval
     assert items == [0, 1]
 
 

@@ -72,10 +72,9 @@
   raises the `ValueError` before the first item. A `decimal.Decimal`
   multiplier raised `TypeError` after the first sleep and is now used as
   its float.
-- Never ask the sleep function for more than `2**31 - 1` seconds in
-  `timeout_generator` and `aio_timeout_generator`. A longer sleep, an
-  infinite one included, becomes a sleep until the timeout, requested in
-  pieces of at most that length. `timeout_generator(0.5, float('inf'))`
+- Never sleep more than `2**31 - 1` seconds in `timeout_generator` and
+  `aio_timeout_generator`. A longer sleep, an infinite one included,
+  becomes a sleep until the timeout. `timeout_generator(0.5, float('inf'))`
   raised `OverflowError: timestamp out of range for platform time_t` after
   the first item in 4.2.2 and now yields two items, half a second apart.
   `timeout_generator(100, 0.01, interval_multiplier=1e308)` raised the same
@@ -83,8 +82,16 @@
   100 seconds are over, and ends. Without a finite `timeout` there is
   nothing to sleep until, so `timeout_generator(float('inf'),
   float('inf'))` raises `ValueError` when that sleep is due. A sleep of up
-  to `2**31 - 1` seconds is passed on as it was and is not shortened to the
+  to `2**31 - 1` seconds is slept in full and is not shortened to the
   timeout.
+- Never ask the sleep function for more than `2**22` seconds, about 48
+  days, in one request in `timeout_generator` and `aio_timeout_generator`.
+  A longer sleep is requested in consecutive pieces of at most that length,
+  and so is the sleep until the timeout. `timeout_generator(100,
+  5_000_000)` passed `5000000` to `time.sleep` in 4.2.2, which raises
+  `OverflowError` on Windows before Python 3.11, and now requests `4194304`
+  and then `805696` seconds. A sleep of up to `2**22` seconds is one
+  request, as it was.
 - Read a `total_timeout` of zero in `aio_generator_timeout_detector` as "no
   timeout", the way `timeout` already reads it.
   `aio_generator_timeout_detector(source, total_timeout=0)` raised

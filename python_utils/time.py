@@ -32,9 +32,14 @@ _T = typing.TypeVar('_T')
 _P = typing.ParamSpec('_P')
 
 
-#: The longest sleep that is requested in one piece, in seconds. The sleep
-#: functions of the platforms and event loops overflow somewhere above it.
+#: The longest sleep that is slept in full, in seconds. A longer one counts
+#: as longer than any wait and becomes a sleep until the timeout.
 _MAX_SLEEP: float = float(2**31 - 1)
+
+#: The most that the sleep function is asked for in one request, in seconds:
+#: about 48 days. `time.sleep` on Windows counts in milliseconds and raises
+#: `OverflowError` above `ULONG_MAX` of them, which is 4,294,967 seconds.
+_MAX_REQUEST: float = float(2**22)
 
 #: The Unix epoch (1970-01-01) as a naive ``datetime``, used as a reference.
 # There might be a better way to get the epoch with tzinfo; please open a
@@ -240,10 +245,12 @@ def _sleep_requests(
 ) -> collections.abc.Iterator[float]:
     """Yield what the sleep function is asked for one sleep of ``sleep``.
 
-    A sleep up to ``_MAX_SLEEP`` is requested as it is, even when it runs
-    past the deadline. A longer one, infinite included, becomes a sleep
-    until the deadline, in pieces of at most ``_MAX_SLEEP``. Without a
-    deadline there is nothing to sleep until.
+    A sleep up to ``_MAX_SLEEP`` is slept in full, even when it runs past
+    the deadline. A longer one, infinite included, becomes a sleep until
+    the deadline. Without a deadline there is nothing to sleep until. No
+    request is longer than ``_MAX_REQUEST``, so a sleep above that is
+    asked for in consecutive pieces. A shorter one is one request for
+    exactly that sleep.
 
     Args:
         sleep: The sleep in seconds, after the maximum interval was applied.
@@ -254,20 +261,25 @@ def _sleep_requests(
             deadline is infinite.
     """
     if sleep <= _MAX_SLEEP:
+        # The pieces come from the sleep alone, without a look at the
+        # clock, and the subtraction is exact for floats of this size.
+        while sleep > _MAX_REQUEST:
+            yield _MAX_REQUEST
+            sleep -= _MAX_REQUEST
         yield sleep
         return
 
     if end == _durations.INFINITY:
         raise ValueError(
             f'cannot sleep {sleep!r} seconds without a timeout: the longest '
-            f'single sleep is {_MAX_SLEEP!r} seconds'
+            f'sleep is {_MAX_SLEEP!r} seconds'
         )
 
     while True:
         remaining: float = end - time.perf_counter()
         if remaining <= 0:
             return
-        yield min(remaining, _MAX_SLEEP)
+        yield min(remaining, _MAX_REQUEST)
 
 
 def _truncate_wall_clock(
@@ -460,10 +472,12 @@ def timeout_generator(
 
     A sleep is not shortened to the timeout, so the generator can run past
     it by one interval. The exception is a sleep of more than `2**31 - 1`
-    seconds, which no platform can be asked for in one piece. That includes
-    an infinite one, whether it was passed in or reached by multiplying.
-    With a finite `timeout` the generator sleeps until the timeout instead.
-    Without one it raises `ValueError` when that sleep is due.
+    seconds, which counts as longer than any wait. That includes an
+    infinite one, whether it was passed in or reached by multiplying. With
+    a finite `timeout` the generator sleeps until the timeout instead.
+    Without one it raises `ValueError` when that sleep is due. The sleep
+    function is never asked for more than `2**22` seconds at once, which is
+    about 48 days: a longer sleep is requested in consecutive pieces.
 
     >>> for i in timeout_generator(0.1, 0.06):
     ...     # Put your slow code here
@@ -551,10 +565,12 @@ async def aio_timeout_generator(
 
     A sleep is not shortened to the timeout, so the generator can run past
     it by one interval. The exception is a sleep of more than `2**31 - 1`
-    seconds, which no platform can be asked for in one piece. That includes
-    an infinite one, whether it was passed in or reached by multiplying.
-    With a finite `timeout` the generator sleeps until the timeout instead.
-    Without one it raises `ValueError` when that sleep is due.
+    seconds, which counts as longer than any wait. That includes an
+    infinite one, whether it was passed in or reached by multiplying. With
+    a finite `timeout` the generator sleeps until the timeout instead.
+    Without one it raises `ValueError` when that sleep is due. The sleep
+    function is never asked for more than `2**22` seconds at once, which is
+    about 48 days: a longer sleep is requested in consecutive pieces.
 
     Doctests and asyncio are not friends, so no examples. But this function is
     effectively the same as the `timeout_generator` but it uses `async for`
