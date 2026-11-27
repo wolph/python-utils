@@ -112,6 +112,23 @@ def test_logurud_new_forwards_arguments() -> None:
     assert octal == 7
 
 
+@pytest.mark.parametrize(
+    ('base', 'args'),
+    [
+        (int, ([1],)),
+        (int, (None,)),
+        (tuple, (5,)),
+    ],
+)
+def test_logurud_new_keeps_the_error_of_a_builtin(
+    base: type, args: tuple[object, ...]
+) -> None:
+    """Raise the ``TypeError`` of a built-in type that rejects its value."""
+    logged: type = type('LoggedBuiltin', (loguru.Logurud, base), {})
+    with pytest.raises(TypeError):
+        logged(*args)
+
+
 def test_logurud_new_falls_back_without_arguments() -> None:
     """Keep working with a base ``__new__`` that takes no arguments."""
 

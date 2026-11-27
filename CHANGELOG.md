@@ -12,6 +12,22 @@
   first such call. Ordinary float rounding, integer floor division and
   Decimal arithmetic are unchanged.
 
+### Special values in logger, terminal, import and exceptions
+
+- Raise the `TypeError` of the built-in type when a class that combines
+  `Logged` or `Logurud` with `int`, `float`, `str`, `bytes` or `tuple` gets
+  a value that the type rejects (S1). With `class NI(Logged, int)` and
+  `class NT(Logged, tuple)`, `NI([1])` and `NI(None)` returned `0` in 4.2.2
+  and `NT(5)` returned `()`. They now raise `TypeError`, as `int([1])` and
+  `tuple(5)` do. The constructor arguments are only left out of a second
+  `__new__` call when they can belong to an `__init__`: the class has an
+  `__init__` written in Python, and a `__new__` written in Python does not
+  bind them. A `TypeError` raised inside a `__new__` whose signature takes
+  the arguments now propagates, where 4.2.2 called that `__new__` again
+  without them. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a base
+  `__new__` without parameters under a class with its own `__init__` keep
+  their results.
+
 ## 4.2.2 - 2026-11-13
 
 - Format naive datetimes outside the platform's timestamp range in

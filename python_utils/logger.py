@@ -153,6 +153,61 @@ class LoggerProtocol(typing.Protocol):
         """Log ``msg`` at the integer ``level``."""
 
 
+def _is_python_function(function: object) -> bool:
+    """Return whether ``function`` is written in Python.
+
+    A function with a code object of its own has a signature that
+    ``inspect`` can bind arguments to. The slot wrappers of the built-in
+    types have none, and on PyPy they are functions too, so the type of the
+    function alone does not tell them apart.
+
+    Args:
+        function: The function, method or slot wrapper to look at.
+
+    Returns:
+        ``True`` for a function that is defined in Python.
+    """
+    return isinstance(getattr(function, '__code__', None), types.CodeType)
+
+
+def _arguments_can_be_for_init(
+    new: collections.abc.Callable[..., object],
+    cls: type,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+) -> bool:
+    """Return whether arguments that ``new`` rejected can be for ``__init__``.
+
+    They can when the class has an ``__init__`` that is written in Python.
+    A ``__new__`` that is written in Python as well has a signature to
+    check: when it binds the arguments it took them, and the ``TypeError``
+    came from its body.
+
+    Args:
+        new: The ``__new__`` that raised a ``TypeError`` for the arguments.
+        cls: The class that is being instantiated.
+        args: The positional constructor arguments.
+        kwargs: The keyword constructor arguments.
+
+    Returns:
+        ``True`` when ``new`` may be called again without the arguments.
+    """
+    if not _is_python_function(type.__getattribute__(cls, '__init__')):
+        return False
+
+    if not _is_python_function(new):
+        return True
+
+    import inspect
+
+    try:
+        inspect.signature(new).bind(cls, *args, **kwargs)
+    except TypeError:
+        return True
+
+    return False
+
+
 def _create_instance(
     new: collections.abc.Callable[..., _T],
     cls: type[_T],
@@ -163,8 +218,12 @@ def _create_instance(
 
     The constructor arguments are passed on, so that a class which is created
     in ``__new__`` gets its value, as ``int`` and ``str`` do. A ``__new__``
-    that does not take them is called without, the way it always was. That
-    second call repeats whatever the first one did before it raised.
+    that does not take them is called without, the way it always was, but
+    only when the arguments can belong to an ``__init__``: the class has an
+    ``__init__`` that is written in Python, and a ``__new__`` that is written
+    in Python does not bind them. That second call repeats whatever the first
+    one did before it raised. In every other case the ``TypeError`` is the
+    answer, so ``int`` keeps rejecting a list instead of returning ``0``.
 
     Args:
         new: The next ``__new__`` in the method resolution order.
@@ -176,8 +235,9 @@ def _create_instance(
         The new instance.
 
     Raises:
-        TypeError: When ``new`` accepts the arguments in neither form. The
-            error is the one for the call with the arguments.
+        TypeError: When ``new`` rejects the arguments and they cannot be for
+            ``__init__``, or when it accepts them in neither form. The error
+            is the one for the call with the arguments.
     """
     if new is object.__new__:
         # `object.__new__` takes no arguments, they are for `__init__`.
@@ -186,6 +246,9 @@ def _create_instance(
     try:
         return new(cls, *args, **kwargs)
     except TypeError as error:
+        if not _arguments_can_be_for_init(new, cls, args, kwargs):
+            raise
+
         try:
             return new(cls)
         except TypeError:
