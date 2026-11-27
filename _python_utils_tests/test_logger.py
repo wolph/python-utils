@@ -75,10 +75,12 @@ def test_logurud_class_logs_before_first_instance(
     class MyClass(loguru.Logurud):
         pass
 
-    # The checkers type the log methods for calls on an instance.
-    my_class: typing.Any = MyClass
-    my_class.info('spam')
-    assert messages == ['spam\n']
+    # Typed calls on the class and on an instance (R4-02): the checkers
+    # run over this file, and a call they reject fails the type check.
+    MyClass.info('spam')
+    MyClass.log(logging.WARNING, 'eggs %s', 1, extra={'bacon': 1})
+    MyClass().error('sausage')
+    assert messages == ['spam\n', 'eggs 1\n', 'sausage\n']
 
 
 def test_logurud_keeps_class_body_logger() -> None:
