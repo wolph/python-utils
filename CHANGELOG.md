@@ -154,7 +154,10 @@
   returns `inf`. An empty range is decided by comparing the bounds as they
   were passed, and the message shows them that way:
   `remap(1.0, 0, 0, 0.0, 1.0)` now reports `Input range (0 to 0) is empty`,
-  where 4.2.2 wrote `(0.0-0.0)`. Such results are calculated with
+  where 4.2.2 wrote `(0.0-0.0)`. The comparison comes before the conversion
+  to `float`, so `remap(float('inf'), 0, 0, 0, 10**400)` raised
+  `OverflowError` in 4.2.2 and now raises the `ValueError` for its empty
+  input range. Such results are calculated with
   `fractions.Fraction`, which `remap` imports on the first such call.
 - Return the exact result from `remap` when the inputs are finite and the
   offset or a range is not, because it is wider than the largest float.
@@ -198,7 +201,13 @@
   without such an intermediate value keep their result, exponent, flags and
   exceptions. Two Decimal bounds are an
   empty range only when they are equal, where 4.2.2 also raised `ValueError`
-  for bounds whose difference underflowed to zero. None of this applies to
+  for bounds whose difference underflowed to zero. An empty range is found
+  before the arithmetic starts, where 4.2.2 subtracted both pairs of bounds
+  first. `remap(0, 0, 0, decimal.Decimal(1), 10**400)` raises the same
+  `ValueError` as it did, but no longer sets the `Inexact` and `Rounded`
+  flags of the other subtraction, and a context that traps `Inexact` now
+  gets the `ValueError` where 4.2.2 raised `decimal.Inexact`. None of this
+  applies to
   a `value` that is nan or infinite: there is no finite result to keep, so
   such a call keeps its 4.2.2 outcome, signals and flags.
   `remap(decimal.Decimal('Infinity'), 0, 1, decimal.Decimal('-9E+999999'),
