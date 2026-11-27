@@ -182,7 +182,11 @@ def _arguments_can_be_for_init(
     They can when the class has an ``__init__`` that is written in Python.
     A ``__new__`` that is written in Python as well has a signature to
     check: when it binds the arguments it took them, and the ``TypeError``
-    came from its body.
+    came from its body. The signature is that of ``new`` itself, the
+    function that was called. What it wraps is not followed, because a
+    decorated ``__new__`` can take more than the function it advertises.
+    A signature that cannot be read says nothing about the arguments, and
+    then ``new`` is not called again.
 
     Args:
         new: The ``__new__`` that raised a ``TypeError`` for the arguments.
@@ -201,8 +205,14 @@ def _arguments_can_be_for_init(
 
     import inspect
 
+    signature: inspect.Signature
     try:
-        inspect.signature(new).bind(cls, *args, **kwargs)
+        signature = inspect.signature(new, follow_wrapped=False)
+    except (TypeError, ValueError):
+        return False
+
+    try:
+        signature.bind(cls, *args, **kwargs)
     except TypeError:
         return True
 
@@ -222,7 +232,8 @@ def _create_instance(
     that does not take them is called without, the way it always was, but
     only when the arguments can belong to an ``__init__``: the class has an
     ``__init__`` that is written in Python, and a ``__new__`` that is written
-    in Python does not bind them. That second call repeats whatever the first
+    in Python has a readable signature of its own that does not bind them.
+    That second call repeats whatever the first
     one did before it raised. In every other case the ``TypeError`` is the
     answer, so ``int`` keeps rejecting a list instead of returning ``0``.
 

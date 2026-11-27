@@ -1,5 +1,6 @@
 """Tests for the logging mixins in ``python_utils.logger``."""
 
+import functools
 import logging
 import typing
 
@@ -251,6 +252,77 @@ def test_new_keeps_the_error_from_the_body_of_new() -> None:
 
     assert Spam('eggs').size == 4
     with pytest.raises(TypeError, match='len'):
+        Spam(5)
+
+
+def cls_only(cls: type[typing.Any]) -> typing.Any:
+    """Advertise a ``__new__`` that takes no constructor arguments."""
+    return object.__new__(cls)
+
+
+class Decorated:
+    """A base class whose ``__new__`` advertises less than it takes.
+
+    Below, ``functools.update_wrapper`` gives the method the signature of
+    ``cls_only``, which is the one that ``inspect.signature`` reports by
+    default.
+    """
+
+    size: int
+
+    def __new__(cls, value: typing.Any = ()) -> 'Decorated':
+        """Store the length of ``value`` on the new instance."""
+        self: Decorated = object.__new__(cls)
+        self.size = len(value)
+        return self
+
+
+# What ``functools.wraps`` does as a decorator, which mypy does not take on
+# a constructor.
+functools.update_wrapper(vars(Decorated)['__new__'].__func__, cls_only)
+
+
+def test_new_keeps_the_error_from_the_body_of_a_decorated_new() -> None:
+    """Bind against the ``__new__`` that is called, not what it wraps.
+
+    ``Decorated.__new__`` takes the value and raises from its body. The
+    signature that it advertises does not bind the value, and a second
+    call without it would return an instance with the default (R4-01).
+    """
+
+    class Spam(logger.Logged, Decorated):
+        def __init__(self, value: typing.Any = ()) -> None:
+            """Accept the same value as ``Decorated.__new__``."""
+
+    assert Spam('eggs').size == 4
+    with pytest.raises(TypeError, match='len'):
+        Spam(5)
+
+
+class Unreadable:
+    """A base class whose ``__new__`` has a signature nothing can read."""
+
+    def __new__(cls) -> 'Unreadable':
+        """Create the instance without any constructor arguments."""
+        return object.__new__(cls)
+
+
+vars(Unreadable)['__new__'].__func__.__signature__ = 'spam'
+
+
+def test_new_keeps_the_error_when_the_signature_cannot_be_read() -> None:
+    """Raise the first error when the binding cannot be established.
+
+    Without a signature there is no telling whether ``__new__`` rejected
+    the arguments or took them and failed, so it is not called again.
+    """
+
+    class Spam(logger.Logged, Unreadable):
+        def __init__(self, value: int = 0) -> None:
+            """Accept a value that ``Unreadable.__new__`` does not take."""
+
+    assert isinstance(Spam(), Spam)
+    with pytest.raises(TypeError):
         Spam(5)
 
 
