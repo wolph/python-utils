@@ -1029,9 +1029,14 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Removes an entry after its value was read and cast.
 
         The value cast ran between the read and this call and can have
-        changed the dictionary. Only the entry that was read is removed: a
-        value that was stored under the key in the meantime stays, and an
-        entry that is gone already is left at that.
+        changed the dictionary. The entry is removed while the key still
+        holds the object that was read. Another object that was stored
+        under the key in the meantime stays, and an entry that is gone
+        already is left at that.
+
+        The stored object is all that tells the entries apart. A cast that
+        removes the key and stores the same object under it again leaves
+        an entry that counts as the one that was read, and it is removed.
 
         Args:
             key (typing.Any): The key of the entry, as it is stored.
@@ -1092,7 +1097,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
 
         The value is cast before the item is removed. A value cast that
         raises leaves the item in the dictionary, and so does a value cast
-        that stores another value under the key.
+        that stores another object under the key. A value cast that removes
+        the key and stores the same object again does not: that entry is
+        taken for the one that was read and is removed.
 
         Args:
             key (typing.Any): The key to remove, before casting.
@@ -1127,7 +1134,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
 
         The value is cast before the item is removed. A value cast that
         raises leaves the item in the dictionary, and so does a value cast
-        that stores another value under the key.
+        that stores another object under the key. A value cast that removes
+        the key and stores the same object again does not: that entry is
+        taken for the one that was read and is removed.
 
         Returns:
             tuple[KT, VT]: The key and the cast value of the last item.
