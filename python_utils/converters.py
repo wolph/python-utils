@@ -785,6 +785,43 @@ def _remap_decimal_arithmetic(
     return context.add(context.divide(product, old_range), out_low)
 
 
+def _remap_decimal_nonfinite_value(
+    context: decimal.Context,
+    value: decimal.Decimal,
+    old_min: _DecimalOperand,
+    old_max: _DecimalOperand,
+    new_min: _DecimalOperand,
+    new_max: _DecimalOperand,
+) -> decimal.Decimal:
+    """Remap a NaN or infinite Decimal with the arithmetic of 4.2.2.
+
+    There is no finite result to save here, so nothing is repeated in a
+    wider exponent range. Every operation runs in ``context``, the context
+    of the caller, which keeps every outcome of 4.2.2 with its signals and
+    flags: bounds whose difference overflows signal ``decimal.Overflow``,
+    and bounds whose difference rounds to zero are an empty range.
+    """
+    low: decimal.Decimal = _in_context(context, old_min)
+    out_low: decimal.Decimal = _in_context(context, new_min)
+    old_range: decimal.Decimal = context.subtract(
+        _in_context(context, old_max), low
+    )
+    new_range: decimal.Decimal = context.subtract(
+        _in_context(context, new_max), out_low
+    )
+
+    if old_range == 0:
+        raise ValueError(f'Input range ({old_min} to {old_max}) is empty')
+
+    if new_range == 0:
+        raise ValueError(f'Output range ({new_min} to {new_max}) is empty')
+
+    product: decimal.Decimal = context.multiply(
+        context.subtract(value, low), new_range
+    )
+    return context.add(context.divide(product, old_range), out_low)
+
+
 def _left_exponent_range(context: decimal.Context) -> bool:
     """Tell whether an operation in ``context`` overflowed or underflowed."""
     return bool(
@@ -823,9 +860,14 @@ def _remap_decimal(
         if isinstance(bound, decimal.Decimal) and not bound.is_finite():
             raise ValueError(f'{name} must be finite, got {bound!r}')
 
+    caller: decimal.Context = decimal.getcontext()
+    if isinstance(number, decimal.Decimal) and not number.is_finite():
+        return _remap_decimal_nonfinite_value(
+            caller, number, low, high, out_low, out_high
+        )
+
     # The widest exponent range at the precision of the caller, for the
     # numbers that the caller's own range cannot hold on the way.
-    caller: decimal.Context = decimal.getcontext()
     wide: decimal.Context = caller.copy()
     wide.clear_flags()
     wide.Emax = decimal.MAX_EMAX
@@ -1082,7 +1124,10 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     ValueError: old_min must be finite, got inf
 
     A ``value`` that is nan or infinite is not an error. It gives the nan or
-    infinity that the arithmetic makes of it.
+    infinity that the arithmetic makes of it. Nothing is calculated exactly
+    or repeated in a wider exponent range for such a value, so bounds whose
+    difference does not fit a ``float``, or the exponent range of the decimal
+    context, fail or signal as that subtraction does.
 
     Args:
         value (int, float, decimal.Decimal): Value to be converted.

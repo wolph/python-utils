@@ -179,7 +179,11 @@
   without such an intermediate value keep their result, exponent, flags and
   exceptions. Two Decimal bounds are an
   empty range only when they are equal, where 4.2.2 also raised `ValueError`
-  for bounds whose difference underflowed to zero.
+  for bounds whose difference underflowed to zero. None of this applies to
+  a `value` that is nan or infinite: there is no finite result to keep, so
+  such a call keeps its 4.2.2 outcome, signals and flags.
+  `remap(decimal.Decimal('Infinity'), 0, 1, decimal.Decimal('-9E+999999'),
+  decimal.Decimal('9E+999999'))` still raises `decimal.Overflow`.
 
 ## 4.2.2 - 2026-11-13
 
