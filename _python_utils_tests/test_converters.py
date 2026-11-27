@@ -991,3 +991,162 @@ def test_remap_smallest_normal_product_keeps_float_arithmetic() -> None:
     smallest: float = sys.float_info.min
     assert converters.remap(smallest, 0.0, 1.0, 0.0, 1.0) == smallest
     assert converters.remap(smallest, 0.0, 3.0, 0.0, 1.0) == smallest / 3.0
+
+
+def test_remap_decimal_intermediate_overflow() -> None:
+    """Keep a result that fits when the product overflows (C5)."""
+    large: decimal.Decimal = decimal.Decimal('1E+500000')
+    with decimal.localcontext() as context:
+        context.clear_flags()
+        result = converters.remap(large, 0, large, 0, large)
+        assert result == large
+        assert type(result) is decimal.Decimal
+        # The sum with ``new_min`` pads the coefficient to the precision,
+        # exactly as it does one power of ten lower, without the overflow.
+        assert result.as_tuple().exponent == 500000 - 27
+        below = converters.remap(large / 10, 0, large / 10, 0, large / 10)
+        assert below.as_tuple().exponent == 499999 - 27
+        assert not context.flags[decimal.Overflow]
+        assert not context.flags[decimal.Inexact]
+
+        edge: decimal.Decimal = decimal.Decimal('9E+999999')
+        half = converters.remap(decimal.Decimal('0.5'), -edge, edge, 0, 1)
+        assert half == decimal.Decimal('0.5')
+        assert not context.flags[decimal.Overflow]
+
+
+def test_remap_decimal_intermediate_underflow() -> None:
+    """Keep a result that fits when the product underflows (C5)."""
+    tiny: decimal.Decimal = decimal.Decimal('1E-600000')
+    with decimal.localcontext() as context:
+        context.clear_flags()
+        result = converters.remap(tiny, 0, tiny, 0, tiny)
+        assert result == tiny
+        assert result.as_tuple().exponent == -600000
+        assert converters.remap(tiny, 0, tiny, tiny, 2 * tiny) == 2 * tiny
+        assert not context.flags[decimal.Underflow]
+        assert not context.flags[decimal.Subnormal]
+
+
+def test_remap_decimal_final_value_is_judged_by_the_caller() -> None:
+    """Signal a result that does not fit in the caller's context (C5)."""
+    huge: decimal.Decimal = decimal.Decimal('1E+999999')
+    tiny: decimal.Decimal = decimal.Decimal('1E-999999')
+    with decimal.localcontext() as context:
+        with pytest.raises(decimal.Overflow):
+            converters.remap(huge, 0, 1, 0, 10)
+
+        context.traps[decimal.Overflow] = False
+        context.clear_flags()
+        assert converters.remap(huge, 0, 1, 0, 10) == decimal.Decimal(
+            'Infinity'
+        )
+        assert context.flags[decimal.Overflow]
+
+        context.clear_flags()
+        assert converters.remap(tiny, 0, 1, 0, tiny) == 0
+        assert context.flags[decimal.Underflow]
+
+        context.traps[decimal.Underflow] = True
+        with pytest.raises(decimal.Underflow):
+            converters.remap(tiny, 0, 1, 0, tiny)
+
+
+def test_remap_decimal_ordinary_route_flags_and_traps() -> None:
+    """Show the caller the flags and traps of 4.2.2 without overflow (C5)."""
+    one: decimal.Decimal = decimal.Decimal(1)
+    with decimal.localcontext() as context:
+        context.clear_flags()
+        exact = converters.remap(decimal.Decimal('250.0'), 0, 1000, 0, 100)
+        assert str(exact) == '25.0'
+        assert not context.flags[decimal.Inexact]
+        assert not context.flags[decimal.Rounded]
+
+        third = converters.remap(one, 0, 3, 0, 1)
+        assert str(third) == '0.3333333333333333333333333333'
+        assert context.flags[decimal.Inexact]
+        assert context.flags[decimal.Rounded]
+        assert not context.flags[decimal.Overflow]
+
+        context.clear_flags()
+        with pytest.raises(decimal.InvalidOperation):
+            converters.remap(decimal.Decimal('sNaN'), 0, 1, 0, 1)
+        assert context.flags[decimal.InvalidOperation]
+
+        context.traps[decimal.Inexact] = True
+        with pytest.raises(decimal.Inexact):
+            converters.remap(one, 0, 3, 0, 1)
+
+        assert (
+            str(converters.remap(decimal.Decimal('250.0'), 0, 1000, 0, 100))
+            == '25.0'
+        )
+
+
+def test_remap_decimal_wide_route_flags_and_traps() -> None:
+    """Apply the caller's traps and flags after an overflow as well (C5)."""
+    large: decimal.Decimal = decimal.Decimal('1E+500000')
+    with decimal.localcontext() as context:
+        context.clear_flags()
+        third = converters.remap(large, 0, 3 * large, 0, 1)
+        assert str(third) == '0.3333333333333333333333333333'
+        assert context.flags[decimal.Inexact]
+        assert context.flags[decimal.Rounded]
+        assert not context.flags[decimal.Overflow]
+
+        context.traps[decimal.Inexact] = True
+        context.clear_flags()
+        assert converters.remap(large, 0, large, 0, large) == large
+        assert not context.flags[decimal.Inexact]
+
+        with pytest.raises(decimal.Inexact):
+            converters.remap(large, 0, 3 * large, 0, 1)
+        assert context.flags[decimal.Inexact]
+        assert not context.flags[decimal.Overflow]
+
+
+def test_remap_decimal_untrapped_overflow() -> None:
+    """Follow the flags when an untrapped overflow ends differently (C5)."""
+    large: decimal.Decimal = decimal.Decimal('1E+500000')
+    edge: decimal.Decimal = decimal.Decimal('9E+999999')
+    with decimal.localcontext() as context:
+        context.traps[decimal.Overflow] = False
+        context.clear_flags()
+        # 4.2.2 returned Infinity here.
+        assert converters.remap(large, 0, large, 0, large) == large
+        # 4.2.2 divided infinity by infinity here, an InvalidOperation.
+        assert converters.remap(edge, -edge, edge, 0, 1) == 1
+        assert not context.flags[decimal.Overflow]
+        assert not context.flags[decimal.InvalidOperation]
+
+
+def test_remap_decimal_bounds_that_differ_below_the_exponent_range() -> None:
+    """Never call two different Decimal bounds an empty range (C5)."""
+    low: decimal.Decimal = decimal.Decimal('1E-999999')
+    high: decimal.Decimal = decimal.Decimal(
+        '1.00000000000000000000000000000000001E-999999'
+    )
+    assert high - low == 0
+    assert converters.remap(high, low, high, 0, 1) == 1
+    # The result is rounded to the 28 digits of the context, which drops
+    # the digits that made the bounds differ.
+    assert converters.remap(decimal.Decimal(1), 0, 1, low, high) == low
+
+
+def test_remap_decimal_bounds_equal_as_decimals() -> None:
+    """Compare a Fraction bound as the Decimal that the arithmetic uses."""
+    with pytest.raises(ValueError, match=r'^Input range \(1/2 to 0.5\) is'):
+        _remap(
+            decimal.Decimal(1), Fraction(1, 2), decimal.Decimal('0.5'), 0, 1
+        )
+
+    third: decimal.Decimal = decimal.Decimal(1) / decimal.Decimal(3)
+    with pytest.raises(ValueError, match=r'^Output range \(.*\) is empty$'):
+        _remap(decimal.Decimal(1), 0, 1, third, Fraction(1, 3))
+
+    with decimal.localcontext() as context:
+        context.traps[decimal.Inexact] = True
+        with pytest.raises(
+            ValueError, match=r'^Output range \(.*\) is empty$'
+        ):
+            _remap(decimal.Decimal(1), 0, 1, third, Fraction(1, 3))

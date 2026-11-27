@@ -765,6 +765,20 @@ def _remap_decimal_arithmetic(
     return context.add(context.divide(product, old_range), out_low)
 
 
+def _left_exponent_range(context: decimal.Context) -> bool:
+    """Tell whether an operation in ``context`` overflowed or underflowed."""
+    return bool(
+        context.flags[decimal.Overflow] or context.flags[decimal.Underflow]
+    )
+
+
+def _raise_flags(source: decimal.Context, target: decimal.Context) -> None:
+    """Set every flag that is raised in ``source`` on ``target`` as well."""
+    for signal, raised in source.flags.items():
+        if raised:
+            target.flags[signal] = True
+
+
 def _remap_decimal(
     value: typing.Any,
     old_min: typing.Any,
@@ -789,24 +803,58 @@ def _remap_decimal(
         if isinstance(bound, decimal.Decimal) and not bound.is_finite():
             raise ValueError(f'{name} must be finite, got {bound!r}')
 
-    context: decimal.Context = decimal.getcontext()
-    if (
-        context.subtract(_in_context(context, high), _in_context(context, low))
-        == 0
-    ):
+    # The widest exponent range at the precision of the caller, for the
+    # numbers that the caller's own range cannot hold on the way.
+    caller: decimal.Context = decimal.getcontext()
+    wide: decimal.Context = caller.copy()
+    wide.clear_flags()
+    wide.Emax = decimal.MAX_EMAX
+    wide.Emin = decimal.MIN_EMIN
+
+    # A range is empty when its bounds are the same number in the arithmetic,
+    # so a Fraction is compared as the Decimal it becomes there. The probe
+    # has no traps and its flags are thrown away.
+    probe: decimal.Context = wide.copy()
+    probe.clear_traps()
+    if _in_context(probe, low) == _in_context(probe, high):
         raise ValueError(f'Input range ({low} to {high}) is empty')
 
-    if (
-        context.subtract(
-            _in_context(context, out_high), _in_context(context, out_low)
-        )
-        == 0
-    ):
+    if _in_context(probe, out_low) == _in_context(probe, out_high):
         raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
 
-    return _remap_decimal_arithmetic(
-        context, number, low, high, out_low, out_high
-    )
+    # The arithmetic of 4.2.2 runs first, in a copy of the caller's context,
+    # so that the flags of a discarded attempt never reach the caller.
+    trial: decimal.Context = caller.copy()
+    trial.clear_flags()
+    result: decimal.Decimal
+    try:
+        result = _remap_decimal_arithmetic(
+            trial, number, low, high, out_low, out_high
+        )
+    except decimal.DecimalException:
+        # With ``Overflow`` untrapped an infinite intermediate can end in
+        # ``InvalidOperation``, so the flags decide and not the exception.
+        if not _left_exponent_range(trial):
+            _raise_flags(trial, caller)
+            raise
+    else:
+        if not _left_exponent_range(trial):
+            # No intermediate left the exponent range: this is the result
+            # of 4.2.2, with its flags.
+            _raise_flags(trial, caller)
+            return result
+
+    # An intermediate overflowed or underflowed. Repeat the arithmetic in
+    # the wide context, and let the caller's context judge the final value
+    # alone.
+    try:
+        result = _remap_decimal_arithmetic(
+            wide, number, low, high, out_low, out_high
+        )
+    finally:
+        _raise_flags(wide, caller)
+
+    return caller.plus(result)
 
 
 @typing.overload
@@ -959,6 +1007,14 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     >>> long = decimal.Decimal('12345678901234567890123456789012345.5')
     >>> remap(long, 0, 1, 0, 1)
     Decimal('1.234567890123456789012345679E+34')
+
+    An intermediate value may leave the exponent range of the context, as
+    long as the result fits in it. The context decides about the result as
+    it does for any other operation, with its own traps and flags:
+
+    >>> large = decimal.Decimal('1E+500000')
+    >>> remap(large, 0, large, 0, large) == large
+    True
 
     An argument that cannot be read as a number raises ``ValueError`` on
     every path.

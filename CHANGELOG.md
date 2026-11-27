@@ -151,6 +151,19 @@
   `9.99988867182683e-161` in 4.2.2 and now returns `1e-160`. A call whose
   product is a normal float keeps its result bit for bit, the low bits that
   float arithmetic loses to cancellation included.
+- Keep the result of `remap` on the Decimal path when an intermediate value
+  leaves the exponent range of the context and the result fits in it.
+  `remap(decimal.Decimal('1E+500000'), 0, decimal.Decimal('1E+500000'), 0,
+  decimal.Decimal('1E+500000'))` raised `decimal.Overflow` in 4.2.2 and now
+  returns a `Decimal` equal to `1E+500000`. The same call with `1E-600000`
+  returned a zero, `Decimal('0E-400026')`, and now returns
+  `Decimal('1E-600000')`. Such a call is repeated with the widest exponent
+  range at the same precision, and the context then judges the result with
+  its own traps and flags, so a result that does not fit still signals
+  `Overflow` or `Underflow`. Calls without such an intermediate value keep
+  their result, exponent, flags and exceptions. Two Decimal bounds are an
+  empty range only when they are equal, where 4.2.2 also raised `ValueError`
+  for bounds whose difference underflowed to zero.
 
 ## 4.2.2 - 2026-11-13
 
