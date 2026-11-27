@@ -1198,13 +1198,25 @@ def test_unique_list_delete_after_hash_change() -> None:
     assert values == [first]
 
 
+class FirstItemUniqueList(containers.UniqueList[int]):
+    """A list that answers a lookup of any position with its first item."""
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        """Return the first item, whatever the index is."""
+        return super().__getitem__(0)
+
+
 def test_unique_list_failed_assignment_takes_membership_back() -> None:
     """Undo the membership when the list refuses an index assignment."""
-    values: containers.UniqueList[int] = containers.UniqueList(1, 2)
+    # The lookup of the item to replace succeeds and the assignment to a
+    # position that does not exist fails. Up to 4.2.2 an index that gave
+    # another position the second time it was read did that as well. An
+    # index is read once now.
+    values: containers.UniqueList[int] = FirstItemUniqueList(1, 2)
     with pytest.raises(IndexError):
-        values[ShiftingIndex()] = 3
+        values[99] = 3
     with pytest.raises(IndexError):
-        values[ShiftingIndex()] = 1
+        values[99] = 1
 
     assert values == [1, 2]
     assert 3 not in values
@@ -3340,3 +3352,165 @@ def test_lazy_casted_dict_pop_removes_same_object_stored_again() -> None:
     values.update({'2': '20', '1': stored})
     assert values.popitem() == (1, 10)
     assert raw_items(values) == {}
+
+
+class SteppingIndex:
+    """An index that returns the next position every time it is read."""
+
+    def __init__(self) -> None:
+        """Start without any use."""
+        self.uses: int = 0
+
+    def __index__(self) -> int:
+        """Return 0 the first time, 1 the second time and so on."""
+        self.uses += 1
+        return self.uses - 1
+
+
+class ChangingIndex:
+    """An index that changes a list when it is read."""
+
+    def __init__(
+        self,
+        change: collections.abc.Callable[[], object],
+        result: int | Exception,
+    ) -> None:
+        """Store what to call and the position to return or error to raise."""
+        self.change: collections.abc.Callable[[], object] = change
+        self.result: int | Exception = result
+        self.uses: int = 0
+
+    def __index__(self) -> int:
+        """Change the list, then return the position or raise the error."""
+        self.uses += 1
+        self.change()
+        if isinstance(self.result, Exception):
+            raise self.result
+
+        return self.result
+
+
+def assert_in_step(
+    values: containers.UniqueList[int], expected: list[int]
+) -> None:
+    """Check the items, their membership and that a new value is taken."""
+    assert list(values) == expected
+    assert sorted(vars(values)['_set']) == sorted(expected)
+    item: int
+    for item in expected:
+        with pytest.raises(ValueError, match=f'Duplicate value: {item}'):
+            values.append(item)
+
+    values.append(1000)
+    assert list(values) == [*expected, 1000]
+    assert values.pop() == 1000
+
+
+def test_unique_list_assignment_reads_the_index_once() -> None:
+    """Replace the item that was looked up, not the one after it."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    index: typing.Any = SteppingIndex()
+    values[index] = 9
+
+    assert index.uses == 1
+    assert_in_step(values, [9, 2, 3])
+    values.append(1)
+    assert_in_step(values, [9, 2, 3, 1])
+
+
+def test_unique_list_deletion_reads_the_index_once() -> None:
+    """Delete the item that was looked up, not the one after it."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    index: typing.Any = SteppingIndex()
+    del values[index]
+
+    assert index.uses == 1
+    assert_in_step(values, [2, 3])
+    values.append(1)
+    assert_in_step(values, [2, 3, 1])
+
+
+@pytest.mark.parametrize(
+    'part,expected',
+    [('start', [5]), ('stop', [1, 2, 3, 4, 5]), ('step', [1, 2, 3, 4, 5])],
+)
+def test_unique_list_slice_deletion_reads_each_part_once(
+    part: str, expected: list[int]
+) -> None:
+    """Delete the items of the slice that was looked up."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, 4, 5, on_duplicate='raise'
+    )
+    plain: list[int] = [1, 2, 3, 4, 5]
+    index: typing.Any = SteppingIndex()
+    parts: dict[str, typing.Any] = {'start': None, 'stop': 4, 'step': None}
+    parts[part] = index
+    bounds: slice = slice(parts['start'], parts['stop'], parts['step'])
+    if part == 'step':
+        # A list refuses the zero step of the first read.
+        with pytest.raises(ValueError):
+            del plain[slice(None, 4, 0)]
+        with pytest.raises(ValueError):
+            del values[bounds]
+    else:
+        del values[bounds]
+
+    assert index.uses == 1
+    assert_in_step(values, expected)
+
+
+def test_unique_list_insert_reads_the_index_first() -> None:
+    """Add a value as a member after its index changed the list."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    clearing: typing.Any = ChangingIndex(values.clear, 0)
+    values.insert(clearing, 9)
+
+    assert clearing.uses == 1
+    assert_in_step(values, [9])
+
+    # The index adds the value itself, which makes it a duplicate.
+    adding: typing.Any = ChangingIndex(lambda: values.append(7), 0)
+    with pytest.raises(ValueError, match='Duplicate value: 7'):
+        values.insert(adding, 7)
+    assert_in_step(values, [9, 7])
+
+    ignoring: containers.UniqueList[int] = containers.UniqueList(1, 2)
+    adding = ChangingIndex(lambda: ignoring.append(7), 0)
+    ignoring.insert(adding, 7)
+    assert list(ignoring) == [1, 2, 7]
+    assert sorted(vars(ignoring)['_set']) == [1, 2, 7]
+
+
+def test_unique_list_index_that_raises_changes_nothing() -> None:
+    """Leave the list alone when its index cannot be read."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    error: Exception = RuntimeError('spam')
+    index: typing.Any = ChangingIndex(list, error)
+    text: typing.Any = 'a'
+
+    with pytest.raises(RuntimeError):
+        values[index] = 9
+    with pytest.raises(RuntimeError):
+        del values[index]
+    with pytest.raises(RuntimeError):
+        values.insert(index, 9)
+    # The index is read for a duplicate as well, as a list reads it.
+    with pytest.raises(RuntimeError):
+        values.insert(index, 1)
+    with pytest.raises(TypeError):
+        values[text] = 9
+    with pytest.raises(TypeError):
+        del values[text]
+    with pytest.raises(TypeError):
+        values.insert(text, 9)
+
+    assert index.uses == 4
+    assert_in_step(values, [1, 2, 3])
