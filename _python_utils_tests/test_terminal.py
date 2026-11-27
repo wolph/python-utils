@@ -75,17 +75,18 @@ class FakeTerminal:
     def ioctl(self, fd: int, request: int, arg: bytes) -> bytes:
         """Stand in for ``fcntl.ioctl`` with the ``TIOCGWINSZ`` request.
 
-        The kernel answers with a ``winsize`` of four shorts. Python 3.14
-        refuses a buffer that is too small for it, and so does this stub.
+        The kernel answers with a ``winsize`` of four unsigned shorts.
+        Python 3.14 refuses a buffer that is too small for it, and so does
+        this stub.
         """
         assert request == TIOCGWINSZ
         if fd not in self.descriptors:
             raise OSError(25, 'Inappropriate ioctl for device')
 
-        if len(arg) < struct.calcsize('hhhh'):
+        if len(arg) < struct.calcsize('HHHH'):
             raise SystemError('buffer overflow')
 
-        return struct.pack('hhhh', *self.descriptors[fd], 0, 0)
+        return struct.pack('HHHH', *self.descriptors[fd], 0, 0)
 
     def ctermid(self) -> str:
         """Stand in for ``os.ctermid``."""
@@ -706,6 +707,54 @@ def test_pseudo_terminal_with_half_a_size_on_stdout() -> None:
         size_in_child({1: (0, 100), 2: (50, 132)}, {'LINES': '30'})
         == '(131, 30)'
     )
+
+
+#: Window sizes as ``(rows, columns)`` with a number above 32,767, the
+#: largest signed short, and what ``get_terminal_size`` reports for them.
+WIDE_SIZES: tuple[tuple[tuple[int, int], tuple[int, int]], ...] = (
+    ((50, 40000), (39999, 50)),
+    ((50, 32768), (32767, 50)),
+    ((50, 65535), (65534, 50)),
+    ((40000, 132), (131, 40000)),
+    ((65535, 65535), (65534, 65535)),
+)
+
+
+@pytest.mark.parametrize(('size', 'expected'), WIDE_SIZES, ids=str)
+@pytest.mark.parametrize('descriptor', [0, 2, CONTROLLING_FD])
+def test_window_size_above_a_signed_short(
+    fake: FakeTerminal,
+    descriptor: int,
+    size: tuple[int, int],
+    expected: tuple[int, int],
+) -> None:
+    """Read the window size as the unsigned shorts it is made of (PR4-06).
+
+    ``struct winsize`` has four unsigned shorts. Read as signed ones, a
+    terminal of 40,000 columns on standard error had a negative width, and
+    a valid measurement was thrown away for the default.
+    """
+    if descriptor == CONTROLLING_FD:
+        fake.controlling = size
+    else:
+        fake.descriptors[descriptor] = size
+
+    assert terminal.get_terminal_size() == expected
+
+
+@needs_pty
+@pytest.mark.parametrize(('size', 'expected'), WIDE_SIZES, ids=str)
+def test_pseudo_terminal_wider_than_a_signed_short(
+    size: tuple[int, int], expected: tuple[int, int]
+) -> None:
+    """Measure a real terminal of 40,000 columns behind a redirect (PR4-06).
+
+    Standard output is redirected, so the size comes from the ioctl on
+    standard error or standard input.
+    """
+    assert size_in_child({2: size}) == repr(expected)
+    assert size_in_child({0: size}) == repr(expected)
+    assert size_in_child({0: (0, 0), 2: size}) == repr(expected)
 
 
 @needs_pty
