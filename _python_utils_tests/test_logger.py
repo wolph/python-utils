@@ -2,6 +2,7 @@
 """Tests for the loguru mixin in ``python_utils.loguru``."""
 
 import collections.abc
+import functools
 import logging
 import typing
 
@@ -421,6 +422,40 @@ def test_logurud_new_keeps_the_error_of_a_builtin(
     logged: type = type('LoggedBuiltin', (loguru.Logurud, base), {})
     with pytest.raises(TypeError):
         logged(*args)
+
+
+def cls_only(cls: type[typing.Any]) -> typing.Any:
+    """Advertise a ``__new__`` that takes no constructor arguments."""
+    return object.__new__(cls)
+
+
+class Decorated:
+    """A base class whose ``__new__`` advertises less than it takes."""
+
+    size: int
+
+    def __new__(cls, value: typing.Any = ()) -> 'Decorated':
+        """Store the length of ``value`` on the new instance."""
+        self: Decorated = object.__new__(cls)
+        self.size = len(value)
+        return self
+
+
+# What ``functools.wraps`` does as a decorator.
+functools.update_wrapper(vars(Decorated)['__new__'].__func__, cls_only)
+
+
+def test_logurud_new_keeps_the_error_of_a_decorated_new() -> None:
+    """Bind against the ``__new__`` that is called, not what it wraps."""
+
+    class MyClass(loguru.Logurud, Decorated):
+        def __init__(self, value: typing.Any = ()) -> None:
+            """Accept the same value as ``Decorated.__new__``."""
+
+    my_class: typing.Any = MyClass('eggs')
+    assert my_class.size == 4
+    with pytest.raises(TypeError, match='len'):
+        MyClass(5)
 
 
 def test_logurud_new_falls_back_without_arguments() -> None:

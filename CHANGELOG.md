@@ -24,7 +24,10 @@
   `__init__` written in Python, and a `__new__` written in Python does not
   bind them. A `TypeError` raised inside a `__new__` whose signature takes
   the arguments now propagates, where 4.2.2 called that `__new__` again
-  without them. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a base
+  without them. The signature is that of the `__new__` that is called: a
+  `__new__` under `functools.wraps` is not judged by the function it wraps,
+  and when its signature cannot be read the first `TypeError` propagates as
+  well. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a base
   `__new__` without parameters under a class with its own `__init__` keep
   their results.
 - Give every `Logged` class a logger of its own from the first use on (S14).
