@@ -122,6 +122,20 @@ def test_scale_1024_accepts_number_without_lt() -> None:
 
 
 @pytest.mark.parametrize(
+    ('sign', 'expected'),
+    [(1, (math.inf, 8)), (-1, (-math.inf, 8))],
+    ids=['positive', 'negative'],
+)
+def test_scale_1024_overflow_of_a_number_without_lt(
+    sign: int, expected: tuple[float, int]
+) -> None:
+    """Find the sign of a number beyond the float range with ``<=`` (R9)."""
+    scale: typing.Any = converters.scale_1024
+    assert scale(_LessEqualOnly(sign * 10**400), 9) == expected
+    assert scale(_LessEqualOnly(sign * 10**400), 0) == (expected[0], 0)
+
+
+@pytest.mark.parametrize(
     'value,old_min,old_max,new_min,new_max',
     [
         (1e200, 0.0, 1e200, 0.0, 1e200),
