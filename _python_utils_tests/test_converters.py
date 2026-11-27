@@ -848,12 +848,76 @@ def test_remap_rejects_nonfinite_bound(
     assert str(exc_info.value).startswith(message)
 
 
-def test_remap_untrapped_invalid_text_is_a_nonfinite_bound() -> None:
-    """Reject text that became a NaN bound without the decimal trap (C7)."""
+#: The parameters of ``remap``, in argument order.
+_REMAP_PARAMETERS: tuple[str, ...] = (
+    'value',
+    'old_min',
+    'old_max',
+    'new_min',
+    'new_max',
+)
+
+
+@pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'no trap'])
+@pytest.mark.parametrize('position', range(5), ids=_REMAP_PARAMETERS)
+@pytest.mark.parametrize('text', ['abc', '', '1.2.3', '0x10'])
+def test_remap_decimal_rejects_text_whatever_the_trap(
+    text: str, position: int, trapped: bool
+) -> None:
+    """Reject text that is no number with any trap setting (C16, R3).
+
+    With ``InvalidOperation`` untrapped, ``decimal.Decimal('abc')`` is a
+    quiet NaN, which must not decide what ``remap`` does with the text.
+    """
+    name: str = _REMAP_PARAMETERS[position]
+    arguments: list[typing.Any] = [
+        decimal.Decimal(number) for number in (1, 0, 1, 0, 1)
+    ]
+    arguments[position] = text
+
     with decimal.localcontext() as context:
-        context.traps[decimal.InvalidOperation] = False
-        with pytest.raises(ValueError, match=r'^old_max must be finite'):
-            _remap(decimal.Decimal('1'), 0, 'abc', 0, 1)
+        context.traps[decimal.InvalidOperation] = trapped
+        context.clear_flags()
+        with pytest.raises(ValueError) as exc_info:
+            _remap(*arguments)
+
+        # The caller's context sees the signal, as when it reads the text.
+        assert context.flags[decimal.InvalidOperation]
+
+    assert not isinstance(exc_info.value, ArithmeticError)
+    assert str(exc_info.value) == f'{name} must be a number, got {text!r}'
+    assert isinstance(exc_info.value.__cause__, decimal.InvalidOperation)
+
+
+@pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'no trap'])
+@pytest.mark.parametrize('text', ['NaN', 'sNaN', 'Infinity'])
+def test_remap_decimal_nonfinite_text_is_a_nonfinite_number(
+    text: str, trapped: bool
+) -> None:
+    """Treat the text of a nan or infinity as that number (C7, R3)."""
+    with decimal.localcontext() as context:
+        context.traps[decimal.InvalidOperation] = trapped
+        with pytest.raises(
+            ValueError,
+            match=rf"^old_max must be finite, got Decimal\('{text}'\)$",
+        ):
+            _remap(decimal.Decimal(1), 0, text, 0, 1)
+
+        if text != 'sNaN':
+            # A value is left to the arithmetic, as in 4.2.2.
+            expected: decimal.Decimal = decimal.Decimal(text)
+            result: decimal.Decimal = _remap(text, 0, 1, 0, decimal.Decimal(1))
+            assert str(result) == str(expected)
+
+
+def test_remap_decimal_long_text_keeps_its_digits() -> None:
+    """Read text exactly, whatever the precision of a context (C16, R3)."""
+    text: str = '0.' + '1' * 60
+    with decimal.localcontext() as context:
+        context.prec = 100
+        assert _remap(text, 0, 1, 0, decimal.Decimal(1)) == decimal.Decimal(
+            text
+        )
 
 
 def test_remap_decimal_nonfinite_value_keeps_its_result() -> None:

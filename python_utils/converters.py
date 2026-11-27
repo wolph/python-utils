@@ -730,9 +730,20 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     if _is_fraction(argument):
         return typing.cast(numbers.Rational, argument)
 
-    try:
+    if not isinstance(argument, str):
         return decimal.Decimal(argument)
+
+    # Text that is no number signals ``InvalidOperation``. With that trap
+    # switched off in the caller's context the text would become a quiet NaN,
+    # so the text is read in a context that always raises. A context only
+    # decides about the signal here, never about the digits that are kept.
+    strict: decimal.Context = decimal.Context(traps=[decimal.InvalidOperation])
+    try:
+        return decimal.Decimal(argument, strict)
     except decimal.InvalidOperation as exception:
+        # The caller's context still sees the signal as a flag, as it does
+        # when it reads the text itself.
+        decimal.getcontext().flags[decimal.InvalidOperation] = True
         raise ValueError(
             f'{name} must be a number, got {argument!r}'
         ) from exception
@@ -1026,7 +1037,8 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     True
 
     An argument that cannot be read as a number raises ``ValueError`` on
-    every path.
+    every path. On the Decimal path that does not depend on the traps of the
+    current decimal context.
 
     A real number that is not an integer selects float arithmetic, whatever
     its type, so a ``fractions.Fraction`` is not cut to an ``int``. Next to a

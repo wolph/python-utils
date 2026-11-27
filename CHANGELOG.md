@@ -100,9 +100,12 @@
   no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
   `decimal.InvalidOperation` in 4.2.2 and now raises
   `ValueError: old_max must be a number, got 'abc'`, chained from the decimal
-  error, as the int path raises `ValueError` for the same argument. The
-  docstring now states that the Decimal path rounds every step to the
-  precision of the current decimal context.
+  error, as the int path raises `ValueError` for the same argument. That
+  holds for `value` and for every bound, and it does not depend on the traps
+  of the current decimal context: with `InvalidOperation` untrapped the same
+  call returned `Decimal('NaN')` in 4.2.2. The docstring now states that the
+  Decimal path rounds every step to the precision of the current decimal
+  context.
 - Take the float path in `remap` for every real number that is not an
   integer, not only for `float`. `remap(numpy.float32(0.5), 0, 1, 0, 100)`
   and `remap(fractions.Fraction(1, 2), 0, 1, 0, 100)` returned `0` in 4.2.2,
