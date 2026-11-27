@@ -1200,6 +1200,162 @@ def test_remap_exact_bounds_decide_an_empty_range(
     assert str(exc_info.value) == message
 
 
+#: The text that an error message has for ``10**5000``, an int that CPython
+#: refuses to write with its default limit of 4300 digits.
+_HUGE: str = f'<int of {(10**5000).bit_length()} bits>'
+_HUGE_FRACTION: str = '<Fraction with too many digits to show>'
+
+
+@pytest.fixture
+def int_digit_limit() -> typing.Iterator[None]:
+    """Run a test with the default int string limit of CPython."""
+    before: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        yield
+    finally:
+        sys.set_int_max_str_digits(before)
+
+
+#: Stand-ins for numbers that pytest could not write in a test id either.
+_HUGE_NUMBERS: dict[str, typing.Callable[[], object]] = {
+    'n': lambda: 10**5000,
+    'n/1': lambda: Fraction(10**5000),
+    '1/n': lambda: Fraction(1, 10**5000),
+    '2/n': lambda: Fraction(2, 10**5000),
+    'nan': lambda: decimal.Decimal('NaN'),
+    'one': lambda: decimal.Decimal(1),
+}
+
+
+def _huge_arguments(arguments: tuple[object, ...]) -> list[object]:
+    """Replace the stand-ins of ``_HUGE_NUMBERS`` by their numbers."""
+    return [
+        _HUGE_NUMBERS[argument]() if isinstance(argument, str) else argument
+        for argument in arguments
+    ]
+
+
+@pytest.mark.usefixtures('int_digit_limit')
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [
+        ((1.0, 'n', 'n', 0.0, 1.0), 'Input range (H to H) is'),
+        ((1.0, 0.0, 1.0, 'n', 'n'), 'Output range (H to H) is'),
+        ((1, 'n', 'n', 0, 1), 'Input range (H to H) is'),
+        ((1, 0, 1, 'n', 'n'), 'Output range (H to H) is'),
+        ((1.0, 'n/1', 'n', 0, 1), 'Input range (F to H) is'),
+        ((math.inf, '1/n', '2/n', 0.0, 1.0), 'Input range (F to F) is'),
+        ((math.nan, 0.0, 1.0, '1/n', 0), 'Output range (F to 0) is'),
+    ],
+    ids=[
+        'float path, input',
+        'float path, output',
+        'int path, input',
+        'int path, output',
+        'float path, Fraction',
+        'nan or inf value, input',
+        'nan or inf value, output',
+    ],
+)
+def test_remap_empty_range_of_bounds_beyond_the_int_digit_limit(
+    arguments: tuple[object, ...], message: str
+) -> None:
+    """Report an empty range whose bounds CPython cannot write (R10).
+
+    Writing such an int raises a ``ValueError`` of its own, which took the
+    place of the message about the range.
+    """
+    expected: str = (
+        message.replace('H', _HUGE).replace('F', _HUGE_FRACTION) + ' empty'
+    )
+    with pytest.raises(ValueError) as exc_info:
+        _remap(*_huge_arguments(arguments))
+
+    assert str(exc_info.value) == expected
+
+
+@pytest.mark.usefixtures('int_digit_limit')
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [
+        (('one', 'n/1', 'n', 0, 1), 'Input range (F to D) is'),
+        (('one', 0, 1, 'n/1', 'n/1'), 'Output range (F to F) is'),
+        (('nan', 'n/1', 'n/1', 0, 1), 'Input range (F to F) is'),
+        (('nan', 0, 1, 'n/1', 'n/1'), 'Output range (F to F) is'),
+    ],
+    ids=[
+        'input',
+        'output',
+        'nan or inf value, input',
+        'nan or inf value, output',
+    ],
+)
+def test_remap_decimal_empty_range_of_bounds_beyond_the_int_digit_limit(
+    arguments: tuple[object, ...], message: str
+) -> None:
+    """Report an empty Decimal range whose bounds cannot be written (R10).
+
+    The ``decimal`` module of CPython reads an int of any size. The one of
+    PyPy writes the int as text first, so there ``decimal.Decimal(10**5000)``
+    itself raises the ``ValueError`` about the limit, in 4.2.2 as well, and
+    no range is ever compared.
+    """
+    # A Decimal writes its digits itself, without a limit.
+    expected: str = (
+        message.replace('F', _HUGE_FRACTION).replace('D', '1' + '0' * 5000)
+        + ' empty'
+    )
+    readable: bool = True
+    try:
+        decimal.Decimal(10**5000)
+    except ValueError:
+        readable = False
+
+    with pytest.raises(ValueError) as exc_info:
+        _remap(*_huge_arguments(arguments))
+
+    if readable:
+        assert str(exc_info.value) == expected
+    else:
+        assert not str(exc_info.value).endswith(' empty')
+
+
+def test_remap_empty_range_writes_every_int_it_can() -> None:
+    """Keep the bounds in the message while CPython can write them (R10)."""
+    before: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        with pytest.raises(ValueError) as exc_info:
+            _remap(1.0, 10**5000, 10**5000, 0.0, 1.0)
+
+        assert str(exc_info.value) == (
+            f'Input range ({10**5000} to {10**5000}) is empty'
+        )
+    finally:
+        sys.set_int_max_str_digits(before)
+
+
+@pytest.mark.usefixtures('int_digit_limit')
+def test_messages_with_a_value_beyond_the_int_digit_limit() -> None:
+    """Name the wrong argument when CPython cannot write it (R10)."""
+    to_int: typing.Any = converters.to_int
+    with pytest.raises(TypeError) as exc_info:
+        to_int('abc', regexp=10**5000)
+
+    assert str(exc_info.value) == (
+        f'unknown argument for regexp parameter: {_HUGE}'
+    )
+
+    scale: typing.Any = converters.scale_1024
+    with pytest.raises(TypeError) as exc_info:
+        scale([10**5000], 3)
+
+    assert str(exc_info.value) == (
+        'x must be a number, got <list with too many digits to show>'
+    )
+
+
 def test_remap_nonfinite_value_keeps_errors_of_bounds() -> None:
     """Keep the 4.2.2 outcome of a nan or infinite value in every case."""
     with pytest.raises(OverflowError):

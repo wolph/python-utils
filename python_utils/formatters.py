@@ -13,7 +13,7 @@ import collections.abc
 import datetime
 import typing
 
-from python_utils import _aliases
+from python_utils import _aliases, _messages
 
 
 def camel_to_underscore(name: str) -> str:
@@ -174,8 +174,9 @@ def _apply_to_dict(
         converted: str = function(key, **kwargs)
         if converted in output:
             raise ValueError(
-                f'keys {sources[converted]!r} and {key!r} both convert to '
-                f'{converted!r}'
+                f'keys {_messages.shown(sources[converted], repr)} and '
+                f'{_messages.shown(key, repr)} both convert to '
+                f'{_messages.shown(converted, repr)}'
             )
 
         sources[converted] = key

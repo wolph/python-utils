@@ -103,6 +103,18 @@
   word between them. `remap(1, -5, -5, 0, 1)` raised
   `ValueError: Input range (-5--5) is empty` in 4.2.2 and now raises
   `ValueError: Input range (-5 to -5) is empty`.
+- Keep the message of an error when it has to show an int that CPython
+  refuses to write, which is one of more than
+  `sys.get_int_max_str_digits()` digits. Writing it raised a `ValueError`
+  about the limit in place of the error that was being reported. Such an int
+  is now described by its size, and a `fractions.Fraction` or a container
+  with such an int by its type. `remap(1, 10**5000, 10**5000, 0, 1)` raised
+  the `ValueError` about the limit in 4.2.2 and now raises
+  `ValueError: Input range (<int of 16610 bits> to <int of 16610 bits>) is
+  empty`. `to_int('abc', regexp=10**5000)` raised the `ValueError` about
+  the limit as well and now raises the `TypeError` for an unknown `regexp`
+  argument, as it does for `regexp=123`. The same goes for the new messages
+  of `scale_1024` and `apply_recursive`.
 - Raise `ValueError` in `remap` for an argument of the Decimal path that is
   no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
   `decimal.InvalidOperation` in 4.2.2 and now raises
