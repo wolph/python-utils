@@ -140,8 +140,12 @@
   `ValueError`. The same goes for such a level next to a relative name,
   where the leading dots replace the level and 4.2.2 imported the name:
   `import_global('.formatters', level=2**31)` raises `ValueError`. A
-  requested name that the module does not export is still
-  skipped without an error, which the docstring now states.
+  `level` that is not an `int` raises `TypeError` for a name without
+  leading dots, whatever its value and the scope of the call are, as it
+  did in 4.2.2 for every such level but a negative one:
+  `import_global('os', level=-1.5)` imported `os` in 4.2.2 and raises
+  `TypeError` now. A requested name that the module does not export is
+  still skipped without an error, which the docstring now states.
 - Measure the terminal on standard input or standard error in
   `get_terminal_size` when standard output is redirected (S5). For
   `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2

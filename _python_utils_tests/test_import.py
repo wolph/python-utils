@@ -520,10 +520,15 @@ def test_import_global_level_beyond_c_int_with_a_relative_name(
 
 
 def test_import_global_relative_name_replaces_a_level_that_fits() -> None:
-    """Keep ignoring a level that fits when the name has leading dots."""
+    """Keep ignoring a level that fits when the name has leading dots.
+
+    The dots replace the level, so one of another type is never used.
+    """
     globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
-    for level in (-1, 0, 1, 5, 2**31 - 1):
-        import_.import_global(
+    import_global: types.Any = import_.import_global
+    levels: tuple[object, ...] = (-1, 0, 1, 5, 2**31 - 1, None, 1e30, 2.0, '1')
+    for level in levels:
+        import_global(
             '.formatters',
             ['camel_to_underscore'],
             locals_={},
@@ -533,21 +538,68 @@ def test_import_global_relative_name_replaces_a_level_that_fits() -> None:
         assert globals_.pop('camel_to_underscore')
 
 
-def test_import_global_level_that_is_not_an_int() -> None:
-    """Leave a level of another type as it was handled before.
+#: Levels of the wrong type, of every magnitude.
+NOT_A_LEVEL: tuple[object, ...] = (
+    1.5,
+    2.0,
+    0.0,
+    -1.5,
+    1e30,
+    float('inf'),
+    float('nan'),
+    None,
+    '1',
+    (1,),
+)
 
-    Only an ``int`` is compared with the limit up front. A float above the
-    limit is still rejected for an absolute name, where the level is used.
+
+@pytest.mark.parametrize('level', NOT_A_LEVEL, ids=repr)
+@pytest.mark.parametrize(
+    'scope',
+    [{}, {'__name__': __name__}, {'__package__': 'python_utils'}],
+    ids=['no scope', 'module', 'package'],
+)
+def test_import_global_level_that_is_not_an_int(
+    level: object, scope: types.Dict[str, types.Any]
+) -> None:
+    """Raise ``TypeError`` for a level of the wrong type (PR4-07).
+
+    The type comes first, whatever the number is and whatever scope the
+    call has. The checks of the value used to answer before it: ``1.5`` in
+    a scope without a package raised ``ImportError``, ``1e30`` raised
+    ``ValueError``, and ``-1.5`` imported the name.
     """
     import_global: types.Any = import_.import_global
+    globals_: types.Dict[str, types.Any] = dict(scope)
+    with pytest.raises(TypeError, match='level must be an int, got '):
+        import_global(
+            'os', ['sep'], locals_={}, globals_=globals_, level=level
+        )
+
+    error: types.Any = import_global(
+        'os', ['sep'], TypeError, {}, globals_, level
+    )
+    assert type(error) is TypeError
+    assert repr(level) in str(error)
+    assert globals_ == scope
+
+
+@pytest.mark.parametrize('level', [True, False, -1, -(10**30)], ids=repr)
+def test_import_global_level_that_is_an_int(level: int) -> None:
+    """Keep taking every ``int`` that an import can use, ``bool`` included.
+
+    ``True`` is one level up, which has no package to start from here.
+    Zero and anything below it is an absolute import.
+    """
     globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
-    with pytest.raises(ValueError, match='level must be at most'):
-        import_global('os', ['sep'], locals_={}, globals_=globals_, level=1e30)
-
-    with pytest.raises(TypeError):
-        import_global('os', ['sep'], locals_={}, globals_=globals_, level=None)
-
-    assert globals_ == {'__package__': 'python_utils'}
+    import_.import_global(
+        'os' if level <= 0 else 'formatters',
+        ['sep', 'camel_to_underscore'],
+        locals_={},
+        globals_=globals_,
+        level=level,
+    )
+    assert len(globals_) == 2
 
 
 def test_import_global_largest_level_is_passed_on() -> None:
