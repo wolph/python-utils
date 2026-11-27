@@ -476,6 +476,135 @@ def scale_1024(
     return (-scaled if negative else scaled), power
 
 
+def _remap_int(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> int:
+    """Remap with int arithmetic and floor division."""
+    number: int = int(value)
+    low: int = int(old_min)
+    high: int = int(old_max)
+    out_high: int = int(new_max)
+    out_low: int = int(new_min)
+
+    old_range: int = high - low
+    new_range: int = out_high - out_low
+
+    if old_range == 0:
+        raise ValueError(f'Input range ({low} to {high}) is empty')
+
+    if new_range == 0:
+        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+
+    # Floor division keeps the result integral.
+    return (number - low) * new_range // old_range + out_low
+
+
+def _remap_float(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> float:
+    """Remap with float arithmetic."""
+    number: float = float(value)
+    low: float = float(old_min)
+    high: float = float(old_max)
+    out_high: float = float(new_max)
+    out_low: float = float(new_min)
+
+    old_range: float = high - low
+    new_range: float = out_high - out_low
+
+    if old_range == 0:
+        raise ValueError(f'Input range ({low} to {high}) is empty')
+
+    if new_range == 0:
+        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+
+    offset: float = number - low
+    product: float = offset * new_range
+    if (
+        (math.isinf(product) or product == 0)
+        and offset
+        and all(math.isfinite(part) for part in (offset, old_range, new_range))
+    ):
+        # Reordering float operations can still round a subnormal result
+        # twice. Compute this exceptional quotient exactly, then round
+        # once. Ordinary calculations do not need the fractions import.
+        from fractions import Fraction
+
+        scaled: Fraction = (
+            Fraction(offset) * Fraction(new_range) / Fraction(old_range)
+        )
+        try:
+            rounded: float = float(scaled)
+        except OverflowError:
+            # A genuinely overflowing quotient keeps the original result.
+            pass
+        else:
+            return rounded + out_low
+
+    return product / old_range + out_low
+
+
+def _decimal_operand(name: str, argument: typing.Any) -> decimal.Decimal:
+    """Convert one argument of the Decimal path of ``remap``."""
+    try:
+        return decimal.Decimal(argument)
+    except decimal.InvalidOperation as exception:
+        raise ValueError(
+            f'{name} must be a number, got {argument!r}'
+        ) from exception
+
+
+def _remap_decimal_arithmetic(
+    context: decimal.Context,
+    value: decimal.Decimal,
+    old_min: decimal.Decimal,
+    old_max: decimal.Decimal,
+    new_min: decimal.Decimal,
+    new_max: decimal.Decimal,
+) -> decimal.Decimal:
+    """Remap with every operation rounded by ``context``, as 4.2.2 did."""
+    old_range: decimal.Decimal = context.subtract(old_max, old_min)
+    new_range: decimal.Decimal = context.subtract(new_max, new_min)
+    product: decimal.Decimal = context.multiply(
+        context.subtract(value, old_min), new_range
+    )
+    return context.add(context.divide(product, old_range), new_min)
+
+
+def _remap_decimal(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> decimal.Decimal:
+    """Remap with Decimal arithmetic at the precision of the caller."""
+    number: decimal.Decimal = _decimal_operand('value', value)
+    low: decimal.Decimal = _decimal_operand('old_min', old_min)
+    high: decimal.Decimal = _decimal_operand('old_max', old_max)
+    out_low: decimal.Decimal = _decimal_operand('new_min', new_min)
+    out_high: decimal.Decimal = _decimal_operand('new_max', new_max)
+
+    context: decimal.Context = decimal.getcontext()
+    if context.subtract(high, low) == 0:
+        raise ValueError(f'Input range ({low} to {high}) is empty')
+
+    if context.subtract(out_high, out_low) == 0:
+        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+
+    return _remap_decimal_arithmetic(
+        context, number, low, high, out_low, out_high
+    )
+
+
 @typing.overload
 def remap(
     value: decimal.Decimal,
@@ -596,6 +725,17 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     >>> remap(decimal.Decimal('0.1'), 0, 1, 0, 10)
     Decimal('1.0')
 
+    Every step of the Decimal arithmetic is rounded to the precision of the
+    current decimal context, 28 digits unless it was changed. A value with
+    more digits than that loses the rest, even when it maps to itself:
+
+    >>> long = decimal.Decimal('12345678901234567890123456789012345.5')
+    >>> remap(long, 0, 1, 0, 1)
+    Decimal('1.234567890123456789012345679E+34')
+
+    An argument that cannot be read as a number raises ``ValueError`` on
+    every path.
+
     I left passing `floats` for backwards compatibility and there is no
     conversion done from float to `decimal.Decimal` unless one of the passed
     parameters has a type of `decimal.Decimal`. This will ensure that any
@@ -606,12 +746,12 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     >>> remap(1, 0, 0, 1, 2)
     Traceback (most recent call last):
     ...
-    ValueError: Input range (0-0) is empty
+    ValueError: Input range (0 to 0) is empty
 
     >>> remap(1, 1, 2, 0, 0)
     Traceback (most recent call last):
     ...
-    ValueError: Output range (0-0) is empty
+    ValueError: Output range (0 to 0) is empty
 
     Args:
         value (int, float, decimal.Decimal): Value to be converted.
@@ -633,81 +773,23 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
         passed parameters are a `float`, otherwise the returned type will be
         `int`.
     """
-    # Promote every argument to one common type: Decimal if any input is a
-    # Decimal, otherwise float if any is a float, otherwise int. This preserves
-    # the caller's precision (see above) instead of silently downcasting.
-    type_: type[_aliases.DecimalNumber]
-    if (
-        isinstance(value, decimal.Decimal)
-        or isinstance(old_min, decimal.Decimal)
-        or isinstance(old_max, decimal.Decimal)
-        or isinstance(new_min, decimal.Decimal)
-        or isinstance(new_max, decimal.Decimal)
-    ):
-        type_ = decimal.Decimal
-    elif (
-        isinstance(value, float)
-        or isinstance(old_min, float)
-        or isinstance(old_max, float)
-        or isinstance(new_min, float)
-        or isinstance(new_max, float)
-    ):
-        type_ = float
+    # One common type for the arithmetic: Decimal if any argument is a
+    # Decimal, otherwise float if any is a float, otherwise int. This
+    # preserves the caller's precision (see above) instead of silently
+    # downcasting.
+    arguments: tuple[typing.Any, ...] = (
+        value,
+        old_min,
+        old_max,
+        new_min,
+        new_max,
+    )
+    result: _aliases.DecimalNumber
+    if any(isinstance(argument, decimal.Decimal) for argument in arguments):
+        result = _remap_decimal(value, old_min, old_max, new_min, new_max)
+    elif any(isinstance(argument, float) for argument in arguments):
+        result = _remap_float(value, old_min, old_max, new_min, new_max)
     else:
-        type_ = int
+        result = _remap_int(value, old_min, old_max, new_min, new_max)
 
-    value = typing.cast(_TN, type_(value))
-    old_min = typing.cast(_TN, type_(old_min))
-    old_max = typing.cast(_TN, type_(old_max))
-    new_max = typing.cast(_TN, type_(new_max))
-    new_min = typing.cast(_TN, type_(new_min))
-
-    # These might not be floats but the Python type system doesn't understand
-    # the generic type system in this case
-    old_range = typing.cast(float, old_max) - typing.cast(float, old_min)
-    new_range = typing.cast(float, new_max) - typing.cast(float, new_min)
-
-    if old_range == 0:
-        raise ValueError(f'Input range ({old_min}-{old_max}) is empty')
-
-    if new_range == 0:
-        raise ValueError(f'Output range ({new_min}-{new_max}) is empty')
-
-    # The current state of Python typing makes it impossible to use the
-    # generic type system in this case. Or so extremely verbose that it's not
-    # worth it.
-    new_value = (value - old_min) * new_range  # type: ignore[operator]  # pyright: ignore[reportOperatorIssue, reportUnknownVariableType]
-
-    if type_ is float and (
-        math.isinf(typing.cast(float, new_value)) or new_value == 0
-    ):
-        offset = typing.cast(float, value) - typing.cast(float, old_min)
-        if offset and all(
-            math.isfinite(part) for part in (offset, old_range, new_range)
-        ):
-            # Reordering float operations can still round a subnormal result
-            # twice. Compute this exceptional quotient exactly, then round
-            # once. Ordinary calculations do not need the fractions import.
-            from fractions import Fraction
-
-            scaled = (
-                Fraction(offset) * Fraction(new_range) / Fraction(old_range)
-            )
-            try:
-                rounded = float(scaled)
-            except OverflowError:
-                # A genuinely overflowing quotient keeps the original result.
-                pass
-            else:
-                return typing.cast(_TN, rounded + typing.cast(float, new_min))
-
-    # Integer inputs use floor division to keep the result integral; float and
-    # Decimal inputs use true division.
-    if type_ is int:
-        new_value //= old_range  # pyright: ignore[reportUnknownVariableType]  # pyrefly: ignore[unsupported-operation]
-    else:
-        new_value /= old_range  # pyright: ignore[reportUnknownVariableType]  # pyrefly: ignore[unsupported-operation]
-
-    new_value += new_min  # type: ignore[operator] # pyright: ignore[reportOperatorIssue, reportUnknownVariableType]
-
-    return typing.cast(_TN, new_value)
+    return typing.cast(_TN, result)

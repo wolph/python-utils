@@ -89,6 +89,17 @@
   `scale_1024(2**30, 2.5)` returned `(32768.0, 1.5)` in 4.2.2, a power that
   cannot index a list of prefixes, and now raises `TypeError`. So does a
   float with an integer value, such as `3.0`.
+- Write the bounds of an empty range in the `ValueError` of `remap` with a
+  word between them. `remap(1, -5, -5, 0, 1)` raised
+  `ValueError: Input range (-5--5) is empty` in 4.2.2 and now raises
+  `ValueError: Input range (-5 to -5) is empty`.
+- Raise `ValueError` in `remap` for an argument of the Decimal path that is
+  no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
+  `decimal.InvalidOperation` in 4.2.2 and now raises
+  `ValueError: old_max must be a number, got 'abc'`, chained from the decimal
+  error, as the int path raises `ValueError` for the same argument. The
+  docstring now states that the Decimal path rounds every step to the
+  precision of the current decimal context.
 
 ## 4.2.2 - 2026-11-13
 
