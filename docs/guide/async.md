@@ -90,7 +90,9 @@ asyncio.run(main())
 Both generators check their arguments when the first item is requested. A
 `timeout`, `interval` or `maximum_interval` that is nan, a negative `interval`
 or `maximum_interval` and an `interval_multiplier` that is negative, nan or
-infinite raise `ValueError`. A sleep of more than `2**31 - 1` seconds, which
+infinite raise `ValueError`. The multiplier is converted to a float, so a
+finite one that no float can hold, such as `Fraction(10**400)`, counts as
+infinite. A sleep of more than `2**31 - 1` seconds, which
 a growing interval can reach, becomes a sleep until the `timeout`. Without a
 finite `timeout` it raises `ValueError` when it is due.
 
@@ -101,7 +103,9 @@ seconds (or exceeds `total_timeout` overall), you find out instead of hanging
 forever. By default the underlying `asyncio.TimeoutError` is re-raised; pass an
 `on_timeout` callback to handle it your own way.
 For both timeouts `None` and `0` mean that there is no such timeout, and nan
-raises `ValueError`.
+raises `ValueError`. Without a `timeout`, and with an infinite one, the
+generator is awaited in the task of the consumer, so a `ContextVar` that it
+sets is set for the consumer as well.
 
 ```python
 from python_utils import time
