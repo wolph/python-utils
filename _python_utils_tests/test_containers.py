@@ -3101,3 +3101,83 @@ def test_slice_errors_are_raised_by_a_list(
 
     assert len(refused) == 2
     assert values == [1, 2, 3]
+
+
+class AppendingFlag:
+    """A ``reverse`` argument that appends to a list when it is read.
+
+    The interpreter reads ``reverse`` through ``__bool__`` or through
+    ``__index__``, depending on its version, so both do the same.
+    """
+
+    def __init__(
+        self, values: containers.UniqueList[int], error: Exception | None
+    ) -> None:
+        """Store the list to append to and the error to raise, if any."""
+        self.values: containers.UniqueList[int] = values
+        self.error: Exception | None = error
+        self.uses: int = 0
+
+    def read(self) -> None:
+        """Append 99 and raise the error when there is one."""
+        self.uses += 1
+        self.values.append(99)
+        if self.error is not None:
+            raise self.error
+
+    def __bool__(self) -> bool:
+        """Append and ask for an ascending sort."""
+        self.read()
+        return False
+
+    def __index__(self) -> int:
+        """Append and ask for an ascending sort."""
+        self.read()
+        return 0
+
+
+def test_unique_list_sort_reverse_that_appends() -> None:
+    """Keep what reading ``reverse`` appended, in the list and as a member."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+    flag: typing.Any = AppendingFlag(values, None)
+    values.sort(reverse=flag)
+
+    assert flag.uses == 1
+    assert values == [1, 2, 3, 99]
+    assert sorted(vars(values)['_set']) == [1, 2, 3, 99]
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+
+
+def test_unique_list_sort_reverse_that_appends_and_raises() -> None:
+    """Keep the membership in step when reading ``reverse`` fails."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+    error: Exception = RuntimeError('spam')
+    flag: typing.Any = AppendingFlag(values, error)
+    with pytest.raises(RuntimeError) as raised:
+        values.sort(reverse=flag)
+
+    assert raised.value is error
+    assert flag.uses == 1
+    assert values == [3, 1, 2, 99]
+    assert sorted(vars(values)['_set']) == [1, 2, 3, 99]
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+
+
+@pytest.mark.parametrize('reverse', [True, False, 1, 0])
+def test_unique_list_sort_reverse(reverse: typing.Any) -> None:
+    """Sort in the direction that a list sorts in for the same argument."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+    plain: list[int] = [3, 1, 2]
+    values.sort(reverse=reverse)
+    plain.sort(reverse=reverse)
+
+    assert values == plain
+    assert sorted(vars(values)['_set']) == [1, 2, 3]

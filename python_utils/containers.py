@@ -1497,16 +1497,26 @@ class UniqueList(list[HT]):
         hash the items, which can fail for an item that changed after it
         was added.
 
+        `reverse` is read before the membership is copied, because reading
+        it can run code as well: the `__bool__` or `__index__` method of
+        the object that was passed. What that method does to the list
+        happens before the sort and stays. The interpreter reads it, on a
+        list of two numbers, so it accepts and refuses the same objects as
+        the `sort` of a list.
+
         Args:
             key (Callable[[HT], typing.Any] | None, optional): Returns the
                 value to compare an item by. Defaults to the item itself.
             reverse (bool, optional): Sort in descending order. Defaults to
                 False.
         """
+        probe: list[int] = [0, 1]
+        probe.sort(reverse=reverse)
+        descending: bool = probe[0] == 1
         members: set[HT] = self._set.copy()
         sort: typing.Any = super().sort
         try:
-            sort(key=key, reverse=reverse)
+            sort(key=key, reverse=descending)
         finally:
             self._set = members
 
