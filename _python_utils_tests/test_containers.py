@@ -1996,16 +1996,50 @@ def test_sliceable_deque_slice_copies_slots() -> None:
     assert not hasattr(part, 'unset')
 
 
-class CountingDeque(containers.SliceableDeque[int]):
-    """A deque that counts how often a single item is looked up."""
+class TenfoldDeque(containers.SliceableDeque[int]):
+    """A deque that reads a single item as ten times its value."""
 
     lookups: int = 0
 
     def __getitem__(self, index: typing.Any) -> typing.Any:
-        """Count the lookups by position and leave slices alone."""
-        self.lookups += int(not isinstance(index, slice))
+        """Count and multiply a lookup by position, leave slices alone."""
         parent: typing.Any = super()
-        return parent.__getitem__(index)
+        if isinstance(index, slice):
+            return parent.__getitem__(index)
+
+        self.lookups += 1
+        return parent.__getitem__(index) * 10
+
+
+class HiddenDeque(containers.SliceableDeque[int]):
+    """A deque that shows no items when it is iterated."""
+
+    def __iter__(self) -> collections.abc.Iterator[int]:
+        """Iterate over nothing."""
+        return iter(())
+
+    def __reversed__(self) -> collections.abc.Iterator[int]:
+        """Iterate over nothing in reverse as well."""
+        return iter(())
+
+
+def stored_items(values: collections.deque[int]) -> list[int]:
+    """Return the items of a deque without its own ``__iter__``."""
+    base: type[collections.deque[int]] = collections.deque
+    return list(base.__iter__(values))
+
+
+#: Slices that select no item, one item and several, in both directions.
+SUBCLASS_SLICES: list[slice] = [
+    slice(2, 2),
+    slice(None, 1),
+    slice(-1, None),
+    slice(None, 2),
+    slice(None),
+    slice(None, None, -1),
+    slice(4, 0, -2),
+    slice(None, None, 2**100),
+]
 
 
 @pytest.mark.parametrize(
@@ -2022,13 +2056,51 @@ class CountingDeque(containers.SliceableDeque[int]):
     ],
     ids=str,
 )
-def test_sliceable_deque_slice_is_one_pass(bounds: slice) -> None:
+def test_sliceable_deque_slice_is_one_pass(
+    bounds: slice, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Slice in one pass over the deque, without a lookup per item."""
-    values: CountingDeque = CountingDeque(range(1000))
+    lookups: list[object] = []
+    original: typing.Any = vars(containers.SliceableDeque)['__getitem__']
+
+    def counting(self: typing.Any, index: typing.Any) -> typing.Any:
+        """Record every lookup by position that goes through the class."""
+        if not isinstance(index, slice):
+            lookups.append(index)
+
+        return original(self, index)
+
+    monkeypatch.setattr(containers.SliceableDeque, '__getitem__', counting)
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        range(1000)
+    )
     part: containers.SliceableDeque[int] = values[bounds]
 
     assert list(part) == list(range(1000))[bounds]
-    assert values.lookups == 0
+    assert lookups == []
+
+
+@pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)
+def test_sliceable_deque_slice_uses_overridden_index(bounds: slice) -> None:
+    """Read every item of a slice through an overridden ``__getitem__``."""
+    values: TenfoldDeque = TenfoldDeque(range(5))
+    part: containers.SliceableDeque[int] = values[bounds]
+    expected: list[int] = [value * 10 for value in list(range(5))[bounds]]
+
+    assert stored_items(part) == expected
+    assert values.lookups == len(expected)
+    assert type(part) is TenfoldDeque
+
+
+@pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)
+def test_sliceable_deque_slice_ignores_overridden_iter(bounds: slice) -> None:
+    """Read the items of a slice without an overridden ``__iter__``."""
+    values: HiddenDeque = HiddenDeque(range(5))
+    part: containers.SliceableDeque[int] = values[bounds]
+
+    assert list(values) == list(reversed(values)) == []
+    assert stored_items(part) == list(range(5))[bounds]
+    assert type(part) is HiddenDeque
 
 
 def test_sliceable_deque_slice_matches_list() -> None:

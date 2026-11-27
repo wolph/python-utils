@@ -1755,6 +1755,12 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         ends, so a lookup per item makes a slice quadratic. One pass over
         the deque, or over its reverse for a negative step, is linear.
 
+        The pass reads the deque as `collections.deque` iterates it, so an
+        `__iter__` or `__reversed__` of a subclass does not change what a
+        slice holds. A subclass that overrides `__getitem__` decides what
+        the item at a position is. Its slices are read through that
+        method, one lookup per item.
+
         Args:
             start (int): The first position, as `slice.indices` returns it.
             stop (int): The position to stop before.
@@ -1764,19 +1770,28 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             Iterable[T]: The selected items in the order of the slice.
         """
         positions: range = range(start, stop, step)
+        lookup: collections.abc.Callable[[int], T]
+        # Read from the class on every call, without type parameters.
+        own: typing.Any = SliceableDeque
+        if type(self).__getitem__ is not own.__getitem__:
+            lookup = self.__getitem__
+            return map(lookup, positions)
+
         if len(positions) <= 1:
             # At most one lookup. This also covers a step that is too large
             # for `itertools.islice`, which can never select a second item.
-            lookup: collections.abc.Callable[[int], T] = super().__getitem__
+            lookup = super().__getitem__
             return [lookup(position) for position in positions]
 
+        base: type[collections.deque[T]] = collections.deque
+
         if step > 0:
-            return itertools.islice(self, start, stop, step)
+            return itertools.islice(base.__iter__(self), start, stop, step)
 
         # The same positions counted from the right end.
         last: int = len(self) - 1
         return itertools.islice(
-            reversed(self), last - start, last - stop, -step
+            base.__reversed__(self), last - start, last - stop, -step
         )
 
     def _from_items(
