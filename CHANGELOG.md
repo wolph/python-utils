@@ -64,7 +64,10 @@
     of the `%` operator, where 4.2.2 ignored them: `l.info('spam', 5)`
     logged `'spam'`. A message with a `{` is still formatted by `loguru`,
     so `l.info('{}', 5)` logs `'5'` as before, also when it contains a `%`.
-    A call without positional arguments is logged as written.
+    A call without positional arguments is logged as written. The message
+    is converted with `str()` once, and formatted, only when `loguru` emits
+    the record: with every sink at `INFO`, `l.debug('%s', value)` does not
+    call `value.__str__`, and `l.debug('spam', 5)` raises nothing.
   - `l.info('{', extra={'a': 1})` raised `ValueError` in 4.2.2 and logs
     `'{'` now, because `extra` no longer reaches `loguru` as a keyword
     argument.

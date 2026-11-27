@@ -56,6 +56,39 @@ _LEVEL_NAMES: dict[int, str] = {
 _DEPTH: int = 2
 
 
+def _render(text: str, args: tuple[object, ...]) -> str:
+    """Format ``args`` into ``text`` under the rules of ``Logurud``.
+
+    Args:
+        text: The message, as a string.
+        args: The positional arguments of the log call.
+
+    Returns:
+        ``text`` itself without arguments, ``text.format(*args)`` when it
+        has a ``{`` in it, and otherwise ``text % args``, where a single
+        non-empty mapping is the operand itself as in `logging`.
+
+    Raises:
+        TypeError: When ``args`` do not fit a ``%`` message.
+    """
+    if not args:
+        return text
+
+    if '{' in text:
+        return text.format(*args)
+
+    # The rule of `logging.LogRecord` for a single mapping argument.
+    operand: object = args
+    if (
+        len(args) == 1
+        and isinstance(args[0], collections.abc.Mapping)
+        and args[0]
+    ):
+        (operand,) = args
+
+    return text % operand
+
+
 class Logurud(logger_module.LoggerBase):
     """
     A class that extends `LoggerBase` and uses `loguru` for logging.
@@ -71,6 +104,10 @@ class Logurud(logger_module.LoggerBase):
       ``info('%(id)s', {'id': 5})`` logs ``5``. Arguments that do not fit
       the message raise the error of the ``%`` operator.
     - A message without positional arguments is logged as written.
+    - A message is converted with ``str()`` once, and formatted, when
+      `loguru` emits the record. A call that no sink takes, or that comes
+      from a module that `loguru` has disabled, converts nothing and so
+      raises nothing, as a filtered `logging` call does.
     - ``extra`` is bound to the record with ``bind(**extra)``.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
@@ -115,6 +152,11 @@ class Logurud(logger_module.LoggerBase):
         over the message as soon as a call has any, and a message with a
         brace in it would be a broken format string.
 
+        Nothing is converted or formatted here. A string that `loguru` can
+        take as it is, goes to `loguru` as it is. Any other message goes in
+        as a callable, which `loguru` calls once it has decided to emit the
+        record, so a call below the level of every sink costs no ``str()``.
+
         Args:
             level: The `loguru` level name, or a level number.
             msg: The message.
@@ -124,27 +166,27 @@ class Logurud(logger_module.LoggerBase):
             extra: Values to bind to the record.
 
         Raises:
-            TypeError: When ``args`` do not fit a ``%`` message.
+            TypeError: When ``args`` do not fit a ``%`` message and the
+                record is emitted.
         """
         target: loguru.Logger = cls.logger
         if extra:
             target = target.bind(**extra)
 
-        target = target.opt(depth=_DEPTH, exception=exc_info or None)
-        if not args or '{' in str(msg):
-            target.log(level, msg, *args)
+        exception: _ExcInfoType = exc_info or None
+        if type(msg) is str and (not args or '{' in msg):
+            target.opt(depth=_DEPTH, exception=exception).log(
+                level, msg, *args
+            )
             return
 
-        # The rule of `logging.LogRecord` for a single mapping argument.
-        operand: object = args
-        if (
-            len(args) == 1
-            and isinstance(args[0], collections.abc.Mapping)
-            and args[0]
-        ):
-            (operand,) = args
+        def render() -> str:
+            """Return the text of the record, from one ``str(msg)``."""
+            return _render(str(msg), args)
 
-        target.log(level, str(msg) % operand)
+        target.opt(depth=_DEPTH, exception=exception, lazy=True).log(
+            level, '{}', render
+        )
 
     @decorators.wraps_classmethod(logging.Logger.debug)
     @classmethod
