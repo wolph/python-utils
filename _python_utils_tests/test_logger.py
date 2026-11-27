@@ -2,6 +2,8 @@
 """Tests for the loguru mixin in ``python_utils.loguru``."""
 
 import collections.abc
+import decimal
+import fractions
 import functools
 import logging
 import sys
@@ -529,6 +531,38 @@ def test_logurud_log_keeps_the_level_errors_of_loguru() -> None:
             my_class.log(2.5, 'spam')
     finally:
         loguru_lib.logger.remove(sink_id)
+
+
+@pytest.mark.parametrize(
+    'level',
+    [
+        20.0,
+        decimal.Decimal(20),
+        fractions.Fraction(20),
+        20 + 0j,
+        [20],
+        {20},
+    ],
+    ids=repr,
+)
+def test_logurud_log_translates_integers_only(
+    records: list[typing.Any], level: object
+) -> None:
+    """Leave a level that is not an ``int`` to loguru (R4-04).
+
+    A float, ``Decimal``, ``Fraction`` or complex 20 equals the ``int`` 20
+    and has its hash, so a dictionary of level numbers finds ``INFO`` for
+    it. A level that cannot be hashed is not looked up either.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: typing.Any = MyClass()
+    with pytest.raises(TypeError, match='Invalid level'):
+        my_class.log(level, 'spam')
+
+    assert records == []
 
 
 def test_logurud_new_forwards_arguments() -> None:

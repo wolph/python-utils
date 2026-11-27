@@ -112,7 +112,9 @@ class Logurud(logger_module.LoggerBase):
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
       level of the same name, so ``log(logging.INFO, ...)`` is an ``INFO``
-      record. Any other number is passed on as it is.
+      record. Any other number is passed on as it is, and so is a level
+      that is not an ``int``: ``log(20.0, ...)`` gets the ``TypeError`` of
+      `loguru`.
     - ``stack_info`` and ``stacklevel`` are ignored, `loguru` has no
       counterpart for them. A record names the caller of the log method.
 
@@ -284,8 +286,20 @@ class Logurud(logger_module.LoggerBase):
         stacklevel: int = 1,
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
-        """Log ``msg`` at the integer ``level`` on the `loguru` logger."""
-        cls._emit(_LEVEL_NAMES.get(level, level), msg, args, exc_info, extra)
+        """Log ``msg`` at the integer ``level`` on the `loguru` logger.
+
+        Only an ``int`` is looked up among the `logging` levels. A float
+        such as ``20.0`` equals 20 without being a level number, and it is
+        passed on for `loguru` to reject, like any other value.
+        """
+        # The annotation is a promise of the caller, the check is for the
+        # rest. A bool is an int here, as it is for `logging`.
+        supplied: object = typing.cast(object, level)
+        name: int | str = level
+        if isinstance(supplied, int):
+            name = _LEVEL_NAMES.get(level, level)
+
+        cls._emit(name, msg, args, exc_info, extra)
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
