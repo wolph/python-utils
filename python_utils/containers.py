@@ -176,6 +176,53 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     return on_duplicate
 
 
+def _resolved_slice(indices: slice) -> slice:
+    """
+    Returns a slice with every part read once, as an integer or `None`.
+
+    A part of a slice can be any object with an `__index__` method, and
+    that method can return something else every time or change the
+    container it is used on. Reading each part once makes every later use
+    of the slice select the same positions.
+
+    The step is read first, followed by the start and the stop, which is
+    the order of a list. The errors are those of a list as well.
+
+    Args:
+        indices (slice): The slice as it was given.
+
+    Returns:
+        slice: A slice of integers and `None` values.
+
+    Raises:
+        TypeError: If a part is neither `None` nor an integer.
+        ValueError: If the step is zero.
+    """
+    parts: list[int | None] = []
+    part: object
+    for part in (indices.step, indices.start, indices.stop):
+        if part is None:
+            parts.append(None)
+        elif hasattr(type(part), '__index__'):
+            parts.append(
+                operator.index(typing.cast('typing.SupportsIndex', part))
+            )
+        else:
+            raise TypeError(
+                'slice indices must be integers or None or have an '
+                '__index__ method'
+            )
+
+    step: int | None
+    start: int | None
+    stop: int | None
+    step, start, stop = parts
+    if step == 0:
+        raise ValueError('slice step cannot be zero')
+
+    return slice(start, stop, step)
+
+
 def _copy_attributes(source: object, target: object) -> None:
     """
     Copies the instance attributes of an object to another of its class.
@@ -1494,9 +1541,14 @@ class UniqueList(list[HT]):
             )
 
         # The slice first. A list reports a slice it cannot use, a zero
-        # step for example, before it looks at the values.
-        old_values: list[HT] = self[indices]
+        # step for example, before it looks at the values. Every part of
+        # the slice is read once, so that the read and the write below
+        # select the same positions.
+        indices = _resolved_slice(indices)
+        # The values next, because producing them can change the list. The
+        # items to replace are read after that.
         new_values: list[HT] = list(values)
+        old_values: list[HT] = self[indices]
         duplicates: set[HT] = self._find_duplicates(
             new_values, replaced=set(old_values)
         )

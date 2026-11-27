@@ -114,7 +114,11 @@
 - Check the slice before the values in a slice assignment to a
   `UniqueList`. `UniqueList(1, 2, 3, on_duplicate='raise')[::0] = 5` raised
   `TypeError` for the value in 4.2.2 and now raises the `ValueError` for the
-  zero step, as a `list` does.
+  zero step, as a `list` does. A part of the slice with an `__index__`
+  method is read once, where 4.2.2 read it for the lookup and again for the
+  assignment and could replace other items than it had looked up. The items
+  to replace are still read after the values have been produced, so values
+  from a generator that changes the list leave the membership in sync.
 
 ## 4.2.2 - 2026-11-13
 
