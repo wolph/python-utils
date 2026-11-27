@@ -87,6 +87,9 @@
   `ValueError: cannot scale nan`, as `decimal.Decimal('NaN')` does where it
   raised `decimal.InvalidOperation`. `scale_1024(decimal.Decimal('1E-400'),
   9)` raised `ValueError: math domain error` and now returns `(0.0, 0)`.
+  Text and bytes are still no numbers, although `float()` reads them:
+  `scale_1024('2048', 3)` raised `TypeError` in 4.2.2 and still does, now
+  with the message `x must be a number, got '2048'`.
 - Scale negative numbers in `scale_1024`. The size of the number picks the
   prefix and the sign is put back on the scaled value.
   `scale_1024(-2048, 3)` returned `(-2048.0, 0)` in 4.2.2 and now returns
