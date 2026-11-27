@@ -1238,6 +1238,57 @@ def test_remap_decimal_wide_route_flags_and_traps() -> None:
         assert not context.flags[decimal.Overflow]
 
 
+def test_remap_decimal_intermediate_beyond_the_widest_overflows() -> None:
+    """Pin the limit of the wide exponent range for a product (C5, B7, R4).
+
+    The square of the largest power of ten of this context has no exponent
+    in any decimal context, so the signal of 4.2.2 stays.
+    """
+    with decimal.localcontext() as context:
+        context.Emax = decimal.MAX_EMAX // 2 + 1
+        context.clear_flags()
+        large: decimal.Decimal = decimal.Decimal((0, (1,), context.Emax))
+        with pytest.raises(decimal.Overflow):
+            converters.remap(large, 0, large, 0, large)
+
+        assert context.flags[decimal.Overflow]
+
+        context.traps[decimal.Overflow] = False
+        context.clear_flags()
+        assert converters.remap(large, 0, large, 0, large) == decimal.Decimal(
+            'Infinity'
+        )
+        assert context.flags[decimal.Overflow]
+
+    # One power of ten lower the square fits the widest range.
+    with decimal.localcontext() as context:
+        context.Emax = decimal.MAX_EMAX // 2
+        fitting: decimal.Decimal = decimal.Decimal((0, (1,), context.Emax))
+        assert converters.remap(fitting, 0, fitting, 0, fitting) == fitting
+
+
+def test_remap_decimal_intermediate_beyond_the_widest_underflows() -> None:
+    """Pin the limit of the wide exponent range for a tiny product (R4)."""
+    with decimal.localcontext() as context:
+        context.Emin = decimal.MIN_EMIN
+        # The square lies below the smallest subnormal of the widest range.
+        exponent: int = decimal.MIN_EMIN // 2 - context.prec - 2
+        assert 2 * exponent < context.Etiny()
+        tiny: decimal.Decimal = decimal.Decimal((0, (1,), exponent))
+
+        context.clear_flags()
+        result: decimal.Decimal = converters.remap(tiny, 0, tiny, 0, tiny)
+        assert result.is_zero()
+        assert context.flags[decimal.Underflow]
+
+        context.traps[decimal.Underflow] = True
+        context.clear_flags()
+        with pytest.raises(decimal.Underflow):
+            converters.remap(tiny, 0, tiny, 0, tiny)
+
+        assert context.flags[decimal.Underflow]
+
+
 def test_remap_decimal_untrapped_overflow() -> None:
     """Follow the flags when an untrapped overflow ends differently (C5)."""
     large: decimal.Decimal = decimal.Decimal('1E+500000')
