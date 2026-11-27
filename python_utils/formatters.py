@@ -103,17 +103,60 @@ def apply_recursive(
     {'a_b_c': 123, 'def': {'de_f': 456}}
 
     >>> apply_recursive(camel_to_underscore, None)
+
+    Two keys of one dict that convert to the same name raise ``ValueError``,
+    because one of the two values would be lost:
+
+    >>> apply_recursive(camel_to_underscore, {'AbC': 1, 'ab_c': 2})
+    Traceback (most recent call last):
+    ...
+    ValueError: keys 'AbC' and 'ab_c' both convert to 'ab_c'
     """
     if data is None:
         return None
 
     elif isinstance(data, dict):
-        return {
-            function(key, **kwargs): apply_recursive(function, value, **kwargs)
-            for key, value in data.items()
-        }
+        return _apply_to_dict(function, data, kwargs)
     else:
         return data
+
+
+def _apply_to_dict(
+    function: collections.abc.Callable[..., str],
+    data: dict[typing.Any, typing.Any],
+    kwargs: dict[str, typing.Any],
+) -> _aliases.Scope:
+    """Convert the keys of one dict and walk its values."""
+    output: _aliases.Scope = {}
+    #: The original key behind every converted key, to name a collision.
+    sources: dict[str, typing.Any] = {}
+    for key, value in data.items():
+        converted: str = function(key, **kwargs)
+        if converted in output:
+            raise ValueError(
+                f'keys {sources[converted]!r} and {key!r} both convert to '
+                f'{converted!r}'
+            )
+
+        sources[converted] = key
+        output[converted] = _apply_to_value(function, value, kwargs)
+
+    return output
+
+
+def _apply_to_value(
+    function: collections.abc.Callable[..., str],
+    value: typing.Any,
+    kwargs: dict[str, typing.Any],
+) -> typing.Any:
+    """Walk one value of a scope and return it with converted keys."""
+    # The type is compared without narrowing ``value``, so that it stays the
+    # untyped value it is.
+    kind: type[object] = typing.cast('type[object]', type(value))
+    if issubclass(kind, dict):
+        return _apply_to_dict(function, value, kwargs)
+
+    return value
 
 
 def timesince(

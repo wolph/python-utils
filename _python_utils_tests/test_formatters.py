@@ -416,3 +416,33 @@ def test_apply_recursive_passes_kwargs_to_function() -> None:
         suffixed, {'AbC': {'dE': 1}}, extra=5
     ) == {'AbC5': {'dE5': 1}}
     assert formatters.apply_recursive(suffixed, {'AbC': 1}) == {'AbCNone': 1}
+
+
+def test_apply_recursive_rejects_colliding_keys() -> None:
+    """Raise ``ValueError`` when two keys convert to one name (C18a)."""
+    with pytest.raises(ValueError) as exc_info:
+        formatters.apply_recursive(
+            formatters.camel_to_underscore, {'AbC': 1, 'ab_c': 2}
+        )
+
+    assert str(exc_info.value) == (
+        "keys 'AbC' and 'ab_c' both convert to 'ab_c'"
+    )
+
+    with pytest.raises(ValueError, match=r"keys 'BcD' and 'bc_d' both"):
+        formatters.apply_recursive(
+            formatters.camel_to_underscore, {'a': {'BcD': 1, 'bc_d': 2}}
+        )
+
+
+def test_apply_recursive_same_name_in_different_dicts() -> None:
+    """Keep equal converted names that live in different dicts (C18a)."""
+    assert formatters.apply_recursive(
+        formatters.camel_to_underscore, {'AbC': {'AbC': 1}, 'x': {'ab_c': 2}}
+    ) == {'ab_c': {'ab_c': 1}, 'x': {'ab_c': 2}}
+
+
+def test_apply_recursive_returns_other_data_as_is() -> None:
+    """Return data that is not a dict untouched, as 4.2.2 did."""
+    data: list[dict[str, int]] = [{'AbC': 1}]
+    assert _apply_recursive(formatters.camel_to_underscore, data) is data
