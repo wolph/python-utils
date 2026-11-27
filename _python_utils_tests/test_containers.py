@@ -2983,3 +2983,84 @@ def test_sliceable_deque_eq_set_with_own_iter(
     assert (hidden == constructor()) is True
     assert values == [1, 2]
     assert values == (1, 2)
+
+
+class RecordingIndex:
+    """An index that records its name when it is read."""
+
+    def __init__(self, name: str, result: int, events: list[str]) -> None:
+        """Store the name, the integer to return and where to record."""
+        self.name: str = name
+        self.result: int = result
+        self.events: list[str] = events
+
+    def __index__(self) -> int:
+        """Record the name and return the integer."""
+        self.events.append(self.name)
+        return self.result
+
+
+def recording_slice(step: int, events: list[str]) -> slice:
+    """Return a slice of ``0:1`` whose three parts record their reads."""
+    return slice(
+        RecordingIndex('start', 0, events),
+        RecordingIndex('stop', 1, events),
+        RecordingIndex('step', step, events),
+    )
+
+
+def test_slice_zero_step_is_refused_before_start_and_stop() -> None:
+    """Refuse a zero step right after reading it, as a list does."""
+    plain: list[int] = [1, 2, 3]
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    queue: containers.SliceableDeque[int] = containers.SliceableDeque(plain)
+    text: typing.Any = 'a'
+    zero: typing.Any = False
+    twice_bad: slice = slice(text, None, zero)
+    events: list[str] = []
+    message: str = 'slice step cannot be zero'
+
+    with pytest.raises(ValueError, match=message):
+        plain[recording_slice(0, events)] = [9]
+    assert events == ['step']
+    with pytest.raises(ValueError, match=message):
+        plain[twice_bad] = [9]
+
+    events.clear()
+    with pytest.raises(ValueError, match=message):
+        values[recording_slice(0, events)] = [9]
+    assert events == ['step']
+    with pytest.raises(ValueError, match=message):
+        values[twice_bad] = [9]
+
+    events.clear()
+    with pytest.raises(ValueError, match=message):
+        queue[recording_slice(0, events)]
+    assert events == ['step']
+    with pytest.raises(ValueError, match=message):
+        queue[twice_bad]
+
+    assert values == plain == [1, 2, 3]
+
+
+def test_slice_parts_are_read_in_the_order_of_a_list() -> None:
+    """Read the step, the start and the stop once, in that order."""
+    plain: list[int] = [1, 2, 3]
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    queue: containers.SliceableDeque[int] = containers.SliceableDeque(plain)
+    order: list[str] = ['step', 'start', 'stop']
+    events: list[str] = []
+
+    assert plain[recording_slice(1, events)] == [1]
+    assert events == order
+    events.clear()
+    assert list(queue[recording_slice(1, events)]) == [1]
+    assert events == order
+    events.clear()
+    values[recording_slice(1, events)] = [7]
+    assert events == order
+    assert values == [7, 2, 3]

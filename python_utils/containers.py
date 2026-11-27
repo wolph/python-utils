@@ -188,6 +188,33 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     )
 
 
+def _slice_part(part: object) -> int | None:
+    """
+    Reads one part of a slice once, as an integer or `None`.
+
+    Args:
+        part (object): The start, the stop or the step of a slice.
+
+    Returns:
+        int | None: The part as an integer, or `None` for a part that was
+            left out.
+
+    Raises:
+        TypeError: If the part is neither `None` nor an integer, with the
+            message of a list.
+    """
+    if part is None:
+        return None
+
+    if not hasattr(type(part), '__index__'):
+        raise TypeError(
+            'slice indices must be integers or None or have an '
+            '__index__ method'
+        )
+
+    return operator.index(typing.cast('typing.SupportsIndex', part))
+
+
 def _resolved_slice(indices: slice) -> slice:
     """
     Returns a slice with every part read once, as an integer or `None`.
@@ -197,8 +224,9 @@ def _resolved_slice(indices: slice) -> slice:
     container it is used on. Reading each part once makes every later use
     of the slice select the same positions.
 
-    The step is read first, followed by the start and the stop, which is
-    the order of a list. The errors are those of a list as well.
+    The parts are read as a list reads them: the step first, which is
+    refused right away when it is zero, followed by the start and the
+    stop. The errors are those of a list as well.
 
     Args:
         indices (slice): The slice as it was given.
@@ -210,28 +238,12 @@ def _resolved_slice(indices: slice) -> slice:
         TypeError: If a part is neither `None` nor an integer.
         ValueError: If the step is zero.
     """
-    parts: list[int | None] = []
-    part: object
-    for part in (indices.step, indices.start, indices.stop):
-        if part is None:
-            parts.append(None)
-        elif hasattr(type(part), '__index__'):
-            parts.append(
-                operator.index(typing.cast('typing.SupportsIndex', part))
-            )
-        else:
-            raise TypeError(
-                'slice indices must be integers or None or have an '
-                '__index__ method'
-            )
-
-    step: int | None
-    start: int | None
-    stop: int | None
-    step, start, stop = parts
+    step: int | None = _slice_part(indices.step)
     if step == 0:
         raise ValueError('slice step cannot be zero')
 
+    start: int | None = _slice_part(indices.start)
+    stop: int | None = _slice_part(indices.stop)
     return slice(start, stop, step)
 
 
