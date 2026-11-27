@@ -89,6 +89,15 @@
   `raise_exception(ValueError, 'spam', a=1)` keeps returning a callable
   that raises the `TypeError` of `ValueError` when it fires, which the
   docstring now states.
+- Raise the documented kind of error for three odd calls of `import_global`
+  (S18). `import_global('.x', None, ImportError, {}, {})`, a relative name
+  in a scope that names no package, spec or module, raised `KeyError` in
+  4.2.2 and now gives the `ImportError` that `exceptions=ImportError`
+  catches. `import_global(None)` raised `AttributeError` and now raises
+  `TypeError`, as every name that is not a string does. A `level` above
+  `2**31 - 1`, such as `sys.maxsize`, raised `OverflowError` and now raises
+  `ValueError`. A requested name that the module does not export is still
+  skipped without an error, which the docstring now states.
 
 ## 4.2.2 - 2026-11-13
 
