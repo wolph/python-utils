@@ -128,6 +128,29 @@ def _truncate_wall_clock(
     return (timestamp - remainder).replace(fold=timestamp.fold)
 
 
+def _check_precision(precision: datetime.timedelta) -> None:
+    """Raise for a precision that is not a positive timedelta."""
+    if not isinstance(precision, datetime.timedelta):
+        raise TypeError(
+            f'precision must be a timedelta, not {type(precision)}: '
+            f'{precision!r}'
+        )
+    if precision <= datetime.timedelta(0):
+        raise ValueError(f'precision must be positive, not {precision!r}')
+
+
+def _truncate_timedelta(
+    delta: datetime.timedelta, precision: datetime.timedelta
+) -> datetime.timedelta:
+    """Truncate a timedelta to ``precision``, stopping at the smallest one."""
+    try:
+        return delta - delta % precision
+    except OverflowError:
+        # The remainder is never negative, so only a value before the
+        # smallest timedelta can be out of range.
+        return datetime.timedelta.min
+
+
 def format_time(
     timestamp: _aliases.timestamp_type,
     precision: datetime.timedelta = datetime.timedelta(seconds=1),
@@ -151,6 +174,14 @@ def format_time(
     >>> format_time(None)
     '--:--:--'
 
+    The ``precision`` has to be a positive timedelta. Anything else raises
+    ``TypeError`` or ``ValueError`` before the timestamp is looked at:
+
+    >>> format_time(1.234, datetime.timedelta(0))
+    Traceback (most recent call last):
+        ...
+    ValueError: precision must be positive, not datetime.timedelta(0)
+
     A datetime is truncated to ``precision`` on the wall clock it shows,
     whatever the local time zone is. An aware datetime keeps its offset:
 
@@ -166,6 +197,8 @@ def format_time(
     TypeError: Unknown type ...
 
     """
+    _check_precision(precision)
+
     if isinstance(timestamp, str):
         timestamp = float(timestamp)
 
@@ -181,7 +214,7 @@ def format_time(
         # Truncate the number to the given precision. A timedelta counts in
         # whole microseconds, which keeps the modulo exact. In float seconds
         # `1.0 % 0.1` is just under 0.1 and the result drops a whole step.
-        return str(timestamp - timestamp % precision)
+        return str(_truncate_timedelta(timestamp, precision))
     elif isinstance(timestamp, datetime.datetime):
         return str(_truncate_wall_clock(timestamp, precision))
     elif isinstance(timestamp, datetime.date):
