@@ -54,7 +54,9 @@ converters.scale_1024(-2048, 3)   # (-2.0, 1)  -> -2 KiB
 
 Linearly remap a value from one range to another. Pass a `decimal.Decimal`
 anywhere and the whole computation is done in `Decimal` to avoid floating-point
-error; otherwise it follows Python's usual `int`/`float` promotion:
+error; otherwise it follows Python's usual `int`/`float` promotion, where any
+real number that is not an integer (a `float`, a `fractions.Fraction`, a numpy
+float scalar) selects `float`:
 
 ```python
 import decimal

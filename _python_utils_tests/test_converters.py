@@ -3,7 +3,9 @@
 import decimal
 import math
 import numbers
+import os
 import re
+import subprocess
 import sys
 import typing
 from fractions import Fraction
@@ -603,3 +605,111 @@ def test_remap_decimal_rounds_to_context_precision() -> None:
     assert _remap(decimal.Decimal(1), '0', '4', 0, 1) == decimal.Decimal(
         '0.25'
     )
+
+
+class _RealStub:
+    """A real number that is not a ``float``, as ``numpy.float32`` is."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        return self.value
+
+    def __int__(self) -> int:
+        return int(self.value)
+
+
+numbers.Real.register(_RealStub)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((_RealStub(0.5), 0, 1, 0, 100), 50.0),
+        ((_RealStub(0.1), 0, _RealStub(1.0), 0, _RealStub(10.0)), 1.0),
+        ((5, 0, 10, 0, _RealStub(100.0)), 50.0),
+        ((Fraction(1, 2), 0, 1, 0, 100), 50.0),
+        ((Fraction(3, 2), Fraction(0), Fraction(3), 0, 100), 50.0),
+        ((1, 0, 3, 0, Fraction(3, 2)), 0.5),
+    ],
+    ids=[
+        'real value',
+        'real bounds',
+        'real new_max',
+        'Fraction value',
+        'Fraction bounds',
+        'Fraction new_max',
+    ],
+)
+def test_remap_real_number_takes_float_path(
+    arguments: tuple[typing.Any, ...], expected: float
+) -> None:
+    """Never cut a real number that is no ``float`` to an int (C2)."""
+    result = _remap(*arguments)
+    assert result == expected
+    assert type(result) is float
+
+
+def test_remap_fraction_next_to_decimal() -> None:
+    """Divide a Fraction out at the precision of the context (C2)."""
+    result = _remap(Fraction(1, 2), 0, 1, 0, decimal.Decimal(100))
+    assert result == decimal.Decimal('50.0')
+    assert type(result) is decimal.Decimal
+    assert result.as_tuple().exponent == -1
+
+    with decimal.localcontext() as context:
+        context.prec = 5
+        third = _remap(Fraction(1, 3), 0, 1, 0, decimal.Decimal(1))
+        assert str(third) == '0.33333'
+        assert context.flags[decimal.Inexact]
+
+        assert _remap(
+            decimal.Decimal(1), Fraction(0), Fraction(3), 0, 1
+        ) == decimal.Decimal('0.33333')
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((True, 0, 2, 0, 100), 50),
+        ((_IntegralStub(5), 0, 10, 0, 100), 50),
+        (('5', 0, 10, 0, 100), 50),
+        ((7, 0, 2, 0, 3), 10),
+    ],
+    ids=['bool', 'integral type', 'str', 'floor division'],
+)
+def test_remap_keeps_int_path(
+    arguments: tuple[typing.Any, ...], expected: int
+) -> None:
+    """Keep int arithmetic for integers and for text, as in 4.2.2 (C2)."""
+    result = _remap(*arguments)
+    assert result == expected
+    assert type(result) is int
+
+
+def test_remap_text_on_the_float_path() -> None:
+    """Convert text with ``float()`` next to a float, as in 4.2.2."""
+    assert _remap('0.5', 0, 1, 0, 100.0) == 50.0
+    with pytest.raises(ValueError, match='invalid literal for int'):
+        _remap('0.5', 0, 1, 0, 100)
+
+
+def test_remap_does_not_import_fractions() -> None:
+    """Keep ordinary calls free of the ``fractions`` import."""
+    code: str = (
+        'import sys, decimal\n'
+        'from python_utils import converters\n'
+        'converters.remap(0.5, 0, 1, 0, 100)\n'
+        'converters.remap(5, 0, 10, 0, 100)\n'
+        "converters.remap(decimal.Decimal('0.5'), 0, 1, 0, 100)\n"
+        "print('fractions' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, '-c', code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'False'

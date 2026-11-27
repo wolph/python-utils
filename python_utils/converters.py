@@ -20,6 +20,8 @@ import math
 import numbers
 import operator
 import re
+import sys
+import types
 import typing
 
 from python_utils import _aliases
@@ -476,6 +478,34 @@ def scale_1024(
     return (-scaled if negative else scaled), power
 
 
+#: An argument of the Decimal path of ``remap``: a ``Decimal``, or a
+#: ``fractions.Fraction`` that is divided out in the context of the arithmetic.
+_DecimalOperand: typing.TypeAlias = decimal.Decimal | numbers.Rational
+
+
+def _is_fraction(number: object) -> bool:
+    """Tell whether a number is a ``fractions.Fraction``.
+
+    The ``fractions`` module is only looked up, never imported: a Fraction
+    cannot exist before its module is loaded.
+    """
+    fractions: types.ModuleType | None = sys.modules.get('fractions')
+    return fractions is not None and isinstance(number, fractions.Fraction)
+
+
+def _is_inexact_real(number: object) -> bool:
+    """Tell whether a number sends ``remap`` to its float path.
+
+    That is every real number that is not an integer: a ``float``, a
+    ``fractions.Fraction`` and the float scalars of numpy, which are not all
+    subclasses of ``float``.
+    """
+    return isinstance(number, float) or (
+        isinstance(number, numbers.Real)
+        and not isinstance(number, numbers.Integral)
+    )
+
+
 def _remap_int(
     value: typing.Any,
     old_min: typing.Any,
@@ -552,8 +582,11 @@ def _remap_float(
     return product / old_range + out_low
 
 
-def _decimal_operand(name: str, argument: typing.Any) -> decimal.Decimal:
+def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     """Convert one argument of the Decimal path of ``remap``."""
+    if _is_fraction(argument):
+        return typing.cast(numbers.Rational, argument)
+
     try:
         return decimal.Decimal(argument)
     except decimal.InvalidOperation as exception:
@@ -562,21 +595,40 @@ def _decimal_operand(name: str, argument: typing.Any) -> decimal.Decimal:
         ) from exception
 
 
+def _in_context(
+    context: decimal.Context, operand: _DecimalOperand
+) -> decimal.Decimal:
+    """Return an operand as a Decimal, dividing a Fraction in ``context``."""
+    if isinstance(operand, decimal.Decimal):
+        return operand
+
+    return context.divide(
+        decimal.Decimal(operator.index(operand.numerator)),
+        decimal.Decimal(operator.index(operand.denominator)),
+    )
+
+
 def _remap_decimal_arithmetic(
     context: decimal.Context,
-    value: decimal.Decimal,
-    old_min: decimal.Decimal,
-    old_max: decimal.Decimal,
-    new_min: decimal.Decimal,
-    new_max: decimal.Decimal,
+    value: _DecimalOperand,
+    old_min: _DecimalOperand,
+    old_max: _DecimalOperand,
+    new_min: _DecimalOperand,
+    new_max: _DecimalOperand,
 ) -> decimal.Decimal:
     """Remap with every operation rounded by ``context``, as 4.2.2 did."""
-    old_range: decimal.Decimal = context.subtract(old_max, old_min)
-    new_range: decimal.Decimal = context.subtract(new_max, new_min)
+    number: decimal.Decimal = _in_context(context, value)
+    low: decimal.Decimal = _in_context(context, old_min)
+    high: decimal.Decimal = _in_context(context, old_max)
+    out_low: decimal.Decimal = _in_context(context, new_min)
+    out_high: decimal.Decimal = _in_context(context, new_max)
+
+    old_range: decimal.Decimal = context.subtract(high, low)
+    new_range: decimal.Decimal = context.subtract(out_high, out_low)
     product: decimal.Decimal = context.multiply(
-        context.subtract(value, old_min), new_range
+        context.subtract(number, low), new_range
     )
-    return context.add(context.divide(product, old_range), new_min)
+    return context.add(context.divide(product, old_range), out_low)
 
 
 def _remap_decimal(
@@ -587,17 +639,25 @@ def _remap_decimal(
     new_max: typing.Any,
 ) -> decimal.Decimal:
     """Remap with Decimal arithmetic at the precision of the caller."""
-    number: decimal.Decimal = _decimal_operand('value', value)
-    low: decimal.Decimal = _decimal_operand('old_min', old_min)
-    high: decimal.Decimal = _decimal_operand('old_max', old_max)
-    out_low: decimal.Decimal = _decimal_operand('new_min', new_min)
-    out_high: decimal.Decimal = _decimal_operand('new_max', new_max)
+    number: _DecimalOperand = _decimal_operand('value', value)
+    low: _DecimalOperand = _decimal_operand('old_min', old_min)
+    high: _DecimalOperand = _decimal_operand('old_max', old_max)
+    out_low: _DecimalOperand = _decimal_operand('new_min', new_min)
+    out_high: _DecimalOperand = _decimal_operand('new_max', new_max)
 
     context: decimal.Context = decimal.getcontext()
-    if context.subtract(high, low) == 0:
+    if (
+        context.subtract(_in_context(context, high), _in_context(context, low))
+        == 0
+    ):
         raise ValueError(f'Input range ({low} to {high}) is empty')
 
-    if context.subtract(out_high, out_low) == 0:
+    if (
+        context.subtract(
+            _in_context(context, out_high), _in_context(context, out_low)
+        )
+        == 0
+    ):
         raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
 
     return _remap_decimal_arithmetic(
@@ -736,6 +796,16 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     An argument that cannot be read as a number raises ``ValueError`` on
     every path.
 
+    A real number that is not an integer selects float arithmetic, whatever
+    its type, so a ``fractions.Fraction`` is not cut to an ``int``. Next to a
+    ``Decimal`` a Fraction is divided out at the precision of the context:
+
+    >>> import fractions
+    >>> remap(fractions.Fraction(1, 2), 0, 1, 0, 100)
+    50.0
+    >>> remap(fractions.Fraction(1, 2), 0, 1, 0, decimal.Decimal(100))
+    Decimal('50.0')
+
     I left passing `floats` for backwards compatibility and there is no
     conversion done from float to `decimal.Decimal` unless one of the passed
     parameters has a type of `decimal.Decimal`. This will ensure that any
@@ -765,18 +835,20 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Returns: int, float, decimal.Decimal: Value that has been re-ranged. If
         any of the parameters passed is a `decimal.Decimal`, all of the
         parameters will be converted to `decimal.Decimal`. The same thing also
-        happens if one of the parameters is a `float`. Otherwise, all
+        happens if one of the parameters is a `float`, or another real number
+        that is not an integer, such as a `fractions.Fraction` or a numpy
+        float scalar. Otherwise, all
         parameters will get converted into an `int`. Technically, you can pass
         a `str` of an integer and it will get converted. The returned value
         type will be `decimal.Decimal` if any of the passed parameters are
         `decimal.Decimal`, the return type will be `float` if any of the
-        passed parameters are a `float`, otherwise the returned type will be
-        `int`.
+        passed parameters are a `float` or another real number that is not
+        an integer, otherwise the returned type will be `int`.
     """
     # One common type for the arithmetic: Decimal if any argument is a
-    # Decimal, otherwise float if any is a float, otherwise int. This
-    # preserves the caller's precision (see above) instead of silently
-    # downcasting.
+    # Decimal, otherwise float if any is a real number that is not an integer,
+    # otherwise int. This preserves the caller's precision (see above) instead
+    # of silently downcasting.
     arguments: tuple[typing.Any, ...] = (
         value,
         old_min,
@@ -787,7 +859,7 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     result: _aliases.DecimalNumber
     if any(isinstance(argument, decimal.Decimal) for argument in arguments):
         result = _remap_decimal(value, old_min, old_max, new_min, new_max)
-    elif any(isinstance(argument, float) for argument in arguments):
+    elif any(_is_inexact_real(argument) for argument in arguments):
         result = _remap_float(value, old_min, old_max, new_min, new_max)
     else:
         result = _remap_int(value, old_min, old_max, new_min, new_max)
