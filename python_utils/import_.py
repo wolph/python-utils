@@ -142,6 +142,20 @@ def _is_module(candidate: object, name: str) -> bool:
 _MAX_LEVEL: int = 2**31 - 1
 
 
+def _check_level_limit(level: int) -> None:
+    """Reject a ``level`` that does not fit a C int.
+
+    Args:
+        level: The number of parent packages to go up.
+
+    Raises:
+        ValueError: When ``level`` is above ``2**31 - 1``, for which Python
+            raises ``OverflowError``.
+    """
+    if level > _MAX_LEVEL:
+        raise ValueError(f'level must be at most {_MAX_LEVEL}, got {level}')
+
+
 def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
     """Reject a ``level`` that ``__import__`` answers with an unrelated error.
 
@@ -157,9 +171,7 @@ def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
             ``globals_`` names no package, spec or module to start from, for
             which Python raises ``KeyError``.
     """
-    if level > _MAX_LEVEL:
-        raise ValueError(f'level must be at most {_MAX_LEVEL}, got {level}')
-
+    _check_level_limit(level)
     if (
         level > 0
         and globals_.get('__package__') is None
@@ -207,7 +219,8 @@ def import_global(  # noqa: C901
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
             before anything else and ``exceptions`` does not catch it.
-        ValueError: When ``level`` is above ``2**31 - 1``.
+        ValueError: When ``level`` is above ``2**31 - 1``, also when
+            ``name`` has leading dots that replace the level.
         ImportError: When the module cannot be imported, which includes a
             relative ``name`` in a scope that names no package, spec or
             module to start from, and a ``name`` that leads to an object
@@ -239,6 +252,13 @@ def import_global(  # noqa: C901
                 globals_ = frame.f_globals
 
         try:
+            # The level of the caller is checked before the leading dots of
+            # a relative name replace it. Only an int can be compared here:
+            # a level of another type under a relative name was never used.
+            supplied_level: object = typing.cast(object, level)
+            if isinstance(supplied_level, int):
+                _check_level_limit(supplied_level)
+
             # Relative imports are supported (from .spam import eggs). Each
             # leading dot counts as one level, so ``..spam`` goes up two.
             # An empty or dots-only name keeps the one-level path it had in
