@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import datetime
+import decimal
 import fractions
 import itertools
 import os
@@ -617,6 +618,108 @@ async def test_timeout_generators_keep_ordinary_sleeps(
 
     assert items == [0, 1, 2, 3, 4]
     assert fake_clock.sleeps == sleeps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    [
+        fractions.Fraction(TOO_LONG),
+        -fractions.Fraction(TOO_LONG),
+        fractions.Fraction(TOO_LONG, 3),
+        decimal.Decimal('1e400'),
+        decimal.Decimal('-1e400'),
+    ],
+    ids=['fraction', 'negative_fraction', 'third', 'decimal', '-decimal'],
+)
+@pytest.mark.parametrize('timeout', [0.5, float('inf')])
+@pytest.mark.parametrize('maximum_interval', [None, 1])
+async def test_timeout_generators_reject_multiplier_beyond_float(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: types.Any,
+    timeout: float,
+    maximum_interval: types.Optional[float],
+) -> None:
+    """Read a finite multiplier that no float can hold as an infinite one."""
+    # Such a multiplier passed the check as the finite number it is. The
+    # first multiplication of the float interval then raised the
+    # `OverflowError` of its conversion, after the first sleep.
+    with pytest.raises(ValueError, match='interval_multiplier must be finite'):
+        await run_timeout_generator(
+            variant,
+            fake_clock,
+            monkeypatch,
+            timeout,
+            0.01,
+            interval_multiplier,
+            maximum_interval,
+        )
+
+    # Nothing was slept on, so the error came before the first item.
+    assert fake_clock.sleeps == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier,maximum_interval,sleeps',
+    [
+        (fractions.Fraction(3, 2), None, [1, 1.5, 2.25, 3.375]),
+        (fractions.Fraction(3, 2), 2, [1, 1.5, 2, 2]),
+        (fractions.Fraction(1, 3), None, [1, 1 / 3, 1 / 3 / 3, 1 / 3 / 3 / 3]),
+        (decimal.Decimal('0.5'), None, [1, 0.5, 0.25, 0.125]),
+        (decimal.Decimal('1.5'), 2, [1, 1.5, 2, 2]),
+    ],
+    ids=['fraction', 'capped_fraction', 'third', 'decimal', 'capped_decimal'],
+)
+async def test_timeout_generators_multiply_by_exact_numbers_as_floats(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: types.Any,
+    maximum_interval: types.Optional[float],
+    sleeps: types.List[float],
+) -> None:
+    """Multiply by the float of a ``Fraction`` or ``Decimal`` that has one."""
+    items: types.List[int] = await run_timeout_generator(
+        variant,
+        fake_clock,
+        monkeypatch,
+        100,
+        1,
+        interval_multiplier,
+        maximum_interval,
+        limit=5,
+    )
+
+    assert items == [0, 1, 2, 3, 4]
+    assert fake_clock.sleeps == sleeps
+    assert all(type(sleep) is float for sleep in fake_clock.sleeps)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    ['2', b'2', bytearray(b'2'), None, 1j, [2]],
+    ids=repr,
+)
+async def test_timeout_generators_reject_multiplier_that_is_no_real_number(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: types.Any,
+) -> None:
+    """Raise ``TypeError`` for text, which ``float()`` would read as 2."""
+    with pytest.raises(TypeError, match='interval_multiplier must be a num'):
+        await run_timeout_generator(
+            variant, fake_clock, monkeypatch, 0.5, 0.01, interval_multiplier
+        )
+
+    assert fake_clock.sleeps == []
 
 
 #: An int with more digits than the interpreter converts to text by default.

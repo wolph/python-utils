@@ -17,6 +17,7 @@ Functions::
 
 # pyright: reportUnnecessaryIsInstance=false
 import collections.abc
+import contextlib
 import datetime
 import functools
 import itertools
@@ -147,6 +148,28 @@ def _duration_to_seconds_or_none(
     return _duration_to_seconds(duration, name)
 
 
+def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
+    """Convert the interval multiplier to a float, as a duration is.
+
+    A finite multiplier beyond the float range, such as ``10**400`` or
+    ``Fraction(10**400)``, becomes infinity with its sign. Left as it is,
+    it overflows in the first multiplication with the float interval,
+    after the first sleep.
+
+    Raises:
+        TypeError: If the multiplier is not a real number.
+    """
+    # `float()` reads text as a number, so text never gets that far.
+    if not isinstance(interval_multiplier, (str, bytes, bytearray)):
+        with contextlib.suppress(TypeError):
+            return _durations.saturating_float(interval_multiplier)
+    raise TypeError(
+        'interval_multiplier must be a number, not '
+        f'{type(interval_multiplier)}: '
+        f'{_special.describe(interval_multiplier)}'
+    )
+
+
 def _backoff_arguments(
     interval: _aliases.delta_type,
     interval_multiplier: float,
@@ -161,8 +184,9 @@ def _backoff_arguments(
 
     Raises:
         ValueError: If the interval or the maximum is negative or nan, or
-            if the multiplier is negative, nan or infinite.
-        TypeError: If the multiplier does not compare with a number.
+            if the multiplier is negative, nan, infinite or beyond the
+            float range.
+        TypeError: If the multiplier is not a real number.
     """
     float_interval: float = _duration_to_seconds(interval, 'interval')
     if float_interval < 0:
@@ -170,21 +194,9 @@ def _backoff_arguments(
             f'interval must not be negative: {_special.describe(interval)}'
         )
 
-    multiplier: float = interval_multiplier
-    if isinstance(interval_multiplier, int):
-        # An int beyond the float range would overflow in the multiplication.
-        multiplier = _durations.to_seconds(
-            interval_multiplier, 'interval_multiplier'
-        )
-    try:
-        usable: bool = 0 <= multiplier < _durations.INFINITY
-    except TypeError:
-        raise TypeError(
-            'interval_multiplier must be a number, not '
-            f'{type(interval_multiplier)}: '
-            f'{_special.describe(interval_multiplier)}'
-        ) from None
-    if not usable:
+    multiplier: float = _multiplier_to_float(interval_multiplier)
+    # False for nan as well, which compares false with everything.
+    if not 0 <= multiplier < _durations.INFINITY:
         raise ValueError(
             'interval_multiplier must be finite and not negative: '
             f'{_special.describe(interval_multiplier)}'
@@ -435,7 +447,10 @@ def timeout_generator(
     `interval` or `maximum_interval` that is negative or nan, and an
     `interval_multiplier` that is negative, nan or infinite. An int that is
     too large for a float, such as `10**400`, is read as infinity for
-    `timeout`, `interval` and `maximum_interval`.
+    `timeout`, `interval` and `maximum_interval`. The `interval_multiplier`
+    is converted to a float in the same way, so a finite one beyond the
+    float range, `fractions.Fraction(10**400)` included, is refused as
+    infinite. One that is not a number raises `TypeError`.
 
     A sleep is not shortened to the timeout, so the generator can run past
     it by one interval. The exception is a sleep of more than `2**31 - 1`
@@ -523,7 +538,10 @@ async def aio_timeout_generator(
     `interval` or `maximum_interval` that is negative or nan, and an
     `interval_multiplier` that is negative, nan or infinite. An int that is
     too large for a float, such as `10**400`, is read as infinity for
-    `timeout`, `interval` and `maximum_interval`.
+    `timeout`, `interval` and `maximum_interval`. The `interval_multiplier`
+    is converted to a float in the same way, so a finite one beyond the
+    float range, `fractions.Fraction(10**400)` included, is refused as
+    infinite. One that is not a number raises `TypeError`.
 
     A sleep is not shortened to the timeout, so the generator can run past
     it by one interval. The exception is a sleep of more than `2**31 - 1`
