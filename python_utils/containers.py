@@ -901,11 +901,14 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
     `ArithmeticError` is missing for them, and it is never looked up as it
     is. `copy()` and `d | other` keep the values as they are stored.
 
-    `dict(d)` copies the storage on the fast path that CPython has for a
-    `dict`, so it holds the values as they are stored. That path is only
-    taken for a class that keeps the `__iter__` of `dict`. A subclass that
-    overrides `__iter__` makes CPython read every value through `__getitem__`
-    instead, which casts it.
+    `dict(d)` copies the storage on the fast path that the interpreter has
+    for a `dict`, so it holds the values as they are stored. That path is
+    only taken for a class that keeps the `__iter__` of `dict`. A subclass
+    that overrides `__iter__` is read through `keys()` and `__getitem__`
+    instead. That casts every value, and it casts every stored key a second
+    time, which can raise `KeyError` when the key cast does not return a
+    stored key unchanged. `dict.items(d)` gives the stored pairs of any
+    subclass.
 
     Note that you can specify the types for mypy and type hinting with:
     LazyCastedDict[int, int](int, int)

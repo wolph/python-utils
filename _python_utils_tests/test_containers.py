@@ -3514,3 +3514,28 @@ def test_unique_list_index_that_raises_changes_nothing() -> None:
 
     assert index.uses == 4
     assert_in_step(values, [1, 2, 3])
+
+
+def test_lazy_casted_dict_with_own_iter_as_plain_dict() -> None:
+    """Read a subclass with its own ``__iter__`` through ``__getitem__``."""
+    base: type[dict[typing.Any, typing.Any]] = dict
+    plain: containers.LazyCastedDict[int, typing.Any] = (
+        containers.LazyCastedDict(int, int)
+    )
+    plain['1'] = '10'
+    values: IteratingLazyCastedDict = IteratingLazyCastedDict(None, int)
+    values[1] = '10'
+    shifted: IteratingLazyCastedDict = IteratingLazyCastedDict(add_one, int)
+    shifted[1] = '10'
+
+    # The class keeps the ``__iter__`` of ``dict``: the storage is copied.
+    assert dict(plain) == {1: '10'}
+    # Its own ``__iter__``: every value comes from ``__getitem__``.
+    assert dict(values) == {1: 10}
+    # The stored key 2 is cast again to 3, which is not a key.
+    with pytest.raises(KeyError) as missing:
+        dict(shifted)
+
+    assert missing.value.args == (3,)
+    assert list(base.items(values)) == [(1, '10')]
+    assert list(base.items(shifted)) == [(2, '10')]

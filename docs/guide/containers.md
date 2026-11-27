@@ -76,9 +76,12 @@ up as it is.
 
 A stored `None` is returned as `None` and is not passed to the value cast.
 `copy()` and `d | other` return a `LazyCastedDict` with the values still raw.
-`dict(d)` copies the storage directly and holds the raw values as well, unless
-a subclass overrides `__iter__`, in which case CPython reads every value
-through `__getitem__` and gets the cast ones.
+`dict(d)` copies the storage directly and holds the raw values as well. That
+holds for a class that keeps the `__iter__` of `dict`. For a subclass with its
+own `__iter__`, `dict(d)` reads every item through `keys()` and `__getitem__`
+instead, so it gets the cast values, and it casts every stored key a second
+time, which can raise `KeyError` when the key cast does not return a stored
+key unchanged. `dict.items(d)` gives the stored pairs of any subclass.
 
 ## `UniqueList` — a list that rejects duplicates
 
