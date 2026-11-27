@@ -98,6 +98,19 @@ def test_sample_names_rate_beyond_the_digit_limit(sign: int) -> None:
         decorators.sample(sample_rate)
 
 
+@pytest.mark.parametrize('sample_rate', ['NaN', '-NaN', 'sNaN', '-sNaN'])
+def test_sample_rejects_decimal_nan_rate(sample_rate: str) -> None:
+    """Raise ``ValueError`` for a ``Decimal`` nan, quiet or signalling."""
+    # The default context raises `decimal.InvalidOperation` when a nan is
+    # compared, which is how the rate is checked.
+    assert decimal.getcontext().traps[decimal.InvalidOperation]
+
+    with pytest.raises(ValueError, match='sample_rate must be a fraction'):
+        decorators.sample(
+            typing.cast(typing.Any, decimal.Decimal(sample_rate))
+        )
+
+
 @pytest.mark.parametrize('sample_rate', ['0.5', None, 1j, [0.5]])
 def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
     """Raise at decoration, not on the first call, for a non-number."""
