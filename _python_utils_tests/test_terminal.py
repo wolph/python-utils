@@ -357,3 +357,218 @@ def test_pseudo_terminal_on_standard_streams(
     """
     sizes: dict[int, tuple[int, int]] = dict.fromkeys(streams, (50, 132))
     assert size_in_child(sizes) == repr(expected)
+
+
+@pytest.mark.parametrize(
+    ('environment', 'expected'),
+    [
+        ({'COLUMNS': '1', 'LINES': '24'}, (1, 24)),
+        ({'COLUMNS': '1', 'LINES': '1'}, (1, 1)),
+        ({'COLUMNS': '1'}, (1, 24)),
+        ({'COLUMNS': '2', 'LINES': '24'}, (1, 24)),
+        ({'COLUMNS': '3', 'LINES': '24'}, (2, 24)),
+    ],
+)
+def test_width_never_becomes_zero(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+    expected: tuple[int, int],
+) -> None:
+    """Take the last column off only when another one is left (S6).
+
+    4.2.2 returned a width of 0 for ``COLUMNS=1``, which a caller divides
+    by or multiplies a bar with.
+    """
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    assert terminal.get_terminal_size() == expected
+
+    for name in environment:
+        monkeypatch.delenv(name)
+
+    fake.stdout = (int(environment['COLUMNS']), expected[1])
+    assert terminal.get_terminal_size() == expected
+
+    fake.stdout = None
+    fake.descriptors[2] = (expected[1], int(environment['COLUMNS']))
+    assert terminal.get_terminal_size() == expected
+
+
+@pytest.mark.parametrize(
+    'unusable',
+    [(0, 0), (0, 132), (50, 0), (-1, -1), (-1, 132), (50, -1)],
+    ids=str,
+)
+def test_unusable_descriptor_does_not_hide_the_next(
+    fake: FakeTerminal, unusable: tuple[int, int]
+) -> None:
+    """Move on from a descriptor whose terminal reports no usable size (S6).
+
+    A terminal without a window size answers the ioctl with zeros. In
+    4.2.2 that answer from standard input ended the search, so a sized
+    terminal on standard error was never asked.
+    """
+    fake.descriptors = {0: unusable, 2: (50, 132)}
+    assert terminal.get_terminal_size() == (131, 50)
+
+    fake.descriptors = {0: unusable, 1: unusable, 2: unusable}
+    fake.controlling = (40, 100)
+    assert terminal.get_terminal_size() == (99, 40)
+
+    fake.controlling = unusable
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.descriptors == {0: unusable, 1: unusable, 2: unusable}
+
+
+def test_pseudo_terminal_without_a_size_on_stdin() -> None:
+    """Skip a real zero-size terminal on standard input (S6)."""
+    assert size_in_child({0: (0, 0), 2: (50, 132)}) == '(131, 50)'
+    assert size_in_child({0: (0, 0), 2: (0, 0)}) == '(79, 24)'
+
+
+@pytest.mark.parametrize(
+    ('environment', 'expected'),
+    [
+        ({'COLUMNS': '1', 'LINES': '24'}, (1, 24)),
+        ({'COLUMNS': '-5', 'LINES': '-5'}, (79, 24)),
+        ({'COLUMNS': '0', 'LINES': '0'}, (79, 24)),
+        ({'COLUMNS': '1'}, (1, 24)),
+    ],
+    ids=str,
+)
+def test_pseudo_terminal_free_environment(
+    environment: dict[str, str], expected: tuple[int, int]
+) -> None:
+    """Check the environment in a real process without a terminal (S6)."""
+    assert size_in_child({}, environment) == repr(expected)
+
+
+@pytest.mark.parametrize(
+    ('environment', 'expected'),
+    [
+        ({'COLUMNS': '-5', 'LINES': '-5'}, (79, 24)),
+        ({'COLUMNS': '-80', 'LINES': '24'}, (79, 24)),
+        ({'COLUMNS': '80', 'LINES': '-24'}, (79, 24)),
+        ({'COLUMNS': '0', 'LINES': '24'}, (79, 24)),
+        ({'COLUMNS': '80', 'LINES': '24'}, (80, 24)),
+        ({'COLUMNS': '1', 'LINES': '24'}, (1, 24)),
+        ({'COLUMNS': 'spam', 'LINES': '24'}, (79, 24)),
+        ({}, (79, 24)),
+    ],
+    ids=str,
+)
+def test_environment_branch_needs_positive_sizes(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+    expected: tuple[int, int],
+) -> None:
+    """Accept ``COLUMNS`` and ``LINES`` only when both are positive (S6).
+
+    This branch reads the environment itself when ``shutil`` raises. 4.2.2
+    returned ``(-5, -5)`` from it. A usable pair is returned as it is.
+    """
+
+    def broken(fallback: tuple[int, int] = (80, 24)) -> os.terminal_size:
+        """Stand in for a ``shutil.get_terminal_size`` that fails."""
+        raise OSError('no terminal')
+
+    import shutil
+
+    monkeypatch.setattr(shutil, 'get_terminal_size', broken)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    assert terminal.get_terminal_size() == expected
+
+
+@pytest.mark.parametrize(
+    ('environment', 'expected'),
+    [
+        ({'COLUMNS': '-5', 'LINES': '-5'}, None),
+        ({'COLUMNS': '80', 'LINES': '0'}, None),
+        ({'COLUMNS': '0', 'LINES': '24'}, None),
+        ({'COLUMNS': 'spam', 'LINES': '24'}, None),
+        ({'COLUMNS': '80'}, None),
+        ({}, None),
+        ({'COLUMNS': '80', 'LINES': '24'}, (80, 24)),
+        ({'COLUMNS': '1', 'LINES': '1'}, (1, 1)),
+    ],
+    ids=str,
+)
+def test_ioctl_probe_checks_its_environment_fallback(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+    expected: tuple[int, int] | None,
+) -> None:
+    """Give the last resort of the ioctl probe the same check (S6)."""
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    probe: typing.Any = vars(terminal)['_get_terminal_size_linux']
+    assert probe() == expected
+
+    fake.descriptors[1] = (50, 132)
+    assert probe() == (132, 50)
+
+
+def fake_blessings(
+    width: int | None, height: int | None
+) -> types.SimpleNamespace:
+    """Return a ``blessings`` module whose terminal has a fixed size."""
+    size: types.SimpleNamespace = types.SimpleNamespace(
+        width=width, height=height
+    )
+    return types.SimpleNamespace(Terminal=lambda: size)
+
+
+@pytest.mark.parametrize(
+    ('size', 'expected'),
+    [
+        ((100, 40), (99, 40)),
+        ((1, 40), (1, 40)),
+        ((None, None), (79, 24)),
+        ((100, None), (79, 24)),
+        ((0, 40), (79, 24)),
+        ((-5, -5), (79, 24)),
+        ((100, -5), (79, 24)),
+    ],
+    ids=str,
+)
+def test_blessings_needs_positive_sizes(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int | None, int | None],
+    expected: tuple[int, int],
+) -> None:
+    """Accept the size from ``blessings`` only when both are positive."""
+    monkeypatch.setitem(sys.modules, 'blessings', fake_blessings(*size))
+    assert terminal.get_terminal_size() == expected
+
+
+@pytest.mark.parametrize(
+    ('output', 'expected'),
+    [
+        ((b'100', b'40'), (99, 40)),
+        ((b'1', b'40'), (1, 40)),
+        ((b'0', b'0'), (79, 24)),
+        ((b'-1', b'40'), (79, 24)),
+        ((b'100', b'-1'), (79, 24)),
+        ((b'', b''), (79, 24)),
+    ],
+    ids=str,
+)
+def test_tput_needs_positive_sizes(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    output: tuple[bytes, bytes],
+    expected: tuple[int, int],
+) -> None:
+    """Accept the size from ``tput`` only when both are positive."""
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.tput = output
+    assert terminal.get_terminal_size() == expected

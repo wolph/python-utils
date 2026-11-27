@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import typing
 
 from . import converters
 
@@ -54,15 +53,49 @@ def _has_ioctl() -> bool:
     return hasattr(fcntl, 'ioctl') and hasattr(termios, 'TIOCGWINSZ')
 
 
+def _is_usable(size: tuple[int | None, int | None]) -> bool:
+    """Return whether ``size`` is a size that a terminal can have.
+
+    A terminal without a window size reports zeros, and the environment can
+    hold anything. A width or height of zero or less is of no use to a
+    caller that divides by it or multiplies a bar with it.
+
+    Args:
+        size: A ``(width, height)`` or ``(height, width)`` candidate, where
+            ``None`` stands for a number that is not known.
+
+    Returns:
+        ``True`` when both numbers are positive.
+    """
+    first, second = size
+    return (
+        first is not None and second is not None and first > 0 and second > 0
+    )
+
+
+def _without_last_column(width: int) -> int:
+    """Take one column off ``width``, unless it is the only one.
+
+    A progress bar that fills the last column makes some terminals wrap the
+    line, so the reported width is one less than the real one. A width of
+    one stays, because a width of zero is not usable.
+
+    Args:
+        width: The positive width of the terminal.
+
+    Returns:
+        The width to report, which is at least 1.
+    """
+    return width - 1 if width > 1 else width
+
+
 def _measured(
-    size: OptionalDimensions, requested: Dimensions
+    size: tuple[int | None, int | None] | None, requested: Dimensions
 ) -> OptionalDimensions:
     """Turn the size of a terminal into the size to report.
 
     ``COLUMNS`` and ``LINES`` win over the terminal, each on its own, as
-    they do in ``shutil.get_terminal_size``. One column is taken off,
-    because a progress bar that fills the last column makes some terminals
-    wrap the line.
+    they do in ``shutil.get_terminal_size``. The last column is taken off.
 
     Args:
         size: The ``(width, height)`` of the terminal, or ``None`` when it
@@ -74,10 +107,12 @@ def _measured(
         The ``(width, height)`` to report, or ``None`` when ``size`` is
         not usable.
     """
-    if size is None or not all(size):
+    if size is None or not _is_usable(size):
         return None
 
-    return (requested[0] or size[0]) - 1, requested[1] or size[1]
+    width: int = requested[0] or size[0] or 0
+    height: int = requested[1] or size[1] or 0
+    return _without_last_column(width), height
 
 
 def get_terminal_size() -> Dimensions:  # pragma: no cover
@@ -93,6 +128,10 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     width is reported minus one column. Without any terminal the result is
     ``(79, 24)``, where ``COLUMNS`` and ``LINES`` replace the dimension
     they give.
+
+    A size counts only when its width and its height are both positive,
+    whichever source it comes from. The column is taken off only when
+    another one is left, so the width is never 0.
 
     Returns:
         width, height: Two integers containing width and height
@@ -121,18 +160,18 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         # redirected standard output looks like a terminal of 80 by 24, so
         # the fallback is 0, which no terminal reports.
         w, h = shutil.get_terminal_size(fallback=(0, 0))
-        if w and h:
+        if _is_usable((w, h)):
             # The off by one is needed due to progressbars in some cases, for
             # safety we'll always subtract it.
-            return w - 1, h
+            return _without_last_column(w), h
 
-        # A dimension that is not 0 here comes from the environment.
-        requested = (w, h)
+        # A dimension that is positive here comes from the environment.
+        requested = (max(w, 0), max(h, 0))
     with contextlib.suppress(Exception):
         # Fall back to the COLUMNS/LINES environment variables when set.
         w = converters.to_int(os.environ.get('COLUMNS'))
         h = converters.to_int(os.environ.get('LINES'))
-        if w and h:
+        if _is_usable((w, h)):
             return w, h
     with contextlib.suppress(Exception):
         # Try the optional `blessings` library if it happens to be installed.
@@ -163,7 +202,10 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
             if size is not None:
                 return size
 
-    return (requested[0] or _DEFAULT[0]) - 1, requested[1] or _DEFAULT[1]
+    return (
+        _without_last_column(requested[0] or _DEFAULT[0]),
+        requested[1] or _DEFAULT[1],
+    )
 
 
 def _get_terminal_size_windows() -> OptionalDimensions:  # pragma: no cover
@@ -237,17 +279,21 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
     """Return the terminal size on Unix-likes via ``ioctl`` or the environment.
 
     Tries ``TIOCGWINSZ`` on the standard file descriptors, then the controlling
-    terminal, then the ``LINES``/``COLUMNS`` environment variables.
+    terminal, then the ``LINES``/``COLUMNS`` environment variables. Every
+    answer is checked on its own: a descriptor whose terminal reports no
+    usable size, such as the zeros of a terminal without a window size, does
+    not stop the search.
 
     Returns:
         The ``(width, height)`` in cells, or ``None`` if every method fails.
     """
 
-    def ioctl_gwinsz(fd: int) -> tuple[str, str] | None:
+    def ioctl_gwinsz(fd: int) -> OptionalDimensions:
         """Query ``fd`` for its window size via the ``TIOCGWINSZ`` ioctl.
 
         Returns:
-            The ``(rows, cols)`` window size, or ``None`` if the ioctl fails.
+            The usable ``(rows, cols)`` window size, or ``None`` if the
+            ioctl fails or reports a size that is not positive.
         """
         try:
             import fcntl
@@ -257,28 +303,32 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
             # The kernel writes a `winsize` of four shorts: rows, columns
             # and the size in pixels. A shorter buffer is an overflow, which
             # Python 3.14 reports as a SystemError.
-            return typing.cast(
-                _OptionalStrDimensions,
-                struct.unpack(
-                    'hhhh',
-                    fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)),
-                )[:2],
+            rows, cols, _, _ = struct.unpack(
+                'hhhh', fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8))
             )
         except Exception:
             return None
 
-    size: _OptionalStrDimensions
-    size = ioctl_gwinsz(0) or ioctl_gwinsz(1) or ioctl_gwinsz(2)
+        return (rows, cols) if _is_usable((rows, cols)) else None
 
-    if not size:
+    size: OptionalDimensions = None
+    for standard_fd in (0, 1, 2):
+        size = ioctl_gwinsz(standard_fd)
+        if size is not None:
+            break
+
+    if size is None:
         with contextlib.suppress(Exception):
             fd = os.open(os.ctermid(), os.O_RDONLY)
             size = ioctl_gwinsz(fd)
             os.close(fd)
-    if not size:
+    if size is None:
         try:
-            size = os.environ['LINES'], os.environ['COLUMNS']
+            size = int(os.environ['LINES']), int(os.environ['COLUMNS'])
         except Exception:
             return None
 
-    return int(size[1]), int(size[0])
+        if not _is_usable(size):
+            return None
+
+    return size[1], size[0]
