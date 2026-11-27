@@ -2299,3 +2299,87 @@ def test_unique_list_slice_step_zero_before_values() -> None:
         values[0:1] = not_iterable
     assert values == [1, 2, 3]
     assert 7 not in values
+
+
+def test_unique_list_slice_values_that_change_the_list() -> None:
+    """Read the replaced items after the new values were produced."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+
+    def inserting() -> collections.abc.Iterator[int]:
+        """Insert into the list that is being assigned to, then yield."""
+        values.insert(0, 4)
+        yield 5
+
+    values[:1] = inserting()
+
+    assert values == [5, 1, 2, 3]
+    assert sorted(vars(values)['_set']) == [1, 2, 3, 5]
+    assert 1 in values
+    assert 4 not in values
+    with pytest.raises(ValueError, match='Duplicate value: 1'):
+        values.append(1)
+    values.append(4)
+    assert values == [5, 1, 2, 3, 4]
+
+
+def test_unique_list_slice_reads_each_index_once() -> None:
+    """Replace the items of the slice that was read, not of a second one."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    start: typing.Any = ShiftingIndex()
+    values[start:1] = [7]
+
+    assert start.uses == 1
+    assert values == [7, 2, 3]
+    assert sorted(vars(values)['_set']) == [2, 3, 7]
+    with pytest.raises(ValueError, match='Duplicate value: 7'):
+        values.append(7)
+    values.append(1)
+    assert values == [7, 2, 3, 1]
+
+
+def test_unique_list_slice_is_checked_before_the_values() -> None:
+    """Read the slice before the values and refuse what a list refuses."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    plain: list[int] = [1, 2, 3]
+    events: list[str] = []
+
+    class Start:
+        """A start that records when it is read."""
+
+        def __index__(self) -> int:
+            """Return the first position."""
+            events.append('index')
+            return 0
+
+    def produced() -> collections.abc.Iterator[int]:
+        """Record when the values are asked for."""
+        events.append('values')
+        yield 7
+
+    start: typing.Any = Start()
+    zero: typing.Any = False
+    text: typing.Any = 'a'
+    half: typing.Any = 1.5
+    values[start:1] = produced()
+    assert events == ['index', 'values']
+    assert values == [7, 2, 3]
+
+    bad: slice
+    for bad in (slice(None, None, zero), slice(text, None), slice(1, half)):
+        events.clear()
+        with pytest.raises((TypeError, ValueError)) as expected:
+            plain[bad] = [9]
+        with pytest.raises(type(expected.value)) as raised:
+            values[bad] = produced()
+
+        assert str(raised.value) == str(expected.value)
+        assert events == []
+
+    assert values == [7, 2, 3]
+    assert 9 not in values
