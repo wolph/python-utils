@@ -35,14 +35,21 @@ _RegexpType: typing.TypeAlias = (
 def to_int(
     input_: str | None = None,
     default: int = 0,
-    exception: _aliases.ExceptionsType = (ValueError, TypeError),
+    exception: _aliases.ExceptionsType = (
+        ValueError,
+        TypeError,
+        OverflowError,
+    ),
     regexp: _RegexpType = None,
 ) -> int:
     r"""
     Convert the given input to an integer or return default.
 
     When trying to convert the exceptions given in the exception parameter
-    are automatically caught and the default will be returned.
+    are automatically caught and the default will be returned. By default
+    these are ``ValueError``, ``TypeError`` and ``OverflowError``, so an
+    infinity gives the default as well. A tuple passed by the caller is used
+    as given.
 
     The regexp parameter allows for a regular expression to find the digits
     in a string.
@@ -108,6 +115,8 @@ def to_int(
     (0, 1)
     >>> to_int(123), to_int(123, regexp=True)
     (123, 0)
+    >>> to_int(float('inf'), default=-1)
+    -1
     >>> to_int('abc', regexp=123)
     Traceback (most recent call last):
     ...
@@ -140,16 +149,22 @@ def to_int(
 def to_float(
     input_: str,
     default: _aliases.Number = 0,
-    exception: _aliases.ExceptionsType = (ValueError, TypeError),
+    exception: _aliases.ExceptionsType = (
+        ValueError,
+        TypeError,
+        OverflowError,
+    ),
     regexp: _RegexpType = None,
 ) -> _aliases.Number:
     r"""
     Convert the given `input_` to a float or return default.
 
     When trying to convert the exceptions given in the exception parameter
-    are automatically caught and the default will be returned. The default is
-    the int ``0``, so a failed conversion returns an ``int`` unless a float
-    is passed as default.
+    are automatically caught and the default will be returned. By default
+    these are ``ValueError``, ``TypeError`` and ``OverflowError``, so an int
+    beyond the float range gives the default as well. A tuple passed by the
+    caller is used as given. The default is the int ``0``, so a failed
+    conversion returns an ``int`` unless a float is passed as default.
 
     The regexp parameter allows for a regular expression to find the digits
     in a string.
@@ -182,6 +197,8 @@ def to_float(
     (1000.0, 1.0)
     >>> to_float(1.5), to_float(1.5, regexp=True)
     (1.5, 0)
+    >>> to_float(10**400, default=-1)
+    -1
     >>> '%.2f' % to_float('abc')
     '0.00'
     >>> '%.2f' % to_float('1')

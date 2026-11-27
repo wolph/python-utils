@@ -46,6 +46,11 @@
   and `to_str`. `to_unicode(bytearray(b'12'))` returned `"bytearray(b'12')"`
   in 4.2.2 and now returns `'12'`. `to_str(memoryview(b'ab'))` returned
   `b'<memory at 0x...>'` and now returns `b'ab'`.
+- Catch `OverflowError` by default in `to_int` and `to_float`. The default
+  `exception` argument is now `(ValueError, TypeError, OverflowError)`.
+  `to_int(float('inf'), default=-1)` and `to_float(10**400, default=-1)`
+  raised `OverflowError` in 4.2.2 and now return `-1`. An `exception` tuple
+  passed by the caller is used as given.
 
 ## 4.2.2 - 2026-11-13
 
