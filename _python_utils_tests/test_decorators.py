@@ -89,6 +89,15 @@ def test_sample_rejects_rate_outside_zero_to_one(sample_rate: float) -> None:
         decorators.sample(sample_rate)
 
 
+@pytest.mark.parametrize('sign', [1, -1])
+def test_sample_names_rate_beyond_the_digit_limit(sign: int) -> None:
+    """Raise the ``ValueError`` of the rate, not one of its conversion."""
+    # More digits than the interpreter converts to text by default.
+    sample_rate: int = sign * 10**5000
+    with pytest.raises(ValueError, match='sample_rate must be a fraction'):
+        decorators.sample(sample_rate)
+
+
 @pytest.mark.parametrize('sample_rate', ['0.5', None, 1j, [0.5]])
 def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
     """Raise at decoration, not on the first call, for a non-number."""

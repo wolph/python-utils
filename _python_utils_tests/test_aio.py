@@ -236,6 +236,24 @@ async def test_acount_overflow_without_stop() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('sign', [1, -1])
+async def test_acount_overflow_names_step_beyond_the_digit_limit(
+    sign: int,
+) -> None:
+    """Raise ``OverflowError`` for a step that the interpreter cannot print."""
+    # More digits than the interpreter converts to text by default.
+    step: int = sign * 10**5000
+    items: types.List[float] = []
+    item: float
+    with pytest.raises(OverflowError, match='beyond the float range'):
+        async for item in aio.acount(1.0, step):
+            items.append(item)
+            assert len(items) < LIMIT
+
+    assert items == [1.0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'start,step,stop,expected',
     [

@@ -11,6 +11,8 @@ import itertools
 import math
 import typing
 
+from python_utils import _special
+
 #: Numeric type (``int`` or ``float``) produced by ``acount``.
 _N = typing.TypeVar('_N', int, float)
 #: Element type of the async iterables being consumed.
@@ -40,15 +42,18 @@ def _check_count_arguments(
 ) -> None:
     """Raise ``ValueError`` for arguments that give a count without end."""
     if not _is_finite(start):
-        raise ValueError(f'start must be finite: {start!r}')
+        raise ValueError(f'start must be finite: {_special.describe(start)}')
     if not _is_finite(step):
-        raise ValueError(f'step must be finite: {step!r}')
+        raise ValueError(f'step must be finite: {_special.describe(step)}')
     if stop is None:
         return
     if stop != stop:
-        raise ValueError(f'stop must not be nan: {stop!r}')
+        raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
     if not step:
-        raise ValueError(f'step must not be zero when stop is given: {step!r}')
+        raise ValueError(
+            'step must not be zero when stop is given: '
+            f'{_special.describe(step)}'
+        )
 
 
 def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
@@ -88,8 +93,9 @@ def _float_count(
         except OverflowError:
             if stop is None:
                 raise OverflowError(
-                    f'value {index} of the count from {start!r} in steps '
-                    f'of {step!r} is beyond the float range'
+                    f'value {index} of the count from '
+                    f'{_special.describe(start)} in steps of '
+                    f'{_special.describe(step)} is beyond the float range'
                 ) from None
             return
         # Rounding can lift a value below `stop` onto it.

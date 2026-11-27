@@ -23,7 +23,7 @@ import itertools
 import time
 import typing
 
-from python_utils import _aliases, _durations, exceptions
+from python_utils import _aliases, _durations, _special, exceptions
 
 #: Item type produced by the time/timeout generators.
 _T = typing.TypeVar('_T')
@@ -62,7 +62,8 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
     """
     if not isinstance(delta, datetime.timedelta):
         raise TypeError(
-            f'delta must be a timedelta, not {type(delta)}: {delta!r}'
+            f'delta must be a timedelta, not {type(delta)}: '
+            f'{_special.describe(delta)}'
         )
 
     seconds: int = delta.seconds + delta.days * 60 * 60 * 24
@@ -165,7 +166,9 @@ def _backoff_arguments(
     """
     float_interval: float = _duration_to_seconds(interval, 'interval')
     if float_interval < 0:
-        raise ValueError(f'interval must not be negative: {interval!r}')
+        raise ValueError(
+            f'interval must not be negative: {_special.describe(interval)}'
+        )
 
     multiplier: float = interval_multiplier
     if isinstance(interval_multiplier, int):
@@ -178,12 +181,13 @@ def _backoff_arguments(
     except TypeError:
         raise TypeError(
             'interval_multiplier must be a number, not '
-            f'{type(interval_multiplier)}: {interval_multiplier!r}'
+            f'{type(interval_multiplier)}: '
+            f'{_special.describe(interval_multiplier)}'
         ) from None
     if not usable:
         raise ValueError(
             'interval_multiplier must be finite and not negative: '
-            f'{interval_multiplier!r}'
+            f'{_special.describe(interval_multiplier)}'
         )
 
     float_maximum: float | None = _duration_to_seconds_or_none(
@@ -191,7 +195,8 @@ def _backoff_arguments(
     )
     if float_maximum is not None and float_maximum < 0:
         raise ValueError(
-            f'maximum_interval must not be negative: {maximum_interval!r}'
+            'maximum_interval must not be negative: '
+            f'{_special.describe(maximum_interval)}'
         )
     # Zero is not a maximum here, it means the same as `None`.
     return float_interval, multiplier, float_maximum or None
@@ -272,7 +277,7 @@ def _check_precision(precision: datetime.timedelta) -> None:
     if not isinstance(precision, datetime.timedelta):
         raise TypeError(
             f'precision must be a timedelta, not {type(precision)}: '
-            f'{precision!r}'
+            f'{_special.describe(precision)}'
         )
     if precision <= datetime.timedelta(0):
         raise ValueError(f'precision must be positive, not {precision!r}')
