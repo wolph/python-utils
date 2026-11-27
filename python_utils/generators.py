@@ -18,7 +18,7 @@ import typing
 import warnings
 
 import python_utils
-from python_utils import _aliases
+from python_utils import _aliases, _durations
 
 #: Element type of the iterables being batched.
 _T = typing.TypeVar('_T')
@@ -82,6 +82,25 @@ async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
             )
 
 
+def _wait_timeout(interval_s: float, deadline: float | None) -> float | None:
+    """Return how long the next wait for an item may take.
+
+    Args:
+        interval_s: The interval in seconds.
+        deadline: When the current batch is due, None without such a batch.
+
+    Returns:
+        The timeout in seconds. None for an infinite interval, which never
+        ends: the wait gets no timer at all, and only the size and the end
+        of the source flush a batch.
+    """
+    if interval_s == _durations.INFINITY:
+        return None
+    if deadline is None:
+        return interval_s
+    return max(0.0, deadline - time.perf_counter())
+
+
 async def abatcher(
     generator: collections.abc.AsyncGenerator[_T, None]
     | collections.abc.AsyncIterator[_T],
@@ -106,7 +125,10 @@ async def abatcher(
             1 means no size limit. Without an interval, sizes below 1 are
             deprecated and will raise ValueError in version 5.0.
         interval (typing.Optional[_aliases.delta_type], optional): The time
-            interval to wait before yielding a batch. Defaults to None.
+            interval to wait before yielding a batch. Defaults to None. An
+            infinite interval, or an int that is too large for a float such
+            as `10**400`, never ends: the batches are flushed by their size
+            and at the end of the source.
 
     Yields:
         collections.abc.AsyncGenerator[list[_T], None]: A generator that yields
@@ -124,8 +146,11 @@ async def abatcher(
 
     # If interval is specified, use it to determine when to yield the batch
     # Alternatively set a really long timeout to keep the code simpler
+    interval_s: float
     if interval:
-        interval_s = python_utils.delta_to_seconds(interval)
+        interval_s = _durations.to_seconds(
+            python_utils.delta_to_seconds(interval), 'interval'
+        )
     else:
         # Set the timeout to 10 years
         interval_s = 60 * 60 * 24 * 365 * 10.0
@@ -145,9 +170,9 @@ async def abatcher(
                     # `create_task` insists on a coroutine.
                     pending = {asyncio.ensure_future(generator.__anext__())}
 
-                timeout = interval_s
-                if interval and batch:
-                    timeout = max(0.0, next_yield - time.perf_counter())
+                timeout: float | None = _wait_timeout(
+                    interval_s, next_yield if interval and batch else None
+                )
 
                 done, pending = await asyncio.wait(
                     pending,

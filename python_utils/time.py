@@ -23,8 +23,7 @@ import itertools
 import time
 import typing
 
-import python_utils
-from python_utils import _aliases, exceptions
+from python_utils import _aliases, _durations, exceptions
 
 #: Item type produced by the time/timeout generators.
 _T = typing.TypeVar('_T')
@@ -121,18 +120,26 @@ def delta_to_seconds_or_none(
 def _duration_to_seconds(duration: _aliases.delta_type, name: str) -> float:
     """Convert a duration to float seconds, rejecting nan.
 
+    An int beyond the float range becomes infinity with the sign of the
+    int, so it behaves as ``float('inf')`` does in the same place.
+
     Args:
         duration: A timedelta or a number of seconds.
         name: The name of the parameter, for the error message.
 
     Raises:
-        ValueError: If the duration is nan, which compares false with every
-            deadline and so would never end a wait.
+        ValueError: If the duration is nan.
     """
-    seconds: float = float(delta_to_seconds(duration))
-    if seconds != seconds:
-        raise ValueError(f'{name} must not be nan: {duration!r}')
-    return seconds
+    return _durations.to_seconds(delta_to_seconds(duration), name)
+
+
+def _duration_to_seconds_or_none(
+    duration: _aliases.delta_type | None, name: str
+) -> float | None:
+    """Convert a duration to float seconds, passing ``None`` through."""
+    if duration is None:
+        return None
+    return _duration_to_seconds(duration, name)
 
 
 def _truncate_wall_clock(
@@ -312,7 +319,9 @@ def timeout_generator(
     A `maximum_interval` of `None` or `0` means that there is no maximum.
 
     The arguments are checked when the first item is requested. A `timeout`
-    of nan raises `ValueError`, because no clock ever reaches it.
+    of nan raises `ValueError`, because no clock ever reaches it. An int
+    that is too large for a float, such as `10**400`, is read as infinity
+    for `timeout`, `interval` and `maximum_interval`.
 
     >>> for i in timeout_generator(0.1, 0.06):
     ...     # Put your slow code here
@@ -341,9 +350,9 @@ def timeout_generator(
     2
     """
     float_timeout: float = _duration_to_seconds(timeout, 'timeout')
-    float_interval: float = delta_to_seconds(interval)
-    float_maximum_interval: float | None = delta_to_seconds_or_none(
-        maximum_interval
+    float_interval: float = _duration_to_seconds(interval, 'interval')
+    float_maximum_interval: float | None = _duration_to_seconds_or_none(
+        maximum_interval, 'maximum_interval'
     )
     iterable_ = _to_iterable(iterable)
 
@@ -387,7 +396,9 @@ async def aio_timeout_generator(
     of `None` or `0` means that there is no maximum.
 
     The arguments are checked when the first item is requested. A `timeout`
-    of nan raises `ValueError`, because no clock ever reaches it.
+    of nan raises `ValueError`, because no clock ever reaches it. An int
+    that is too large for a float, such as `10**400`, is read as infinity
+    for `timeout`, `interval` and `maximum_interval`.
 
     Doctests and asyncio are not friends, so no examples. But this function is
     effectively the same as the `timeout_generator` but it uses `async for`
@@ -406,9 +417,9 @@ async def aio_timeout_generator(
         )
 
     float_timeout: float = _duration_to_seconds(timeout, 'timeout')
-    float_interval: float = delta_to_seconds(interval)
-    float_maximum_interval: float | None = delta_to_seconds_or_none(
-        maximum_interval
+    float_interval: float = _duration_to_seconds(interval, 'interval')
+    float_maximum_interval: float | None = _duration_to_seconds_or_none(
+        maximum_interval, 'maximum_interval'
     )
     iterable_ = _to_iterable(iterable)
 
@@ -457,6 +468,9 @@ async def aio_generator_timeout_detector(
     so it does not end the wait for an element that does not arrive. Use
     `timeout` for that.
 
+    An int that is too large for a float, such as `10**400`, is read as
+    infinity for both timeouts, and an infinite timeout never fires.
+
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
     arguments. It can be a plain function or a coroutine function.
@@ -467,14 +481,15 @@ async def aio_generator_timeout_detector(
     # Imported lazily so importing `python_utils.time` stays asyncio-free.
     import asyncio
 
+    total_timeout_end: float | None
     if total_timeout is None:
         total_timeout_end = None
     else:
-        total_timeout_end = time.perf_counter() + delta_to_seconds(
-            total_timeout
+        total_timeout_end = time.perf_counter() + _duration_to_seconds(
+            total_timeout, 'total_timeout'
         )
 
-    timeout_s = python_utils.delta_to_seconds_or_none(timeout)
+    timeout_s: float | None = _duration_to_seconds_or_none(timeout, 'timeout')
 
     while True:
         try:
@@ -483,7 +498,8 @@ async def aio_generator_timeout_detector(
                     'Total timeout reached'
                 )
 
-            if timeout_s:
+            # An infinite timeout never fires, so it needs no timer.
+            if timeout_s and timeout_s != _durations.INFINITY:
                 yield await asyncio.wait_for(generator.__anext__(), timeout_s)
             else:
                 yield await generator.__anext__()

@@ -42,6 +42,16 @@
   `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
   `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
   timedelta.
+- Read an int that is too large for a float as infinity wherever a duration
+  is expected. All four calls raised `OverflowError: int too large to convert
+  to float` in 4.2.2 and now do what `float('inf')` does in the same place:
+  `timeout_generator(100, 10**400, maximum_interval=1)` sleeps `1` each
+  round, `timeout_generator(10**400, 0.01)` runs without a deadline,
+  `abatcher(source, 2, interval=10**400)` batches by size alone and flushes
+  the rest when the source ends, and `aio_generator_timeout_detector(source,
+  timeout=10**400)` or `total_timeout=10**400` never times out. For an
+  infinite `interval` in `abatcher` and an infinite `timeout` in the detector
+  the wait is now started without a timer.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first

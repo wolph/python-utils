@@ -171,6 +171,163 @@ async def test_aio_timeout_generator_rejects_nan_timeout(
     assert fake_clock.sleeps == []
 
 
+#: An int that no float can hold. `float(TOO_LONG)` raises `OverflowError`.
+TOO_LONG: int = 10**400
+
+
+async def letters(text: str = 'abc') -> types.AsyncGenerator[str, None]:
+    """Yield the letters of ``text`` without waiting."""
+    letter: str
+    for letter in text:
+        yield letter
+
+
+def test_timeout_generator_huge_int_interval_is_capped(
+    fake_clock: clock.FakeClock,
+) -> None:
+    """Let the maximum decide the sleep for an int interval beyond float."""
+    items: types.List[str] = list(
+        python_utils.timeout_generator(
+            100, TOO_LONG, iterable='abc', maximum_interval=1
+        )
+    )
+
+    assert items == ['a', 'b', 'c']
+    assert fake_clock.sleeps == [1, 1, 1]
+
+
+def test_timeout_generator_huge_int_timeout_is_no_deadline(
+    fake_clock: clock.FakeClock,
+) -> None:
+    """Run without a deadline for an int timeout beyond float, as for inf."""
+    items: types.List[str] = list(
+        python_utils.timeout_generator(TOO_LONG, 0.01, iterable='abc')
+    )
+
+    assert items == ['a', 'b', 'c']
+    assert fake_clock.sleeps == [0.01, 0.01, 0.01]
+
+
+def test_timeout_generator_huge_int_maximum_is_no_maximum(
+    fake_clock: clock.FakeClock,
+) -> None:
+    """Read an int maximum beyond float as infinity, which caps nothing."""
+    items: types.List[str] = list(
+        python_utils.timeout_generator(
+            100,
+            1,
+            iterable='abc',
+            interval_multiplier=2,
+            maximum_interval=TOO_LONG,
+        )
+    )
+
+    assert items == ['a', 'b', 'c']
+    assert fake_clock.sleeps == [1, 2, 4]
+
+
+@pytest.mark.asyncio
+async def test_aio_timeout_generator_huge_int_interval_is_capped(
+    fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let the maximum decide the async sleep for an int beyond float."""
+    monkeypatch.setattr(asyncio, 'sleep', fake_clock.async_sleep)
+    items: types.List[str] = [
+        item
+        async for item in python_utils.aio_timeout_generator(
+            100, TOO_LONG, iterable=letters, maximum_interval=1
+        )
+    ]
+
+    assert items == ['a', 'b', 'c']
+    assert fake_clock.sleeps == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_aio_timeout_generator_huge_int_timeout_is_no_deadline(
+    fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the async variant without a deadline for an int beyond float."""
+    monkeypatch.setattr(asyncio, 'sleep', fake_clock.async_sleep)
+    items: types.List[str] = [
+        item
+        async for item in python_utils.aio_timeout_generator(
+            TOO_LONG, 0.01, iterable=letters
+        )
+    ]
+
+    assert items == ['a', 'b', 'c']
+    assert fake_clock.sleeps == [0.01, 0.01, 0.01]
+
+
+async def three_items() -> types.AsyncGenerator[int, None]:
+    """Yield 0, 1 and 2 without waiting."""
+    i: int
+    for i in range(3):
+        yield i
+
+
+async def never_wait_for(*args: types.Any, **kwargs: types.Any) -> None:
+    """Stand in for ``asyncio.wait_for`` where no timer may be started."""
+    raise AssertionError(f'unexpected timer: {args!r} {kwargs!r}')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'timeout,total_timeout',
+    [
+        (TOO_LONG, None),
+        (None, TOO_LONG),
+        (TOO_LONG, TOO_LONG),
+        (float('inf'), float('inf')),
+    ],
+    ids=['item', 'total', 'both', 'both_inf'],
+)
+async def test_aio_generator_timeout_detector_infinite_timeout_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout: types.Optional[types.delta_type],
+    total_timeout: types.Optional[types.delta_type],
+) -> None:
+    """Finish with the source for a timeout that never fires, timer-free."""
+    monkeypatch.setattr(asyncio, 'wait_for', never_wait_for)
+
+    items: types.List[int] = [
+        i
+        async for i in python_utils.aio_generator_timeout_detector(
+            three_items(), timeout=timeout, total_timeout=total_timeout
+        )
+    ]
+
+    assert items == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_infinite_timeout_cancels() -> (
+    None
+):
+    """Cancel a consumer that waits on a source without any timeout."""
+    started: asyncio.Event = asyncio.Event()
+
+    async def blocked() -> types.AsyncGenerator[int, None]:
+        """Yield one item and then wait for an event that never comes."""
+        yield 0
+        started.set()
+        await asyncio.Event().wait()
+
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(
+            blocked(), timeout=TOO_LONG, total_timeout=TOO_LONG
+        )
+    )
+    assert await detector.__anext__() == 0
+    consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
+    await started.wait()
+    consumer.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+
+
 def test_timeout_generator_real_clock() -> None:
     """Keep yielding on the real clock until the timeout has passed."""
     timeout: float = 0.05
