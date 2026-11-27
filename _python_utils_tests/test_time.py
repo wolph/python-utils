@@ -6,7 +6,7 @@ import datetime
 import itertools
 import os
 import time
-from types import SimpleNamespace
+import zoneinfo
 
 import pytest
 
@@ -625,99 +625,151 @@ def test_format_time_never_rounds_naive_up(
 
 
 class _NoTimestamp(datetime.datetime):
-    """A datetime whose platform cannot give it a timestamp."""
+    """A datetime that the platform cannot convert, in either direction."""
 
     def timestamp(self) -> float:
         """Fail the way an out-of-range platform conversion does."""
         raise ValueError('year 0 is out of range')
 
-
-@pytest.mark.parametrize(
-    'precision',
-    [datetime.timedelta(0), 1, datetime.timedelta(days=999_999_999)],
-)
-def test_format_time_keeps_timestamp_error_without_wall_clock(
-    precision: datetime.timedelta,
-) -> None:
-    """Raise the 4.2.1 error when exact arithmetic cannot help either."""
-    with pytest.raises(ValueError, match='year 0 is out of range'):
-        python_utils.format_time(_NoTimestamp(1, 1, 1), precision)
+    @classmethod
+    def fromtimestamp(
+        cls, timestamp: float, tz: datetime.tzinfo | None = None
+    ) -> '_NoTimestamp':
+        """Reject every timestamp."""
+        raise OSError('timestamp out of range')
 
 
-def test_format_time_keeps_timestamp_error_for_subclasses() -> None:
-    """A subclass that cannot give a timestamp raises, as in 4.2.1."""
-    with pytest.raises(ValueError, match='year 0 is out of range'):
-        python_utils.format_time(_NoTimestamp(1, 1, 1))
+class _NoArithmetic(datetime.datetime):
+    """A datetime that refuses to be subtracted from."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Fail with an error of its own."""
+        raise RuntimeError('no arithmetic')
 
 
-def test_format_time_keeps_timestamp_error_for_aware() -> None:
-    """Aware datetimes without a timestamp raise, as in 4.2.1."""
-    value = _NoTimestamp(2000, 1, 1, tzinfo=datetime.timezone.utc)
-    with pytest.raises(ValueError, match='year 0 is out of range'):
-        python_utils.format_time(value)
+def test_format_time_clamps_any_precision_to_minimum() -> None:
+    """Return the first datetime for the largest precision there is."""
+    precision: datetime.timedelta = datetime.timedelta(days=999_999_999)
+    result: str = python_utils.format_time(_NoTimestamp(1, 1, 1), precision)
 
-
-def test_format_time_minimum_without_fromtimestamp(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Return the first datetime without asking the platform for it."""
-
-    class NoFromTimestamp(datetime.datetime):
-        """Simulate a platform unable to convert the timestamp back."""
-
-        @classmethod
-        def fromtimestamp(
-            cls, timestamp: float, tz: datetime.tzinfo | None = None
-        ) -> 'NoFromTimestamp':
-            """Reject every timestamp."""
-            raise ValueError('year 0 is out of range')
-
-    monkeypatch.setattr(
-        python_utils.time,
-        'datetime',
-        SimpleNamespace(
-            datetime=NoFromTimestamp,
-            timedelta=datetime.timedelta,
-            date=datetime.date,
-        ),
-    )
-    value = NoFromTimestamp(1, 1, 2)
-    result = python_utils.format_time(value, datetime.timedelta(days=7))
     assert result == '0001-01-01 00:00:00'
 
 
-@pytest.mark.parametrize('error', [OverflowError, OSError, ValueError])
-@pytest.mark.parametrize('tzinfo', [None, datetime.timezone.utc])
-def test_format_time_unavailable_fromtimestamp(
-    monkeypatch: pytest.MonkeyPatch,
-    error: type[Exception],
-    tzinfo: datetime.tzinfo | None,
-) -> None:
-    """Handle platform conversion failures on systems with a wider range."""
+def test_format_time_subclass_errors_propagate() -> None:
+    """Hand over what the operators of a datetime subclass raise."""
+    with pytest.raises(RuntimeError, match='no arithmetic'):
+        python_utils.format_time(_NoArithmetic(2000, 1, 2, 3, 4, 5))
 
-    class LimitedDatetime(datetime.datetime):
-        """Simulate a platform unable to convert the timestamp back."""
 
-        @classmethod
-        def fromtimestamp(
-            cls, timestamp: float, tz: datetime.tzinfo | None = None
-        ) -> 'LimitedDatetime':
-            """Reject dates outside the simulated platform range."""
-            raise error('timestamp out of range')
-
-    value = LimitedDatetime(2000, 1, 2, 3, 4, 5, 678901, tzinfo=tzinfo)
-    monkeypatch.setattr(
-        python_utils.time,
-        'datetime',
-        SimpleNamespace(
-            datetime=LimitedDatetime,
-            timedelta=datetime.timedelta,
-            date=datetime.date,
+@pytest.mark.parametrize('zone', LOCAL_ZONES)
+@pytest.mark.parametrize(
+    'value,precision,expected',
+    [
+        (
+            datetime.datetime(
+                2000, 1, 2, 3, 4, 5, 123456, tzinfo=datetime.timezone.utc
+            ),
+            datetime.timedelta(seconds=1),
+            '2000-01-02 03:04:05+00:00',
         ),
+        (
+            datetime.datetime(
+                2024,
+                6,
+                15,
+                13,
+                45,
+                30,
+                tzinfo=datetime.timezone(datetime.timedelta(hours=5.5)),
+            ),
+            datetime.timedelta(hours=1),
+            '2024-06-15 13:00:00+05:30',
+        ),
+        # The first datetime has no earlier instant to convert through.
+        (
+            datetime.datetime.min.replace(tzinfo=datetime.timezone.utc),
+            datetime.timedelta(seconds=1),
+            '0001-01-01 00:00:00+00:00',
+        ),
+        (
+            datetime.datetime(
+                1,
+                1,
+                2,
+                tzinfo=datetime.timezone(datetime.timedelta(hours=14)),
+            ),
+            datetime.timedelta(seconds=1),
+            '0001-01-02 00:00:00+14:00',
+        ),
+        (
+            datetime.datetime.max.replace(tzinfo=datetime.timezone.utc),
+            datetime.timedelta(seconds=1),
+            '9999-12-31 23:59:59+00:00',
+        ),
+        # A truncated value before the first datetime is the first one.
+        (
+            datetime.datetime(1, 1, 1, 0, 0, 30, tzinfo=datetime.timezone.utc),
+            datetime.timedelta(days=7),
+            '0001-01-01 00:00:00+00:00',
+        ),
+    ],
+)
+def test_format_time_aware_keeps_wall_clock_and_offset(
+    zone: str,
+    value: datetime.datetime,
+    precision: datetime.timedelta,
+    expected: str,
+) -> None:
+    """Truncate an aware datetime on its own clock and print its offset."""
+    with local_zone(zone):
+        assert python_utils.format_time(value, precision) == expected
+
+
+@pytest.mark.parametrize(
+    'fold,expected',
+    [(0, '2024-10-27 02:00:00+02:00'), (1, '2024-10-27 02:00:00+01:00')],
+)
+def test_format_time_aware_keeps_fold(fold: int, expected: str) -> None:
+    """Keep both occurrences of a repeated hour on their own offset."""
+    # Amsterdam went from 03:00 back to 02:00 that night, so 02:45 happened
+    # twice. `fold` says which of the two it is.
+    amsterdam: zoneinfo.ZoneInfo = zoneinfo.ZoneInfo('Europe/Amsterdam')
+    value: datetime.datetime = datetime.datetime(
+        2024, 10, 27, 2, 45, tzinfo=amsterdam, fold=fold
     )
-    expected = (
-        '2000-01-02 03:04:05' if tzinfo is None else str(datetime.datetime.max)
+    hour: datetime.timedelta = datetime.timedelta(hours=1)
+
+    assert python_utils.format_time(value, hour) == expected
+
+
+def test_format_time_aware_offset_of_truncated_wall_time() -> None:
+    """Print the offset that holds at the truncated time, not at the input."""
+    amsterdam: zoneinfo.ZoneInfo = zoneinfo.ZoneInfo('Europe/Amsterdam')
+    # 03:30 on that day is winter time already, midnight was summer time.
+    value: datetime.datetime = datetime.datetime(
+        2024, 10, 27, 3, 30, tzinfo=amsterdam
     )
+    day: datetime.timedelta = datetime.timedelta(days=1)
+
+    assert str(value) == '2024-10-27 03:30:00+01:00'
+    assert python_utils.format_time(value, day) == '2024-10-27 00:00:00+02:00'
+
+
+@pytest.mark.parametrize(
+    'tzinfo,expected',
+    [
+        (None, '2000-01-02 03:04:05'),
+        (datetime.timezone.utc, '2000-01-02 03:04:05+00:00'),
+    ],
+)
+def test_format_time_without_platform_conversion(
+    tzinfo: datetime.tzinfo | None, expected: str
+) -> None:
+    """Format a datetime without `timestamp()` or `fromtimestamp()`."""
+    value: _NoTimestamp = _NoTimestamp(
+        2000, 1, 2, 3, 4, 5, 678901, tzinfo=tzinfo
+    )
+
     assert python_utils.format_time(value) == expected
 
 

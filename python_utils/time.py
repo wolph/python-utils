@@ -128,21 +128,6 @@ def _truncate_wall_clock(
     return (timestamp - remainder).replace(fold=timestamp.fold)
 
 
-def _format_datetime(
-    timestamp: datetime.datetime, precision: datetime.timedelta
-) -> str:
-    """Format a datetime, truncated to ``precision``."""
-    if type(timestamp) is datetime.datetime and timestamp.tzinfo is None:
-        return str(_truncate_wall_clock(timestamp, precision))
-    # Aware datetimes and subclasses keep their 4.2.1 outcome.
-    since_epoch = datetime.timedelta(seconds=timestamp.timestamp())
-    seconds = (since_epoch - since_epoch % precision).total_seconds()
-    try:
-        return str(datetime.datetime.fromtimestamp(seconds))
-    except (OverflowError, OSError, ValueError):
-        return str(datetime.datetime.max)
-
-
 def format_time(
     timestamp: _aliases.timestamp_type,
     precision: datetime.timedelta = datetime.timedelta(seconds=1),
@@ -166,12 +151,15 @@ def format_time(
     >>> format_time(None)
     '--:--:--'
 
-    A naive datetime is truncated to ``precision`` on the wall clock it
-    shows, whatever the local time zone is:
+    A datetime is truncated to ``precision`` on the wall clock it shows,
+    whatever the local time zone is. An aware datetime keeps its offset:
 
     >>> hour = datetime.timedelta(hours=1)
     >>> format_time(datetime.datetime(2024, 6, 15, 13, 45, 30), hour)
     '2024-06-15 13:00:00'
+    >>> utc = datetime.timezone.utc
+    >>> format_time(datetime.datetime(2000, 1, 2, 3, 4, 5, tzinfo=utc))
+    '2000-01-02 03:04:05+00:00'
     >>> format_time(format_time)  # doctest: +ELLIPSIS
     Traceback (most recent call last):
         ...
@@ -195,7 +183,7 @@ def format_time(
         # `1.0 % 0.1` is just under 0.1 and the result drops a whole step.
         return str(timestamp - timestamp % precision)
     elif isinstance(timestamp, datetime.datetime):
-        return _format_datetime(timestamp, precision)
+        return str(_truncate_wall_clock(timestamp, precision))
     elif isinstance(timestamp, datetime.date):
         return str(timestamp)
     elif timestamp is None:

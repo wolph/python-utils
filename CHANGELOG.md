@@ -14,6 +14,23 @@
 
 ### Special values in time, generators, aio and decorators
 
+- Format an aware datetime in `format_time` on its own wall clock, with its
+  offset, as PR #68 proposed. 4.2.2 converted it to the local time zone and
+  dropped the offset. `format_time(datetime.datetime(2000, 1, 2, 3, 4, 5,
+  123456, tzinfo=datetime.timezone.utc))` returned the local wall clock,
+  `'2000-01-02 04:04:05'` with `TZ=Europe/Amsterdam`, and now returns
+  `'2000-01-02 03:04:05+00:00'` in every zone.
+  `format_time(datetime.datetime.min.replace(tzinfo=datetime.timezone.utc))`
+  returned `'9999-12-31 23:59:59.999999'` and now returns
+  `'0001-01-01 00:00:00+00:00'`. Both occurrences of a repeated hour keep
+  their own offset: for 02:45 on 2024-10-27 in `Europe/Amsterdam` a precision
+  of one hour gives `'2024-10-27 02:00:00+02:00'` with `fold=0` and
+  `'2024-10-27 02:00:00+01:00'` with `fold=1`. The offset is the one the
+  `tzinfo` gives for the truncated wall time. Code that relied on the
+  conversion to local time needs to call `astimezone()` first. A `datetime`
+  subclass goes through the same arithmetic, so `format_time` no longer
+  calls `timestamp()` or `fromtimestamp()` and an error from the operators
+  of the subclass is raised unchanged.
 - Truncate a naive datetime in `format_time` on the wall clock it shows
   instead of on the UTC grid of the local time zone. With `TZ=Asia/Kolkata`,
   `format_time(datetime.datetime(2024, 6, 15, 13, 45, 30),
