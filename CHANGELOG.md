@@ -21,6 +21,10 @@
   with `camel_to_underscore` raises the same `TypeError` for a key that is
   not a `str`, where `{1: 'a'}` raised an unrelated `TypeError` and
   `{('A', 'b'): 1}` returned `{'ab': 1}`.
+- Pass the keyword arguments of `apply_recursive` on to the function.
+  `apply_recursive(f, {'AbC': 1}, extra=5)` called `f('AbC')` in 4.2.2 and
+  now calls `f('AbC', extra=5)`. A function that does not accept the
+  keywords now raises `TypeError`, where 4.2.2 dropped them.
 
 ## 4.2.2 - 2026-11-13
 

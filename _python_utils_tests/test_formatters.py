@@ -404,3 +404,15 @@ def test_apply_recursive_rejects_non_string_key(key: object) -> None:
     """Pass the ``TypeError`` of a non-string key on to the caller (C18d)."""
     with pytest.raises(TypeError, match=r'^expected str, got '):
         _apply_recursive(formatters.camel_to_underscore, {key: 'a'})
+
+
+def test_apply_recursive_passes_kwargs_to_function() -> None:
+    """Call the function with the extra keyword arguments (C18c)."""
+
+    def suffixed(key: str, extra: int | None = None) -> str:
+        return f'{key}{extra}'
+
+    assert formatters.apply_recursive(
+        suffixed, {'AbC': {'dE': 1}}, extra=5
+    ) == {'AbC5': {'dE5': 1}}
+    assert formatters.apply_recursive(suffixed, {'AbC': 1}) == {'AbCNone': 1}
