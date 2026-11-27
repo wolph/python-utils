@@ -1533,8 +1533,7 @@ def test_lazy_casted_dict_contains_casts_key() -> None:
     assert '5' not in values
     assert 'spam' not in values
     assert None not in values
-    with pytest.raises(TypeError):
-        assert unhashable in values
+    assert unhashable not in values
 
 
 def test_lazy_casted_dict_delitem_casts_key() -> None:
@@ -2550,3 +2549,74 @@ def test_casted_dict_setdefault_keeps_entry_added_by_cast(
     assert raw_items(values) == {5: stored}
     assert values.setdefault('5', '60') == 70
     assert values.setdefault('6', '60') == 60
+
+
+def decimal_text(key: str) -> int:
+    """Read a key from text, as a key cast that refuses its own result."""
+    return int(key, 10)
+
+
+def text_keyed() -> containers.LazyCastedDict[typing.Any, typing.Any]:
+    """Return a dict whose key cast rejects the key it stored, ``1``."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(decimal_text, int)
+    )
+    values['1'] = '10'
+    assert raw_items(values) == {1: '10'}
+    with pytest.raises(TypeError):
+        values[1]
+
+    return values
+
+
+def test_lazy_casted_dict_contains_rejected_key() -> None:
+    """Report a key that the key cast rejects as missing."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = text_keyed()
+    unhashable: typing.Any = [1]
+
+    assert 1 not in values
+    assert unhashable not in values
+    assert '1' in values
+
+
+def test_lazy_casted_dict_get_rejected_key() -> None:
+    """Return the default for a key that the key cast rejects."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = text_keyed()
+    unhashable: typing.Any = [1]
+
+    assert values.get(1) is None
+    assert values.get(1, 'missing') == 'missing'
+    assert values.get(unhashable, 'missing') == 'missing'
+    assert values.get('1') == 10
+
+
+def test_lazy_casted_dict_pop_rejected_key() -> None:
+    """Keep the entry when the key cast rejects the key of ``pop``."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = text_keyed()
+    unhashable: typing.Any = [1]
+
+    assert values.pop(1, 'missing') == 'missing'
+    assert values.pop(unhashable, 'missing') == 'missing'
+    with pytest.raises(KeyError) as popped:
+        values.pop(1)
+
+    assert popped.value.args == (1,)
+    assert raw_items(values) == {1: '10'}
+    assert values.pop('1') == 10
+
+
+def test_lazy_casted_dict_delitem_rejected_key() -> None:
+    """Keep the entry when the key cast rejects the key of ``del``."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = text_keyed()
+    unhashable: typing.Any = [1]
+
+    with pytest.raises(KeyError) as deleted:
+        del values[1]
+    with pytest.raises(KeyError) as unhashed:
+        del values[unhashable]
+
+    assert deleted.value.args == (1,)
+    assert unhashed.value.args == (unhashable,)
+    assert raw_items(values) == {1: '10'}
+    del values['1']
+    assert raw_items(values) == {}

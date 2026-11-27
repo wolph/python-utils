@@ -27,9 +27,16 @@
   `'10'` in 4.2.2 and now return `10`, or `(1, 10)` for `popitem`. The key
   of `in`, `del` and `pop` is cast like the key of an indexed read: `'1' in d`
   was `False` and is now `True`, and `del d['1']` and `d.pop('1')` raised
-  `KeyError` and now remove the item. A key that the key cast rejects is
-  still missing, so `'spam' in d` stays `False` and `del d['spam']` stays a
-  `KeyError`. `pop` and `popitem` cast the value before they remove the
+  `KeyError` and now remove the item. A key that the key cast rejects with
+  a `TypeError`, a `ValueError` or an `ArithmeticError` is missing, so
+  `'spam' in d` stays `False` and `del d['spam']` stays a `KeyError`. Such a
+  key is no longer looked up as it is, in `get` either. With
+  `d = LazyCastedDict(lambda key: int(key, 10), int)` holding `'1': '10'`,
+  the cast rejects the stored key `1` itself: `1 in d` was `True` and is now
+  `False`, `d.get(1)` returned the raw `'10'` and now returns `None`, and
+  `del d[1]` and `d.pop(1)` removed the item and now raise `KeyError`. A
+  rejected key that cannot be hashed is missing as well: `[1] in d` and
+  `d.get([1])` raised `TypeError` and are now `False` and `None`. `pop` and `popitem` cast the value before they remove the
   item, so a value cast that raises leaves the item in place. They remove
   the entry they read: a value that the cast stores under the same key in
   the meantime stays in the dictionary.
