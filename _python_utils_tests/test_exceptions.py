@@ -1,0 +1,95 @@
+"""Tests for the helpers in ``python_utils.exceptions``."""
+
+import typing
+
+import pytest
+
+from python_utils import exceptions
+
+
+def test_raise_exception_raises_with_the_arguments() -> None:
+    """Raise the given class with the given arguments on every call."""
+    raise_: typing.Callable[..., None] = exceptions.raise_exception(
+        ValueError, 'spam', 'eggs'
+    )
+    with pytest.raises(ValueError, match='spam') as first:
+        raise_()
+
+    with pytest.raises(ValueError, match='spam') as second:
+        raise_('ignored', bacon='ignored')
+
+    assert first.value.args == ('spam', 'eggs')
+    assert first.value is not second.value
+
+
+@pytest.mark.parametrize(
+    'exception_class', [KeyboardInterrupt, SystemExit, GeneratorExit]
+)
+def test_raise_exception_accepts_base_exceptions(
+    exception_class: type[BaseException],
+) -> None:
+    """Accept every ``BaseException`` subclass, not only ``Exception``."""
+    raiser: typing.Any = exceptions.raise_exception
+    with pytest.raises(exception_class):
+        raiser(exception_class)()
+
+
+@pytest.mark.parametrize(
+    'exception_class', [int, object, 'ValueError', None, ValueError('spam')]
+)
+def test_raise_exception_rejects_other_classes(
+    exception_class: object,
+) -> None:
+    """Raise ``TypeError`` at once for a class that cannot be raised.
+
+    In 4.2.2 the mistake only showed when the callback fired, as an
+    unrelated ``TypeError`` in the place that waited for the exception.
+    """
+    raiser: typing.Any = exceptions.raise_exception
+    with pytest.raises(
+        TypeError, match='exception_class is not a BaseException'
+    ):
+        raiser(exception_class, 5)
+
+
+def test_raise_exception_checks_the_arguments_when_it_fires() -> None:
+    """Leave arguments that the class rejects to the moment it is raised.
+
+    Checking them earlier would run the constructor of the exception one
+    extra time.
+    """
+    calls: list[tuple[object, ...]] = []
+
+    class CountedError(Exception):
+        def __init__(self, *args: object) -> None:
+            """Record every construction."""
+            calls.append(args)
+            super().__init__(*args)
+
+    raise_: typing.Callable[..., None] = exceptions.raise_exception(
+        CountedError, 'spam'
+    )
+    assert calls == []
+    with pytest.raises(CountedError):
+        raise_()
+
+    assert calls == [('spam',)]
+
+    rejected: typing.Callable[..., None] = exceptions.raise_exception(
+        ValueError, 'spam', a=1
+    )
+    # The message is the interpreter's own and differs on PyPy.
+    with pytest.raises(TypeError):
+        rejected()
+
+
+def test_reraise() -> None:
+    """Raise the exception that is being handled again."""
+    with pytest.raises(ValueError, match='spam'):
+        try:
+            int('spam')
+        except ValueError:
+            exceptions.reraise('ignored', eggs='ignored')
+
+    with pytest.raises(RuntimeError, match='No active exception'):
+        exceptions.reraise()

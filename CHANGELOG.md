@@ -80,6 +80,15 @@
   - `stack_info` and `stacklevel` are still ignored, which the class
     docstring states. A `loguru` logger from the class body keeps its bound
     values and patchers, and its other `opt()` options are not used.
+- Reject a class that cannot be raised in `raise_exception` (S20).
+  `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
+  `TypeError: exceptions must derive from BaseException` when it fired. The
+  call itself now raises `TypeError`, because the class must be a
+  `BaseException` subclass. The arguments are still not checked early,
+  since that would run the constructor of the exception one extra time:
+  `raise_exception(ValueError, 'spam', a=1)` keeps returning a callable
+  that raises the `TypeError` of `ValueError` when it fires, which the
+  docstring now states.
 
 ## 4.2.2 - 2026-11-13
 
