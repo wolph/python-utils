@@ -157,10 +157,10 @@ class LoggerProtocol(typing.Protocol):
 def _is_python_function(function: object) -> bool:
     """Return whether ``function`` is written in Python.
 
-    A function with a code object of its own has a signature that
-    ``inspect`` can bind arguments to. The slot wrappers of the built-in
-    types have none, and on PyPy they are functions too, so the type of the
-    function alone does not tell them apart.
+    A function with a code object of its own runs in a frame, which shows
+    in the traceback of an error that it raises. The slot wrappers of the
+    built-in types have none, and on PyPy they are functions too, so the
+    type of the function alone does not tell them apart.
 
     Args:
         function: The function, method or slot wrapper to look at.
@@ -174,25 +174,25 @@ def _is_python_function(function: object) -> bool:
 def _arguments_can_be_for_init(
     new: collections.abc.Callable[..., object],
     cls: type,
-    args: tuple[typing.Any, ...],
-    kwargs: dict[str, typing.Any],
+    error: TypeError,
 ) -> bool:
     """Return whether arguments that ``new`` rejected can be for ``__init__``.
 
     They can when the class has an ``__init__`` that is written in Python.
-    A ``__new__`` that is written in Python as well has a signature to
-    check: when it binds the arguments it took them, and the ``TypeError``
-    came from its body. The signature is that of ``new`` itself, the
-    function that was called. What it wraps is not followed, because a
-    decorated ``__new__`` can take more than the function it advertises.
-    A signature that cannot be read says nothing about the arguments, and
-    then ``new`` is not called again.
+    For a ``__new__`` that is written in Python as well, the ``TypeError``
+    itself tells what happened. Python raises it at the call when the
+    arguments do not fit the parameters, before the function runs, so the
+    traceback ends at the caller. An error from the body of ``__new__``,
+    or from anything it calls, has a frame below the caller, and then
+    ``__new__`` took the arguments. What ``inspect.signature`` reports is
+    not used: a ``__signature__`` or a wrapped function can advertise
+    other parameters than the function has.
 
     Args:
-        new: The ``__new__`` that raised a ``TypeError`` for the arguments.
+        new: The ``__new__`` that raised ``error`` for the arguments.
         cls: The class that is being instantiated.
-        args: The positional constructor arguments.
-        kwargs: The keyword constructor arguments.
+        error: The ``TypeError`` as it was caught in the frame that called
+            ``new``.
 
     Returns:
         ``True`` when ``new`` may be called again without the arguments.
@@ -203,20 +203,10 @@ def _arguments_can_be_for_init(
     if not _is_python_function(new):
         return True
 
-    import inspect
-
-    signature: inspect.Signature
-    try:
-        signature = inspect.signature(new, follow_wrapped=False)
-    except (TypeError, ValueError):
-        return False
-
-    try:
-        signature.bind(cls, *args, **kwargs)
-    except TypeError:
-        return True
-
-    return False
+    # The first entry is the frame that caught the error, which is the
+    # frame that called `new`.
+    traceback: types.TracebackType | None = error.__traceback__
+    return traceback is not None and traceback.tb_next is None
 
 
 def _create_instance(
@@ -232,10 +222,11 @@ def _create_instance(
     that does not take them is called without, the way it always was, but
     only when the arguments can belong to an ``__init__``: the class has an
     ``__init__`` that is written in Python, and a ``__new__`` that is written
-    in Python has a readable signature of its own that does not bind them.
-    That second call repeats whatever the first
-    one did before it raised. In every other case the ``TypeError`` is the
-    answer, so ``int`` keeps rejecting a list instead of returning ``0``.
+    in Python raised its ``TypeError`` at the call, before it ran. That
+    second call repeats nothing for such a ``__new__``, and for a built-in
+    one it repeats whatever the first call did before it raised. In every
+    other case the ``TypeError`` is the answer, so ``int`` keeps rejecting a
+    list instead of returning ``0``.
 
     Args:
         new: The next ``__new__`` in the method resolution order.
@@ -258,7 +249,7 @@ def _create_instance(
     try:
         return new(cls, *args, **kwargs)
     except TypeError as error:
-        if not _arguments_can_be_for_init(new, cls, args, kwargs):
+        if not _arguments_can_be_for_init(new, cls, error):
             raise
 
         try:

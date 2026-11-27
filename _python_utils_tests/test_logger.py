@@ -5,6 +5,7 @@ import collections.abc
 import decimal
 import fractions
 import functools
+import inspect
 import logging
 import sys
 import typing
@@ -630,6 +631,45 @@ def test_logurud_new_keeps_the_error_of_a_decorated_new() -> None:
     assert my_class.size == 4
     with pytest.raises(TypeError, match='len'):
         MyClass(5)
+
+
+class Misadvertised:
+    """A base class whose ``__new__`` advertises a valid, wrong signature.
+
+    Attributes:
+        calls: How many times ``__new__`` ran.
+    """
+
+    calls: typing.ClassVar[int] = 0
+    size: int
+
+    def __new__(cls, value: typing.Any = ()) -> 'Misadvertised':
+        """Store the length of ``value`` on the new instance."""
+        Misadvertised.calls += 1
+        self: Misadvertised = object.__new__(cls)
+        self.size = len(value)
+        return self
+
+
+vars(Misadvertised)['__new__'].__func__.__signature__ = inspect.signature(
+    cls_only
+)
+
+
+def test_logurud_new_keeps_the_error_of_a_misadvertised_new() -> None:
+    """Judge a ``TypeError`` by where it was raised (PR4-01)."""
+
+    class MyClass(loguru.Logurud, Misadvertised):
+        def __init__(self, value: typing.Any = ()) -> None:
+            """Accept the same value as ``Misadvertised.__new__``."""
+
+    Misadvertised.calls = 0
+    my_class: typing.Any = MyClass('eggs')
+    assert my_class.size == 4
+    with pytest.raises(TypeError, match='len'):
+        MyClass(5)
+
+    assert Misadvertised.calls == 2
 
 
 def test_logurud_new_falls_back_without_arguments() -> None:

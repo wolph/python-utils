@@ -1,6 +1,7 @@
 """Tests for the logging mixins in ``python_utils.logger``."""
 
 import functools
+import inspect
 import logging
 import typing
 
@@ -310,20 +311,86 @@ class Unreadable:
 vars(Unreadable)['__new__'].__func__.__signature__ = 'spam'
 
 
-def test_new_keeps_the_error_when_the_signature_cannot_be_read() -> None:
-    """Raise the first error when the binding cannot be established.
+def test_new_falls_back_when_the_signature_cannot_be_read() -> None:
+    """Leave the arguments out for a ``__new__`` that did not take them.
 
-    Without a signature there is no telling whether ``__new__`` rejected
-    the arguments or took them and failed, so it is not called again.
+    ``Unreadable.__new__`` takes no arguments, so the call with one fails
+    before the method runs and the argument is for ``__init__``, as it
+    was in 4.2.2. The signature that ``inspect`` cannot read plays no
+    part in that (PR4-01).
     """
 
     class Spam(logger.Logged, Unreadable):
         def __init__(self, value: int = 0) -> None:
             """Accept a value that ``Unreadable.__new__`` does not take."""
+            self.value: int = value
 
-    assert isinstance(Spam(), Spam)
+    assert Spam().value == 0
+    assert Spam(5).value == 5
+
+
+class Misadvertised:
+    """A base class whose ``__new__`` advertises a valid, wrong signature.
+
+    The method is ``Sized.__new__`` with a counter. Below it gets a
+    ``__signature__`` that only has ``cls``, which ``inspect.signature``
+    reports in place of the real parameters.
+
+    Attributes:
+        calls: How many times ``__new__`` ran.
+    """
+
+    calls: typing.ClassVar[int] = 0
+    size: int
+
+    def __new__(cls, value: typing.Any = ()) -> 'Misadvertised':
+        """Store the length of ``value`` on the new instance."""
+        Misadvertised.calls += 1
+        self: Misadvertised = super().__new__(cls)
+        self.size = len(value)
+        return self
+
+
+vars(Misadvertised)['__new__'].__func__.__signature__ = inspect.signature(
+    cls_only
+)
+
+
+def test_new_keeps_the_error_from_the_body_of_a_misadvertised_new() -> None:
+    """Judge a ``TypeError`` by where it was raised (PR4-01).
+
+    ``Misadvertised.__new__`` takes the value and raises from its body.
+    The signature that it advertises does not bind the value, so a check
+    of that signature called the method a second time without the value
+    and returned an instance of size 0.
+    """
+
+    class Spam(logger.Logged, Misadvertised):
+        def __init__(self, value: typing.Any = ()) -> None:
+            """Accept the same value as ``Misadvertised.__new__``."""
+
     with pytest.raises(TypeError):
+        inspect.signature(Misadvertised.__new__).bind(Spam, 5)
+
+    Misadvertised.calls = 0
+    assert Spam('eggs').size == 4
+    assert Misadvertised.calls == 1
+    with pytest.raises(TypeError, match='len'):
         Spam(5)
+
+    assert Misadvertised.calls == 2
+
+
+def test_new_falls_back_for_a_keyword_that_new_does_not_take() -> None:
+    """Leave out keyword arguments that only ``__init__`` takes."""
+
+    class Spam(logger.Logged, Sized):
+        def __init__(self, value: typing.Any = (), name: str = '') -> None:
+            """Accept a name that ``Sized.__new__`` does not take."""
+            self.name: str = name
+
+    spam: Spam = Spam('eggs', name='bacon')
+    assert (spam.size, spam.name) == (0, 'bacon')
 
 
 def test_new_falls_back_for_builtin_with_init() -> None:
