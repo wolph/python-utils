@@ -173,8 +173,8 @@ def sample(
 ]:
     """
     Limit calls to a function based on given sample rate.
-    Number of calls to the function will be roughly equal to
-    sample_rate percentage.
+    The share of calls that reach the function will be roughly equal to
+    sample_rate, which is a fraction between 0 and 1.
 
     Usage:
 
@@ -183,7 +183,27 @@ def sample(
     ...     return 1
 
     Calls to *demo_function* will be limited to 50% approximately.
+
+    The rate is checked when the decorator is created. A number outside 0
+    to 1, such as a percentage, raises ``ValueError`` and so does nan.
+    Anything that is not a number raises ``TypeError``.
+
+    >>> sample(50)
+    Traceback (most recent call last):
+        ...
+    ValueError: sample_rate must be a fraction between 0 and 1: 50
     """
+    try:
+        usable: bool = 0 <= sample_rate <= 1
+    except TypeError:
+        raise TypeError(
+            'sample_rate must be a number between 0 and 1, not '
+            f'{type(sample_rate)}: {sample_rate!r}'
+        ) from None
+    if not usable:
+        raise ValueError(
+            f'sample_rate must be a fraction between 0 and 1: {sample_rate!r}'
+        )
 
     def _sample(
         function: collections.abc.Callable[_P, _T],
