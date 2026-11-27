@@ -110,47 +110,37 @@ def delta_to_seconds_or_none(
         return delta_to_seconds(interval)
 
 
-def _format_wall_clock(
+def _truncate_wall_clock(
     timestamp: datetime.datetime, precision: datetime.timedelta
-) -> str | None:
-    """Truncate a naive datetime by exact arithmetic, None when it cannot.
+) -> datetime.datetime:
+    """Truncate a datetime to ``precision`` on its own wall clock.
 
-    Windows cannot convert pre-epoch naive dates to timestamps, and no
-    platform converts the datetime bounds. Wall-clock arithmetic relative
-    to the naive epoch handles both. Aware datetimes, subclasses (whose
-    own arithmetic and ``__str__`` may differ), precisions that are not a
-    usable timedelta and results outside the datetime range give None, so
-    the caller keeps the 4.2.1 outcome for them.
+    The distance to the naive epoch is counted in whole microseconds, so
+    the result is exact for every datetime, in every local zone and on
+    every platform. A result before the first datetime becomes that first
+    datetime. The ``fold`` of the input is put back, because it selects the
+    offset of an aware datetime in a repeated hour.
     """
-    if (
-        type(timestamp) is not datetime.datetime
-        or timestamp.tzinfo is not None
-    ):
-        return None
-    try:
-        return str(timestamp - (timestamp - epoch) % precision)
-    except (ArithmeticError, TypeError, ValueError):
-        return None
+    wall_clock: datetime.datetime = timestamp.replace(tzinfo=None)
+    remainder: datetime.timedelta = (wall_clock - epoch) % precision
+    if remainder > wall_clock - datetime.datetime.min:
+        return datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
+    return (timestamp - remainder).replace(fold=timestamp.fold)
 
 
 def _format_datetime(
     timestamp: datetime.datetime, precision: datetime.timedelta
 ) -> str:
-    """Format a datetime even outside the platform's timestamp range."""
-    try:
-        since_epoch = datetime.timedelta(seconds=timestamp.timestamp())
-        seconds = (since_epoch - since_epoch % precision).total_seconds()
-    except (OverflowError, OSError, ValueError):
-        # 4.2.1 raised here, which stays the answer without a wall clock.
-        wall_clock: str | None = _format_wall_clock(timestamp, precision)
-        if wall_clock is None:
-            raise
-        return wall_clock
+    """Format a datetime, truncated to ``precision``."""
+    if type(timestamp) is datetime.datetime and timestamp.tzinfo is None:
+        return str(_truncate_wall_clock(timestamp, precision))
+    # Aware datetimes and subclasses keep their 4.2.1 outcome.
+    since_epoch = datetime.timedelta(seconds=timestamp.timestamp())
+    seconds = (since_epoch - since_epoch % precision).total_seconds()
     try:
         return str(datetime.datetime.fromtimestamp(seconds))
     except (OverflowError, OSError, ValueError):
-        wall_clock = _format_wall_clock(timestamp, precision)
-        return str(datetime.datetime.max) if wall_clock is None else wall_clock
+        return str(datetime.datetime.max)
 
 
 def format_time(
@@ -175,6 +165,13 @@ def format_time(
     '1:01:01'
     >>> format_time(None)
     '--:--:--'
+
+    A naive datetime is truncated to ``precision`` on the wall clock it
+    shows, whatever the local time zone is:
+
+    >>> hour = datetime.timedelta(hours=1)
+    >>> format_time(datetime.datetime(2024, 6, 15, 13, 45, 30), hour)
+    '2024-06-15 13:00:00'
     >>> format_time(format_time)  # doctest: +ELLIPSIS
     Traceback (most recent call last):
         ...

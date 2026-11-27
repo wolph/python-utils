@@ -12,6 +12,21 @@
   first such call. Ordinary float rounding, integer floor division and
   Decimal arithmetic are unchanged.
 
+### Special values in time, generators, aio and decorators
+
+- Truncate a naive datetime in `format_time` on the wall clock it shows
+  instead of on the UTC grid of the local time zone. With `TZ=Asia/Kolkata`,
+  `format_time(datetime.datetime(2024, 6, 15, 13, 45, 30),
+  datetime.timedelta(hours=1))` returned `'2024-06-15 13:30:00'` in 4.2.2 and
+  now returns `'2024-06-15 13:00:00'`, as it does in every zone. A wall time
+  that the local zone skips is no longer moved: with `TZ=Europe/Amsterdam`,
+  `format_time(datetime.datetime(2024, 3, 31, 2, 30))` returned
+  `'2024-03-31 03:30:00'` and now returns `'2024-03-31 02:30:00'`. A
+  truncated value before the first datetime is that first datetime:
+  `format_time(datetime.datetime(1, 1, 1, 0, 0, 30),
+  datetime.timedelta(days=7))` raised `ValueError: year 0 is out of range`
+  and now returns `'0001-01-01 00:00:00'`.
+
 ## 4.2.2 - 2026-11-13
 
 - Format naive datetimes outside the platform's timestamp range in
