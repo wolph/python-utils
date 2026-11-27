@@ -34,7 +34,17 @@ def camel_to_underscore(name: str) -> str:
     '__spam_and_bacon__'
     >>> camel_to_underscore('__SpamANDBacon__')
     '__spam_and_bacon__'
+
+    Only a ``str`` can be converted. Anything else raises ``TypeError``:
+
+    >>> camel_to_underscore(b'SpamEggs')
+    Traceback (most recent call last):
+    ...
+    TypeError: expected str, got bytes
     """
+    if not isinstance(name, str):
+        raise TypeError(f'expected str, got {type(name).__name__}')
+
     output: list[str] = []
     for i, c in enumerate(name):
         if i > 0:

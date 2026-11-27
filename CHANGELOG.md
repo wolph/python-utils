@@ -12,6 +12,16 @@
   first such call. Ordinary float rounding, integer floor division and
   Decimal arithmetic are unchanged.
 
+### Special values in converters and formatters
+
+- Raise `TypeError` in `camel_to_underscore` for a name that is not a `str`.
+  `camel_to_underscore(b'SpamEggs')` raised `AttributeError` in 4.2.2 and
+  `camel_to_underscore(['Ab'])` returned `'ab'`. Both now raise
+  `TypeError: expected str, got bytes` (or `got list`). `apply_recursive`
+  with `camel_to_underscore` raises the same `TypeError` for a key that is
+  not a `str`, where `{1: 'a'}` raised an unrelated `TypeError` and
+  `{('A', 'b'): 1}` returned `{'ab': 1}`.
+
 ## 4.2.2 - 2026-11-13
 
 - Format naive datetimes outside the platform's timestamp range in

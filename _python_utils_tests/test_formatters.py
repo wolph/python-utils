@@ -9,6 +9,10 @@ import pytest
 
 from python_utils import formatters
 
+#: Untyped handles for calls with arguments outside the annotations.
+_camel_to_underscore: typing.Any = formatters.camel_to_underscore
+_apply_recursive: typing.Any = formatters.apply_recursive
+
 
 @pytest.mark.parametrize(
     ('days', 'expected'),
@@ -375,3 +379,28 @@ def test_timesince_date_raises_type_error() -> None:
     today: typing.Any = datetime.date.today()
     with pytest.raises(TypeError):
         formatters.timesince(today)
+
+
+@pytest.mark.parametrize(
+    ('name', 'type_name'),
+    [
+        (b'SpamEggs', 'bytes'),
+        (['Ab'], 'list'),
+        (('A', 'b'), 'tuple'),
+        (1, 'int'),
+        (None, 'NoneType'),
+    ],
+)
+def test_camel_to_underscore_rejects_non_string(
+    name: object, type_name: str
+) -> None:
+    """Raise ``TypeError`` for a name that is not a ``str`` (C18d)."""
+    with pytest.raises(TypeError, match=f'^expected str, got {type_name}$'):
+        _camel_to_underscore(name)
+
+
+@pytest.mark.parametrize('key', [1, b'Ab', ('A', 'b')])
+def test_apply_recursive_rejects_non_string_key(key: object) -> None:
+    """Pass the ``TypeError`` of a non-string key on to the caller (C18d)."""
+    with pytest.raises(TypeError, match=r'^expected str, got '):
+        _apply_recursive(formatters.camel_to_underscore, {key: 'a'})
