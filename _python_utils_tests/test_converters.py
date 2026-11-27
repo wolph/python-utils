@@ -3,6 +3,7 @@
 import decimal
 import math
 import re
+import sys
 import typing
 from fractions import Fraction
 
@@ -325,3 +326,17 @@ def test_to_int_and_to_float_regexp_empty_group() -> None:
     assert converters.to_float('12', regexp=r'(x*)\d+', default=-1) == -1
     assert converters.to_int('12', regexp='', default=-1) == -1
     assert converters.to_float('12', regexp='', default=-1) == -1
+
+
+def test_to_int_int_string_limit() -> None:
+    """Pin the default for a string beyond the int string limit (C14)."""
+    digits: str = '9' * 4301
+    # 0 means no limit, which is also what an interpreter without the
+    # setting has.
+    limit: int = getattr(sys, 'get_int_max_str_digits', lambda: 0)()
+    if 0 < limit < len(digits):
+        assert converters.to_int(digits, default=-1) == -1
+    else:
+        assert converters.to_int(digits, default=-1) == 10**4301 - 1
+
+    assert converters.to_int('9' * 400, default=-1) == 10**400 - 1

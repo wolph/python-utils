@@ -73,6 +73,14 @@ def to_int(
     >>> to_int('42', regexp=r'id=(\d+)', default=-1)
     -1
 
+    CPython refuses to convert a string of more than
+    ``sys.get_int_max_str_digits()`` digits, 4300 unless it was changed, and
+    raises ``ValueError``. Such a string therefore gives the default, although
+    it is a valid integer. A ``decimal.Decimal`` with a huge exponent is
+    converted exactly, digit by digit, which takes long:
+    ``to_int(decimal.Decimal('1E+999999'))`` builds an int of a million
+    digits and needs several seconds for it.
+
     >>> to_int('abc')
     0
     >>> to_int('1')
