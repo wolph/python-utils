@@ -21,6 +21,8 @@ import logging
 import random
 import typing
 
+from python_utils import _special
+
 _T = typing.TypeVar('_T')
 _P = typing.ParamSpec('_P')
 
@@ -200,11 +202,12 @@ def sample(
     except TypeError:
         raise TypeError(
             'sample_rate must be a number between 0 and 1, not '
-            f'{type(sample_rate)}: {sample_rate!r}'
+            f'{type(sample_rate)}: {_special.describe(sample_rate)}'
         ) from None
     if not usable:
         raise ValueError(
-            f'sample_rate must be a fraction between 0 and 1: {sample_rate!r}'
+            'sample_rate must be a fraction between 0 and 1: '
+            f'{_special.describe(sample_rate)}'
         )
 
     def _sample(

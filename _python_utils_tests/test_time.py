@@ -619,6 +619,53 @@ async def test_timeout_generators_keep_ordinary_sleeps(
     assert fake_clock.sleeps == sleeps
 
 
+#: An int with more digits than the interpreter converts to text by default.
+UNPRINTABLE: int = 10**5000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'arguments,message',
+    [
+        ({'interval': -UNPRINTABLE}, 'interval must not be negative'),
+        (
+            {'interval_multiplier': UNPRINTABLE},
+            'interval_multiplier must be finite',
+        ),
+        (
+            {'interval_multiplier': -UNPRINTABLE},
+            'interval_multiplier must be finite',
+        ),
+        (
+            {'maximum_interval': -UNPRINTABLE},
+            'maximum_interval must not be negative',
+        ),
+    ],
+    ids=['interval', 'multiplier', 'negative_multiplier', 'maximum'],
+)
+async def test_timeout_generators_name_argument_beyond_the_digit_limit(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: types.Dict[str, types.Any],
+    message: str,
+) -> None:
+    """Raise the ``ValueError`` of the argument, not one of its conversion."""
+    with pytest.raises(ValueError, match=message):
+        await run_timeout_generator(
+            variant,
+            fake_clock,
+            monkeypatch,
+            0.5,
+            arguments.get('interval', 0.01),
+            arguments.get('interval_multiplier', 1.0),
+            arguments.get('maximum_interval'),
+        )
+
+    assert fake_clock.sleeps == []
+
+
 async def three_items() -> types.AsyncGenerator[int, None]:
     """Yield 0, 1 and 2 without waiting."""
     i: int
@@ -1558,6 +1605,26 @@ def test_timedelta_to_seconds_rejects_other_types(delta: types.Any) -> None:
     """Raise ``TypeError`` for a value that is not a timedelta."""
     with pytest.raises(TypeError, match='delta must be a timedelta'):
         python_utils.timedelta_to_seconds(delta)
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_timedelta_to_seconds_rejects_int_beyond_the_digit_limit(
+    sign: int,
+) -> None:
+    """Raise ``TypeError`` for an int that the interpreter cannot print."""
+    with pytest.raises(TypeError, match='delta must be a timedelta'):
+        python_utils.timedelta_to_seconds(
+            types.cast(types.Any, sign * UNPRINTABLE)
+        )
+
+
+@pytest.mark.parametrize('sign', [1, -1])
+def test_format_time_rejects_precision_beyond_the_digit_limit(
+    sign: int,
+) -> None:
+    """Raise ``TypeError`` for an int that the interpreter cannot print."""
+    with pytest.raises(TypeError, match='precision must be a timedelta'):
+        python_utils.format_time(1, types.cast(types.Any, sign * UNPRINTABLE))
 
 
 @pytest.mark.parametrize(

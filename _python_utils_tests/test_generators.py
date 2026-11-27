@@ -706,6 +706,54 @@ async def test_abatcher_accepts_size_that_equals_an_integer(
     assert batches == expected
 
 
+#: An int with more digits than the interpreter converts to text by default.
+UNPRINTABLE: int = 10**5000
+
+
+def test_batcher_accepts_size_beyond_the_digit_limit() -> None:
+    """Batch by a size that the interpreter refuses to print."""
+    assert list(python_utils.batcher([1], UNPRINTABLE)) == [[1]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_abatcher_accepts_size_beyond_the_digit_limit(
+    interval: int | None,
+) -> None:
+    """Batch by a size that the interpreter refuses to print."""
+    batches: list[list[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(1), UNPRINTABLE, interval
+        )
+    ]
+
+    assert batches == [[0]]
+
+
+def test_batcher_names_size_beyond_the_digit_limit() -> None:
+    """Raise the ``ValueError`` of the size, not one of its conversion."""
+    batcher = python_utils.batcher([1], -UNPRINTABLE)
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        next(batcher)
+
+
+@pytest.mark.asyncio
+async def test_abatcher_names_size_beyond_the_digit_limit() -> None:
+    """Raise the ``ValueError`` of the size, not one of its conversion."""
+    batcher = python_utils.abatcher(FutureIterator(1), -UNPRINTABLE)
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        await batcher.__anext__()
+
+
+@pytest.mark.asyncio
+async def test_abatcher_names_interval_beyond_the_digit_limit() -> None:
+    """Raise the ``ValueError`` of the interval, not one of its conversion."""
+    batcher = python_utils.abatcher(FutureIterator(1), 2, -UNPRINTABLE)
+    with pytest.raises(ValueError, match='interval must not be negative'):
+        await batcher.__anext__()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'batch_size,interval',

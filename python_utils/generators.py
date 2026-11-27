@@ -17,10 +17,18 @@ import time
 import typing
 
 import python_utils
-from python_utils import _aliases, _durations
+from python_utils import _aliases, _durations, _special
 
 #: Element type of the iterables being batched.
 _T = typing.TypeVar('_T')
+
+
+def _wrong_batch_size_type(batch_size: typing.Any) -> TypeError:
+    """Build the error for a batch size that is not a real number."""
+    return TypeError(
+        'batch_size must be an integer of at least 1, not '
+        f'{type(batch_size)}: {_special.describe(batch_size)}'
+    )
 
 
 def _checked_batch_size(batch_size: typing.Any) -> int:
@@ -35,13 +43,9 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
         TypeError: If the size is not a number, or has an imaginary part.
         ValueError: If the size does not equal an integer of at least 1.
     """
-    wrong_type: TypeError = TypeError(
-        'batch_size must be an integer of at least 1, not '
-        f'{type(batch_size)}: {batch_size!r}'
-    )
     if isinstance(batch_size, (str, bytes, bytearray)):
         # `int()` would read the text as a number.
-        raise wrong_type
+        raise _wrong_batch_size_type(batch_size)
     number: typing.Any = batch_size
     if isinstance(batch_size, complex) and not batch_size.imag:
         # `2 + 0j` equals 2 and always batched by two. `int()` refuses it.
@@ -50,13 +54,14 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
     try:
         size = int(number)
     except TypeError:
-        raise wrong_type from None
+        raise _wrong_batch_size_type(batch_size) from None
     except (ValueError, OverflowError):
         # nan and the infinities.
         size = None
     if size is None or size != batch_size or size < 1:
         raise ValueError(
-            f'batch_size must be an integer of at least 1: {batch_size!r}'
+            'batch_size must be an integer of at least 1: '
+            f'{_special.describe(batch_size)}'
         )
     return size
 
@@ -140,7 +145,9 @@ def _interval_to_seconds(interval: _aliases.delta_type) -> float:
         python_utils.delta_to_seconds(interval), 'interval'
     )
     if interval_s < 0:
-        raise ValueError(f'interval must not be negative: {interval!r}')
+        raise ValueError(
+            f'interval must not be negative: {_special.describe(interval)}'
+        )
     return interval_s
 
 
