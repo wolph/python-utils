@@ -2011,3 +2011,107 @@ async def test_aio_timeout_generator_maximum_interval_first_sleep(
 
     assert items == ['a', 'b', 'c']
     assert sleeps == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    [
+        fractions.Fraction(-1, 10**400),
+        decimal.Decimal('-1e-400'),
+        decimal.Decimal('-1e-999999999'),
+        decimal.Decimal('-1e999999'),
+        fractions.Fraction(-(10**400)),
+    ],
+    ids=[
+        'fraction',
+        'decimal',
+        'smallest_decimal',
+        'huge_decimal',
+        'huge_fraction',
+    ],
+)
+async def test_timeout_generators_reject_negative_multiplier_without_float(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: types.Any,
+) -> None:
+    """Reject a negative multiplier whose float is a zero or an infinity."""
+    # `float(Fraction(-1, 10**400))` is `-0.0`, which is not below zero.
+    # The sign of the number itself decides.
+    with pytest.raises(ValueError, match='interval_multiplier must be finite'):
+        await run_timeout_generator(
+            variant, fake_clock, monkeypatch, 100, 1, interval_multiplier
+        )
+
+    # Nothing was slept on, so the error came before the first item.
+    assert fake_clock.sleeps == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    [
+        0,
+        0.0,
+        -0.0,
+        False,
+        fractions.Fraction(0),
+        decimal.Decimal(0),
+        decimal.Decimal('-0'),
+        decimal.Decimal('0e-999999999'),
+        # Above zero and too small for a float, so it multiplies as zero.
+        fractions.Fraction(1, 10**400),
+        decimal.Decimal('1e-999999999'),
+    ],
+    ids=[
+        'int',
+        'float',
+        'negative_float',
+        'bool',
+        'fraction',
+        'decimal',
+        'negative_decimal',
+        'decimal_with_exponent',
+        'smallest_fraction',
+        'smallest_decimal',
+    ],
+)
+async def test_timeout_generators_accept_multiplier_of_zero(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: types.Any,
+) -> None:
+    """Keep a multiplier of zero, of any type and with any sign bit."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 100, 1, interval_multiplier, limit=5
+    )
+
+    assert items == [0, 1, 2, 3, 4]
+    assert fake_clock.sleeps == [1, 0, 0, 0]
+
+
+class _FloatOnly:
+    """A multiplier that converts to a float and compares with nothing."""
+
+    def __float__(self) -> float:
+        """Return a half."""
+        return 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_multiplier_that_only_converts(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use a multiplier that has a float and no order, by its float."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 100, 1, _FloatOnly(), limit=4
+    )
+
+    assert items == [0, 1, 2, 3]
+    assert fake_clock.sleeps == [1, 0.5, 0.25]
