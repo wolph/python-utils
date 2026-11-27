@@ -422,6 +422,119 @@ def test_unusable_descriptor_does_not_hide_the_next(
     assert fake.descriptors == {0: unusable, 1: unusable, 2: unusable}
 
 
+@pytest.mark.parametrize(
+    ('stdout', 'environment', 'with_stderr', 'without_stderr'),
+    [
+        ((100, 0), {}, (131, 50), (79, 24)),
+        ((0, 40), {}, (131, 50), (79, 24)),
+        ((100, 0), {'LINES': '30'}, (131, 30), (79, 30)),
+        ((0, 40), {'COLUMNS': '90'}, (89, 50), (89, 24)),
+        ((100, 0), {'COLUMNS': '90'}, (89, 50), (89, 24)),
+        ((0, 40), {'LINES': '30'}, (131, 30), (79, 30)),
+        ((0, 0), {'LINES': '30'}, (131, 30), (79, 30)),
+        ((100, 40), {'LINES': '30'}, (99, 30), (99, 30)),
+        ((100, 40), {'COLUMNS': '90'}, (89, 40), (89, 40)),
+        ((100, 0), {'COLUMNS': '90', 'LINES': '30'}, (89, 30), (89, 30)),
+    ],
+    ids=str,
+)
+def test_incomplete_size_on_stdout_is_not_a_request(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    stdout: tuple[int, int],
+    environment: dict[str, str],
+    with_stderr: tuple[int, int],
+    without_stderr: tuple[int, int],
+) -> None:
+    """Reject a terminal on standard output that reports half a size (R4-07).
+
+    ``shutil`` reports the one number that such a terminal has, next to
+    its fallback for the other. That number was taken for a ``COLUMNS`` or
+    ``LINES`` value and overrode the size of the next terminal, or the
+    default. Only the environment is a request. When it gives one of the
+    two, ``shutil`` hides what the terminal says for it, so the terminal
+    is asked directly.
+    """
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    fake.stdout = stdout
+    assert terminal.get_terminal_size() == without_stderr
+
+    fake.descriptors[2] = (50, 132)
+    assert terminal.get_terminal_size() == with_stderr
+    assert fake.tput_calls == []
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        ('100', 99),
+        (' 100 ', 99),
+        ('+100', 99),
+        ('1_00', 99),
+        ('0', 131),
+        ('-100', 131),
+        ('100.0', 131),
+        ('spam', 131),
+        ('', 131),
+    ],
+)
+def test_environment_is_read_as_shutil_reads_it(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    expected: int,
+) -> None:
+    """Take from ``COLUMNS`` what ``int()`` takes and is positive (R4-07)."""
+    import shutil
+
+    monkeypatch.setenv('COLUMNS', value)
+    fake.stdout = (132, 50)
+    assert shutil.get_terminal_size(fallback=(0, 0)).columns == expected + 1
+    assert terminal.get_terminal_size() == (expected, 50)
+
+    fake.stdout = None
+    fake.descriptors[2] = (50, 132)
+    assert terminal.get_terminal_size() == (expected, 50)
+
+
+@pytest.mark.parametrize('stream', [None, 'closed', 'detached'])
+def test_one_request_without_a_standard_output(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, stream: str | None
+) -> None:
+    """Move on when standard output is not there to be asked (R4-07)."""
+
+    class Unusable:
+        """A standard output without a file descriptor."""
+
+        def fileno(self) -> int:
+            """Fail as a closed or a detached stream does."""
+            if stream == 'closed':
+                raise ValueError('I/O operation on closed file')
+
+            raise OSError('no file descriptor')
+
+    monkeypatch.setattr(sys, '__stdout__', stream and Unusable())
+    monkeypatch.setenv('COLUMNS', '100')
+    fake.stdout = (132, 50)
+    assert terminal.get_terminal_size() == (99, 24)
+
+    fake.descriptors[2] = (40, 132)
+    assert terminal.get_terminal_size() == (99, 40)
+
+
+def test_pseudo_terminal_with_half_a_size_on_stdout() -> None:
+    """Skip a real terminal on standard output that has no rows (R4-07)."""
+    assert size_in_child({1: (0, 100), 2: (50, 132)}) == '(131, 50)'
+    assert size_in_child({1: (0, 100)}) == '(79, 24)'
+    assert size_in_child({1: (40, 0), 2: (50, 132)}) == '(131, 50)'
+    assert (
+        size_in_child({1: (0, 100), 2: (50, 132)}, {'LINES': '30'})
+        == '(131, 30)'
+    )
+
+
 def test_pseudo_terminal_without_a_size_on_stdin() -> None:
     """Skip a real zero-size terminal on standard input (S6)."""
     assert size_in_child({0: (0, 0), 2: (50, 132)}) == '(131, 50)'
