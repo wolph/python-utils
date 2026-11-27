@@ -68,15 +68,65 @@ def _get_attribute(module: typing.Any, attr: str, name: str) -> typing.Any:
         raise ImportError(f'No module named {name}') from error
 
 
-def _is_module(candidate: object) -> bool:
+def _package(globals_: dict[str, typing.Any]) -> str:
+    """Return the package that a relative import in ``globals_`` starts from.
+
+    This is the rule of the import system: ``__package__`` when it is set,
+    then the parent of ``__spec__``, and otherwise ``__name__``, which
+    names the package itself when the scope has a ``__path__``.
+
+    Args:
+        globals_: The global scope of a relative import that succeeded.
+
+    Returns:
+        The dotted name of the package.
+    """
+    package: str | None = globals_.get('__package__')
+    if package is not None:
+        return package
+
+    spec: typing.Any = globals_.get('__spec__')
+    if spec is not None:
+        return typing.cast(str, spec.parent)
+
+    name: str = globals_['__name__']
+    return name if '__path__' in globals_ else name.rpartition('.')[0]
+
+
+def _absolute_name(
+    name_parts: list[str], level: int, globals_: dict[str, typing.Any]
+) -> str:
+    """Return the name that ``sys.modules`` has for an imported target.
+
+    Args:
+        name_parts: The parts of the dotted name, without leading dots.
+        level: The number of parent packages to go up, 0 or lower for an
+            absolute import.
+        globals_: The global scope that a relative import starts from.
+
+    Returns:
+        The absolute dotted name of the target.
+    """
+    name: str = '.'.join(name_parts)
+    if level <= 0:
+        return name
+
+    # One level is the package itself, every further one drops a part.
+    base: str = _package(globals_).rsplit('.', level - 1)[0]
+    return f'{base}.{name}'
+
+
+def _is_module(candidate: object, name: str) -> bool:
     """Return whether ``candidate`` is something to import names from.
 
     That is a module, or any other object that the import system holds as
-    one: a module may replace itself in ``sys.modules`` with an object of
-    another type.
+    the module of this name: a module may replace itself in
+    ``sys.modules`` with an object of another type. The same object under
+    another name is an ordinary attribute.
 
     Args:
         candidate: The object that a dotted name led to.
+        name: The absolute dotted name that led to it.
 
     Returns:
         ``True`` for a module, ``False`` for any other attribute.
@@ -85,9 +135,7 @@ def _is_module(candidate: object) -> bool:
         return True
 
     # A `None` in `sys.modules` blocks an import, it is not a module.
-    return candidate is not None and any(
-        module is candidate for module in tuple(sys.modules.values())
-    )
+    return candidate is not None and sys.modules.get(name) is candidate
 
 
 #: The highest ``level`` that ``__import__`` takes, the maximum of a C int.
@@ -234,7 +282,9 @@ def import_global(  # noqa: C901
             # A dotted name can end at a class, a function or a constant.
             # Importing "everything" from one of those would copy its
             # methods into the scope, or nothing at all.
-            if not _is_module(module):
+            if not _is_module(
+                module, _absolute_name(name_parts, level, globals_)
+            ):
                 raise ImportError(f'{name} is not a module')
 
             # If no list of modules is given, autodetect from either __all__

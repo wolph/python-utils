@@ -139,8 +139,10 @@
   scope in 4.2.2, and `import_global('os.path.join')` did nothing without
   an error. Both now raise `ImportError` saying that the target is not a
   module, which `exceptions=ImportError` catches like any other. An object
-  of another type that is registered in `sys.modules` still counts as a
-  module. The test `test_import_global_looks_an_attribute_up_once` used a
+  of another type still counts as a module when `sys.modules` holds it
+  under the name that is imported, as it does for a module that replaced
+  itself. The same object reached through another name is an attribute and
+  raises the `ImportError`. The test `test_import_global_looks_an_attribute_up_once` used a
   list as its target and now uses a module.
 
 ## 4.2.2 - 2026-11-13
