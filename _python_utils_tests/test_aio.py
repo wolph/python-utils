@@ -193,6 +193,40 @@ async def test_acount_exact_value_reaches_fraction_or_decimal_stop(
     assert items == [direction * item for item in expected]
 
 
+class _NoRatio(decimal.Decimal):
+    """A ``Decimal`` that refuses to be written out as a ratio of ints."""
+
+    def as_integer_ratio(self) -> types.Tuple[int, int]:
+        """Fail, where an exponent of a billion would take all memory."""
+        raise AssertionError('the stop was converted to a ratio of ints')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (0.0, 1.0, '1e999999999', [0.0, 1.0, 2.0]),
+        (0.0, -1.0, '-1e999999999', [0.0, -1.0, -2.0]),
+        (0.0, 1.0, '1e-999999999', [0.0]),
+        (0.0, -1.0, '-1e-999999999', [0.0]),
+        (0.5, 0.5, '1.5', [0.5, 1.0]),
+    ],
+    ids=['huge', 'negative_huge', 'tiny', 'negative_tiny', 'ordinary'],
+)
+async def test_acount_decimal_stop_is_compared_as_it_is(
+    start: float, step: float, stop: str, expected: types.List[float]
+) -> None:
+    """Compare a ``Decimal`` stop without writing it out as a fraction."""
+    # The ratio of ints of `Decimal('1e999999999')` has a billion digits.
+    # A comparison of the exact value with the Decimal itself has no use
+    # for them.
+    items: types.List[float] = await count(
+        start, step, _NoRatio(stop), limit=3
+    )
+
+    assert items == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('direction', [1, -1], ids=['up', 'down'])
 async def test_acount_float_count_with_infinite_decimal_stop(

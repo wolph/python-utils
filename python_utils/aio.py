@@ -102,19 +102,17 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
     """Return ``stop`` as a bound that an exact ``Fraction`` compares with.
 
     Returns:
-        An int, a float or a ``Fraction`` as it is. A finite ``Decimal``
-        as the ``Fraction`` that equals it and an infinite one as the
-        float infinity, so no comparison depends on the decimal context.
-        None for every other type, which only the rounded float is
-        compared with.
+        An int, a float, a ``Fraction`` or a ``Decimal`` as it is. A
+        ``Decimal`` compares exactly with a ``Fraction``, whatever the
+        decimal context is, and it is not converted to one: the ratio of
+        ints of ``Decimal('1e999999999')`` has a billion digits. None for
+        every other type, which only the rounded float is compared with.
     """
     # Imported lazily, only a count with a float needs it.
     import fractions
 
-    if isinstance(stop, (int, float, fractions.Fraction)):
+    if isinstance(stop, (int, float, fractions.Fraction, decimal.Decimal)):
         return stop
-    if isinstance(stop, decimal.Decimal):
-        return fractions.Fraction(stop) if stop.is_finite() else float(stop)
     return None
 
 
