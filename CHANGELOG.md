@@ -42,6 +42,10 @@
   `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
   `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
   timedelta.
+- Raise `TypeError` from `timedelta_to_seconds` for a value that is not a
+  `timedelta`. `timedelta_to_seconds(1)` raised `AttributeError: 'int' object
+  has no attribute 'seconds'` in 4.2.2. `delta_to_seconds(1)` still returns
+  `1`.
 - Document that `format_time` rounds a float number of seconds to the
   nearest microsecond before it truncates, as `datetime.timedelta` does.
   `format_time(0.9999996)` returns `'0:00:01'`, in 4.2.2 and now.
