@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
+import typing
 
 from . import converters
 
@@ -89,6 +91,48 @@ def _without_last_column(width: int) -> int:
     return width - 1 if width > 1 else width
 
 
+def _from_environment(name: str) -> int:
+    """Return what ``COLUMNS`` or ``LINES`` asks for.
+
+    This is the rule of ``shutil.get_terminal_size``: the value counts when
+    ``int()`` takes it and it is positive.
+
+    Args:
+        name: The name of the environment variable.
+
+    Returns:
+        The requested number of columns or lines, 0 when there is none.
+    """
+    try:
+        value: int = int(os.environ[name])
+    except (KeyError, ValueError):
+        return 0
+
+    return max(value, 0)
+
+
+def _stdout_size() -> OptionalDimensions:
+    """Ask the terminal on standard output for its size.
+
+    ``shutil.get_terminal_size`` asks the same terminal, but it reports a
+    ``COLUMNS`` or ``LINES`` value in place of what the terminal says.
+
+    Returns:
+        The ``(width, height)`` as the terminal reports it, which can hold
+        a zero, or ``None`` when standard output is not a terminal.
+    """
+    stream: typing.TextIO | None = sys.__stdout__
+    if stream is None:
+        return None
+
+    try:
+        size: os.terminal_size = os.get_terminal_size(stream.fileno())
+    except (ValueError, OSError):
+        return None
+
+    return size.columns, size.lines
+
+
 def _measured(
     size: tuple[int | None, int | None] | None, requested: Dimensions
 ) -> OptionalDimensions:
@@ -127,7 +171,9 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     measured instead, and after those the controlling terminal. A measured
     width is reported minus one column. Without any terminal the result is
     ``(79, 24)``, where ``COLUMNS`` and ``LINES`` replace the dimension
-    they give.
+    they give. Only those two variables do: a terminal that reports one
+    number and a zero for the other is not usable, and its one number is
+    not carried over to the next terminal or to the default.
 
     A size counts only when its width and its height are both positive,
     whichever source it comes from. The column is taken off only when
@@ -139,8 +185,13 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     w: int | None
     h: int | None
     size: OptionalDimensions
-    # What `COLUMNS` and `LINES` ask for, 0 where they say nothing.
-    requested: Dimensions = (0, 0)
+    # What `COLUMNS` and `LINES` ask for, 0 where they say nothing. This is
+    # read from the environment itself: a number that a terminal reports is
+    # never a request.
+    requested: Dimensions = (
+        _from_environment('COLUMNS'),
+        _from_environment('LINES'),
+    )
 
     with contextlib.suppress(Exception):
         # Default to 79 characters for IPython notebooks
@@ -159,14 +210,18 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         # `shutil` only asks standard output. With its default fallback a
         # redirected standard output looks like a terminal of 80 by 24, so
         # the fallback is 0, which no terminal reports.
-        w, h = shutil.get_terminal_size(fallback=(0, 0))
-        if _is_usable((w, h)):
-            # The off by one is needed due to progressbars in some cases, for
-            # safety we'll always subtract it.
-            return _without_last_column(w), h
+        size = shutil.get_terminal_size(fallback=(0, 0))
+        if bool(requested[0]) != bool(requested[1]):
+            # `shutil` has put the one value from the environment in place
+            # of what the terminal says, which hides a terminal that
+            # reports only half a size. Such a terminal is not usable.
+            size = _stdout_size()
 
-        # A dimension that is positive here comes from the environment.
-        requested = (max(w, 0), max(h, 0))
+        # The off by one is needed due to progressbars in some cases, for
+        # safety we'll always subtract it.
+        size = _measured(size, requested)
+        if size is not None:
+            return size
     with contextlib.suppress(Exception):
         # Fall back to the COLUMNS/LINES environment variables when set.
         w = converters.to_int(os.environ.get('COLUMNS'))

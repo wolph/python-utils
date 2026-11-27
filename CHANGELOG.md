@@ -129,7 +129,12 @@
   values now give `(79, 24)` when no terminal is attached. The ioctl probe
   checks every file descriptor on its own, so a terminal without a window
   size on standard input, which answers `(0, 0)`, no longer hides a sized
-  terminal on standard error.
+  terminal on standard error. A terminal on standard output that reports
+  one number and a zero, such as 100 columns and 0 rows, is skipped as a
+  whole: with a terminal of 132 by 50 on standard error the result is
+  `(131, 50)`, and `(79, 24)` without one, where 4.2.2 returned `(99, 24)`.
+  The same holds when `COLUMNS` or `LINES` gives the other number, so
+  `LINES=30` on that terminal gives `(79, 30)` where 4.2.2 gave `(99, 30)`.
 - Count the last column and row of the Windows console window (W1). The
   Windows branch of `get_terminal_size` computed `right - left` and
   `bottom - top` from window coordinates that are both inclusive, so a
