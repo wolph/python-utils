@@ -97,7 +97,11 @@
   reads the deque once, forwards or in reverse for a negative step, and the
   time is linear. The results are those of `list` slicing for every start,
   stop and step, as before. A subclass that overrides `__getitem__` keeps
-  the lookup per item, so its slices hold what its own lookup returns.
+  the lookup per item, so its slices hold what its own lookup returns. The
+  parts of the slice are read before the length of the deque, so a part
+  whose `__index__` method changes the deque gives the slice of the deque
+  as it is after that, where 4.2.2 looked up positions of the old length
+  and raised `IndexError`.
 - Read the index of `SliceableDeque.pop` as an integer.
   `SliceableDeque([10, 20, 30]).pop(0.0)` returned `10` in 4.2.2 and
   `pop(None)` raised `IndexError`. Both now raise `TypeError`, as
