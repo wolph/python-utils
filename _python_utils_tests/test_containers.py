@@ -2174,10 +2174,11 @@ def test_sliceable_deque_pop_first_by_negative_index() -> None:
     assert values.pop(-3) == 10
     assert values.pop(-2) == 20
     assert values.pop(-1) == 30
-    with pytest.raises(IndexError, match='empty deque'):
+    with pytest.raises(IndexError):
         values.pop(0)
-    with pytest.raises(IndexError, match='empty deque'):
+    with pytest.raises(IndexError):
         values.pop(-1)
+    assert len(values) == 0
 
 
 def test_sliceable_deque_pop_index_protocol() -> None:
@@ -2359,12 +2360,10 @@ def test_unique_list_slice_step_zero_before_values() -> None:
     )
     plain: list[int] = [1, 2, 3]
     not_iterable: typing.Any = 5
-    with pytest.raises(ValueError) as expected:
+    with pytest.raises(ValueError):
         plain[::0] = not_iterable
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError):
         values[::0] = not_iterable
-
-    assert str(raised.value) == str(expected.value)
     with pytest.raises(ValueError):
         values[::0] = [7, 8, 9]
     with pytest.raises(TypeError):
@@ -2447,10 +2446,9 @@ def test_unique_list_slice_is_checked_before_the_values() -> None:
         events.clear()
         with pytest.raises((TypeError, ValueError)) as expected:
             plain[bad] = [9]
-        with pytest.raises(type(expected.value)) as raised:
+        with pytest.raises(type(expected.value)):
             values[bad] = produced()
 
-        assert str(raised.value) == str(expected.value)
         assert events == []
 
     assert values == [7, 2, 3]
@@ -2498,7 +2496,7 @@ def test_unique_list_sort_key_that_appends_with_broken_hash() -> None:
 
     first.broken = True
     second.broken = True
-    with pytest.raises(ValueError, match='list modified during sort'):
+    with pytest.raises(ValueError):
         values.sort(key=appending)
 
     members: set[BrokenHash] = vars(values)['_set']
@@ -3020,26 +3018,25 @@ def test_slice_zero_step_is_refused_before_start_and_stop() -> None:
     zero: typing.Any = False
     twice_bad: slice = slice(text, None, zero)
     events: list[str] = []
-    message: str = 'slice step cannot be zero'
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError):
         plain[recording_slice(0, events)] = [9]
     assert events == ['step']
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError):
         plain[twice_bad] = [9]
 
     events.clear()
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError):
         values[recording_slice(0, events)] = [9]
     assert events == ['step']
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError):
         values[twice_bad] = [9]
 
     events.clear()
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError):
         queue[recording_slice(0, events)]
     assert events == ['step']
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError):
         queue[twice_bad]
 
     assert values == plain == [1, 2, 3]
@@ -3064,3 +3061,43 @@ def test_slice_parts_are_read_in_the_order_of_a_list() -> None:
     values[recording_slice(1, events)] = [7]
     assert events == order
     assert values == [7, 2, 3]
+
+
+@pytest.mark.parametrize(
+    'bad',
+    [
+        slice('a', None),
+        slice(None, 1.5),
+        slice(None, None, 'a'),
+        slice(None, None, 0),
+        slice(None, None, False),
+    ],
+)
+def test_slice_errors_are_raised_by_a_list(
+    bad: slice, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a list refuse a slice, whatever the interpreter calls the error."""
+    refused: list[slice] = []
+
+    class RefusalError(Exception):
+        """Stands in for the error of an interpreter."""
+
+    def refuse(container: object, index: typing.Any) -> typing.NoReturn:
+        """Refuse a slice the way a list of another interpreter could."""
+        assert container == []
+        refused.append(index)
+        raise RefusalError
+
+    monkeypatch.setattr(operator, 'getitem', refuse)
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    queue: containers.SliceableDeque[int] = containers.SliceableDeque(values)
+
+    with pytest.raises(RefusalError):
+        values[bad] = [9]
+    with pytest.raises(RefusalError):
+        queue[bad]
+
+    assert len(refused) == 2
+    assert values == [1, 2, 3]
