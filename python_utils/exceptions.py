@@ -28,7 +28,38 @@ def raise_exception(
     Traceback (most recent call last):
         ...
     ValueError: spam
+
+    The class is checked right away, because only a ``BaseException``
+    subclass can be raised:
+
+    >>> raise_exception(int, 5)
+    Traceback (most recent call last):
+        ...
+    TypeError: exception_class is not a BaseException subclass: <class 'int'>
+
+    The arguments are not checked before the returned function is called,
+    because that would run the constructor of the exception one extra time.
+    Arguments that the class does not take therefore raise the ``TypeError``
+    of that constructor at the moment the function is called:
+
+    >>> raise_exception(ValueError, 'spam', a=1)()
+    ... # doctest: +IGNORE_EXCEPTION_DETAIL
+    Traceback (most recent call last):
+        ...
+    TypeError: ValueError() takes no keyword arguments
+
+    Raises:
+        TypeError: When ``exception_class`` is not a ``BaseException``
+            subclass.
     """
+    # The annotation is a promise of the caller, the check is for the rest.
+    candidate: object = typing.cast(object, exception_class)
+    if not (
+        isinstance(candidate, type) and issubclass(candidate, BaseException)
+    ):
+        raise TypeError(
+            f'exception_class is not a BaseException subclass: {candidate!r}'
+        )
 
     def raise_(*args_: typing.Any, **kwargs_: typing.Any) -> typing.Any:
         """Raise ``exception_class`` with the captured args."""
