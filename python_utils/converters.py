@@ -425,7 +425,23 @@ def scale_1024(
 
     ``n_prefixes`` has to be an integer, because the returned power indexes
     a list of prefixes. A ``float`` raises ``TypeError``.
+
+    Text and bytes are not numbers here, although ``float()`` can read them.
+    They raise ``TypeError``, as does everything else that has neither
+    ``__float__`` nor ``__index__``:
+
+    >>> scale_1024('2048', 3)
+    Traceback (most recent call last):
+    ...
+    TypeError: x must be a number, got '2048'
     """
+    # ``float()`` also reads text and anything with a buffer, such as
+    # ``bytes``. Those are not numbers: a number converts itself, through
+    # ``__float__`` or ``__index__``.
+    kind: type[object] = typing.cast('type[object]', type(x))
+    if not (hasattr(kind, '__float__') or hasattr(kind, '__index__')):
+        raise TypeError(f'x must be a number, got {x!r}')
+
     # A float here would leak into the returned power, which indexes a list
     # of prefixes.
     n_prefixes = operator.index(n_prefixes)

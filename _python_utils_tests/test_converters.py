@@ -1,5 +1,6 @@
 """Tests for the conversion helpers in ``python_utils.converters``."""
 
+import array
 import decimal
 import math
 import numbers
@@ -446,6 +447,62 @@ def test_scale_1024_nan(value: object) -> None:
     """Raise one ``ValueError`` for every kind of nan (C9)."""
     with pytest.raises(ValueError, match=r'nan|NaN'):
         _scale_1024(value, 9)
+
+
+class _FloatOnly:
+    """A number that only knows ``__float__``."""
+
+    def __float__(self) -> float:
+        return 2048.0
+
+
+class _IndexOnly:
+    """A number that only knows ``__index__`` and is no ``Integral``."""
+
+    def __index__(self) -> int:
+        return 2048
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        '2048',
+        b'2048',
+        bytearray(b'2048'),
+        memoryview(b'2048'),
+        array.array('b', b'2048'),
+        None,
+        [2048],
+    ],
+    ids=[
+        'str',
+        'bytes',
+        'bytearray',
+        'memoryview',
+        'array',
+        'None',
+        'list',
+    ],
+)
+@pytest.mark.parametrize('n_prefixes', [3, 2.5])
+def test_scale_1024_rejects_what_is_no_number(
+    value: object, n_prefixes: typing.Any
+) -> None:
+    """Raise ``TypeError`` for text and bytes, as the comparison did (R8).
+
+    ``float()`` reads text and every buffer, so the conversion of C9 alone
+    would scale them. The value is judged before ``n_prefixes`` is.
+    """
+    scale: typing.Any = converters.scale_1024
+    with pytest.raises(TypeError, match=r'^x must be a number, got '):
+        scale(value, n_prefixes)
+
+
+@pytest.mark.parametrize('value', [_FloatOnly(), _IndexOnly()])
+def test_scale_1024_accepts_the_conversion_protocols(value: object) -> None:
+    """Keep scaling a number that converts itself (R8)."""
+    scale: typing.Any = converters.scale_1024
+    assert scale(value, 3) == (2.0, 1)
 
 
 def test_scale_1024_nan_message() -> None:
