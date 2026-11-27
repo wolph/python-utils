@@ -945,3 +945,163 @@ def test_batcher() -> None:
         assert batch is not None
 
     assert len(batch) == 1
+
+
+class _NoInt(decimal.Decimal):
+    """A ``Decimal`` that refuses to be written out as an int."""
+
+    def __int__(self) -> int:
+        """Fail, where an exponent of a billion would take all memory."""
+        raise AssertionError('the size was converted to an int')
+
+
+#: Sizes below one whose int has up to a billion digits, or is zero.
+COMPACT_SIZES_BELOW_ONE: list[str] = [
+    '-1e999999999',
+    '-1e999999',
+    '-12345678901234567890.5',
+    '-1',
+    '-1e-999999999',
+    '0.5',
+    '1e-999999999',
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', COMPACT_SIZES_BELOW_ONE)
+async def test_abatcher_size_below_one_is_not_converted(
+    batch_size: str,
+) -> None:
+    """Read a ``Decimal`` below one as "no size limit" by comparing it."""
+    # With an interval such a size is never used as a number of items, so
+    # nothing has to write out `-1e999999999` as an int.
+    batches: list[list[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5),
+            typing.cast(typing.Any, _NoInt(batch_size)),
+            interval=10,
+        )
+    ]
+
+    assert batches == [[0, 1, 2, 3, 4]]
+
+
+#: Whole numbers of at least one that no list is ever as long as.
+SIZES_BEYOND_EVERY_LENGTH: list[str] = [
+    '1e999999999',
+    '1e999999',
+    '1e19',
+    '12345678901234567890',
+    '123456789012345678901234567890.0',
+]
+
+
+@pytest.mark.parametrize('batch_size', SIZES_BEYOND_EVERY_LENGTH)
+def test_batcher_size_beyond_every_length_is_not_converted(
+    batch_size: str,
+) -> None:
+    """Batch by a huge whole ``Decimal`` without writing it out as an int."""
+    # No batch ever gets that long, so everything is one batch, as in
+    # 4.2.2. The int of `1e999999999` has a billion digits.
+    size: typing.Any = _NoInt(batch_size)
+
+    assert list(python_utils.batcher(range(5), size)) == [[0, 1, 2, 3, 4]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', SIZES_BEYOND_EVERY_LENGTH)
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_abatcher_size_beyond_every_length_is_not_converted(
+    batch_size: str, interval: int | None
+) -> None:
+    """Batch by a huge whole ``Decimal`` without writing it out as an int."""
+    batches: list[list[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5),
+            typing.cast(typing.Any, _NoInt(batch_size)),
+            interval=interval,
+        )
+    ]
+
+    assert batches == [[0, 1, 2, 3, 4]]
+
+
+@pytest.mark.parametrize(
+    'batch_size',
+    [
+        *COMPACT_SIZES_BELOW_ONE,
+        '12345678901234567890.5',
+        '1e19',
+        '2.5',
+        'Infinity',
+        '-Infinity',
+    ],
+)
+def test_batcher_rejects_decimal_size_without_converting_it(
+    batch_size: str,
+) -> None:
+    """Raise ``ValueError`` for a ``Decimal`` that is no usable size."""
+    if batch_size == '1e19':
+        # A whole number is a size. This one has a fraction far behind it.
+        batch_size = '10000000000000000000.000000000000000000001'
+    source = iter(range(3))
+    batcher = python_utils.batcher(
+        source, typing.cast(typing.Any, _NoInt(batch_size))
+    )
+
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        next(batcher)
+
+    assert list(source) == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    'batch_size,lengths',
+    [
+        ('1', [1, 1, 1, 1, 1]),
+        ('2', [2, 2, 1]),
+        ('2.0', [2, 2, 1]),
+        ('20e-1', [2, 2, 1]),
+        ('0.2e1', [2, 2, 1]),
+        # More digits than the context below keeps.
+        ('12', [5]),
+        ('4.00000000000000000000', [4, 1]),
+    ],
+)
+def test_batcher_decimal_size_in_small_context(
+    batch_size: str, lengths: list[int]
+) -> None:
+    """Read a ``Decimal`` size exactly, whatever the decimal context is."""
+    context: decimal.Context = decimal.Context(prec=1, Emax=1, Emin=-1)
+    context.traps[decimal.Inexact] = True
+    context.traps[decimal.Rounded] = True
+    size: typing.Any = decimal.Decimal(batch_size)
+    with decimal.localcontext(context) as active:
+        batches: list[list[int]] = list(python_utils.batcher(range(5), size))
+
+        assert not any(active.flags.values())
+
+    assert [len(batch) for batch in batches] == lengths
+
+
+class _BrokenInt:
+    """A number by its methods, whose ``__int__`` returns no int."""
+
+    def __int__(self) -> int:
+        """Return text, which makes ``int()`` raise ``TypeError``."""
+        return typing.cast(int, 'two')
+
+
+def test_batcher_rejects_size_that_int_refuses() -> None:
+    """Raise the ``TypeError`` of the size when ``int()`` raises its own."""
+    source = iter(range(3))
+    batcher = python_utils.batcher(
+        source, typing.cast(typing.Any, _BrokenInt())
+    )
+
+    with pytest.raises(TypeError, match='batch_size must be an integer'):
+        next(batcher)
+
+    assert list(source) == [0, 1, 2]
