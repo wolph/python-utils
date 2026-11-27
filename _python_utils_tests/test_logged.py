@@ -1,6 +1,7 @@
 """Tests for the logging mixins in ``python_utils.logger``."""
 
 import logging
+import typing
 
 import pytest
 
@@ -187,6 +188,83 @@ def test_new_reports_the_first_error() -> None:
     # The message is the interpreter's own and differs on PyPy.
     with pytest.raises(TypeError):
         Eggs(1, 2)
+
+
+class Sized:
+    """A base class whose ``__new__`` binds a value and then measures it."""
+
+    size: int
+
+    def __new__(cls, value: typing.Any = ()) -> 'Sized':
+        """Store the length of ``value`` on the new instance."""
+        self: Sized = super().__new__(cls)
+        self.size = len(value)
+        return self
+
+
+@pytest.mark.parametrize(
+    ('base', 'args'),
+    [
+        (int, ([1],)),
+        (int, (None,)),
+        (int, (1, 2, 3)),
+        (float, (None,)),
+        (tuple, (5,)),
+        (str, (1, 2, 3)),
+        (bytes, ('abc',)),
+    ],
+)
+def test_new_keeps_the_error_of_a_builtin(
+    base: type, args: tuple[typing.Any, ...]
+) -> None:
+    """Raise the ``TypeError`` of a built-in type that rejects its value."""
+    logged: type = type('LoggedBuiltin', (logger.Logged, base), {})
+    with pytest.raises(TypeError):
+        base(*args)
+
+    with pytest.raises(TypeError):
+        logged(*args)
+
+
+def test_new_keeps_the_error_of_a_base_without_init() -> None:
+    """Raise the error of a base ``__new__`` when no ``__init__`` exists."""
+
+    class Spam(logger.Logged, Sized):
+        pass
+
+    assert Spam('eggs').size == 4
+    with pytest.raises(TypeError, match='len'):
+        Spam(5)
+
+
+def test_new_keeps_the_error_from_the_body_of_new() -> None:
+    """Raise a ``TypeError`` from inside a ``__new__`` that took the call.
+
+    The signature of ``Sized.__new__`` binds the argument, so it is not an
+    argument for ``__init__`` and a second call without it would hide the
+    error behind the default value.
+    """
+
+    class Spam(logger.Logged, Sized):
+        def __init__(self, value: typing.Any = ()) -> None:
+            """Accept the same value as ``Sized.__new__``."""
+
+    assert Spam('eggs').size == 4
+    with pytest.raises(TypeError, match='len'):
+        Spam(5)
+
+
+def test_new_falls_back_for_builtin_with_init() -> None:
+    """Keep the retry for a built-in base under a class with ``__init__``."""
+
+    class Named(logger.Logged, int):
+        def __init__(self, value: int = 0, name: str = 'spam') -> None:
+            """Store the name on the instance."""
+            self.name: str = name
+
+    assert Named(5) == 5
+    named: Named = Named(5, 'eggs')
+    assert named.name == 'eggs'
 
 
 def test_logger_is_created_at_first_instance() -> None:
