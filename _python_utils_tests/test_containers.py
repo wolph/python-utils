@@ -1864,3 +1864,133 @@ def test_casted_dict_eq_plain_dict() -> None:
     assert (values == other) is False
     assert (other != values) is True
     assert values == containers.CastedDict(None, None, same)
+
+
+class NamedDeque(containers.SliceableDeque[int]):
+    """A deque whose ``__init__`` needs an argument of its own."""
+
+    def __init__(
+        self,
+        name: str,
+        iterable: collections.abc.Iterable[int] = (),
+        maxlen: int | None = None,
+    ) -> None:
+        """Store the name next to the items."""
+        super().__init__(iterable, maxlen)
+        self.name: str = name
+
+
+class LabelledDeque(containers.SliceableDeque[int]):
+    """A deque whose ``__new__`` needs an argument of its own."""
+
+    label: str
+
+    def __new__(
+        cls, label: str, iterable: collections.abc.Iterable[int] = ()
+    ) -> 'LabelledDeque':
+        """Store the label before ``__init__`` runs."""
+        instance: LabelledDeque = super().__new__(cls)
+        instance.label = label
+        return instance
+
+    def __init__(
+        self, label: str, iterable: collections.abc.Iterable[int] = ()
+    ) -> None:
+        """Fill the deque and leave the label to ``__new__``."""
+        super().__init__(iterable)
+
+
+class FixedDeque(containers.SliceableDeque[int]):
+    """A deque whose ``__init__`` takes no arguments at all."""
+
+    def __init__(self) -> None:
+        """Always start with the same five items."""
+        super().__init__(range(5))
+
+
+class SlottedDeque(containers.SliceableDeque[int]):
+    """A deque that keeps extra attributes in slots."""
+
+    __slots__ = ('tag', 'unset')
+
+    tag: str
+    unset: str
+
+
+@pytest.mark.parametrize('maxlen', [5, 10, None])
+def test_sliceable_deque_slice_keeps_maxlen(maxlen: int | None) -> None:
+    """Give a slice the bound of the deque it was taken from."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        range(10), maxlen=maxlen
+    )
+    kept: list[int] = list(values)
+    part: containers.SliceableDeque[int] = values[1:4]
+
+    assert type(part) is containers.SliceableDeque
+    assert list(part) == kept[1:4]
+    assert part.maxlen == maxlen
+    part.extend(range(100))
+    assert len(part) == (103 if maxlen is None else maxlen)
+    assert values[::-1].maxlen == maxlen
+    assert list(values[::-1]) == kept[::-1]
+
+
+def test_sliceable_deque_slice_copies_attributes() -> None:
+    """Give a slice a shallow copy of the instance attributes."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        range(5)
+    )
+    marker: list[str] = ['spam']
+    vars(values)['marker'] = marker
+    part: containers.SliceableDeque[int] = values[:2]
+
+    assert vars(part) == vars(values)
+    assert vars(part) is not vars(values)
+    assert vars(part)['marker'] is marker
+
+
+def test_sliceable_deque_slice_with_init_argument() -> None:
+    """Slice a subclass whose ``__init__`` needs an argument."""
+    values: NamedDeque = NamedDeque('spam', range(10), maxlen=20)
+    part: containers.SliceableDeque[int] = values[2:5]
+
+    assert isinstance(part, NamedDeque)
+    assert type(part) is NamedDeque
+    assert list(part) == [2, 3, 4]
+    assert part.name == 'spam'
+    assert part.maxlen == 20
+
+
+def test_sliceable_deque_slice_with_new_argument() -> None:
+    """Slice a subclass whose ``__new__`` needs an argument."""
+    values: LabelledDeque = LabelledDeque('eggs', range(10))
+    part: containers.SliceableDeque[int] = values[-2:]
+
+    assert isinstance(part, LabelledDeque)
+    assert type(part) is LabelledDeque
+    assert list(part) == [8, 9]
+    assert part.label == 'eggs'
+
+
+def test_sliceable_deque_slice_without_init_arguments() -> None:
+    """Slice a subclass whose ``__init__`` takes no arguments."""
+    values: FixedDeque = FixedDeque()
+    part: containers.SliceableDeque[int] = values[1:3]
+
+    assert isinstance(part, FixedDeque)
+    assert type(part) is FixedDeque
+    assert list(part) == [1, 2]
+
+
+def test_sliceable_deque_slice_copies_slots() -> None:
+    """Give a slice the slots that are set and leave the others unset."""
+    values: SlottedDeque = SlottedDeque(range(5), maxlen=7)
+    values.tag = 'spam'
+    part: containers.SliceableDeque[int] = values[::2]
+
+    assert isinstance(part, SlottedDeque)
+    assert type(part) is SlottedDeque
+    assert list(part) == [0, 2, 4]
+    assert part.tag == 'spam'
+    assert part.maxlen == 7
+    assert not hasattr(part, 'unset')
