@@ -948,3 +948,46 @@ def test_remap_final_overflow_is_infinity(
 ) -> None:
     """Return infinity with its sign for a result beyond the floats."""
     assert converters.remap(*arguments) == expected
+
+
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        (1e-160, 0.0, 1e-160, 0.0, 1e-160),
+        (-1e-160, 0.0, 1e-160, 0.0, 1e-160),
+        (1e-161, 0.0, 1e-161, 0.0, 1e-161),
+        (3e-162, 0.0, 1e-162, 0.0, 1e-162),
+        (2e-160, 1e-160, 3e-160, 4e-160, 8e-160),
+        (2e-160, 3e-160, 1e-160, 8e-160, 4e-160),
+        (1e-300, 0.0, 1e-290, 0.0, 1e-20),
+        (
+            2.8418319948287863e-184,
+            0.0,
+            1.6640883937092854e-131,
+            0.0,
+            8.700991275904306e-141,
+        ),
+    ],
+)
+def test_remap_subnormal_product(arguments: tuple[float, ...]) -> None:
+    """Round once when the product is below the normal floats (C1)."""
+    value, old_min, old_max, new_min, new_max = map(Fraction, arguments)
+    expected: float = float(
+        (value - old_min) * (new_max - new_min) / (old_max - old_min) + new_min
+    )
+    assert converters.remap(*arguments) == expected
+
+
+def test_remap_subnormal_product_identity() -> None:
+    """Map ``1e-160`` from a range back to itself (C1)."""
+    assert converters.remap(1e-160, 0.0, 1e-160, 0.0, 1e-160) == 1e-160
+    assert converters.remap(1e-300, 0.0, 1e-290, 0.0, 1e-20) == (
+        9.999999999999999e-31
+    )
+
+
+def test_remap_smallest_normal_product_keeps_float_arithmetic() -> None:
+    """Leave a product at the smallest normal float to float arithmetic."""
+    smallest: float = sys.float_info.min
+    assert converters.remap(smallest, 0.0, 1.0, 0.0, 1.0) == smallest
+    assert converters.remap(smallest, 0.0, 3.0, 0.0, 1.0) == smallest / 3.0

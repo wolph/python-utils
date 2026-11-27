@@ -145,6 +145,12 @@
   `remap(1.0, 0.0, 0.5, -1e308, 0.0)` returned `inf` in 4.2.2 and now return
   `8.5e+307` and `1e+308`. The exact result is rounded to a float once,
   after `new_min` is added.
+- Return the correctly rounded result from `remap` when the float product
+  is subnormal, which is nonzero but below `sys.float_info.min` and has
+  lost most of its bits. `remap(1e-160, 0.0, 1e-160, 0.0, 1e-160)` returned
+  `9.99988867182683e-161` in 4.2.2 and now returns `1e-160`. A call whose
+  product is a normal float keeps its result bit for bit, the low bits that
+  float arithmetic loses to cancellation included.
 
 ## 4.2.2 - 2026-11-13
 
