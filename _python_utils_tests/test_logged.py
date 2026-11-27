@@ -379,15 +379,23 @@ def test_class_logs_before_first_instance(
     class Spam(logger.Logged):
         pass
 
-    # The checkers type the log methods for calls on an instance.
-    spam: typing.Any = Spam
+    # Typed calls on the class and on an instance (R4-02): the checkers
+    # run over this file, and a call they reject fails the type check.
     name: str = f'{Spam.__module__}.Spam'
     with caplog.at_level(logging.DEBUG, logger=name):
-        spam.info('eggs')
+        Spam.info('eggs')
+        Spam.log(logging.WARNING, 'bacon %s', 1, extra={'spam': 1})
+        Spam().error('sausage')
 
-    record: logging.LogRecord = records_of(caplog, name)[-1]
-    assert record.getMessage() == 'eggs'
-    assert record.funcName == 'test_class_logs_before_first_instance'
+    records: list[logging.LogRecord] = records_of(caplog, name)
+    assert [record.getMessage() for record in records] == [
+        'eggs',
+        'bacon 1',
+        'sausage',
+    ]
+    assert {record.funcName for record in records} == {
+        'test_class_logs_before_first_instance'
+    }
 
 
 def test_subclass_gets_its_own_logger() -> None:

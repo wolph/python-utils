@@ -44,7 +44,11 @@
   named after `Child` in 4.2.2 and is `custom` now. The test
   `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
   changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`
-  works before `MyClass()`, where 4.2.2 raised `AttributeError`.
+  works before `MyClass()`, where 4.2.2 raised `AttributeError`. The type
+  checkers accept the call on the class as well: `wraps_classmethod` now
+  returns a type that binds `cls` on the class and on an instance, where
+  basedpyright reported `Argument missing for parameter "msg"` for
+  `A.info('x')`.
 - Never hand the root logger to a `Logged` class (S15).
   `type(' ', (Logged,), {'__module__': ''})()` logged to the root logger in
   4.2.2, because `logging.getLogger` returns it for an empty name and for
