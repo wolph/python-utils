@@ -934,6 +934,143 @@ def test_remap_decimal_nonfinite_value_keeps_its_result() -> None:
         converters.remap(decimal.Decimal('sNaN'), 0, 1, 0, 1)
 
 
+_DECIMAL_EDGE: decimal.Decimal = decimal.Decimal('9E+999999')
+_DECIMAL_BELOW_ETINY: tuple[decimal.Decimal, decimal.Decimal] = (
+    decimal.Decimal('1E-2000000'),
+    decimal.Decimal('2E-2000000'),
+)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'untrapped'),
+    [
+        (('Infinity', 0, 1, -_DECIMAL_EDGE, _DECIMAL_EDGE), 'Infinity'),
+        (('NaN', 0, 1, -_DECIMAL_EDGE, _DECIMAL_EDGE), 'NaN'),
+        (('Infinity', -_DECIMAL_EDGE, _DECIMAL_EDGE, 0, 1), 'NaN'),
+        (('NaN', -_DECIMAL_EDGE, _DECIMAL_EDGE, 0, 1), 'NaN'),
+        (
+            (
+                '-Infinity',
+                -_DECIMAL_EDGE,
+                _DECIMAL_EDGE,
+                -_DECIMAL_EDGE,
+                _DECIMAL_EDGE,
+            ),
+            'NaN',
+        ),
+        (('sNaN', 0, 1, -_DECIMAL_EDGE, _DECIMAL_EDGE), 'NaN'),
+    ],
+    ids=[
+        'infinity, new range',
+        'nan, new range',
+        'infinity, old range',
+        'nan, old range',
+        'negative infinity, both ranges',
+        'signalling nan, new range',
+    ],
+)
+def test_remap_decimal_nonfinite_value_keeps_overflow_of_bounds(
+    arguments: tuple[typing.Any, ...], untrapped: str
+) -> None:
+    """Keep the 4.2.2 signal for bounds whose difference overflows (R7).
+
+    The expected outcomes were recorded from 4.2.2: the subtraction of the
+    bounds overflows in the context of the caller, whatever the value is.
+    """
+    value: decimal.Decimal = decimal.Decimal(arguments[0])
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(decimal.Overflow):
+            _remap(value, *arguments[1:])
+
+        assert context.flags[decimal.Overflow]
+
+    with decimal.localcontext(decimal.Context()) as context:
+        context.clear_traps()
+        result: decimal.Decimal = _remap(value, *arguments[1:])
+        assert str(result) == untrapped
+        assert context.flags[decimal.Overflow]
+
+
+def test_remap_decimal_nonfinite_value_keeps_underflow_of_bounds() -> None:
+    """Keep the 4.2.2 outcome for bounds whose difference underflows (R7).
+
+    The difference rounds to zero in the context of the caller, which 4.2.2
+    called an empty range for every value. A finite value is remapped in a
+    wider exponent range since C5, a nan or infinite one is not.
+    """
+    low: decimal.Decimal
+    high: decimal.Decimal
+    low, high = _DECIMAL_BELOW_ETINY
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(
+            ValueError, match=r'^Input range \(.* to .*\) is empty$'
+        ):
+            converters.remap(decimal.Decimal('NaN'), low, high, 0, 1)
+
+        assert context.flags[decimal.Underflow]
+
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(
+            ValueError, match=r'^Output range \(.* to .*\) is empty$'
+        ):
+            converters.remap(decimal.Decimal('Infinity'), 0, 1, low, high)
+
+        assert context.flags[decimal.Underflow]
+
+    with decimal.localcontext(decimal.Context()) as context:
+        context.traps[decimal.Underflow] = True
+        with pytest.raises(decimal.Underflow):
+            converters.remap(decimal.Decimal('NaN'), low, high, 0, 1)
+
+
+def test_remap_decimal_nonfinite_value_subtracts_before_it_compares() -> None:
+    """Keep the order of 4.2.2: both subtractions, then the empty range (R7).
+
+    Equal bounds next to bounds whose difference overflows raised
+    ``decimal.Overflow`` in 4.2.2, and the empty range only with that trap
+    switched off.
+    """
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(decimal.Overflow):
+            converters.remap(
+                decimal.Decimal('Infinity'),
+                5,
+                5,
+                -_DECIMAL_EDGE,
+                _DECIMAL_EDGE,
+            )
+
+        context.traps[decimal.Overflow] = False
+        context.clear_flags()
+        with pytest.raises(
+            ValueError, match=r'^Input range \(5 to 5\) is empty$'
+        ):
+            converters.remap(
+                decimal.Decimal('Infinity'),
+                5,
+                5,
+                -_DECIMAL_EDGE,
+                _DECIMAL_EDGE,
+            )
+
+        assert context.flags[decimal.Overflow]
+
+
+def test_remap_decimal_nonfinite_value_keeps_flags() -> None:
+    """Set the flags of the 4.2.2 arithmetic on the caller's context (R7)."""
+    with decimal.localcontext(decimal.Context()) as context:
+        assert converters.remap(
+            decimal.Decimal('Infinity'),
+            0,
+            3,
+            0,
+            decimal.Decimal('1.0000000000000000000000000000001'),
+        ) == decimal.Decimal('Infinity')
+        assert context.flags[decimal.Inexact]
+        assert context.flags[decimal.Rounded]
+        assert not context.flags[decimal.Overflow]
+
+
 @pytest.mark.parametrize(
     ('arguments', 'expected'),
     [
