@@ -3,10 +3,15 @@
 No test looks at the terminal that runs the tests. The in-process tests
 replace every source of a size with a stub, and the subprocess tests hand
 their child a pseudo-terminal with a window size of its own.
+
+The subprocess tests need POSIX pseudo-terminals and carry the
+``needs_pty`` mark, which skips them where ``pty``, ``fcntl`` or ``termios``
+does not exist, as on native Windows. The tests with stubs run everywhere.
 """
 
 import collections.abc
 import ctypes
+import importlib.util
 import os
 import struct
 import subprocess
@@ -359,6 +364,17 @@ def test_environment_overrides_a_measured_size(
     assert terminal.get_terminal_size() == expected
 
 
+#: Whether this platform can give a child process a pseudo-terminal.
+HAS_PTY: bool = all(
+    importlib.util.find_spec(name) is not None
+    for name in ('pty', 'fcntl', 'termios')
+)
+#: Mark for the tests that start a child with ``size_in_child``.
+needs_pty: pytest.MarkDecorator = pytest.mark.skipif(
+    not HAS_PTY,
+    reason='needs POSIX pseudo-terminals: pty, fcntl and termios',
+)
+
 #: Program for a child process that writes its terminal size to the file
 #: descriptor in its first argument.
 CHILD: str = (
@@ -376,7 +392,8 @@ def size_in_child(
 
     The child runs in a new session, so it has no controlling terminal, and
     every standard stream that is not listed is ``/dev/null``. Nothing of
-    the terminal that runs the tests reaches it.
+    the terminal that runs the tests reaches it. POSIX only: a test that
+    calls this carries the ``needs_pty`` mark.
 
     Args:
         streams: The ``(rows, columns)`` of the pseudo-terminal to put on a
@@ -431,6 +448,7 @@ def size_in_child(
             os.close(descriptor)
 
 
+@needs_pty
 @pytest.mark.parametrize(
     ('streams', 'expected'),
     [
@@ -619,6 +637,7 @@ def test_one_request_without_a_standard_output(
     assert terminal.get_terminal_size() == (99, 40)
 
 
+@needs_pty
 def test_pseudo_terminal_with_half_a_size_on_stdout() -> None:
     """Skip a real terminal on standard output that has no rows (R4-07)."""
     assert size_in_child({1: (0, 100), 2: (50, 132)}) == '(131, 50)'
@@ -630,12 +649,14 @@ def test_pseudo_terminal_with_half_a_size_on_stdout() -> None:
     )
 
 
+@needs_pty
 def test_pseudo_terminal_without_a_size_on_stdin() -> None:
     """Skip a real zero-size terminal on standard input (S6)."""
     assert size_in_child({0: (0, 0), 2: (50, 132)}) == '(131, 50)'
     assert size_in_child({0: (0, 0), 2: (0, 0)}) == '(79, 24)'
 
 
+@needs_pty
 @pytest.mark.parametrize(
     ('environment', 'expected'),
     [
