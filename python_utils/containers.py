@@ -283,8 +283,10 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
     Abstract base class for dictionaries that cast keys and values.
 
     `copy()` and `d | other` return a dictionary of the same class with the
-    same casts. The stored items are taken over as they are, so a cast is
-    never applied to a value a second time. `other | d` with a plain `dict`
+    same casts. The items stored in `d` are taken over as they are, so a
+    cast is never applied to a value a second time. The items of `other` go
+    through `update`, which casts them and can raise, unless `other` is of
+    the same class with the identical casts. `other | d` with a plain `dict`
     on the left returns a plain `dict`. `==` and `!=` compare the items as a
     read returns them.
 

@@ -2888,3 +2888,24 @@ def test_unique_list_on_duplicate_is_stored_as_the_literal(
             values[0:1] = [7]
 
     assert values == [1, 2]
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_union_raises_cast_errors_of_other(
+    dict_type: CastedDictType,
+) -> None:
+    """Raise from the casts for a right operand that goes through them."""
+    values: containers.CastedDictBase[int, int] = dict_type(int, int)
+    values['1'] = '2'
+    before: dict[int, typing.Any] = raw_items(values)
+    other: dict[typing.Any, typing.Any] = {'spam': '2'}
+    with pytest.raises(ValueError):
+        values.update(other)
+    merged: dict[typing.Any, typing.Any] = {}
+    with pytest.raises(ValueError):
+        merged = values | other
+
+    assert merged == {}
+    assert raw_items(values) == before

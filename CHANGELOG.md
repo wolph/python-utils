@@ -67,8 +67,12 @@
   the left read every value, a stored value that the value cast refuses
   raises there as it does in `list(d.values())`: after `d['2'] = 'spam'`,
   `d == {}` was `False` and `{} | d` returned the raw values, and both now
-  raise `ValueError`. `d.copy()` and `d | other` do not cast and do not
-  raise.
+  raise `ValueError`. `d.copy()` does not cast and does not raise. In
+  `d | other` the items of `d` are taken over as they are stored, and so
+  are those of an `other` of the same class with the identical casts. Any
+  other right operand goes through `update` and can raise from the casts:
+  `LazyCastedDict(int, int) | {'spam': '2'}` raises the `ValueError` of the
+  key cast, as `d.update({'spam': '2'})` does.
 - Refuse a `key_cast` or `value_cast` that is neither `None` nor callable
   when a `CastedDict` or `LazyCastedDict` is created. `CastedDict({'a': 1})`
   returned `{}` in 4.2.2, because the mapping was taken for the key cast, and
