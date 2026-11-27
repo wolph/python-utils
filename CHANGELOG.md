@@ -109,6 +109,17 @@
   decimal.Decimal(100))` raised `TypeError` and now returns
   `Decimal('50.0')`. `int`, `bool`, `float` and `Decimal` arguments keep
   their path.
+- Raise `ValueError` in `remap` for a bound that is nan or infinite, on the
+  float and on the Decimal path. `remap(0.5, float('inf'), float('inf'),
+  0.0, 1.0)` returned `nan` in 4.2.2 and
+  `remap(decimal.Decimal('0.5'), decimal.Decimal('Infinity'),
+  decimal.Decimal('Infinity'), 0, 1)` raised `decimal.InvalidOperation`.
+  Both now raise `ValueError: old_min must be finite`. The same goes for
+  calls that returned a number with such a bound:
+  `remap(0.5, 0.0, 1.0, 0.0, float('inf'))` returned `inf` and
+  `remap(decimal.Decimal('0.5'), decimal.Decimal('NaN'),
+  decimal.Decimal('NaN'), 0, 1)` returned `Decimal('NaN')`. A `value` that
+  is nan or infinite keeps its result when the bounds are finite.
 
 ## 4.2.2 - 2026-11-13
 
