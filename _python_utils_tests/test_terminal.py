@@ -572,3 +572,94 @@ def test_tput_needs_positive_sizes(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.tput = output
     assert terminal.get_terminal_size() == expected
+
+
+class FakeConsole:
+    """A Windows console with a fixed screen buffer.
+
+    Attributes:
+        window: The ``(left, top, right, bottom)`` of the visible window,
+            all inclusive, or ``None`` when the handle is not a console.
+        handles: The standard handles that were asked for.
+        windll: A ``ctypes.windll`` whose ``kernel32`` has the two console
+            calls that the Windows branch uses.
+    """
+
+    def __init__(self, window: tuple[int, int, int, int] | None) -> None:
+        """Store the window that the console reports."""
+        self.window: tuple[int, int, int, int] | None = window
+        self.handles: list[int] = []
+        self.windll: types.SimpleNamespace = types.SimpleNamespace(
+            kernel32=types.SimpleNamespace(
+                GetStdHandle=self.get_std_handle,
+                GetConsoleScreenBufferInfo=self.get_screen_buffer_info,
+            )
+        )
+
+    def get_std_handle(self, number: int) -> int:
+        """Return a handle for the standard stream ``number``."""
+        self.handles.append(number)
+        return 7
+
+    def get_screen_buffer_info(self, handle: int, buffer: typing.Any) -> int:
+        """Fill ``buffer`` with a ``CONSOLE_SCREEN_BUFFER_INFO``."""
+        assert handle == 7
+        if self.window is None:
+            return 0
+
+        # A buffer of 200 by 9001 cells, the cursor, the attributes, the
+        # visible window and the largest possible window.
+        buffer.raw = struct.pack(
+            'hhhhHhhhhhh', 200, 9001, 0, 0, 7, *self.window, 200, 60
+        )
+        return 1
+
+
+@pytest.mark.parametrize(
+    ('window', 'expected'),
+    [
+        ((0, 0, 79, 24), (80, 25)),
+        ((0, 8976, 119, 9000), (120, 25)),
+        ((10, 5, 10, 5), (1, 1)),
+        (None, None),
+    ],
+    ids=str,
+)
+def test_windows_console_window_is_inclusive(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    window: tuple[int, int, int, int] | None,
+    expected: tuple[int, int] | None,
+) -> None:
+    """Count the last column and row of the Windows console window (W1).
+
+    The window of a console screen buffer is given by the coordinates of
+    its first and last cell, so a window from column 0 to 79 is 80 wide.
+    4.2.2 subtracted the two and came out one short both ways. The console
+    is a stub here: this is not verified on Windows.
+    """
+    console: FakeConsole = FakeConsole(window)
+    monkeypatch.setattr(ctypes, 'windll', console.windll, raising=False)
+    probe: typing.Any = vars(terminal)['_get_terminal_size_windows']
+    assert probe() == expected
+    assert console.handles == [-12]
+
+
+def test_windows_console_through_get_terminal_size(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report the Windows console like any measured terminal (W1)."""
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    monkeypatch.setattr(
+        ctypes, 'windll', FakeConsole((0, 0, 119, 29)).windll, raising=False
+    )
+    fake.tput = (b'80', b'24')
+    assert terminal.get_terminal_size() == (119, 30)
+    assert fake.tput_calls == []
+
+    monkeypatch.setattr(
+        ctypes, 'windll', FakeConsole(None).windll, raising=False
+    )
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]

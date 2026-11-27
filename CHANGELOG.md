@@ -119,6 +119,12 @@
   checks every file descriptor on its own, so a terminal without a window
   size on standard input, which answers `(0, 0)`, no longer hides a sized
   terminal on standard error.
+- Count the last column and row of the Windows console window (W1). The
+  Windows branch of `get_terminal_size` computed `right - left` and
+  `bottom - top` from window coordinates that are both inclusive, so a
+  window of 80 by 25 came out as `(79, 24)`. It now computes
+  `right - left + 1` and `bottom - top + 1`. This branch is tested with a
+  stubbed console buffer and was not run on Windows.
 
 ## 4.2.2 - 2026-11-13
 
