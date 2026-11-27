@@ -31,6 +31,33 @@ def _wrong_batch_size_type(batch_size: typing.Any) -> TypeError:
     )
 
 
+def _batch_size_to_int(batch_size: typing.Any) -> int | None:
+    """Convert a batch size to an int, which settles its type.
+
+    Returns:
+        The size with its fraction cut off, which the caller compares with
+        the size itself. None for nan and the infinities, which have no
+        int.
+
+    Raises:
+        TypeError: If the size is not a number, or has an imaginary part.
+    """
+    if isinstance(batch_size, (str, bytes, bytearray)):
+        # `int()` would read the text as a number.
+        raise _wrong_batch_size_type(batch_size)
+    number: typing.Any = batch_size
+    if isinstance(batch_size, complex) and not batch_size.imag:
+        # `2 + 0j` equals 2 and always batched by two. `int()` refuses it.
+        number = batch_size.real
+    try:
+        return int(number)
+    except TypeError:
+        raise _wrong_batch_size_type(batch_size) from None
+    except (ValueError, OverflowError):
+        # nan and the infinities.
+        return None
+
+
 def _checked_batch_size(batch_size: typing.Any) -> int:
     """Return the batch size as an int, or raise when it is not one.
 
@@ -43,21 +70,7 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
         TypeError: If the size is not a number, or has an imaginary part.
         ValueError: If the size does not equal an integer of at least 1.
     """
-    if isinstance(batch_size, (str, bytes, bytearray)):
-        # `int()` would read the text as a number.
-        raise _wrong_batch_size_type(batch_size)
-    number: typing.Any = batch_size
-    if isinstance(batch_size, complex) and not batch_size.imag:
-        # `2 + 0j` equals 2 and always batched by two. `int()` refuses it.
-        number = batch_size.real
-    size: int | None
-    try:
-        size = int(number)
-    except TypeError:
-        raise _wrong_batch_size_type(batch_size) from None
-    except (ValueError, OverflowError):
-        # nan and the infinities.
-        size = None
+    size: int | None = _batch_size_to_int(batch_size)
     if size is None or size != batch_size or size < 1:
         raise ValueError(
             'batch_size must be an integer of at least 1: '
@@ -82,6 +95,10 @@ def _abatcher_batch_size(
         ValueError: If the size does not equal an integer of at least 1,
             or if there is neither a size nor an interval.
     """
+    if batch_size is not None:
+        # The type of a size that was passed in is checked before anything
+        # reads it as a missing one: `''` and `[]` are as false as None.
+        _batch_size_to_int(batch_size)
     if interval:
         if batch_size is None:
             return None
