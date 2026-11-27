@@ -21,7 +21,6 @@ import numbers
 import operator
 import re
 import sys
-import types
 import typing
 
 from python_utils import _aliases
@@ -500,10 +499,20 @@ def _is_fraction(number: object) -> bool:
     """Tell whether a number is a ``fractions.Fraction``.
 
     The ``fractions`` module is only looked up, never imported: a Fraction
-    cannot exist before its module is loaded.
+    cannot exist before its module is loaded. Another thread may be importing
+    it right now, and Python lists a module in ``sys.modules`` before its
+    body has run, so a module without a ``Fraction`` yet has no instances
+    either.
     """
-    fractions: types.ModuleType | None = sys.modules.get('fractions')
-    return fractions is not None and isinstance(number, fractions.Fraction)
+    # A Fraction is a ``numbers.Rational``, so anything else, such as a
+    # ``float`` or a ``Decimal``, needs no lookup.
+    if not isinstance(number, numbers.Rational):
+        return False
+
+    fraction: type[object] | None = getattr(
+        sys.modules.get('fractions'), 'Fraction', None
+    )
+    return fraction is not None and isinstance(number, fraction)
 
 
 def _is_inexact_real(number: object) -> bool:
