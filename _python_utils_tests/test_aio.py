@@ -253,6 +253,89 @@ async def test_acount_rejects_nan_stop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,length',
+    [
+        (decimal.Decimal('1e400'), 1, None, 3),
+        (decimal.Decimal('-1e400'), -1, None, 3),
+        (0, decimal.Decimal('1e400'), None, 3),
+        (fractions.Fraction(10**400), 1, None, 3),
+        (fractions.Fraction(-(10**400)), 1, None, 3),
+        (0, fractions.Fraction(10**400), None, 3),
+        (
+            fractions.Fraction(10**400),
+            1,
+            fractions.Fraction(10**400) + 2,
+            2,
+        ),
+        (
+            decimal.Decimal('1e400'),
+            decimal.Decimal('1e400'),
+            decimal.Decimal('3e400'),
+            2,
+        ),
+    ],
+    ids=[
+        'decimal_start',
+        'negative_decimal_start',
+        'decimal_step',
+        'fraction_start',
+        'negative_fraction_start',
+        'fraction_step',
+        'fraction_stop',
+        'decimal_stop',
+    ],
+)
+async def test_acount_finite_numbers_beyond_float_keep_counting(
+    start: types.Any, step: types.Any, stop: types.Any, length: int
+) -> None:
+    """Count a finite ``Decimal`` or ``Fraction`` that no float can hold."""
+    # As a float the Decimal is infinity and the Fraction does not convert,
+    # but both are finite and count in their own arithmetic.
+    items: types.List[types.Any] = await count(start, step, stop, limit=3)
+
+    assert items == [start + index * step for index in range(length)]
+    assert all(
+        isinstance(item, (decimal.Decimal, fractions.Fraction))
+        for item in items
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', [None, 3])
+@pytest.mark.parametrize(
+    'start,step,message',
+    [
+        (decimal.Decimal('sNaN'), 1, 'start must be finite'),
+        (0, decimal.Decimal('sNaN'), 'step must be finite'),
+        (decimal.Decimal(0), decimal.Decimal('sNaN'), 'step must be finite'),
+    ],
+    ids=['start', 'step', 'decimal_step'],
+)
+async def test_acount_rejects_signalling_nan(
+    start: types.Any, step: types.Any, message: str, stop: types.Any
+) -> None:
+    """Raise the ``ValueError`` of the argument for a signalling nan."""
+    with pytest.raises(ValueError, match=message):
+        await count(start, step, stop, limit=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', ['NaN', 'sNaN', '-NaN', '-sNaN'])
+@pytest.mark.parametrize(
+    'start,step', [(0, 1), (0.0, 1.0), (decimal.Decimal(0), 1)]
+)
+async def test_acount_rejects_decimal_nan_stop(
+    start: types.Any, step: types.Any, stop: str
+) -> None:
+    """Raise ``ValueError`` for a nan ``stop``, quiet or signalling."""
+    # Comparing a signalling nan raises `decimal.InvalidOperation` in the
+    # default context, even with `==`.
+    with pytest.raises(ValueError, match='stop must not be nan'):
+        await count(start, step, decimal.Decimal(stop), limit=3)
+
+
+@pytest.mark.asyncio
 async def test_acount_overflow_without_stop() -> None:
     """Raise ``OverflowError`` for a value beyond float without a stop."""
     items: types.List[float] = []
