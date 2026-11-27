@@ -26,6 +26,13 @@
   `format_time(datetime.datetime(1, 1, 1, 0, 0, 30),
   datetime.timedelta(days=7))` raised `ValueError: year 0 is out of range`
   and now returns `'0001-01-01 00:00:00'`.
+- Stop `format_time` from rounding a naive datetime far from 1970 through
+  a float timestamp. `format_time(datetime.datetime(3000, 12, 31, 23, 59, 59,
+  999999))` returned `'3001-01-01 00:00:00'` in 4.2.2 and now returns
+  `'3000-12-31 23:59:59'`. `format_time(datetime.datetime(2300, 1, 1, 0, 0,
+  0, 999999), datetime.timedelta(microseconds=1))` returned
+  `'2300-01-01 00:00:00.999998'` and now returns
+  `'2300-01-01 00:00:00.999999'`.
 
 ## 4.2.2 - 2026-11-13
 

@@ -579,6 +579,51 @@ def test_format_time_naive_truncation_stops_at_minimum(zone: str) -> None:
         assert python_utils.format_time(value, week) == '0001-01-01 00:00:00'
 
 
+@pytest.mark.parametrize('zone', LOCAL_ZONES)
+@pytest.mark.parametrize(
+    'value,precision,expected',
+    [
+        (
+            datetime.datetime(3000, 12, 31, 23, 59, 59, 999999),
+            datetime.timedelta(seconds=1),
+            '3000-12-31 23:59:59',
+        ),
+        (
+            datetime.datetime(1000, 6, 15, 12, 30, 30, 999999),
+            datetime.timedelta(seconds=1),
+            '1000-06-15 12:30:30',
+        ),
+        (
+            datetime.datetime(9999, 6, 15, 12, 30, 30, 999999),
+            datetime.timedelta(seconds=1),
+            '9999-06-15 12:30:30',
+        ),
+        (
+            datetime.datetime(2300, 1, 1, 0, 0, 0, 999999),
+            datetime.timedelta(microseconds=1),
+            '2300-01-01 00:00:00.999999',
+        ),
+        (
+            datetime.datetime(1600, 12, 31, 23, 59, 59, 999999),
+            datetime.timedelta(microseconds=1),
+            '1600-12-31 23:59:59.999999',
+        ),
+    ],
+)
+def test_format_time_never_rounds_naive_up(
+    zone: str,
+    value: datetime.datetime,
+    precision: datetime.timedelta,
+    expected: str,
+) -> None:
+    """Keep the last microsecond of a second far away from 1970 in it."""
+    # In float seconds since 1970 these dates are more than a microsecond
+    # apart, so a float timestamp lands on the next second or the previous
+    # microsecond.
+    with local_zone(zone):
+        assert python_utils.format_time(value, precision) == expected
+
+
 class _NoTimestamp(datetime.datetime):
     """A datetime whose platform cannot give it a timestamp."""
 
