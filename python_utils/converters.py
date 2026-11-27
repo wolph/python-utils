@@ -58,7 +58,11 @@ def to_int(
     WHen a string is given, re.compile will be run over it first
 
     The last group of the regexp will be used as value. A regexp without a
-    group uses the whole match.
+    group uses the whole match, and so does a last group that took no part in
+    the match:
+
+    >>> to_int('12', regexp=r'(\d+)|(a)', default=-1)
+    12
 
     With ``regexp=True`` only the first run of digits is used. A sign, a
     decimal point and an exponent are not part of it, so the result can differ
@@ -146,9 +150,11 @@ def to_int(
                 return default
 
             # A pattern without a capture group has no last group, so the
-            # whole match is the value.
+            # whole match is the value. The same goes for a last group that
+            # took no part in the match, which is ``None``.
             groups: tuple[str | None, ...] = match.groups()
-            input_ = groups[-1] if groups else match.group(0)
+            last: str | None = groups[-1] if groups else None
+            input_ = match.group(0) if last is None else last
 
         if input_ is None:
             return default
@@ -185,7 +191,11 @@ def to_float(
     When a string is given, re.compile will be run over it first
 
     The first group of the regexp will be used as value. A regexp without a
-    group uses the whole match.
+    group uses the whole match, and so does a first group that took no part
+    in the match:
+
+    >>> to_float('12', regexp=r'(a)?\d+', default=-1)
+    12.0
 
     With ``regexp=True`` only the first run of digits is used, with the
     decimal part that follows it. A sign, a leading decimal point and an
@@ -270,8 +280,10 @@ def to_float(
                 return default
 
             # A pattern without a capture group has no first group, so the
-            # whole match is the value.
-            input_ = match.group(1) if match.groups() else match.group(0)
+            # whole match is the value. The same goes for a first group that
+            # took no part in the match, which is ``None``.
+            first: str | None = match.group(1) if match.groups() else None
+            input_ = match.group(0) if first is None else first
         return float(input_)
     except exception:
         return default
