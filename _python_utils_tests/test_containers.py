@@ -2909,3 +2909,50 @@ def test_casted_dict_union_raises_cast_errors_of_other(
 
     assert merged == {}
     assert raw_items(values) == before
+
+
+class DroppingIndex:
+    """An index that removes the first item of a deque when it is read."""
+
+    def __init__(self, values: collections.deque[int], result: int) -> None:
+        """Store the deque to change and the integer to return."""
+        self.values: collections.deque[int] = values
+        self.result: int = result
+        self.uses: int = 0
+
+    def __index__(self) -> int:
+        """Remove the first item and return the integer."""
+        self.uses += 1
+        self.values.popleft()
+        return self.result
+
+
+@pytest.mark.parametrize(
+    'parts,changing',
+    [
+        ((-1, None, None), 0),
+        ((4, None, -1), 0),
+        ((None, 4, None), 1),
+        ((None, -1, None), 1),
+        ((None, None, -1), 2),
+        ((None, None, 2), 2),
+        ((None, None, -(2**100)), 2),
+    ],
+)
+def test_sliceable_deque_slice_index_that_changes_the_deque(
+    parts: tuple[int | None, int | None, int | None], changing: int
+) -> None:
+    """Slice the deque as it is after the parts of the slice were read."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        range(6)
+    )
+    index: typing.Any = DroppingIndex(
+        values, typing.cast(int, parts[changing])
+    )
+    given: list[typing.Any] = list(parts)
+    given[changing] = index
+    part: containers.SliceableDeque[int] = values[slice(*given)]
+
+    assert index.uses == 1
+    assert list(values) == [1, 2, 3, 4, 5]
+    assert list(part) == [1, 2, 3, 4, 5][slice(*parts)]

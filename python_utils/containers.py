@@ -1748,6 +1748,10 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             SliceableDeque([6, 7, 8], maxlen=5)
         """
         if isinstance(index, slice):
+            # Every part of the slice is read before the length. A part
+            # with an `__index__` method can change the deque, and the
+            # positions have to fit the deque as it is after that.
+            index = _resolved_slice(index)
             start, stop, step = index.indices(len(self))
             return self._from_items(self._slice_items(start, stop, step))
 
