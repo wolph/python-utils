@@ -125,6 +125,15 @@
   window of 80 by 25 came out as `(79, 24)`. It now computes
   `right - left + 1` and `bottom - top + 1`. This branch is tested with a
   stubbed console buffer and was not run on Windows.
+- Raise `ImportError` in `import_global` for a dotted name that does not
+  end at a module (S17). `import_global('collections.OrderedDict')` copied
+  12 method names of the class, such as `clear` and `copy`, into the global
+  scope in 4.2.2, and `import_global('os.path.join')` did nothing without
+  an error. Both now raise `ImportError` saying that the target is not a
+  module, which `exceptions=ImportError` catches like any other. An object
+  of another type that is registered in `sys.modules` still counts as a
+  module. The test `test_import_global_looks_an_attribute_up_once` used a
+  list as its target and now uses a module.
 
 ## 4.2.2 - 2026-11-13
 

@@ -13,6 +13,7 @@ Functions:
 """
 
 import importlib
+import sys
 import types
 import typing
 
@@ -67,6 +68,28 @@ def _get_attribute(module: typing.Any, attr: str, name: str) -> typing.Any:
         raise ImportError(f'No module named {name}') from error
 
 
+def _is_module(candidate: object) -> bool:
+    """Return whether ``candidate`` is something to import names from.
+
+    That is a module, or any other object that the import system holds as
+    one: a module may replace itself in ``sys.modules`` with an object of
+    another type.
+
+    Args:
+        candidate: The object that a dotted name led to.
+
+    Returns:
+        ``True`` for a module, ``False`` for any other attribute.
+    """
+    if isinstance(candidate, types.ModuleType):
+        return True
+
+    # A `None` in `sys.modules` blocks an import, it is not a module.
+    return candidate is not None and any(
+        module is candidate for module in tuple(sys.modules.values())
+    )
+
+
 #: The highest ``level`` that ``__import__`` takes, the maximum of a C int.
 _MAX_LEVEL: int = 2**31 - 1
 
@@ -115,7 +138,9 @@ def import_global(  # noqa: C901
     it will be overwritten with `sys.path`
 
     Args:
-        name (str): the name of the module to import, e.g. sys
+        name (str): the name of the module to import, e.g. sys. A dotted
+            name has to end at a module: ``collections.OrderedDict`` names
+            a class and raises ``ImportError``.
         modules (list[str]): the names to import from the module, use None
             for everything. An empty list also imports everything. A single
             name needs a list as well, a bare string is read as a collection
@@ -137,7 +162,8 @@ def import_global(  # noqa: C901
         ValueError: When ``level`` is above ``2**31 - 1``.
         ImportError: When the module cannot be imported, which includes a
             relative ``name`` in a scope that names no package, spec or
-            module to start from.
+            module to start from, and a ``name`` that leads to an object
+            that is not a module.
     """
     # The annotation is a promise of the caller, the check is for the rest.
     candidate: object = typing.cast(object, name)
@@ -204,6 +230,12 @@ def import_global(  # noqa: C901
                 if not multi_dot or isinstance(error, ModuleNotFoundError):
                     raise
                 raise ModuleNotFoundError(str(error), name=name) from error
+
+            # A dotted name can end at a class, a function or a constant.
+            # Importing "everything" from one of those would copy its
+            # methods into the scope, or nothing at all.
+            if not _is_module(module):
+                raise ImportError(f'{name} is not a module')
 
             # If no list of modules is given, autodetect from either __all__
             # or a dir() of the module
