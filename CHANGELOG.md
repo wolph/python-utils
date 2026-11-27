@@ -74,6 +74,12 @@
   instance attributes and slots, so a subclass with its own `__init__` or
   `__new__` signature keeps its items and attributes where 4.2.2 returned an
   empty deque or raised `TypeError`.
+- Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice
+  up by its position, and a deque walks to a position from one of its ends,
+  so `d[:]` took time quadratic in the length of the deque. A slice now
+  reads the deque once, forwards or in reverse for a negative step, and the
+  time is linear. The results are those of `list` slicing for every start,
+  stop and step, as before.
 
 ## 4.2.2 - 2026-11-13
 
