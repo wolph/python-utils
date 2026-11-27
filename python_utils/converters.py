@@ -459,7 +459,9 @@ def scale_1024(
         except OverflowError:
             # A number that is too large for a float, such as
             # ``Fraction(10**400)``, counts as infinity with its own sign.
-            exact = -math.inf if x < 0 else math.inf
+            # It is not zero, so ``<=`` tells the sign, which is the one
+            # comparison that 4.2.2 asked of a number.
+            exact = -math.inf if x <= 0 else math.inf
 
         if math.isnan(exact):
             raise ValueError('cannot scale nan')
