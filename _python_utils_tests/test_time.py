@@ -896,6 +896,29 @@ def test_timedelta_to_seconds_whole_seconds_stay_int(
     assert seconds == expected
 
 
+@pytest.mark.parametrize(
+    'delta', [1, 1.5, None, '1', datetime.datetime(2000, 1, 2)]
+)
+def test_timedelta_to_seconds_rejects_other_types(delta: types.Any) -> None:
+    """Raise ``TypeError`` for a value that is not a timedelta."""
+    with pytest.raises(TypeError, match='delta must be a timedelta'):
+        python_utils.timedelta_to_seconds(delta)
+
+
+@pytest.mark.parametrize(
+    'interval,expected',
+    [(1, 1), (1.5, 1.5), (True, True), (datetime.timedelta(seconds=2), 2)],
+)
+def test_delta_to_seconds_keeps_numbers(
+    interval: types.delta_type, expected: types.Number
+) -> None:
+    """Pass a number of seconds through `delta_to_seconds` as it is."""
+    seconds: types.Number = python_utils.delta_to_seconds(interval)
+
+    assert seconds == expected
+    assert type(seconds) is type(expected)
+
+
 def test_timeout_generator_maximum_interval_first_sleep(
     fake_clock: clock.FakeClock,
 ) -> None:

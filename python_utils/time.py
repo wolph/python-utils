@@ -53,7 +53,15 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
     '1.000001'
     >>> '%.6f' % timedelta_to_seconds(timedelta(microseconds=1))
     '0.000001'
+
+    Anything that is not a timedelta raises ``TypeError``. For a value that
+    may be a number of seconds already, use `delta_to_seconds`.
     """
+    if not isinstance(delta, datetime.timedelta):
+        raise TypeError(
+            f'delta must be a timedelta, not {type(delta)}: {delta!r}'
+        )
+
     seconds: int = delta.seconds + delta.days * 60 * 60 * 24
 
     # Only convert to float if needed
