@@ -151,7 +151,9 @@ def listify(
             )
             if result is None:
                 if allow_empty:
-                    return collection(iter(()))
+                    # An empty tuple and not an iterator over one: a
+                    # factory such as `str` or `len` wants the real thing.
+                    return collection(())
                 else:
                     raise TypeError(
                         f'{function} returned `None` and `allow_empty` '

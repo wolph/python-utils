@@ -139,6 +139,37 @@ def test_listify_keeps_metadata() -> None:
     assert list(inspect.signature(numbers).parameters) == ['count']
 
 
+#: A factory for ``listify`` and what it makes of nothing.
+EMPTY_COLLECTIONS: list[tuple[typing.Any, typing.Any]] = [
+    (str, '()'),
+    (len, 0),
+    (repr, '()'),
+    (list, []),
+    (tuple, ()),
+    (set, set()),
+    (dict, {}),
+    (frozenset, frozenset()),
+    (bytes, b''),
+]
+
+
+@pytest.mark.parametrize('collection,expected', EMPTY_COLLECTIONS)
+def test_listify_empty_result_for_none(
+    collection: typing.Callable[[typing.Iterable[typing.Any]], typing.Any],
+    expected: typing.Any,
+) -> None:
+    """Hand the factory an empty collection when the function gives None."""
+
+    @decorators.listify(collection=collection)
+    def nothing() -> None:
+        """Return ``None``, as a function without a ``return`` does."""
+
+    result: typing.Any = nothing()
+
+    assert result == expected
+    assert type(result) is type(expected)
+
+
 class SomeClass:
     """A sample class with classmethods for wrapping tests."""
 
