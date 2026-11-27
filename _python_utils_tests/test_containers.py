@@ -2138,3 +2138,37 @@ def test_sliceable_deque_index_beyond_index_size(index: int) -> None:
         values[index]
 
     assert str(raised.value) == str(expected.value)
+
+
+@pytest.mark.parametrize('set_type', [set, frozenset])
+def test_sliceable_deque_eq_set_types(
+    set_type: type[collections.abc.Set[int]],
+) -> None:
+    """Equal a set or frozenset with the same items and no duplicates."""
+    constructor: typing.Any = set_type
+    unique: containers.SliceableDeque[int] = containers.SliceableDeque([2, 1])
+    repeated: containers.SliceableDeque[int] = containers.SliceableDeque(
+        [1, 1, 2]
+    )
+    empty: containers.SliceableDeque[int] = containers.SliceableDeque()
+    same: typing.Any = constructor({1, 2})
+    larger: typing.Any = constructor({1, 2, 3})
+
+    assert (unique == same) is True
+    assert (unique != same) is False
+    assert (same == unique) is True
+    assert (repeated == same) is False
+    assert (repeated != same) is True
+    assert (unique == larger) is False
+    assert (empty == constructor()) is True
+
+
+def test_sliceable_deque_eq_frozenset_unhashable() -> None:
+    """Compare unequal to a frozenset when an item cannot be hashed."""
+    values: containers.SliceableDeque[list[int]] = containers.SliceableDeque(
+        [[1], [2]]
+    )
+    other: typing.Any = frozenset({1, 2})
+
+    assert (values == other) is False
+    assert (values != other) is True

@@ -106,6 +106,13 @@ s = containers.SliceableDeque([1, 2, 3, 4, 5])
 s[1:4]                  # SliceableDeque([2, 3, 4])
 s[::-1]                 # SliceableDeque([5, 4, 3, 2, 1])
 s == [1, 2, 3, 4, 5]    # True
+s == {5, 4, 3, 2, 1}    # True
 ```
+
+A list or tuple has to hold the same items in the same order. A `set` or
+`frozenset` is equal when the deque holds the same items and none of them
+twice, so `SliceableDeque([1, 1, 2]) == {1, 2}` is `False`. A slice keeps the
+`maxlen` of the deque it was taken from. `pop(index)` only removes the first
+or the last item, and raises `IndexError` for an index in between.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.

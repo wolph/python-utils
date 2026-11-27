@@ -1514,7 +1514,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             Returns the item or slice at the given index.
         __eq__(other: typing.Any) -> bool:
             Checks equality with another object, allowing for comparison with
-             lists, tuples, and sets.
+             lists, tuples, sets and frozensets.
         pop(index: int = -1) -> T:
             Removes and returns the item at the given index. Only supports
             the first and the last item.
@@ -1632,24 +1632,37 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
     def __eq__(self, other: typing.Any) -> bool:
         """
         Checks equality with another object, allowing for comparison with
-        lists, tuples, and sets.
+        lists, tuples, sets and frozensets.
+
+        A list or tuple is equal when it has the same items in the same
+        order. A set or frozenset has no order and no duplicates, so the
+        deque equals it when no item of the deque occurs twice and both
+        hold the same items.
 
         Args:
             other (typing.Any): The object to compare with.
 
         Returns:
             bool: True if the objects are equal, False otherwise.
+
+        Examples:
+            >>> SliceableDeque([2, 1]) == {1, 2}
+            True
+            >>> SliceableDeque([1, 1, 2]) == {1, 2}
+            False
         """
         if isinstance(other, list):
             return list(self) == other
         elif isinstance(other, tuple):
             return tuple(self) == other
-        elif isinstance(other, set):
+        elif isinstance(other, (set, frozenset)):
             try:
-                return set(self) == other
+                items: set[T] = set(self)
             except TypeError:
                 # An unhashable item cannot be in a set.
                 return False
+
+            return len(items) == len(self) and items == other
         else:
             return super().__eq__(other)
 
@@ -1658,7 +1671,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         Checks inequality as the opposite of `__eq__`.
 
         `collections.deque` has its own `__ne__`, which does not know about
-        the lists, tuples and sets that `__eq__` accepts.
+        the lists, tuples, sets and frozensets that `__eq__` accepts.
 
         Args:
             other (typing.Any): The object to compare with.
