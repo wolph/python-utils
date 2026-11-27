@@ -131,6 +131,14 @@
   `remap(1.0, 0, 0, 0.0, 1.0)` now reports `Input range (0 to 0) is empty`,
   where 4.2.2 wrote `(0.0-0.0)`. Such results are calculated with
   `fractions.Fraction`, which `remap` imports on the first such call.
+- Return the exact result from `remap` when the inputs are finite and the
+  offset or a range is not, because it is wider than the largest float.
+  `remap(0.0, -1e308, 1e308, 0.0, 1.0)` returned `0.0` in 4.2.2 and now
+  returns `0.5`. `remap(1e308, -1e308, 1e308, 0.0, 1.0)` returned `nan` and
+  now returns `1.0`, and `remap(0.5, 0.0, 1.0, -1e308, 1e308)` returned
+  `inf` and now returns `0.0`. A result that is itself beyond the float
+  range is still infinity, and a `value` that is nan or infinite keeps its
+  result.
 
 ## 4.2.2 - 2026-11-13
 

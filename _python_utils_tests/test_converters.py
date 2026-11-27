@@ -185,9 +185,9 @@ def test_remap_preserves_decimal_arithmetic(value: str) -> None:
     [
         (math.inf, 0.0, 1.0, 0.0, 1.0, math.inf),
         (math.nan, 0.0, 1.0, 0.0, 1.0, math.nan),
-        (1e308, -1e308, 1e308, 0.0, 1.0, math.nan),
-        (0.0, -1e308, 1e308, 0.0, 1e308, math.nan),
-        (1e308, 0.0, 1e308, -1e308, 1e308, math.inf),
+        (1e308, -1e308, 1e308, 0.0, 1.0, 1.0),
+        (0.0, -1e308, 1e308, 0.0, 1e308, 5e307),
+        (1e308, 0.0, 1e308, -1e308, 1e308, 1e308),
         (1e308, 0.0, 0.5, 0.0, 2.0, math.inf),
     ],
 )
@@ -199,7 +199,11 @@ def test_remap_preserves_nonfinite_arithmetic(
     new_max: float,
     expected: float,
 ) -> None:
-    """Leave nonfinite inputs, differences and final overflow unchanged."""
+    """Leave a nonfinite value and a final overflow unchanged.
+
+    Since C3 the rows with finite inputs give the exact result, where a
+    difference that left the float range used to end in nan or infinity.
+    """
     result = converters.remap(value, old_min, old_max, new_min, new_max)
     if math.isnan(expected):
         assert math.isnan(result)
@@ -878,3 +882,29 @@ def test_remap_rounded_promotion_keeps_its_result() -> None:
     assert converters.remap(3, 0, 10**300, 0.0, 7.0) == (
         3.0 * 7.0 / float(10**300)
     )
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((0.0, -1e308, 1e308, 0.0, 1.0), 0.5),
+        ((1e308, -1e308, 1e308, 0.0, 1.0), 1.0),
+        ((1e308, -1e308, 0.0, 0.0, 1.0), 2.0),
+        ((0.5, 0.0, 1.0, -1e308, 1e308), 0.0),
+        ((0.25, 0.0, 1.0, -1e308, 1e308), -5e307),
+        ((-1e308, 1e308, -1e308, 1e308, -1e308), -1e308),
+    ],
+    ids=[
+        'input range',
+        'input range and offset',
+        'offset',
+        'output range',
+        'output range off centre',
+        'both ranges',
+    ],
+)
+def test_remap_wide_ranges(
+    arguments: tuple[float, ...], expected: float
+) -> None:
+    """Remap exactly when an offset or range leaves the float range (C3)."""
+    assert converters.remap(*arguments) == expected

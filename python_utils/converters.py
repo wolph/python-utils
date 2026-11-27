@@ -592,10 +592,21 @@ def _remap_float_arithmetic(
     new_min: float,
     new_max: float,
 ) -> float | None:
-    """Remap finite floats with the arithmetic of 4.2.2."""
+    """Remap finite floats as 4.2.2 did, or return ``None``.
+
+    ``None`` means that float arithmetic lost the result on the way: the
+    offset or a range left the float range.
+    """
     offset: float = value - old_min
     old_range: float = old_max - old_min
     new_range: float = new_max - new_min
+    if not (
+        math.isfinite(offset)
+        and math.isfinite(old_range)
+        and math.isfinite(new_range)
+    ):
+        return None
+
     product: float = offset * new_range
     if (
         (math.isinf(product) or product == 0)
@@ -920,6 +931,11 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     100.0
     >>> remap(2**53 + 1, 2**53, 2**53 + 1, 0.0, 1.0)
     1.0
+
+    The same goes for a range that is wider than the largest ``float``:
+
+    >>> remap(0.0, -1e308, 1e308, 0.0, 1.0)
+    0.5
 
     I added using decimal.Decimal so floating point math errors can be avoided.
     Here is an example of a floating point math error
