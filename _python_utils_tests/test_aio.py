@@ -5,6 +5,7 @@ import datetime
 import decimal
 import fractions
 import itertools
+import time
 
 import pytest
 
@@ -225,6 +226,33 @@ async def test_acount_decimal_stop_is_compared_as_it_is(
     )
 
     assert items == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop',
+    [
+        (1.0, 1.0, '1e-999999999'),
+        (1.0, 0.5, '9e-999999999999999999'),
+        (-1.0, -1.0, '-1e-999999999'),
+        (1.0, 1.0, '-1e999999999'),
+        (-1.0, -1.0, '1e999999999'),
+    ],
+    ids=['tiny', 'tiniest', 'negative_tiny', 'negative_huge', 'huge'],
+)
+async def test_acount_decimal_stop_already_reached_ends_at_once(
+    start: float, step: float, stop: str
+) -> None:
+    """End a count that starts past a ``Decimal`` stop without any cost."""
+    # The stop lies between zero and the first value, or far on the other
+    # side of it. Written out as a ratio of ints it would have a
+    # denominator of a billion digits, which `_NoRatio` refuses to build.
+    began: float = time.perf_counter()
+
+    items: types.List[float] = await count(start, step, _NoRatio(stop))
+
+    assert items == []
+    assert time.perf_counter() - began < 1
 
 
 @pytest.mark.asyncio
