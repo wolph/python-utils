@@ -1,8 +1,10 @@
 """Tests for the timeout generators in ``python_utils.time``."""
 
 import asyncio
+import contextlib
 import datetime
 import itertools
+import os
 import time
 from types import SimpleNamespace
 
@@ -15,6 +17,28 @@ from python_utils import types
 #: Far longer than every timeout in this module, so a generator that sleeps
 #: this long is always interrupted first.
 STALL: float = 10.0
+
+#: Local zones for the tests that must not depend on one: no offset, an
+#: offset of 5:30 and a zone with daylight saving time.
+LOCAL_ZONES: types.List[str] = ['UTC', 'Asia/Kolkata', 'Europe/Amsterdam']
+
+
+@contextlib.contextmanager
+def local_zone(name: str) -> types.Generator[None, None, None]:
+    """Make ``name`` the local time zone of the process for a while."""
+    # Windows has no `tzset`. The local zone stays what it is there.
+    tzset: types.Callable[[], None] = getattr(time, 'tzset', lambda: None)
+    previous: types.Optional[str] = os.environ.get('TZ')
+    os.environ['TZ'] = name
+    tzset()
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ['TZ']
+        else:
+            os.environ['TZ'] = previous
+        tzset()
 
 
 @pytest.mark.parametrize(
@@ -500,6 +524,61 @@ def test_format_time_outside_platform_timestamp_range(
     assert python_utils.format_time(value, precision) == expected
 
 
+@pytest.mark.parametrize('zone', LOCAL_ZONES)
+@pytest.mark.parametrize(
+    'value,precision,expected',
+    [
+        (
+            datetime.datetime(2024, 6, 15, 13, 45, 30),
+            datetime.timedelta(hours=1),
+            '2024-06-15 13:00:00',
+        ),
+        (
+            datetime.datetime(2024, 6, 15, 13, 45, 30),
+            datetime.timedelta(minutes=30),
+            '2024-06-15 13:30:00',
+        ),
+        (
+            datetime.datetime(2024, 6, 15, 13, 45, 30),
+            datetime.timedelta(days=1),
+            '2024-06-15 00:00:00',
+        ),
+        # This wall time does not exist in Amsterdam, the clock went from
+        # 02:00 to 03:00 that night. A naive datetime has no zone to skip in.
+        (
+            datetime.datetime(2024, 3, 31, 2, 30),
+            datetime.timedelta(seconds=1),
+            '2024-03-31 02:30:00',
+        ),
+        # The offset of Kolkata in 1900 was 5:53:20, seconds included.
+        (
+            datetime.datetime(1900, 1, 2, 3, 4, 5),
+            datetime.timedelta(minutes=1),
+            '1900-01-02 03:04:00',
+        ),
+    ],
+)
+def test_format_time_truncates_naive_on_wall_clock(
+    zone: str,
+    value: datetime.datetime,
+    precision: datetime.timedelta,
+    expected: str,
+) -> None:
+    """Truncate a naive datetime on its own clock in every local zone."""
+    with local_zone(zone):
+        assert python_utils.format_time(value, precision) == expected
+
+
+@pytest.mark.parametrize('zone', LOCAL_ZONES)
+def test_format_time_naive_truncation_stops_at_minimum(zone: str) -> None:
+    """Return the first datetime when the truncated one would precede it."""
+    value: datetime.datetime = datetime.datetime(1, 1, 1, 0, 0, 30)
+    week: datetime.timedelta = datetime.timedelta(days=7)
+
+    with local_zone(zone):
+        assert python_utils.format_time(value, week) == '0001-01-01 00:00:00'
+
+
 class _NoTimestamp(datetime.datetime):
     """A datetime whose platform cannot give it a timestamp."""
 
@@ -533,10 +612,10 @@ def test_format_time_keeps_timestamp_error_for_aware() -> None:
         python_utils.format_time(value)
 
 
-def test_format_time_keeps_max_when_wall_clock_overflows(
+def test_format_time_minimum_without_fromtimestamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Return the 4.2.1 maximum when neither conversion can format it."""
+    """Return the first datetime without asking the platform for it."""
 
     class NoFromTimestamp(datetime.datetime):
         """Simulate a platform unable to convert the timestamp back."""
@@ -559,7 +638,7 @@ def test_format_time_keeps_max_when_wall_clock_overflows(
     )
     value = NoFromTimestamp(1, 1, 2)
     result = python_utils.format_time(value, datetime.timedelta(days=7))
-    assert result == str(datetime.datetime.max)
+    assert result == '0001-01-01 00:00:00'
 
 
 @pytest.mark.parametrize('error', [OverflowError, OSError, ValueError])
