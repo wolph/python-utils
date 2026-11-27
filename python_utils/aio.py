@@ -37,10 +37,34 @@ def _is_finite(value: typing.Any) -> bool:
         return True
 
 
+def _check_number(value: typing.Any, name: str) -> None:
+    """Raise ``TypeError`` for a value that ``itertools.count`` refuses.
+
+    ``acount`` counted with ``itertools.count`` before, and that takes
+    numbers only. Asking it keeps the same line between what counts and
+    what does not: ``Decimal``, ``Fraction`` and complex numbers do, text
+    and lists do not, although ``'a' + 2 * 'b'`` has a result.
+    """
+    try:
+        itertools.count(value)
+    except TypeError:
+        raise TypeError(
+            f'{name} must be a number, not {type(value)}: '
+            f'{_special.describe(value)}'
+        ) from None
+
+
 def _check_count_arguments(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> None:
-    """Raise ``ValueError`` for arguments that give a count without end."""
+    """Raise for arguments that are no numbers or give a count without end.
+
+    Raises:
+        TypeError: If ``start`` or ``step`` is not a number.
+        ValueError: If the count would never end or never move.
+    """
+    _check_number(start, 'start')
+    _check_number(step, 'step')
     if not _is_finite(start):
         raise ValueError(f'start must be finite: {_special.describe(start)}')
     if not _is_finite(step):
@@ -179,6 +203,9 @@ async def acount(
         The successive counter values.
 
     Raises:
+        TypeError: If ``start`` or ``step`` is not a number, by the rule of
+            ``itertools.count``. It is raised when the first value is
+            requested, as the ``ValueError`` is.
         ValueError: If ``start`` or ``step`` is nan or infinite, if ``stop``
             is nan, or if ``step`` is zero while ``stop`` is given, as for
             ``range``. It is raised when the first value is requested.

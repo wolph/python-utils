@@ -1,6 +1,7 @@
 """Tests for the async helpers in ``python_utils.aio``."""
 
 import asyncio
+import datetime
 import decimal
 import fractions
 import itertools
@@ -206,6 +207,37 @@ async def test_acount_rejects_nan_and_infinity(
     """Raise for a start or step that never gets anywhere."""
     with pytest.raises(ValueError, match=message):
         await count(start, step, stop, limit=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', [None, 3])
+@pytest.mark.parametrize(
+    'start,step,message',
+    [
+        ('a', 'b', 'start must be a number'),
+        ('a', 1, 'start must be a number'),
+        ([], 1, 'start must be a number'),
+        (None, 1, 'start must be a number'),
+        (datetime.timedelta(1), 1, 'start must be a number'),
+        (0, 'b', 'step must be a number'),
+        (0.5, 'b', 'step must be a number'),
+        (0, [1], 'step must be a number'),
+        (0, None, 'step must be a number'),
+        (0, datetime.timedelta(1), 'step must be a number'),
+    ],
+    ids=str,
+)
+async def test_acount_rejects_start_and_step_that_are_no_number(
+    start: types.Any, step: types.Any, message: str, stop: types.Any
+) -> None:
+    """Raise ``TypeError`` before the first value, as ``count`` does."""
+    # Without the check `'a' + index * 'b'` counts 'a', 'ab', 'abb' and on.
+    with pytest.raises(TypeError, match=message):
+        await count(start, step, stop, limit=3)
+
+    # The arguments that `itertools.count` takes are the ones that count.
+    with pytest.raises(TypeError):
+        itertools.count(start, step)
 
 
 @pytest.mark.asyncio
