@@ -773,6 +773,69 @@ def test_format_time_without_platform_conversion(
     assert python_utils.format_time(value) == expected
 
 
+#: One timestamp for every branch of ``format_time``.
+EVERY_TIMESTAMP_TYPE: types.List[types.Any] = [
+    1.234,
+    '1.234',
+    float('nan'),
+    datetime.timedelta(seconds=2),
+    datetime.datetime(2000, 1, 2, 3, 4, 5, 6),
+    datetime.datetime(2000, 1, 2, tzinfo=datetime.timezone.utc),
+    datetime.datetime.min,
+    datetime.datetime.max,
+    datetime.date(2000, 1, 2),
+    None,
+    'not a number',
+    object(),
+]
+
+
+@pytest.mark.parametrize('timestamp', EVERY_TIMESTAMP_TYPE)
+@pytest.mark.parametrize(
+    'precision',
+    [
+        datetime.timedelta(0),
+        datetime.timedelta(seconds=-1),
+        datetime.timedelta(microseconds=-1),
+        datetime.timedelta.min,
+    ],
+)
+def test_format_time_rejects_nonpositive_precision(
+    timestamp: types.Any, precision: datetime.timedelta
+) -> None:
+    """Raise one error for a precision of zero or below, checked first."""
+    with pytest.raises(ValueError, match='precision must be positive'):
+        python_utils.format_time(timestamp, precision)
+
+
+@pytest.mark.parametrize('timestamp', EVERY_TIMESTAMP_TYPE)
+@pytest.mark.parametrize('precision', [1, 0.5, None, '1', float('nan')])
+def test_format_time_rejects_precision_of_wrong_type(
+    timestamp: types.Any, precision: types.Any
+) -> None:
+    """Raise ``TypeError`` for a precision that is not a timedelta."""
+    with pytest.raises(TypeError, match='precision must be a timedelta'):
+        python_utils.format_time(timestamp, precision)
+
+
+@pytest.mark.parametrize(
+    'timestamp,precision',
+    [
+        (datetime.timedelta.min, datetime.timedelta(days=7)),
+        (datetime.timedelta(seconds=-3661.5), datetime.timedelta.max),
+        (-1, datetime.timedelta.max),
+    ],
+)
+def test_format_time_timedelta_truncation_stops_at_minimum(
+    timestamp: types.timestamp_type, precision: datetime.timedelta
+) -> None:
+    """Return the smallest timedelta when the truncated one precedes it."""
+    result: str = python_utils.format_time(timestamp, precision)
+
+    assert result == str(datetime.timedelta.min)
+    assert result == '-999999999 days, 0:00:00'
+
+
 @pytest.mark.parametrize(
     'delta',
     [

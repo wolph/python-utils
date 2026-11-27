@@ -31,6 +31,17 @@
   subclass goes through the same arithmetic, so `format_time` no longer
   calls `timestamp()` or `fromtimestamp()` and an error from the operators
   of the subclass is raised unchanged.
+- Reject a precision in `format_time` that is not a positive `timedelta`,
+  before the timestamp is looked at. `format_time(1.234,
+  datetime.timedelta(0))` raised `ZeroDivisionError` in 4.2.2 and now raises
+  `ValueError: precision must be positive`. `format_time(1.234,
+  datetime.timedelta(seconds=-1))` returned `'0:00:02'`, a value rounded up,
+  and now raises the same `ValueError`. A precision of another type, such as
+  `format_time(1.234, 1)`, raised `TypeError` for a number and nothing at
+  all for `format_time(None, 1)`, and now always raises `TypeError`.
+  `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
+  `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
+  timedelta.
 - Truncate a naive datetime in `format_time` on the wall clock it shows
   instead of on the UTC grid of the local time zone. With `TZ=Asia/Kolkata`,
   `format_time(datetime.datetime(2024, 6, 15, 13, 45, 30),
