@@ -1399,3 +1399,468 @@ def test_casted_dict_uncallable_cast_names_the_value() -> None:
     data: typing.Any = {'a': 1}
     with pytest.raises(TypeError, match=r"got \{'a': 1\}"):
         containers.LazyCastedDict(data)
+
+
+def add_one(key: int) -> int:
+    """Add one, as a key cast that must not be applied twice."""
+    return key + 1
+
+
+class IteratingLazyCastedDict(containers.LazyCastedDict[int, typing.Any]):
+    """A lazy casted dict with its own ``__iter__``.
+
+    CPython reads such a dict through ``__getitem__`` when it copies it.
+    """
+
+    def __iter__(self) -> collections.abc.Iterator[int]:
+        """Iterate over a snapshot of the keys."""
+        return iter(list(super().__iter__()))
+
+
+def lazy_numbers() -> containers.LazyCastedDict[typing.Any, typing.Any]:
+    """Return ``LazyCastedDict(int, int)`` with three raw string values."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(int, int)
+    )
+    values.update({'1': '10', '2': '20', '3': '30'})
+    return values
+
+
+def test_lazy_casted_dict_pop_casts() -> None:
+    """Cast the key and the value of ``pop`` like an indexed read."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+
+    assert values.pop(2) == 20
+    assert values.pop('1') == 10
+    assert values.pop('5', 'missing') == 'missing'
+    assert values.pop('spam', 'missing') == 'missing'
+    assert raw_items(values) == {3: '30'}
+
+
+def test_lazy_casted_dict_pop_missing() -> None:
+    """Raise ``KeyError`` with the key as given, as ``dict.pop`` does."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    with pytest.raises(KeyError) as missing:
+        values.pop('5')
+    with pytest.raises(KeyError) as rejected:
+        values.pop('spam')
+
+    assert missing.value.args == ('5',)
+    assert rejected.value.args == ('spam',)
+    assert len(values) == 3
+
+
+def test_lazy_casted_dict_pop_keeps_item_when_cast_fails() -> None:
+    """Leave the item in place when the value cast of ``pop`` raises."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    values['2'] = 'bad'
+    with pytest.raises(ValueError):
+        values.pop(2)
+
+    assert raw_items(values) == {1: '10', 2: 'bad', 3: '30'}
+
+
+def test_lazy_casted_dict_popitem_casts() -> None:
+    """Return the last item with its cast value."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    values.setdefault('4')
+
+    assert values.popitem() == (4, None)
+    assert values.popitem() == (3, 30)
+    assert raw_items(values) == {1: '10', 2: '20'}
+
+
+def test_lazy_casted_dict_popitem_keeps_item_when_cast_fails() -> None:
+    """Leave the last item in place when its value cast raises."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    values['4'] = 'bad'
+    with pytest.raises(ValueError):
+        values.popitem()
+
+    assert list(raw_items(values).items())[-1] == (4, 'bad')
+    assert len(values) == 4
+
+
+def test_lazy_casted_dict_popitem_empty() -> None:
+    """Raise the error of ``dict.popitem`` for an empty dict."""
+    values: containers.LazyCastedDict[int, int] = containers.LazyCastedDict(
+        int, int
+    )
+    plain: dict[int, int] = {}
+    with pytest.raises(KeyError) as expected:
+        plain.popitem()
+    with pytest.raises(KeyError) as raised:
+        values.popitem()
+
+    assert raised.value.args == expected.value.args
+
+
+def test_lazy_casted_dict_setdefault_returns_cast_value() -> None:
+    """Return what indexing returns, for a found and for a new key."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+
+    assert values.setdefault('1', '99') == 10
+    assert values.setdefault('5', '50') == 50
+    assert values.setdefault('6') is None
+    assert raw_items(values) == {
+        1: '10',
+        2: '20',
+        3: '30',
+        5: '50',
+        6: None,
+    }
+
+
+def test_lazy_casted_dict_setdefault_rejected_default() -> None:
+    """Store nothing when the value cast refuses the default."""
+    values: containers.LazyCastedDict[int, int] = containers.LazyCastedDict(
+        int, int
+    )
+    with pytest.raises(ValueError):
+        values.setdefault('1', 'bad')
+
+    assert raw_items(values) == {}
+
+
+def test_lazy_casted_dict_contains_casts_key() -> None:
+    """Cast the key of ``in`` and treat a rejected key as missing."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    unhashable: typing.Any = [1]
+
+    assert '1' in values
+    assert 1 in values
+    assert '5' not in values
+    assert 'spam' not in values
+    assert None not in values
+    with pytest.raises(TypeError):
+        assert unhashable in values
+
+
+def test_lazy_casted_dict_delitem_casts_key() -> None:
+    """Cast the key of ``del`` and keep ``KeyError`` for a missing key."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    del values['1']
+    del values[2]
+    with pytest.raises(KeyError) as missing:
+        del values['5']
+    with pytest.raises(KeyError) as rejected:
+        del values['spam']
+
+    assert missing.value.args == ('5',)
+    assert rejected.value.args == ('spam',)
+    assert raw_items(values) == {3: '30'}
+
+
+def test_lazy_casted_dict_key_reads_without_key_cast() -> None:
+    """Look a key up as it is when there is no key cast."""
+    values: containers.LazyCastedDict[typing.Any, int] = (
+        containers.LazyCastedDict(None, int)
+    )
+    values.update({'1': '10', '2': '20'})
+
+    assert '1' in values
+    assert 1 not in values
+    assert values.pop('1') == 10
+    del values['2']
+    assert raw_items(values) == {}
+
+
+def test_lazy_casted_dict_non_idempotent_key_cast() -> None:
+    """Cast the key of every key read exactly as indexing does."""
+    values: containers.LazyCastedDict[int, str] = containers.LazyCastedDict(
+        add_one, None
+    )
+    values[1] = 'spam'
+    values[5] = 'eggs'
+
+    assert raw_items(values) == {2: 'spam', 6: 'eggs'}
+    assert 1 in values
+    assert 2 not in values
+    assert values.pop(1) == 'spam'
+    del values[5]
+    assert raw_items(values) == {}
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_copy_method(dict_type: CastedDictType) -> None:
+    """Copy into the same class with the casts and the raw items."""
+    values: containers.CastedDictBase[int, int] = dict_type(add_one, double)
+    values[1] = 2
+    marker: list[str] = ['spam']
+    vars(values)['marker'] = marker
+    copied: containers.CastedDictBase[int, int] = values.copy()
+
+    assert type(copied) is dict_type
+    assert copied is not values
+    assert raw_items(copied) == raw_items(values)
+    assert vars(copied) == vars(values)
+    assert vars(copied) is not vars(values)
+    assert vars(copied)['marker'] is marker
+    copied[5] = 3
+    stored: int = 6 if dict_type is containers.CastedDict else 3
+    assert raw_items(copied) == {2: raw_items(values)[2], 6: stored}
+    assert len(values) == 1
+
+
+def test_casted_dict_copy_skips_pickle_hooks() -> None:
+    """Copy and merge without the ``__setstate__`` of a subclass."""
+    values: StampedCastedDict = StampedCastedDict(int, double)
+    values[1] = 2
+    copied: StampedCastedDict = values.copy()
+    merged: StampedCastedDict = values | {}
+
+    assert type(copied) is type(merged) is StampedCastedDict
+    assert raw_items(copied) == raw_items(merged) == {1: 4}
+    assert not copied.restored
+    assert not merged.restored
+
+
+def test_casted_dict_copy_slots() -> None:
+    """Copy the slots that are set and leave the others unset."""
+    values: SlottedCastedDict = SlottedCastedDict(int, int)
+    values['1'] = '2'
+    unset: SlottedCastedDict = values.copy()
+    values.tag = 'spam'
+    copied: SlottedCastedDict = values.copy()
+
+    assert raw_items(copied) == raw_items(unset) == {1: 2}
+    assert copied.tag == 'spam'
+    assert not hasattr(unset, 'tag')
+
+
+#: A mixin that names the two slots that are not attributes.
+SpecialSlotsMixin: type = type(
+    'SpecialSlotsMixin', (), {'__slots__': ('__dict__', '__weakref__')}
+)
+
+#: A casted dict with that mixin that names its only slot with a string.
+LabelledCastedDict: type[containers.CastedDict[int, int]] = type(
+    'LabelledCastedDict',
+    (containers.CastedDict, SpecialSlotsMixin),
+    {'__slots__': 'label'},
+)
+
+
+class SecretCastedDict(containers.CastedDict[int, int]):
+    """A casted dict that keeps a private name in a slot."""
+
+    __slots__ = ('__secret',)
+
+    def hide(self, secret: str) -> None:
+        """Store the secret under its mangled name."""
+        self.__secret = secret
+
+    def reveal(self) -> str:
+        """Return the secret."""
+        return self.__secret
+
+
+#: A casted dict whose class name leaves a private slot unmangled.
+UnderscoreCastedDict: type[containers.CastedDict[int, int]] = type(
+    '_', (containers.CastedDict,), {'__slots__': ('__plain',)}
+)
+
+
+def test_casted_dict_copy_special_slots() -> None:
+    """Copy a string slot, a private slot and skip what is no attribute."""
+    labelled: containers.CastedDict[int, int] = LabelledCastedDict(int, int)
+    labelled['1'] = '2'
+    slot: str = 'label'
+    setattr(labelled, slot, 'spam')
+    secret: SecretCastedDict = SecretCastedDict(int, int)
+    secret.hide('eggs')
+    unmangled: containers.CastedDict[int, int] = UnderscoreCastedDict(int, int)
+    setattr(unmangled, '__plain', 'bacon')
+
+    assert '__weakref__' in vars(SpecialSlotsMixin)['__slots__']
+    assert getattr(labelled.copy(), slot) == 'spam'
+    assert raw_items(labelled.copy()) == {1: 2}
+    assert vars(labelled.copy()) == vars(labelled)
+    assert secret.copy().reveal() == 'eggs'
+    assert getattr(unmangled.copy(), '__plain') == 'bacon'
+
+
+def test_lazy_casted_dict_copy_with_own_iter() -> None:
+    """Copy the stored pairs of a subclass that overrides ``__iter__``."""
+    base: type[dict[typing.Any, typing.Any]] = dict
+    values: IteratingLazyCastedDict = IteratingLazyCastedDict(add_one, int)
+    values[1] = '10'
+    copied: IteratingLazyCastedDict = values.copy()
+    merged: IteratingLazyCastedDict = values | {}
+    doubled: IteratingLazyCastedDict = values | values
+
+    assert list(base.items(values)) == [(2, '10')]
+    assert list(base.items(copied)) == [(2, '10')]
+    assert list(base.items(merged)) == [(2, '10')]
+    assert list(base.items(doubled)) == [(2, '10')]
+    assert type(copied) is type(merged) is IteratingLazyCastedDict
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_union(dict_type: CastedDictType) -> None:
+    """Merge into a copy, with the right operand cast once and winning."""
+    values: containers.CastedDictBase[int, int] = dict_type(int, double)
+    values['1'] = 1
+    values['2'] = 2
+    before: dict[int, int] = raw_items(values)
+    other: dict[typing.Any, int] = {'2': 5, '3': 7}
+    merged: dict[typing.Any, int] = values | other
+
+    assert type(merged) is dict_type
+    assert raw_items(values) == before
+    assert list(merged) == [1, 2, 3]
+    assert (merged[1], merged[2], merged[3]) == (2, 10, 14)
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_union_same_casts_is_raw(
+    dict_type: CastedDictType,
+) -> None:
+    """Take the items of an operand with the same casts as they are."""
+    values: containers.CastedDictBase[int, int] = dict_type(add_one, double)
+    values[1] = 2
+    other: containers.CastedDictBase[int, int] = dict_type(add_one, double)
+    other[5] = 3
+
+    assert raw_items(values | {}) == raw_items(values)
+    assert raw_items(values | values) == raw_items(values.copy())
+    assert raw_items(values | other) == {
+        **raw_items(values),
+        **raw_items(other),
+    }
+
+
+def test_casted_dict_union_other_casts_is_cast() -> None:
+    """Cast the items of a casted dict that has other casts."""
+    values: containers.CastedDict[int, int] = containers.CastedDict(
+        add_one, double
+    )
+    values[1] = 2
+    other: containers.CastedDict[int, int] = containers.CastedDict(int, int)
+    other['5'] = '3'
+    lazy: containers.LazyCastedDict[int, int] = containers.LazyCastedDict(
+        add_one, double
+    )
+    lazy[7] = 4
+
+    assert raw_items(values | other) == {2: 4, 6: 6}
+    assert raw_items(values | lazy) == {2: 4, 9: 8}
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_union_needs_a_dict(dict_type: CastedDictType) -> None:
+    """Refuse a right or left operand that is not a ``dict``, as ``dict``."""
+    values: containers.CastedDictBase[int, int] = dict_type(int, int)
+    pairs: typing.Any = [('1', '2')]
+
+    assert values.__or__(pairs) is NotImplemented
+    assert values.__ror__(pairs) is NotImplemented
+    merged: typing.Any = None
+    with pytest.raises(TypeError):
+        merged = values | pairs
+    with pytest.raises(TypeError):
+        merged = pairs | values
+    assert merged is None
+
+
+def test_casted_dict_reflected_union() -> None:
+    """Merge into a plain dict on the left with the cast items."""
+    lazy: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    strict: containers.CastedDict[int, int] = containers.CastedDict(
+        add_one, double
+    )
+    strict[1] = 2
+    left: dict[typing.Any, typing.Any] = {'spam': 'eggs', 1: 'old'}
+    from_lazy: dict[typing.Any, typing.Any] = left | lazy
+    from_strict: dict[typing.Any, typing.Any] = left | strict
+
+    assert type(from_lazy) is type(from_strict) is dict
+    assert from_lazy == {'spam': 'eggs', 1: 10, 2: 20, 3: 30}
+    assert list(from_lazy) == ['spam', 1, 2, 3]
+    assert from_strict == {'spam': 'eggs', 1: 'old', 2: 4}
+    assert left == {'spam': 'eggs', 1: 'old'}
+
+
+def test_lazy_casted_dict_eq_compares_cast_items() -> None:
+    """Compare what a read returns, in both operand orders."""
+    lazy: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    cast: dict[int, int] = {1: 10, 2: 20, 3: 30}
+    raw: dict[int, typing.Any] = {1: '10', 2: '20', 3: '30'}
+    strict: containers.CastedDict[int, int] = containers.CastedDict(
+        int, int, raw
+    )
+
+    for equal in (cast, strict, lazy_numbers(), collections.UserDict(cast)):
+        assert (lazy == equal) is True
+        assert (equal == lazy) is True
+        assert (lazy != equal) is False
+        assert (equal != lazy) is False
+    for different in (raw, {1: 10}, containers.CastedDict(int, str, raw)):
+        assert (lazy == different) is False
+        assert (different == lazy) is False
+        assert (lazy != different) is True
+        assert (different != lazy) is True
+
+
+def test_lazy_casted_dict_eq_raises_cast_errors() -> None:
+    """Raise the error of the value cast when the items are compared."""
+    lazy: containers.LazyCastedDict[int, typing.Any] = (
+        containers.LazyCastedDict(int, int)
+    )
+    lazy['1'] = 'spam'
+    plain: dict[int, int] = {}
+    equal: bool = False
+    merged: dict[int, int] = {}
+
+    with pytest.raises(ValueError):
+        equal = lazy == plain
+    with pytest.raises(ValueError):
+        equal = plain != lazy
+    with pytest.raises(ValueError):
+        merged = plain | lazy
+    assert not equal
+    assert merged == plain == {}
+    assert raw_items(lazy) == {1: 'spam'}
+    assert raw_items(lazy.copy()) == {1: 'spam'}
+    assert raw_items(lazy | plain) == {1: 'spam'}
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_eq_needs_a_mapping(dict_type: CastedDictType) -> None:
+    """Leave a comparison with something that is no mapping to Python."""
+    values: containers.CastedDictBase[int, int] = dict_type(int, int)
+    values['1'] = '2'
+    other: typing.Any
+    for other in (5, None, 'spam', [(1, 2)], {1}):
+        assert values.__eq__(other) is NotImplemented
+        assert values.__ne__(other) is NotImplemented
+        assert (values == other) is False
+        assert (other == values) is False
+        assert (values != other) is True
+        assert (other != values) is True
+
+
+def test_casted_dict_eq_plain_dict() -> None:
+    """Keep a ``CastedDict`` equal to the plain dict of its items."""
+    values: containers.CastedDict[int, int] = containers.CastedDict(int, int)
+    values['1'] = '2'
+
+    same: dict[int, int] = {1: 2}
+    other: dict[int, str] = {1: '2'}
+
+    assert (values == same) is True
+    assert (same == values) is True
+    assert (values != same) is False
+    assert (values == other) is False
+    assert (other != values) is True
+    assert values == containers.CastedDict(None, None, same)

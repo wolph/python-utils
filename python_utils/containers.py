@@ -74,6 +74,9 @@ KT = typing.TypeVar('KT')
 #: A type alias for a type that can be used as a value in a dictionary.
 VT = typing.TypeVar('VT')
 GD = typing.TypeVar('GD')
+#: The key and value types of the other operand of a dictionary union.
+_T1 = typing.TypeVar('_T1')
+_T2 = typing.TypeVar('_T2')
 #: Marks a key that ``LazyCastedDict.get`` did not find.
 _MISSING: typing.Final[object] = object()
 #: A type alias for a dictionary with keys of type KT and values of type VT.
@@ -148,9 +151,55 @@ def _restore_attributes(
             setattr(instance, name, value)
 
 
+def _copy_attributes(source: object, target: object) -> None:
+    """
+    Copies the instance attributes of an object to another of its class.
+
+    The instance dictionary is copied shallowly, followed by every slot
+    that holds a value, for each class in the method resolution order. No
+    method of the class runs, so a subclass cannot change what is copied.
+
+    Args:
+        source (object): The instance to read the attributes from.
+        target (object): A new instance of the same class.
+    """
+    vars(target).update(vars(source))
+    klass: type
+    for klass in type(source).__mro__:
+        slots: typing.Any = vars(klass).get('__slots__', ())
+        names: tuple[str, ...] = (
+            (slots,) if isinstance(slots, str) else tuple(slots)
+        )
+        name: str
+        for name in names:
+            if name in {'__dict__', '__weakref__'}:
+                # Not attributes of their own. The dictionary is copied
+                # above and weak references stay with their object.
+                continue
+
+            # A private name is stored under the name of its class.
+            owner: str = klass.__name__.lstrip('_')
+            if owner and name.startswith('__') and not name.endswith('__'):
+                name = f'_{owner}{name}'
+
+            try:
+                value: object = getattr(source, name)
+            except AttributeError:
+                # A slot that was never set.
+                continue
+
+            setattr(target, name, value)
+
+
 class CastedDictBase(dict[KT, VT], abc.ABC):
     """
     Abstract base class for dictionaries that cast keys and values.
+
+    `copy()` and `d | other` return a dictionary of the same class with the
+    same casts. The stored items are taken over as they are, so a cast is
+    never applied to a value a second time. `other | d` with a plain `dict`
+    on the left returns a plain `dict`. `==` and `!=` compare the items as a
+    read returns them.
 
     Attributes:
         _key_cast (KT_cast[KT]): Callable to cast dictionary keys.
@@ -244,25 +293,32 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         A default of `None` is stored as `None` without casting it, so that
         `setdefault(key)` works for every value cast.
 
+        The key is cast once. For a missing key the return value is worked
+        out before the default is stored, so a default that a cast refuses
+        raises and leaves the dictionary unchanged.
+
         Args:
             key (typing.Any): The key to look up, before casting.
             default (typing.Any, optional): The value to store when the key
                 is missing. Defaults to None.
 
         Returns:
-            VT: The value that is stored under the key.
+            VT: The value under the key, as indexing returns it.
         """
         if self._key_cast is not None:
             key = self._key_cast(key)
 
-        if not super().__contains__(key):
-            stored: typing.Any = default
-            if default is not None:
-                stored = self._cast_stored_value(default)
+        if super().__contains__(key):
+            found: VT = self._cast_read_value(super().__getitem__(key))
+            return found
 
-            super().__setitem__(key, stored)
+        stored: typing.Any = default
+        if default is not None:
+            stored = self._cast_stored_value(default)
 
-        return super().__getitem__(key)
+        value: VT = self._cast_read_value(stored)
+        super().__setitem__(key, stored)
+        return value
 
     def _cast_stored_value(self, value: typing.Any) -> typing.Any:
         """
@@ -278,6 +334,217 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             typing.Any: The value as it is stored.
         """
         return value
+
+    def _cast_read_value(self, value: typing.Any) -> typing.Any:
+        """
+        Casts a stored value on its way out of the dictionary.
+
+        The base class returns values as they are stored. A subclass that
+        casts when a value is read overrides this method.
+
+        Args:
+            value (typing.Any): The value as it is stored.
+
+        Returns:
+            typing.Any: The value as a read returns it.
+        """
+        return value
+
+    def _cast_items(self) -> dict[KT, VT]:
+        """
+        Returns the items as a read returns them, in a plain dictionary.
+
+        A subclass that casts when a value is read overrides this method
+        together with `_cast_read_value`.
+
+        Returns:
+            dict[KT, VT]: A new dictionary with the keys and the values that
+                a read returns.
+        """
+        return super().copy()
+
+    def _update_raw(self, other: dict[typing.Any, typing.Any]) -> None:
+        """
+        Takes over the items of another dictionary as they are stored.
+
+        Both sides go through `dict` itself. An `__iter__`, `__getitem__` or
+        `__setitem__` of a subclass does not run, so nothing is cast.
+
+        Args:
+            other (dict[typing.Any, typing.Any]): The dictionary to read the
+                stored items from.
+        """
+        base: type[dict[typing.Any, typing.Any]] = dict
+        key: typing.Any
+        value: typing.Any
+        for key, value in base.items(other):
+            base.__setitem__(self, key, value)
+
+    def _copy_raw(self) -> 'typing_extensions.Self':
+        """
+        Creates a dictionary of the same class with the same stored items.
+
+        Neither `__init__` nor the pickle hooks run, which a subclass can
+        override. The copy gets the instance attributes, the casts among
+        them, and the items as they are stored.
+
+        Returns:
+            typing_extensions.Self: The new dictionary.
+        """
+        base: type[dict[KT, VT]] = dict
+        allocate: typing.Any = base.__new__
+        result: typing_extensions.Self = allocate(type(self))
+        _copy_attributes(self, result)
+        result._update_raw(self)
+        return result
+
+    def _has_casts_of(self, other: object) -> bool:
+        """
+        Tells whether another dictionary stores its items like this one.
+
+        Args:
+            other (object): The dictionary to compare with.
+
+        Returns:
+            bool: True for the same class with the identical cast objects.
+        """
+        if type(other) is not type(self):
+            return False
+
+        same: typing_extensions.Self = typing.cast(
+            'typing_extensions.Self', other
+        )
+        return (
+            same._key_cast is self._key_cast
+            and same._value_cast is self._value_cast
+        )
+
+    def copy(self) -> 'typing_extensions.Self':
+        """
+        Returns a shallow copy that is a casted dictionary as well.
+
+        The copy has the class, the casts and the other instance attributes
+        of this dictionary. The stored items are taken over as they are and
+        are not cast again.
+
+        Returns:
+            typing_extensions.Self: The copy.
+        """
+        return self._copy_raw()
+
+    @typing.overload
+    def __or__(self, other: dict[KT, VT], /) -> 'typing_extensions.Self':
+        """Overload: merging the same types keeps the class."""
+
+    @typing.overload
+    def __or__(self, other: dict[_T1, _T2], /) -> dict[KT | _T1, VT | _T2]:
+        """Overload: merging other types widens the key and value types."""
+
+    def __or__(self, other: typing.Any, /) -> typing.Any:
+        """
+        Returns a copy of this dictionary updated with another one.
+
+        The result is `copy()` followed by `update(other)`, so the entries
+        of `other` win and go through the casts once. The items of a
+        dictionary of the same class with the identical casts are already
+        cast and are taken over as they are stored.
+
+        Args:
+            other (dict[typing.Any, typing.Any]): The dictionary to merge in.
+
+        Returns:
+            typing_extensions.Self: The merged dictionary, or NotImplemented
+                when `other` is not a `dict`.
+        """
+        if not isinstance(other, dict):
+            return NotImplemented
+
+        merged: dict[object, object] = typing.cast(
+            'dict[object, object]', other
+        )
+        result: CastedDictBase[KT, VT] = self._copy_raw()
+        if self._has_casts_of(merged):
+            result._update_raw(merged)
+        else:
+            result.update(merged)
+
+        return result
+
+    @typing.overload
+    def __ror__(self, other: dict[KT, VT], /) -> dict[KT, VT]:
+        """Overload: merging into the same types keeps them."""
+
+    @typing.overload
+    def __ror__(self, other: dict[_T1, _T2], /) -> dict[KT | _T1, VT | _T2]:
+        """Overload: merging into other types widens the result."""
+
+    def __ror__(self, other: typing.Any, /) -> typing.Any:
+        """
+        Returns a plain dictionary of `other` updated with this one.
+
+        The items of this dictionary are added as a read returns them.
+
+        Args:
+            other (dict[typing.Any, typing.Any]): The dictionary on the left
+                of the `|`.
+
+        Returns:
+            dict[typing.Any, typing.Any]: The merged plain dictionary, or
+                NotImplemented when `other` is not a `dict`.
+        """
+        if not isinstance(other, dict):
+            return NotImplemented
+
+        result: dict[typing.Any, typing.Any] = {}
+        result.update(typing.cast('dict[object, object]', other))
+        result.update(self._cast_items())
+        return result
+
+    def __eq__(self, other: object) -> bool:
+        """
+        Compares the items as a read returns them with another mapping.
+
+        A dictionary that casts when a value is read casts every value for
+        the comparison, so the error of a value cast that refuses a stored
+        value is raised here as it is by a read.
+
+        Args:
+            other (object): The mapping to compare with.
+
+        Returns:
+            bool: True if both hold the same keys and values, False if not,
+                and NotImplemented when `other` is not a mapping.
+        """
+        if not isinstance(other, collections.abc.Mapping):
+            return NotImplemented
+
+        mine: dict[KT, VT] = self._cast_items()
+        if isinstance(other, CastedDictBase):
+            casted: CastedDictBase[object, object] = typing.cast(
+                'CastedDictBase[object, object]', other
+            )
+            return mine == casted._cast_items()
+
+        return mine == other
+
+    def __ne__(self, other: object) -> bool:
+        """
+        Checks inequality as the opposite of `__eq__`.
+
+        `dict` has its own `__ne__`, which compares the stored values.
+
+        Args:
+            other (object): The mapping to compare with.
+
+        Returns:
+            bool: False if the mappings are equal, True if not, and
+                NotImplemented when `other` is not a mapping.
+        """
+        equal: typing.Any = self.__eq__(other)
+        if equal is NotImplemented:
+            return NotImplemented
+
+        return not equal
 
     def __ior__(  # type: ignore[override, misc]
         self, other: DictUpdateArgs[typing.Any, typing.Any]
@@ -450,6 +717,17 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
     types. Note that the values are cast only when they are accessed and
     are not cached between executions.
 
+    Every read through the dictionary returns the cast value: indexing,
+    `get`, `pop`, `popitem`, `setdefault`, `values`, `items` and `==`. `in`,
+    `del` and `pop` cast the key first, as indexing does. `copy()` and
+    `d | other` keep the values as they are stored.
+
+    `dict(d)` copies the storage on the fast path that CPython has for a
+    `dict`, so it holds the values as they are stored. That path is only
+    taken for a class that keeps the `__iter__` of `dict`. A subclass that
+    overrides `__iter__` makes CPython read every value through `__getitem__`
+    instead, which casts it.
+
     Note that you can specify the types for mypy and type hinting with:
     LazyCastedDict[int, int](int, int)
 
@@ -472,6 +750,12 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
     4
     >>> d.get('3')
     4
+    >>> '3' in d
+    True
+    >>> d.pop('3')
+    4
+    >>> d == {1: 2, 5: 6, 7: 8}
+    True
 
     # Casts are optional and can be disabled by passing None as the cast
     >>> d = LazyCastedDict()
@@ -550,6 +834,136 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             value = self._value_cast(value)
 
         return value
+
+    def _cast_items(self) -> dict[KT, VT]:
+        """
+        Returns the items with their cast values, in a plain dictionary.
+
+        Returns:
+            dict[KT, VT]: A new dictionary with the stored keys and the
+                values that a read returns.
+        """
+        stored: collections.abc.ItemsView[KT, typing.Any] = super().items()
+        return {key: self._cast_read_value(value) for key, value in stored}
+
+    def _cast_lookup_key(self, key: typing.Any) -> typing.Any:
+        """
+        Casts a key that is looked up and not stored.
+
+        A key that the key cast rejects cannot have been stored through the
+        casts. It is looked up as it is, which keeps `in` False and the
+        error of `del` and `pop` a `KeyError`, as `get` does.
+
+        Args:
+            key (typing.Any): The key to look up, before casting.
+
+        Returns:
+            typing.Any: The cast key, or the key itself when there is no
+                key cast or the cast rejects it.
+        """
+        if self._key_cast is None:
+            return key
+
+        try:
+            return self._key_cast(key)
+        except (TypeError, ValueError, ArithmeticError):
+            return key
+
+    def __contains__(self, key: object) -> bool:
+        """
+        Checks for a key, casting it if a key cast callable is provided.
+
+        Args:
+            key (object): The key to look up, before casting.
+
+        Returns:
+            bool: True if the cast key is in the dictionary.
+        """
+        return super().__contains__(self._cast_lookup_key(key))
+
+    def __delitem__(self, key: typing.Any) -> None:
+        """
+        Deletes an item, casting the key if a key cast callable is provided.
+
+        Args:
+            key (typing.Any): The key to delete, before casting.
+
+        Raises:
+            KeyError: If the cast key is not in the dictionary. The error
+                names the key as it was given.
+        """
+        lookup: typing.Any = self._cast_lookup_key(key)
+        if not super().__contains__(lookup):
+            raise KeyError(key)
+
+        super().__delitem__(lookup)
+
+    @typing.overload
+    def pop(self, key: typing.Any, /) -> VT:
+        """Remove a key and return its cast value."""
+
+    @typing.overload
+    def pop(self, key: typing.Any, default: VT, /) -> VT:
+        """Remove a key and return its cast value or a default."""
+
+    @typing.overload
+    def pop(self, key: typing.Any, default: GD, /) -> VT | GD:
+        """Remove a key and return its cast value or any default."""
+
+    def pop(
+        self, key: typing.Any, default: typing.Any = _MISSING, /
+    ) -> typing.Any:
+        """
+        Removes a key and returns its value, cast like an indexed read.
+
+        The value is cast before the item is removed. A value cast that
+        raises leaves the item in the dictionary.
+
+        Args:
+            key (typing.Any): The key to remove, before casting.
+            default (typing.Any, optional): Returned as it is when the key
+                is missing.
+
+        Returns:
+            typing.Any: The cast value, or the default for a missing key.
+
+        Raises:
+            KeyError: If the key is missing and no default is given. The
+                error names the key as it was given.
+        """
+        lookup: typing.Any = self._cast_lookup_key(key)
+        stored: typing.Any = super().get(lookup, _MISSING)
+        if stored is _MISSING:
+            if default is _MISSING:
+                raise KeyError(key)
+
+            return default
+
+        value: VT = self._cast_read_value(stored)
+        super().__delitem__(lookup)
+        return value
+
+    def popitem(self) -> tuple[KT, VT]:
+        """
+        Removes the last item and returns it with its cast value.
+
+        The value is cast before the item is removed. A value cast that
+        raises leaves the item in the dictionary.
+
+        Returns:
+            tuple[KT, VT]: The key and the cast value of the last item.
+
+        Raises:
+            KeyError: If the dictionary is empty.
+        """
+        if not len(self):
+            # The error of `dict` itself.
+            return super().popitem()
+
+        key: KT = next(super().__reversed__())
+        value: VT = self._cast_read_value(super().__getitem__(key))
+        super().__delitem__(key)
+        return key, value
 
     @typing.overload
     def get(self, key: typing.Any, default: None = None, /) -> VT | None:
