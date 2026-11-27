@@ -25,6 +25,10 @@
   `apply_recursive(f, {'AbC': 1}, extra=5)` called `f('AbC')` in 4.2.2 and
   now calls `f('AbC', extra=5)`. A function that does not accept the
   keywords now raises `TypeError`, where 4.2.2 dropped them.
+- Raise `ValueError` in `apply_recursive` when two keys of one dict convert
+  to the same name. `apply_recursive(camel_to_underscore, {'AbC': 1,
+  'ab_c': 2})` returned `{'ab_c': 2}` in 4.2.2 and lost the first value. It
+  now raises `ValueError: keys 'AbC' and 'ab_c' both convert to 'ab_c'`.
 
 ## 4.2.2 - 2026-11-13
 
