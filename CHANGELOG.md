@@ -91,6 +91,13 @@
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the
   same message, so an `except IndexError` around a lookup missed it.
+- Compare a `SliceableDeque` with a set by its items and their number.
+  `SliceableDeque([1, 1, 2]) == {1, 2}` was `True` in 4.2.2 and is now
+  `False`, because a deque that repeats an item is not a set of two items.
+  A `frozenset` is compared like a `set`:
+  `SliceableDeque([1, 2]) == frozenset({1, 2})` was `False` and is now
+  `True`. A deque without duplicates still equals the set of its items in
+  any order.
 
 ## 4.2.2 - 2026-11-13
 
