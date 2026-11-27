@@ -100,6 +100,15 @@
   error, as the int path raises `ValueError` for the same argument. The
   docstring now states that the Decimal path rounds every step to the
   precision of the current decimal context.
+- Take the float path in `remap` for every real number that is not an
+  integer, not only for `float`. `remap(numpy.float32(0.5), 0, 1, 0, 100)`
+  and `remap(fractions.Fraction(1, 2), 0, 1, 0, 100)` returned `0` in 4.2.2,
+  because the int path cut the value to an integer first. They now return
+  `50.0`. Next to a `decimal.Decimal` a Fraction is divided out at the
+  precision of the context: `remap(fractions.Fraction(1, 2), 0, 1, 0,
+  decimal.Decimal(100))` raised `TypeError` and now returns
+  `Decimal('50.0')`. `int`, `bool`, `float` and `Decimal` arguments keep
+  their path.
 
 ## 4.2.2 - 2026-11-13
 
