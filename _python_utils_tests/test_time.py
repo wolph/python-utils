@@ -773,6 +773,24 @@ def test_format_time_without_platform_conversion(
     assert python_utils.format_time(value) == expected
 
 
+@pytest.mark.parametrize(
+    'seconds,expected',
+    [
+        (0.9999996, '0:00:01'),
+        (59.9999996, '0:01:00'),
+        (0.9999994, '0:00:00'),
+        # An exact floor would turn this one into '-1 day, 23:59:59'.
+        (-1e-7, '0:00:00'),
+        (-0.5, '-1 day, 23:59:59'),
+    ],
+)
+def test_format_time_rounds_float_seconds_to_microseconds(
+    seconds: float, expected: str
+) -> None:
+    """Round float seconds to a microsecond first, as ``timedelta`` does."""
+    assert python_utils.format_time(seconds) == expected
+
+
 #: One timestamp for every branch of ``format_time``.
 EVERY_TIMESTAMP_TYPE: types.List[types.Any] = [
     1.234,

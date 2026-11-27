@@ -42,6 +42,9 @@
   `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
   `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
   timedelta.
+- Document that `format_time` rounds a float number of seconds to the
+  nearest microsecond before it truncates, as `datetime.timedelta` does.
+  `format_time(0.9999996)` returns `'0:00:01'`, in 4.2.2 and now.
 - Truncate a naive datetime in `format_time` on the wall clock it shows
   instead of on the UTC grid of the local time zone. With `TZ=Asia/Kolkata`,
   `format_time(datetime.datetime(2024, 6, 15, 13, 45, 30),

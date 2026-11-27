@@ -174,6 +174,15 @@ def format_time(
     >>> format_time(None)
     '--:--:--'
 
+    A number of seconds is rounded to the nearest microsecond before it is
+    truncated, the way ``datetime.timedelta`` reads a float. A value within
+    half a microsecond below a whole second therefore shows that second:
+
+    >>> format_time(0.9999996)
+    '0:00:01'
+    >>> format_time(0.9999994)
+    '0:00:00'
+
     The ``precision`` has to be a positive timedelta. Anything else raises
     ``TypeError`` or ``ValueError`` before the timestamp is looked at:
 
