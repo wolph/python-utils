@@ -3271,3 +3271,51 @@ def test_casted_dict_eq_reads_stored_items_of_a_subclass() -> None:
     assert type(merged) is dict
     assert merged == stored
     assert {1: 0, 3: 4} | values == {1: 2, 3: 4}
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_equals_itself_with_nan(dict_type: CastedDictType) -> None:
+    """Keep a dict equal to itself when a cast returns a NaN."""
+    calls: list[str] = []
+
+    def number(value: str) -> float:
+        """Cast to a float and record the call."""
+        calls.append(value)
+        return float(value)
+
+    values: containers.CastedDictBase[str, typing.Any] = dict_type(
+        None, number
+    )
+    values['x'] = 'nan'
+    values['y'] = '1'
+    twin: containers.CastedDictBase[str, typing.Any] = values.copy()
+    same: typing.Any = values
+    lazy: bool = dict_type is containers.LazyCastedDict
+
+    calls.clear()
+    assert (values == same) is True
+    # One read of the two values for the lazy dict. The eager dict cast
+    # them when they were stored.
+    assert calls == ['nan', '1'] * lazy
+    assert (values != same) is False
+    # Another dict holds other NaN objects, unless both store the same.
+    assert (values == twin) is not lazy
+    assert (values != twin) is lazy
+
+
+def test_lazy_casted_dict_compared_with_itself_raises_cast_errors() -> None:
+    """Read the values of a dict that is compared with itself."""
+    lazy: containers.LazyCastedDict[int, typing.Any] = (
+        containers.LazyCastedDict(int, int)
+    )
+    lazy['1'] = 'spam'
+    same: typing.Any = lazy
+    equal: bool = True
+
+    with pytest.raises(ValueError):
+        equal = lazy == same
+    with pytest.raises(ValueError):
+        equal = lazy != same
+    assert equal
