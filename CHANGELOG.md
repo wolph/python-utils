@@ -114,14 +114,19 @@
   `1.0000000000000002e16` and ends. A float count yields floats only, so
   `acount(0, 0.5, stop=1)` gives `0.0` and `0.5` where 4.2.2 started with
   the int `0`. No intermediate value overflows: `acount(-1e308, 1e308,
-  stop=1.6e308)` yields `-1e308`, `0.0` and `1e308`. A value beyond the
+  stop=1.6e308)` yields `-1e308`, `0.0` and `1e308`. A `Fraction` next to a
+  float is part of the same float count, so `acount(-1e308,
+  Fraction.from_float(1e308), stop=1.6e308)` yields the same three values
+  and `acount(Fraction(1, 2), 0.25, stop=1)` starts with the float `0.5`
+  where 4.2.2 started with `Fraction(1, 2)`. A value beyond the
   float range ends a count with a `stop` and raises `OverflowError` without
   one, where `acount(1e308, 1e308)` yielded `inf` from the second value on.
   A `step` of zero with a `stop` raises `ValueError`, as `range` does, and
   so do a nan or infinite `start` or `step` and a nan `stop`:
   `acount(0, 0, stop=3)` and `acount(float('nan'), stop=3)` never stopped
-  in 4.2.2. Int counts are unchanged, and `Decimal` or `Fraction` arguments
-  count in their own arithmetic by the same formula. For a `Decimal` only
+  in 4.2.2. Int counts are unchanged. `Decimal` arguments, and `Fraction`
+  arguments without a float, count in their own arithmetic by the same
+  formula. For a `Decimal` only
   the value itself has to fit the exponent range of the current context,
   not the product of index and step: with a precision of 3 and an `Emax` of
   2, `acount(Decimal('-900'), Decimal('900'), stop=Decimal('950'))` yields

@@ -117,7 +117,7 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
 
 
 def _float_count(
-    start: float, step: float, stop: typing.Any
+    start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[float]:
     """Count in floats without adding up a rounding error.
 
@@ -125,6 +125,11 @@ def _float_count(
     to a float once. Adding ``step`` again and again rounds every time,
     which drifts away from the exact value and stops moving altogether
     once the step is smaller than the distance between two floats.
+
+    Args:
+        start: The first value: an int, a float or a ``Fraction``.
+        step: The step: an int, a float or a ``Fraction``.
+        stop: The bound, None for a count without one.
     """
     # Imported lazily, only a count with a float needs it.
     import fractions
@@ -230,8 +235,17 @@ def _count(
     _check_count_arguments(start, step, stop)
     if isinstance(start, int) and isinstance(step, int):
         return _int_count(start, step, stop)
-    if isinstance(start, (int, float)) and isinstance(step, (int, float)):
-        return _float_count(start, step, stop)
+    if isinstance(start, float) or isinstance(step, float):
+        # Imported lazily, only a count with a float needs it.
+        import fractions
+
+        # A `Fraction` next to a float gives a float in every sum, so that
+        # is a float count as well. Counted in the arithmetic of Python,
+        # `index * step` is converted to a float before `start` is added
+        # and overflows where the value itself fits.
+        exact: tuple[type, ...] = (int, float, fractions.Fraction)
+        if isinstance(start, exact) and isinstance(step, exact):
+            return _float_count(start, step, stop)
     return _generic_count(start, step, stop)
 
 
@@ -247,18 +261,19 @@ async def acount(
     between values, and stops once ``stop`` (when given) is reached.
 
     With an int ``start`` and ``step`` the values are exact ints. As soon as
-    one of the two is a float, the value at ``index`` is the exact
-    ``start + index * step``, rounded to a float once. A rounding error
+    one of the two is a float, next to an int, a float or a ``Fraction``,
+    the value at ``index`` is the exact ``start + index * step``, rounded
+    to a float once. A rounding error
     does not add up that way, so ``acount(0, 0.1, stop=1.0)`` yields ten
     values. The exact tenth one is above ``1.0``, because the float ``0.1``
     is slightly more than a tenth. Where the step is smaller than the
     distance between two floats, neighbouring values round to the same
     float and that float is yielded more than once: counting from ``1e16``
-    in steps of ``1`` starts with ``1e16`` twice. ``Decimal`` and
-    ``Fraction`` arguments count in their own arithmetic, by the same
-    formula. A ``Decimal`` value is computed in the precision of the
-    current context and only the value itself has to fit its exponent
-    range, not ``index * step``.
+    in steps of ``1`` starts with ``1e16`` twice. ``Decimal`` arguments,
+    and ``Fraction`` arguments without a float, count in their own
+    arithmetic, by the same formula. A ``Decimal`` value is computed in
+    the precision of the current context and only the value itself has to
+    fit its exponent range, not ``index * step``.
 
     Args:
         start: First value to yield.
