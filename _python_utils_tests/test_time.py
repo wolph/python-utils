@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import datetime
+import fractions
 import itertools
 import os
 import time
@@ -258,6 +259,364 @@ async def test_aio_timeout_generator_huge_int_timeout_is_no_deadline(
 
     assert items == ['a', 'b', 'c']
     assert fake_clock.sleeps == [0.01, 0.01, 0.01]
+
+
+#: The longest sleep the timeout generators request in one piece.
+MAX_SLEEP: float = float(2**31 - 1)
+
+#: Both timeout generators, which have to behave the same.
+VARIANTS: types.List[str] = ['sync', 'async']
+
+
+async def count_forever() -> types.AsyncGenerator[int, None]:
+    """Count from zero without sleeping, which ``acount`` does in between."""
+    i: int
+    for i in itertools.count():
+        yield i
+
+
+async def run_timeout_generator(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    timeout: types.delta_type,
+    interval: types.delta_type,
+    interval_multiplier: types.Any = 1.0,
+    maximum_interval: types.Optional[types.delta_type] = None,
+    limit: int = 20,
+) -> types.List[int]:
+    """Collect at most ``limit`` items of a timeout generator.
+
+    Both variants count from zero on the fake clock. The limit ends a
+    generator that would never stop, so a failure is an assertion and never
+    a hang.
+    """
+    items: types.List[int] = []
+    item: int
+    if variant == 'sync':
+        for item in itertools.islice(
+            python_utils.timeout_generator(
+                timeout,
+                interval,
+                itertools.count(),
+                interval_multiplier=interval_multiplier,
+                maximum_interval=maximum_interval,
+            ),
+            limit,
+        ):
+            items.append(item)
+        return items
+
+    monkeypatch.setattr(asyncio, 'sleep', fake_clock.async_sleep)
+    generator: types.AsyncGenerator[int, None] = (
+        python_utils.aio_timeout_generator(
+            timeout,
+            interval,
+            count_forever,
+            interval_multiplier=interval_multiplier,
+            maximum_interval=maximum_interval,
+        )
+    )
+    try:
+        async for item in generator:
+            items.append(item)
+            if len(items) == limit:
+                break
+    finally:
+        await generator.aclose()
+    return items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'arguments,message',
+    [
+        ({'interval': -1}, 'interval must not be negative'),
+        (
+            {'interval': datetime.timedelta(seconds=-1)},
+            'interval must not be negative',
+        ),
+        ({'interval': -float('inf')}, 'interval must not be negative'),
+        ({'interval': -TOO_LONG}, 'interval must not be negative'),
+        ({'interval': float('nan')}, 'interval must not be nan'),
+        ({'interval_multiplier': -1}, 'interval_multiplier must be finite'),
+        ({'interval_multiplier': -0.5}, 'interval_multiplier must be finite'),
+        (
+            {'interval_multiplier': float('nan')},
+            'interval_multiplier must be finite',
+        ),
+        (
+            {'interval_multiplier': float('inf')},
+            'interval_multiplier must be finite',
+        ),
+        (
+            {'interval_multiplier': TOO_LONG},
+            'interval_multiplier must be finite',
+        ),
+        (
+            {'interval_multiplier': -TOO_LONG},
+            'interval_multiplier must be finite',
+        ),
+        ({'maximum_interval': -1}, 'maximum_interval must not be negative'),
+        (
+            {'maximum_interval': -TOO_LONG},
+            'maximum_interval must not be negative',
+        ),
+        (
+            {'maximum_interval': float('nan')},
+            'maximum_interval must not be nan',
+        ),
+    ],
+    ids=[
+        'interval=-1',
+        'interval=timedelta(-1)',
+        'interval=-inf',
+        'interval=-too_long',
+        'interval=nan',
+        'multiplier=-1',
+        'multiplier=-0.5',
+        'multiplier=nan',
+        'multiplier=inf',
+        'multiplier=too_long',
+        'multiplier=-too_long',
+        'maximum=-1',
+        'maximum=-too_long',
+        'maximum=nan',
+    ],
+)
+async def test_timeout_generators_reject_unusable_intervals(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: types.Dict[str, types.Any],
+    message: str,
+) -> None:
+    """Raise ``ValueError`` on the first iteration, in both variants."""
+    with pytest.raises(ValueError, match=message):
+        await run_timeout_generator(
+            variant,
+            fake_clock,
+            monkeypatch,
+            0.5,
+            arguments.get('interval', 0.01),
+            arguments.get('interval_multiplier', 1.0),
+            arguments.get('maximum_interval'),
+        )
+
+    # Nothing was slept on, so the error came before the first item.
+    assert fake_clock.sleeps == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_reject_multiplier_of_wrong_type(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Raise ``TypeError`` for a multiplier that is not a number."""
+    with pytest.raises(TypeError, match='interval_multiplier must be a num'):
+        await run_timeout_generator(
+            variant, fake_clock, monkeypatch, 0.5, 0.01, '2'
+        )
+
+    assert fake_clock.sleeps == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval',
+    [float('inf'), TOO_LONG, 1e308, datetime.timedelta.max],
+    ids=['inf', 'too_long', '1e308', 'timedelta_max'],
+)
+async def test_timeout_generators_oversized_sleep_ends_at_deadline(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval: types.delta_type,
+) -> None:
+    """Sleep until the timeout for an interval that cannot be slept."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 0.5, interval
+    )
+
+    assert items == [0, 1]
+    assert fake_clock.sleeps == [0.5]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_infinite_sleep_in_pieces(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Request the whole wait in pieces of the longest sleep, then end."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 2.5 * MAX_SLEEP, float('inf')
+    )
+
+    # The complete sequence of requests: no piece is longer than the
+    # longest sleep, the last one is what was left, and nothing follows.
+    assert fake_clock.sleeps == [MAX_SLEEP, MAX_SLEEP, 0.5 * MAX_SLEEP]
+    assert items == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_backoff_reaches_oversized_sleep(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End at a short deadline when the multiplier outgrows every sleep."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 100, 0.01, 1e308
+    )
+
+    # One ordinary sleep, then one request for the time left to 100 seconds.
+    assert fake_clock.sleeps == [0.01, 100 - 0.01]
+    assert fake_clock.now >= 100
+    assert items == [0, 1, 2]
+
+
+class FirstSleepError(Exception):
+    """Raised by a sleep function that only wants to see its first call."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_astronomical_timeout_requests_maximum(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Request exactly the longest sleep for a wait of 1e100 seconds."""
+    requests: types.List[float] = []
+
+    def sleep(seconds: float) -> None:
+        """Record the request and stop the generator there."""
+        requests.append(seconds)
+        raise FirstSleepError
+
+    # The wait of 1e100 seconds takes more pieces than anyone can count, so
+    # the probe stops at the first one.
+    monkeypatch.setattr(fake_clock, 'sleep', sleep)
+
+    with pytest.raises(FirstSleepError):
+        await run_timeout_generator(
+            variant, fake_clock, monkeypatch, 1e100, 1e100
+        )
+
+    assert requests == [MAX_SLEEP]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval,interval_multiplier,slept',
+    [
+        # Unusable from the start.
+        (float('inf'), 1.0, []),
+        (TOO_LONG, 1.0, []),
+        (MAX_SLEEP * 2, 1.0, []),
+        # Reached by backoff after one ordinary sleep.
+        (1.0, 1e308, [1.0]),
+    ],
+    ids=['inf', 'too_long', 'twice_the_longest', 'backoff'],
+)
+async def test_timeout_generators_oversized_sleep_without_deadline(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval: types.delta_type,
+    interval_multiplier: float,
+    slept: types.List[float],
+) -> None:
+    """Raise when a sleep cannot be slept and no timeout ends it."""
+    with pytest.raises(ValueError, match=r'cannot sleep .* without a timeout'):
+        await run_timeout_generator(
+            variant,
+            fake_clock,
+            monkeypatch,
+            float('inf'),
+            interval,
+            interval_multiplier,
+        )
+
+    assert fake_clock.sleeps == slept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_longest_sleep_is_passed_on(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hand the longest sleep over as it is, past the deadline, as before."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 10, MAX_SLEEP
+    )
+
+    assert fake_clock.sleeps == [MAX_SLEEP]
+    assert items == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_infinite_interval_times_zero(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Count an infinite interval times a multiplier of zero as zero."""
+    items: types.List[int] = await run_timeout_generator(
+        variant,
+        fake_clock,
+        monkeypatch,
+        100,
+        float('inf'),
+        interval_multiplier=0,
+        maximum_interval=1,
+        limit=5,
+    )
+
+    assert items == [0, 1, 2, 3, 4]
+    assert fake_clock.sleeps == [1, 0, 0, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval,interval_multiplier,maximum_interval,sleeps',
+    [
+        # An interval above the maximum with a multiplier below one: the
+        # interval is multiplied before it is capped, as in 4.2.2.
+        (1, 0.5, 0.25, [0.25, 0.25, 0.125, 0.0625]),
+        (3, 0.5, 2, [2, 1.5, 0.75, 0.375]),
+        (1, 2, None, [1, 2, 4, 8]),
+        (1, 2, 5, [1, 2, 4, 5]),
+        (1, True, None, [1, 1, 1, 1]),
+        (1, fractions.Fraction(1, 2), None, [1, 0.5, 0.25, 0.125]),
+        (0, 5, None, [0, 0, 0, 0]),
+        (1, 0, None, [1, 0, 0, 0]),
+        (1, 2, float('inf'), [1, 2, 4, 8]),
+    ],
+)
+async def test_timeout_generators_keep_ordinary_sleeps(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval: types.delta_type,
+    interval_multiplier: types.Any,
+    maximum_interval: types.Optional[types.delta_type],
+    sleeps: types.List[float],
+) -> None:
+    """Keep the 4.2.2 sequence of sleeps for usable arguments."""
+    items: types.List[int] = await run_timeout_generator(
+        variant,
+        fake_clock,
+        monkeypatch,
+        100,
+        interval,
+        interval_multiplier,
+        maximum_interval,
+        limit=5,
+    )
+
+    assert items == [0, 1, 2, 3, 4]
+    assert fake_clock.sleeps == sleeps
 
 
 async def three_items() -> types.AsyncGenerator[int, None]:
