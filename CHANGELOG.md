@@ -98,6 +98,17 @@
   `2**31 - 1`, such as `sys.maxsize`, raised `OverflowError` and now raises
   `ValueError`. A requested name that the module does not export is still
   skipped without an error, which the docstring now states.
+- Measure the terminal on standard input or standard error in
+  `get_terminal_size` when standard output is redirected (S5). For
+  `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2
+  returned the default `(79, 24)` and the result is `(131, 50)` now: the
+  real size minus one column, as for a terminal on standard output. When
+  no stream is a terminal, the controlling terminal is measured. `COLUMNS`
+  and `LINES` replace the dimension they give, so `COLUMNS=100` with a
+  redirected standard output gives `(99, 50)` in that terminal, where
+  4.2.2 gave `(99, 24)`. Without any terminal the result stays `(79, 24)`,
+  and `tput` is only asked on a platform without the window size ioctl,
+  because it prints the 80 columns of the terminfo entry otherwise.
 
 ## 4.2.2 - 2026-11-13
 
