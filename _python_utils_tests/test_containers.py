@@ -2124,3 +2124,17 @@ def test_sliceable_deque_pop_index_protocol() -> None:
         with pytest.raises(IndexError, match='Only index 0 and the last'):
             refilled.pop(middle)
         assert list(refilled) == [10, 20, 30]
+
+
+@pytest.mark.parametrize('index', [2**70, -(2**70), 2**63 - 1, -(2**63)])
+def test_sliceable_deque_index_beyond_index_size(index: int) -> None:
+    """Raise ``IndexError`` with the message of a deque for any index."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque([1])
+    plain: collections.deque[int] = collections.deque([1])
+    # CPython raises ``IndexError`` here and PyPy ``OverflowError``.
+    with pytest.raises((IndexError, OverflowError)) as expected:
+        plain[index]
+    with pytest.raises(IndexError) as raised:
+        values[index]
+
+    assert str(raised.value) == str(expected.value)

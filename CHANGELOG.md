@@ -87,6 +87,10 @@
   `pop(-3)` on that deque, the negative index of the first item, raised
   `IndexError` and now returns `10`. Every other integer still raises the
   documented `IndexError`.
+- Raise `IndexError` for an index beyond the index size in a
+  `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
+  4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the
+  same message, so an `except IndexError` around a lookup missed it.
 
 ## 4.2.2 - 2026-11-13
 
