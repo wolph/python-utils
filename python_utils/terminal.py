@@ -211,6 +211,9 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
 def _get_terminal_size_windows() -> OptionalDimensions:  # pragma: no cover
     """Return the terminal size on Windows via the Win32 console API.
 
+    The size is that of the visible window of the console on standard
+    error, not of its scrollback buffer.
+
     Returns:
         The ``(width, height)`` in cells, or ``None`` if it cannot be read.
     """
@@ -234,8 +237,9 @@ def _get_terminal_size_windows() -> OptionalDimensions:  # pragma: no cover
         (_, _, _, _, _, left, top, right, bottom, _, _) = struct.unpack(
             'hhhhHhhhhhh', csbi.raw
         )
-        w = right - left
-        h = bottom - top
+        # The window is given by its first and last cell, both inclusive.
+        w = right - left + 1
+        h = bottom - top + 1
         return w, h
     else:
         return None
