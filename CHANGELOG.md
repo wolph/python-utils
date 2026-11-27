@@ -155,6 +155,14 @@
   as a member, and they now stay members. The membership is copied and not
   built again from the items, so a subclass with its own `__iter__` and
   items that can no longer be hashed do not change it.
+- Rebuild the membership of a `UniqueList` from the items it stores. When
+  an item whose hash changed leaves the list, through `pop`, `remove`,
+  `del` or an assignment, the membership is built again from the list.
+  4.2.2 read the list through `__iter__` for that, so in a subclass whose
+  `__iter__` skips items the skipped ones were no longer members: they were
+  still in the list, `in` returned `False` for them and `append` added them
+  a second time. The stored items are read now and all of them stay
+  members.
 - Check the slice before the values in a slice assignment to a
   `UniqueList`. `UniqueList(1, 2, 3, on_duplicate='raise')[::0] = 5` raised
   `TypeError` for the value in 4.2.2 and now raises the `ValueError` for the

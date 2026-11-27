@@ -1391,7 +1391,9 @@ class UniqueList(list[HT]):
 
         The set is rebuilt from the list when the value cannot be removed
         from it. That happens when the value changed its hash after it was
-        added, and when its `__hash__` or `__eq__` raises.
+        added, and when its `__hash__` or `__eq__` raises. The rebuild
+        reads the items that the list stores and not `__iter__`, which a
+        subclass can override to show other items.
 
         The value has left the list by now, so nothing here may raise. When
         the rebuild fails as well the set stays as it is.
@@ -1403,7 +1405,7 @@ class UniqueList(list[HT]):
             self._set.remove(value)
         except Exception:  # noqa: BLE001
             with contextlib.suppress(Exception):
-                self._set = set(self)
+                self._set = set(super().__iter__())
 
     def insert(self, index: typing.SupportsIndex, value: HT) -> None:
         """

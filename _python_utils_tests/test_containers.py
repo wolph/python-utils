@@ -3575,3 +3575,49 @@ def test_lazy_casted_dict_with_own_iter_as_plain_dict() -> None:
     assert missing.value.args == (3,)
     assert list(base.items(values)) == [(1, '10')]
     assert list(base.items(shifted)) == [(2, '10')]
+
+
+class PositivePoints(containers.UniqueList[Point]):
+    """A list that hides the points left of zero from iteration."""
+
+    def __iter__(self) -> collections.abc.Iterator[Point]:
+        """Iterate over the points that are not negative."""
+        return (point for point in super().__iter__() if point.x >= 0)
+
+
+@pytest.mark.parametrize('how', ['del', 'assign', 'pop', 'remove'])
+def test_unique_list_rebuild_reads_stored_items(how: str) -> None:
+    """Keep an item a member that the ``__iter__`` of a subclass hides."""
+    base: type[list[Point]] = list
+    hidden: Point = Point(-1)
+    changed: Point = Point(2)
+    last: Point = Point(3)
+    new: Point = Point(4)
+    values: PositivePoints = PositivePoints(
+        hidden, changed, last, on_duplicate='raise'
+    )
+    # The hash changes, so the item cannot be found in the membership
+    # when it leaves the list, and the membership is built again.
+    changed.x = 99
+    expected: list[Point] = [hidden, last]
+    if how == 'del':
+        del values[1]
+    elif how == 'assign':
+        values[1] = new
+        expected = [hidden, new, last]
+    elif how == 'pop':
+        assert values.pop(1) is changed
+    else:
+        values.remove(changed)
+
+    stored: list[Point] = list(base.__iter__(values))
+    members: set[Point] = vars(values)['_set']
+    assert stored == expected
+    assert len(members) == len(expected)
+    point: Point
+    for point in expected:
+        assert point in members
+        with pytest.raises(ValueError, match='Duplicate value'):
+            values.append(point)
+
+    assert changed not in members
