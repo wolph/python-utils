@@ -42,6 +42,10 @@
   `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
   `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
   timedelta.
+- Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
+  `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
+  clock value compares with nan, and now raises `ValueError` when the first
+  item is requested.
 - Raise `TypeError` from `timedelta_to_seconds` for a value that is not a
   `timedelta`. `timedelta_to_seconds(1)` raised `AttributeError: 'int' object
   has no attribute 'seconds'` in 4.2.2. `delta_to_seconds(1)` still returns
