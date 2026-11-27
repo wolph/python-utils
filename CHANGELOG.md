@@ -96,8 +96,20 @@
     the record under `'Level 20'` from then on, and did nothing at all
     without a sink.
   - `stack_info` and `stacklevel` are still ignored, which the class
-    docstring states. A `loguru` logger from the class body keeps its bound
-    values and patchers, and its other `opt()` options are not used.
+    docstring states.
+  - A call that needs none of these translations goes to the logger of
+    the class exactly as it did in 4.2.2: a string without positional
+    arguments or with a `{` in it, without `exc_info` or `extra`, and
+    `l.exception('x')` with its default `exc_info`. A `loguru` logger from
+    the class body keeps every `opt()` option for those calls, so with
+    `logger = loguru.logger.opt(record=True, depth=1)` in the class body,
+    `l.info('{record[level].name}')` logs `'INFO'`. The log method is one
+    frame between the caller and `loguru`: a class-body logger without
+    `opt(depth=1)` names the log method in those records, as it did for a
+    call on the class in 4.2.2. The translated calls (`%` formatting, a
+    true `exc_info`, an `extra`) go through `opt()` with the options of
+    the log method. They name the caller, and of a class-body logger they
+    keep the bound values and the patchers, not its other `opt()` options.
 - Reject a class that cannot be raised in `raise_exception` (S20).
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The

@@ -436,7 +436,7 @@ def test_logurud_records_name_the_caller(records: list[typing.Any]) -> None:
         pass
 
     class Bound(loguru.Logurud):
-        logger = loguru_lib.logger.bind(spam='eggs')
+        logger = loguru_lib.logger.bind(spam='eggs').opt(depth=1)
 
     my_class: loguru.Logurud = MyClass()
     my_class.debug('debug')
@@ -450,12 +450,197 @@ def test_logurud_records_name_the_caller(records: list[typing.Any]) -> None:
     my_class.info('exc_info', exc_info=True)
     my_class.info('%s', 'formatted')
     Bound().info('class body logger')
+    Bound.info('class body logger on the class')
+    Bound().info('%s', 'class body logger, formatted')
+    Bound().exception('class body logger with the exception')
 
-    assert len(records) == 11
+    assert len(records) == 14
     assert {record['function'] for record in records} == {
         'test_logurud_records_name_the_caller'
     }
     assert {record['file'].name for record in records} == {'test_logger.py'}
+
+
+@pytest.fixture
+def texts() -> collections.abc.Iterator[list[str]]:
+    """Collect every record as its sink receives it, format included."""
+    collected: list[str] = []
+    sink_id: int = loguru_lib.logger.add(
+        collected.append, format='<{level}> {message}', level=0
+    )
+    yield collected
+    loguru_lib.logger.remove(sink_id)
+
+
+def test_logurud_keeps_the_options_of_a_class_body_logger(
+    records: list[typing.Any],
+) -> None:
+    """Hand a call that needs no translation to the logger as it is (PR4-03).
+
+    A logger with ``opt(record=True)`` fills ``{record[...]}`` in. The log
+    methods used to put their own ``opt()`` in front of every call, which
+    resets that option, and the placeholder was logged as text. It has to
+    work on the class before any instance exists and on an instance, and
+    the record has to name the caller on both.
+    """
+
+    class MyClass(loguru.Logurud):
+        logger = loguru_lib.logger.opt(record=True, depth=1)
+
+    template: str = '{record[level].name}'
+    MyClass.info(template)
+    MyClass.info('{record[level].name} {}', 'spam')
+    my_class: loguru.Logurud = MyClass()
+    assert MyClass.logger is my_class.logger
+    my_class.info(template)
+    my_class.debug(template)
+    my_class.warning(template)
+    my_class.error(template)
+    my_class.critical(template)
+    my_class.exception(template)
+    my_class.log(logging.WARNING, template)
+    my_class.log(25, template)
+    my_class.info(template, stack_info=True, stacklevel=3, extra={})
+    my_class.info(template, exc_info=False, extra=None)
+    assert [record['message'] for record in records] == [
+        'INFO',
+        'INFO spam',
+        'INFO',
+        'DEBUG',
+        'WARNING',
+        'ERROR',
+        'CRITICAL',
+        'ERROR',
+        'WARNING',
+        'Level 25',
+        'INFO',
+        'INFO',
+    ]
+    assert {record['function'] for record in records} == {
+        'test_logurud_keeps_the_options_of_a_class_body_logger'
+    }
+    assert {record['name'] for record in records} == {__name__}
+
+
+def test_logurud_sets_its_own_options_for_a_translated_call(
+    records: list[typing.Any],
+) -> None:
+    """Name the caller for the calls that the log methods translate.
+
+    ``%`` formatting, ``exc_info`` and ``extra`` do not exist in loguru.
+    Those calls go through ``opt()`` with the options of the log method,
+    which resets ``record=True`` of the logger from the class body.
+    """
+
+    class MyClass(loguru.Logurud):
+        logger = loguru_lib.logger.opt(record=True, depth=1).bind(spam=1)
+
+    template: str = '{record[level].name}'
+    MyClass.info('%s eggs', 'spam')
+    MyClass.info(template, extra={'eggs': 2})
+    my_class: loguru.Logurud = MyClass()
+    my_class.info('%s eggs', 'spam')
+    my_class.info(template, extra={'eggs': 2})
+    my_class.info(template, exc_info=True)
+    my_class.exception(template, exc_info=False)
+    assert [record['message'] for record in records] == [
+        'spam eggs',
+        template,
+        'spam eggs',
+        template,
+        template,
+        template,
+    ]
+    assert [dict(record['extra']) for record in records] == [
+        {'spam': 1},
+        {'spam': 1, 'eggs': 2},
+        {'spam': 1},
+        {'spam': 1, 'eggs': 2},
+        {'spam': 1},
+        {'spam': 1},
+    ]
+    assert {record['function'] for record in records} == {
+        'test_logurud_sets_its_own_options_for_a_translated_call'
+    }
+
+
+def test_logurud_keeps_raw_colors_lazy_and_exception(
+    records: list[typing.Any], texts: list[str]
+) -> None:
+    """Keep every other ``opt()`` option of a class-body logger (PR4-03)."""
+
+    class Raw(loguru.Logurud):
+        logger = loguru_lib.logger.opt(raw=True, depth=1)
+
+    class Colors(loguru.Logurud):
+        logger = loguru_lib.logger.opt(colors=True, depth=1)
+
+    class Lazy(loguru.Logurud):
+        logger = loguru_lib.logger.opt(lazy=True, depth=1)
+
+    class WithException(loguru.Logurud):
+        logger = loguru_lib.logger.opt(exception=True, depth=1)
+
+    class NoCapture(loguru.Logurud):
+        logger = loguru_lib.logger.opt(capture=False, depth=1)
+
+    Raw().info('raw spam')
+    Raw.info('raw {}', 'eggs')
+    Colors().info('<red>coloured</red> spam')
+    Colors.info('<red>coloured</red> {}', 'eggs')
+    Lazy().info('lazy {}', lambda: 'spam')
+    try:
+        int('eggs')
+    except ValueError:
+        WithException().info('with the exception')
+
+    NoCapture().info('not captured')
+    # A raw record skips the format of the sink, line ending included. The
+    # record with the exception has its traceback below the first line.
+    assert texts[:2] == ['raw spam', 'raw eggs']
+    assert [text.splitlines()[0] for text in texts[2:]] == [
+        '<INFO> coloured spam',
+        '<INFO> coloured eggs',
+        '<INFO> lazy spam',
+        '<INFO> with the exception',
+        '<INFO> not captured',
+    ]
+    assert [bool(record['exception']) for record in records] == [
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+    ]
+    assert {record['function'] for record in records} == {
+        'test_logurud_keeps_raw_colors_lazy_and_exception'
+    }
+
+
+def test_logurud_leaves_the_depth_to_a_class_body_logger(
+    records: list[typing.Any],
+) -> None:
+    """Report the frame that the depth of a class-body logger points at.
+
+    The default logger has ``opt(depth=1)``, which is the caller of the
+    log method. A logger from the class body without it names the log
+    method for a call that is handed on as it is, as it did for a call on
+    the class in 4.2.2. A translated call names the caller either way.
+    """
+
+    class MyClass(loguru.Logurud):
+        logger = loguru_lib.logger.bind(spam='eggs')
+
+    MyClass.info('spam')
+    MyClass().exception('spam')
+    MyClass().info('%s', 'spam')
+    assert [(record['function'], record['name']) for record in records] == [
+        ('info', 'python_utils.loguru'),
+        ('exception', 'python_utils.loguru'),
+        ('test_logurud_leaves_the_depth_to_a_class_body_logger', __name__),
+    ]
 
 
 def test_logurud_attaches_exc_info(records: list[typing.Any]) -> None:
@@ -645,7 +830,7 @@ def test_logurud_log_checks_the_level_before_loguru(level: object) -> None:
     my_class.log('INFO', 'spam')
     my_class.log(20, 'spam')
     my_class.log(True, 'spam')
-    assert recorder.calls.count('log') == 3
+    assert recorder.calls == ['log', 'log', 'log']
 
 
 def test_logurud_new_forwards_arguments() -> None:

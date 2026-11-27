@@ -89,6 +89,34 @@ def _render(text: str, args: tuple[object, ...]) -> str:
     return text % operand
 
 
+def _is_forwarded(
+    msg: object,
+    args: tuple[object, ...],
+    exc_info: _ExcInfoType,
+    extra: collections.abc.Mapping[str, object] | None,
+) -> bool:
+    """Return whether a log call can go to `loguru` exactly as it came.
+
+    That is a call that `loguru` understands without translation: a string
+    without positional arguments, or a string with a ``{`` in it, and no
+    ``exc_info`` or ``extra`` to attach. Version 4.2.2 handed these calls
+    to the logger of the class as they were, and they still go that way.
+
+    Args:
+        msg: The message of the log call.
+        args: The positional arguments for the message.
+        exc_info: The ``exc_info`` of the log call.
+        extra: The ``extra`` of the log call.
+
+    Returns:
+        ``True`` when the call needs no translation.
+    """
+    if exc_info or extra:
+        return False
+
+    return isinstance(msg, str) and (not args or '{' in msg)
+
+
 class Logurud(logger_module.LoggerBase):
     """
     A class that extends `LoggerBase` and uses `loguru` for logging.
@@ -117,10 +145,22 @@ class Logurud(logger_module.LoggerBase):
       ``TypeError`` before `loguru` is called: ``log(20.0, ...)`` never
       logs.
     - ``stack_info`` and ``stacklevel`` are ignored, `loguru` has no
-      counterpart for them. A record names the caller of the log method.
+      counterpart for them.
 
-    A `loguru` logger from the class body keeps its bound values and its
-    patchers. Its other ``opt()`` options are not used by the log methods.
+    A call that `loguru` understands as it is, goes to the logger of the
+    class untouched: a string without positional arguments or with a ``{``
+    in it, without ``exc_info`` or ``extra``, and ``exception()`` with its
+    default ``exc_info``. Every ``opt()`` option of a `loguru` logger from
+    the class body counts for those calls, ``record``, ``lazy``, ``raw``,
+    ``colors`` and ``depth`` included. The log method is one frame between
+    the caller and `loguru`, so such a logger needs ``opt(depth=1)`` to
+    name the caller in its records, as the default logger has.
+
+    A call that has to be translated, which is ``%`` formatting, a true
+    ``exc_info`` or an ``extra``, goes through ``opt()`` with the options
+    of the log method itself. It names the caller, and of a logger from the
+    class body it keeps the bound values and the patchers, not the other
+    ``opt()`` options.
 
     Attributes:
         logger (loguru.Logger): The `loguru` logger instance.
@@ -155,6 +195,10 @@ class Logurud(logger_module.LoggerBase):
         over the message as soon as a call has any, and a message with a
         brace in it would be a broken format string.
 
+        This is the path of a call that needs translation, or that the
+        log method does not hand on itself. The options of ``opt()`` are
+        set here, which resets the ones of a logger from the class body.
+
         Nothing is converted or formatted here. A string that `loguru` can
         take as it is, goes to `loguru` as it is. Any other message goes in
         as a callable, which `loguru` calls once it has decided to emit the
@@ -177,7 +221,7 @@ class Logurud(logger_module.LoggerBase):
             target = target.bind(**extra)
 
         exception: _ExcInfoType = exc_info or None
-        if type(msg) is str and (not args or '{' in msg):
+        if isinstance(msg, str) and (not args or '{' in msg):
             target.opt(depth=_DEPTH, exception=exception).log(
                 level, msg, *args
             )
@@ -203,7 +247,10 @@ class Logurud(logger_module.LoggerBase):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
-        cls._emit('DEBUG', msg, args, exc_info, extra)
+        if _is_forwarded(msg, args, exc_info, extra):
+            cls.logger.debug(msg, *args)
+        else:
+            cls._emit('DEBUG', msg, args, exc_info, extra)
 
     @decorators.wraps_classmethod(logging.Logger.info)
     @classmethod
@@ -217,7 +264,10 @@ class Logurud(logger_module.LoggerBase):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
-        cls._emit('INFO', msg, args, exc_info, extra)
+        if _is_forwarded(msg, args, exc_info, extra):
+            cls.logger.info(msg, *args)
+        else:
+            cls._emit('INFO', msg, args, exc_info, extra)
 
     @decorators.wraps_classmethod(logging.Logger.warning)
     @classmethod
@@ -231,7 +281,10 @@ class Logurud(logger_module.LoggerBase):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
-        cls._emit('WARNING', msg, args, exc_info, extra)
+        if _is_forwarded(msg, args, exc_info, extra):
+            cls.logger.warning(msg, *args)
+        else:
+            cls._emit('WARNING', msg, args, exc_info, extra)
 
     @decorators.wraps_classmethod(logging.Logger.error)
     @classmethod
@@ -245,7 +298,10 @@ class Logurud(logger_module.LoggerBase):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
-        cls._emit('ERROR', msg, args, exc_info, extra)
+        if _is_forwarded(msg, args, exc_info, extra):
+            cls.logger.error(msg, *args)
+        else:
+            cls._emit('ERROR', msg, args, exc_info, extra)
 
     @decorators.wraps_classmethod(logging.Logger.critical)
     @classmethod
@@ -259,7 +315,10 @@ class Logurud(logger_module.LoggerBase):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
-        cls._emit('CRITICAL', msg, args, exc_info, extra)
+        if _is_forwarded(msg, args, exc_info, extra):
+            cls.logger.critical(msg, *args)
+        else:
+            cls._emit('CRITICAL', msg, args, exc_info, extra)
 
     @decorators.wraps_classmethod(logging.Logger.exception)
     @classmethod
@@ -273,7 +332,11 @@ class Logurud(logger_module.LoggerBase):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
-        cls._emit('ERROR', msg, args, exc_info, extra)
+        # With its default `exc_info` this is the `exception` of `loguru`.
+        if exc_info is True and _is_forwarded(msg, args, None, extra):
+            cls.logger.exception(msg, *args)
+        else:
+            cls._emit('ERROR', msg, args, exc_info, extra)
 
     @decorators.wraps_classmethod(logging.Logger.log)
     @classmethod
@@ -312,7 +375,10 @@ class Logurud(logger_module.LoggerBase):
         if isinstance(supplied, int):
             name = _LEVEL_NAMES.get(supplied, supplied)
 
-        cls._emit(name, msg, args, exc_info, extra)
+        if _is_forwarded(msg, args, exc_info, extra):
+            cls.logger.log(name, msg, *args)
+        else:
+            cls._emit(name, msg, args, exc_info, extra)
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
