@@ -1718,6 +1718,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
 
         Raises:
             IndexError: If the index is out of range, however large it is.
+            TypeError: If the index is neither a slice nor an integer.
 
         Examples:
             >>> d = SliceableDeque[int]([1, 2, 3, 4, 5])
@@ -1738,8 +1739,12 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             start, stop, step = index.indices(len(self))
             return self._from_items(self._slice_items(start, stop, step))
 
+        # Outside the handler below. An `OverflowError` that the
+        # `__index__` of the index raises is not about the size of the
+        # result and is passed on as it is.
+        position: int = operator.index(index)
         try:
-            return super().__getitem__(index)
+            return super().__getitem__(position)
         except OverflowError as error:
             # A plain deque reports an index that does not fit the index
             # size as out of range. The method call above does not.

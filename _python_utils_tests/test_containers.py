@@ -5,6 +5,7 @@ import collections.abc
 import contextlib
 import copy
 import dataclasses
+import operator
 import pickle
 import typing
 import unittest.mock
@@ -2768,3 +2769,62 @@ def test_copy_slot_shadowed_by_a_subclass(
         hidden_unset.__get__(copied, child)
     assert list(copied) == list(values)
     assert type(copied) is child
+
+
+class FixedIndex:
+    """An index that returns a given integer or raises a given error."""
+
+    def __init__(self, result: int | Exception) -> None:
+        """Store what ``__index__`` returns or raises."""
+        self.result: int | Exception = result
+        self.uses: int = 0
+
+    def __index__(self) -> int:
+        """Return the integer or raise the error."""
+        self.uses += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+
+        return self.result
+
+
+def test_sliceable_deque_index_that_raises_overflow() -> None:
+    """Pass on an ``OverflowError`` that ``__index__`` itself raises."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque([1])
+    error: OverflowError = OverflowError('spam')
+    index: typing.Any = FixedIndex(error)
+    with pytest.raises(OverflowError) as raised:
+        values[index]
+
+    assert raised.value is error
+    assert index.uses == 1
+
+
+@pytest.mark.parametrize('position', [2**70, -(2**70)])
+def test_sliceable_deque_index_object_beyond_index_size(position: int) -> None:
+    """Raise ``IndexError`` for an ``__index__`` result that is too large."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque([1])
+    plain: collections.deque[int] = collections.deque([1])
+    index: typing.Any = FixedIndex(position)
+    # CPython raises ``IndexError`` here and PyPy ``OverflowError``. The
+    # message names the type of the index, which is read as an integer.
+    with pytest.raises((IndexError, OverflowError)) as expected:
+        plain[position]
+    with pytest.raises(IndexError) as raised:
+        values[index]
+
+    assert str(raised.value) == str(expected.value)
+    assert index.uses == 1
+    assert values[FixedIndex(0)] == values[FixedIndex(-1)] == 1
+
+
+@pytest.mark.parametrize('index', ['a', 1.0, None, [0]])
+def test_sliceable_deque_index_needs_an_integer(index: typing.Any) -> None:
+    """Keep the ``TypeError`` of 4.2.2 for an index that is no integer."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque([1])
+    with pytest.raises(TypeError) as expected:
+        operator.index(index)
+    with pytest.raises(TypeError) as raised:
+        values[index]
+
+    assert str(raised.value) == str(expected.value)
