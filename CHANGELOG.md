@@ -58,6 +58,12 @@
   `0` and `9`. This also changes a call that relied on the fall-through for
   a plain number: `to_int('42', regexp=r'id=(\d+)')` returned `42` and now
   returns the default `0`.
+- Use the whole match in `to_int` and `to_float` when the chosen group of
+  the regexp took no part in the match.
+  `to_int('12', regexp=r'(\d+)|(a)', default=-1)` and
+  `to_float('12', regexp=r'(a)?\d+', default=-1)` returned `-1` in 4.2.2 and
+  now return `12` and `12.0`. A group that took part and matched the empty
+  string still gives the default.
 
 ## 4.2.2 - 2026-11-13
 

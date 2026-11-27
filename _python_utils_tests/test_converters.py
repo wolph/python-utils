@@ -307,3 +307,21 @@ def test_to_int_and_to_float_regexp_bytes() -> None:
     assert _to_int(b'42', regexp=pattern, default=-1) == -1
     assert _to_float(b'id=42', regexp=pattern, default=-1) == 42.0
     assert _to_float(b'42', regexp=pattern, default=-1) == -1
+
+
+def test_to_int_and_to_float_regexp_unused_group() -> None:
+    """Use the whole match when the chosen group took no part (C15)."""
+    assert converters.to_int('12', regexp=r'(\d+)|(a)', default=-1) == 12
+    assert converters.to_int('x12', regexp=r'(a)?\d+', default=-1) == 12
+    assert converters.to_float('12', regexp=r'(a)?\d+', default=-1) == 12.0
+    assert converters.to_float('12.5', regexp=r'(a)|[\d.]+', default=-1) == (
+        12.5
+    )
+
+
+def test_to_int_and_to_float_regexp_empty_group() -> None:
+    """Keep the default for a chosen group that matched nothing."""
+    assert converters.to_int('12', regexp=r'(\d+)(x*)', default=-1) == -1
+    assert converters.to_float('12', regexp=r'(x*)\d+', default=-1) == -1
+    assert converters.to_int('12', regexp='', default=-1) == -1
+    assert converters.to_float('12', regexp='', default=-1) == -1
