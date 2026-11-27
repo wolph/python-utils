@@ -649,6 +649,13 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         the comparison, so the error of a value cast that refuses a stored
         value is raised here as it is by a read.
 
+        A dictionary that is compared with itself is read once and that
+        one result is compared with itself. A cast can return a new object
+        for every read, and two of those do not have to be equal: the two
+        NaN values that `float` returns for `'nan'` are not. The values of
+        one read are the same objects, which `dict` takes for equal, so a
+        dictionary equals itself as a `dict` does.
+
         Args:
             other (object): The mapping to compare with.
 
@@ -660,6 +667,10 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             return NotImplemented
 
         mine: dict[KT, VT] = self._cast_items()
+        if other is self:
+            same: dict[KT, VT] = mine
+            return mine == same
+
         if isinstance(other, CastedDictBase):
             casted: CastedDictBase[object, object] = typing.cast(
                 'CastedDictBase[object, object]', other

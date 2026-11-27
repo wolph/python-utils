@@ -66,6 +66,9 @@
   above, `d == {1: 10}` was `False` and is now `True`, and `d == {1: '10'}`
   was `True` and is now `False`. `!=` is the opposite of `==`. A comparison
   between two casted dicts compares the cast items of both, in either order.
+  A dict that is compared with itself is read once, so `d == d` stays `True`
+  for `d = LazyCastedDict(None, float)` holding `'x': 'nan'`, where two
+  reads give two NaN values that are not equal to each other.
   For a `CastedDict` the stored values are the cast values, so its results
   do not change. Its items are read from the storage of the `dict` and not
   through an `__iter__` or `__getitem__` of a subclass, in `==` and `!=` as
