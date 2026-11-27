@@ -713,3 +713,85 @@ def test_remap_does_not_import_fractions() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'False'
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [
+        ((0.5, math.inf, math.inf, 0.0, 1.0), 'old_min must be finite'),
+        ((0.5, 0.0, math.inf, 0.0, 1.0), 'old_max must be finite, got inf'),
+        ((0.5, -math.inf, 0.0, 0.0, 1.0), 'old_min must be finite, got -inf'),
+        ((0.5, 0.0, 1.0, math.inf, math.inf), 'new_min must be finite'),
+        ((0.0, 0.0, 1.0, 0.0, math.inf), 'new_max must be finite, got inf'),
+        ((0.5, math.nan, math.nan, 0.0, 1.0), 'old_min must be finite'),
+        ((0.5, 0.0, 1.0, math.nan, 1.0), 'new_min must be finite, got nan'),
+        ((0.5, 0, 1, 0, math.nan), 'new_max must be finite, got nan'),
+        (
+            (decimal.Decimal('0.5'), decimal.Decimal('Infinity'), 1, 0, 1),
+            "old_min must be finite, got Decimal('Infinity')",
+        ),
+        (
+            (
+                decimal.Decimal('0.5'),
+                decimal.Decimal('Infinity'),
+                decimal.Decimal('Infinity'),
+                0,
+                1,
+            ),
+            'old_min must be finite',
+        ),
+        (
+            (decimal.Decimal('0'), 0.0, 1.0, 0, math.inf),
+            "new_max must be finite, got Decimal('Infinity')",
+        ),
+        (
+            (
+                decimal.Decimal('0.5'),
+                decimal.Decimal('NaN'),
+                decimal.Decimal('NaN'),
+                0,
+                1,
+            ),
+            "old_min must be finite, got Decimal('NaN')",
+        ),
+        (
+            (decimal.Decimal('0.5'), 0, decimal.Decimal('sNaN'), 0, 1),
+            "old_max must be finite, got Decimal('sNaN')",
+        ),
+        (
+            (decimal.Decimal('0.5'), 0, 1, decimal.Decimal('-Infinity'), 1),
+            "new_min must be finite, got Decimal('-Infinity')",
+        ),
+    ],
+)
+def test_remap_rejects_nonfinite_bound(
+    arguments: tuple[typing.Any, ...], message: str
+) -> None:
+    """Raise ``ValueError`` for a nan or infinite bound on both paths (C7)."""
+    with pytest.raises(ValueError) as exc_info:
+        converters.remap(*arguments)
+
+    assert not isinstance(exc_info.value, ArithmeticError)
+    assert str(exc_info.value).startswith(message)
+
+
+def test_remap_untrapped_invalid_text_is_a_nonfinite_bound() -> None:
+    """Reject text that became a NaN bound without the decimal trap (C7)."""
+    with decimal.localcontext() as context:
+        context.traps[decimal.InvalidOperation] = False
+        with pytest.raises(ValueError, match=r'^old_max must be finite'):
+            _remap(decimal.Decimal('1'), 0, 'abc', 0, 1)
+
+
+def test_remap_decimal_nonfinite_value_keeps_its_result() -> None:
+    """Leave a nan or infinite Decimal ``value`` to the arithmetic (C7)."""
+    nan = converters.remap(decimal.Decimal('NaN'), 0, 1, 0, 1)
+    assert nan.is_nan()
+    assert converters.remap(
+        decimal.Decimal('Infinity'), 0, 1, 0, 1
+    ) == decimal.Decimal('Infinity')
+    assert converters.remap(
+        decimal.Decimal('Infinity'), 0, 1, 1, 0
+    ) == decimal.Decimal('-Infinity')
+    with pytest.raises(decimal.InvalidOperation):
+        converters.remap(decimal.Decimal('sNaN'), 0, 1, 0, 1)

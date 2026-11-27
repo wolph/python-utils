@@ -478,6 +478,14 @@ def scale_1024(
     return (-scaled if negative else scaled), power
 
 
+#: The names of the four bounds of ``remap``, in argument order.
+_REMAP_BOUNDS: tuple[str, str, str, str] = (
+    'old_min',
+    'old_max',
+    'new_min',
+    'new_max',
+)
+
 #: An argument of the Decimal path of ``remap``: a ``Decimal``, or a
 #: ``fractions.Fraction`` that is divided out in the context of the arithmetic.
 _DecimalOperand: typing.TypeAlias = decimal.Decimal | numbers.Rational
@@ -546,6 +554,14 @@ def _remap_float(
     high: float = float(old_max)
     out_high: float = float(new_max)
     out_low: float = float(new_min)
+
+    name: str
+    bound: float
+    for name, bound in zip(
+        _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
+    ):
+        if not math.isfinite(bound):
+            raise ValueError(f'{name} must be finite, got {bound!r}')
 
     old_range: float = high - low
     new_range: float = out_high - out_low
@@ -644,6 +660,16 @@ def _remap_decimal(
     high: _DecimalOperand = _decimal_operand('old_max', old_max)
     out_low: _DecimalOperand = _decimal_operand('new_min', new_min)
     out_high: _DecimalOperand = _decimal_operand('new_max', new_max)
+
+    # Finiteness comes before any comparison, because comparing a signalling
+    # NaN raises ``decimal.InvalidOperation``.
+    name: str
+    bound: _DecimalOperand
+    for name, bound in zip(
+        _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
+    ):
+        if isinstance(bound, decimal.Decimal) and not bound.is_finite():
+            raise ValueError(f'{name} must be finite, got {bound!r}')
 
     context: decimal.Context = decimal.getcontext()
     if (
@@ -822,6 +848,16 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Traceback (most recent call last):
     ...
     ValueError: Output range (0 to 0) is empty
+
+    Every bound has to be finite, as a ``float`` and as a ``Decimal``:
+
+    >>> remap(0.5, float('inf'), float('inf'), 0.0, 1.0)
+    Traceback (most recent call last):
+    ...
+    ValueError: old_min must be finite, got inf
+
+    A ``value`` that is nan or infinite is not an error. It gives the nan or
+    infinity that the arithmetic makes of it.
 
     Args:
         value (int, float, decimal.Decimal): Value to be converted.
