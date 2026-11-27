@@ -327,6 +327,58 @@ async def test_acount_other_numbers_use_their_own_arithmetic(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (
+            0,
+            0.1,
+            1.0,
+            [
+                0.0,
+                0.1,
+                0.2,
+                0.30000000000000004,
+                0.4,
+                0.5,
+                0.6000000000000001,
+                0.7000000000000001,
+                0.8,
+                0.9,
+            ],
+        ),
+        (
+            0,
+            0.1,
+            0.8,
+            [
+                0.0,
+                0.1,
+                0.2,
+                0.30000000000000004,
+                0.4,
+                0.5,
+                0.6000000000000001,
+                0.7000000000000001,
+            ],
+        ),
+        (1.0, -0.1, 0.5, [1.0, 0.9, 0.8, 0.7, 0.6]),
+    ],
+)
+async def test_acount_float_step_does_not_add_up_errors(
+    start: float, step: float, stop: float, expected: types.List[float]
+) -> None:
+    """Yield as many values as fit below ``stop``, and not one more."""
+    # Adding 0.1 ten times gives 0.9999999999999999, which is below 1.0 and
+    # was yielded as an eleventh value. The exact tenth multiple of the
+    # float 0.1 is above 1.0.
+    items: types.List[float] = await count(start, step, stop)
+
+    assert items == expected
+    assert items == [start + index * step for index in range(len(items))]
+
+
+@pytest.mark.asyncio
 async def test_acontainer() -> None:
     """Collect an async iterable into the requested container."""
 
