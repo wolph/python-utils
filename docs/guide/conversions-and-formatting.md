@@ -20,9 +20,20 @@ converters.to_float('pi is 3.14', regexp=True)  # 3.14
 ```
 
 `regexp=True` uses a sensible built-in pattern; pass your own `str` or compiled
-`re.Pattern` for full control (the last capture group is used). A string in
-which the pattern finds nothing gives the `default`, even when the string as a
-whole is a number.
+`re.Pattern` for full control. With capture groups in the pattern, `to_int`
+reads the last group and `to_float` the first. Both read the whole match when
+the pattern has no groups, or when the group they would read took no part in
+the match:
+
+```python
+converters.to_int('a1b2', regexp=r'(\d)\D(\d)')         # 2
+converters.to_float('a1b2', regexp=r'(\d)\D(\d)')       # 1.0
+converters.to_int('12', regexp=r'(\d+)|(a)')            # 12
+converters.to_float('12', regexp=r'(a)?\d+')            # 12.0
+```
+
+A string in which the pattern finds nothing gives the `default`, even when the
+string as a whole is a number.
 
 ## Text and bytes
 
