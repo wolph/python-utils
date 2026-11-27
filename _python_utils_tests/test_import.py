@@ -1,6 +1,7 @@
 """Tests for the import helpers in ``python_utils.import_``."""
 
 import collections.abc
+import os
 import pathlib
 import sys
 from types import ModuleType
@@ -402,3 +403,65 @@ def test_import_globals_relative_import_trailing_dot(
     globals_: types.Dict[str, types.Any] = {'__package__': 'testrel.nested'}
     with pytest.raises(ModuleNotFoundError):
         import_.import_global('..helper.', locals_={}, globals_=globals_)
+
+
+def test_import_global_relative_name_without_parent() -> None:
+    """Raise ``ImportError`` for a relative name in a scope without a parent.
+
+    Python raises ``KeyError`` when the globals name no package, spec or
+    module at all, which ``exceptions=ImportError`` does not catch.
+    """
+    error: types.Any = import_.import_global('.x', None, ImportError, {}, {})
+    assert type(error) is ImportError
+    assert 'no known parent package' in str(error)
+
+    with pytest.raises(ImportError, match='no known parent package'):
+        import_.import_global('.x', locals_={}, globals_={})
+
+    with pytest.raises(ModuleNotFoundError, match='no known parent package'):
+        import_.import_global('..x', locals_={}, globals_={})
+
+    empty: types.Dict[str, types.Any] = {'__package__': None, '__spec__': None}
+    with pytest.raises(ImportError, match='no known parent package'):
+        import_.import_global('.x', locals_={}, globals_=empty)
+
+
+@pytest.mark.parametrize('name', [None, 5, b'os', ['os']])
+def test_import_global_name_must_be_a_string(name: object) -> None:
+    """Raise ``TypeError`` for a name that is not a string."""
+    import_global: types.Any = import_.import_global
+    with pytest.raises(TypeError, match='name must be a str'):
+        import_global(name, locals_={}, globals_={'__name__': __name__})
+
+
+@pytest.mark.parametrize('level', [2**31, sys.maxsize, 10**30])
+def test_import_global_level_beyond_c_int(level: int) -> None:
+    """Raise ``ValueError`` for a level that no import can use.
+
+    Python raises ``OverflowError`` for it, or ``KeyError`` on PyPy.
+    """
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    with pytest.raises(ValueError, match='level must be at most'):
+        import_.import_global(
+            'os', ['sep'], locals_={}, globals_=globals_, level=level
+        )
+
+    error: types.Any = import_.import_global(
+        'os', ['sep'], ValueError, {}, globals_, level
+    )
+    assert type(error) is ValueError
+    assert 'sep' not in globals_
+
+
+def test_import_global_largest_level_is_passed_on() -> None:
+    """Leave a level that fits to the import system."""
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ImportError, match='beyond top-level package'):
+        import_.import_global(
+            'os', ['sep'], locals_={}, globals_=globals_, level=2**31 - 1
+        )
+
+    import_.import_global(
+        'os', ['sep'], locals_={}, globals_=globals_, level=0
+    )
+    assert globals_['sep'] == os.sep

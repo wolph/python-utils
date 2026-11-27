@@ -67,6 +67,39 @@ def _get_attribute(module: typing.Any, attr: str, name: str) -> typing.Any:
         raise ImportError(f'No module named {name}') from error
 
 
+#: The highest ``level`` that ``__import__`` takes, the maximum of a C int.
+_MAX_LEVEL: int = 2**31 - 1
+
+
+def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
+    """Reject a ``level`` that ``__import__`` answers with an unrelated error.
+
+    Args:
+        level: The number of parent packages to go up, 0 or lower for an
+            absolute import.
+        globals_: The global scope that a relative import starts from.
+
+    Raises:
+        ValueError: When ``level`` does not fit a C int, for which Python
+            raises ``OverflowError``.
+        ImportError: When ``level`` asks for a relative import and
+            ``globals_`` names no package, spec or module to start from, for
+            which Python raises ``KeyError``.
+    """
+    if level > _MAX_LEVEL:
+        raise ValueError(f'level must be at most {_MAX_LEVEL}, got {level}')
+
+    if (
+        level > 0
+        and globals_.get('__package__') is None
+        and globals_.get('__spec__') is None
+        and '__name__' not in globals_
+    ):
+        raise ImportError(
+            'attempted relative import with no known parent package'
+        )
+
+
 def import_global(  # noqa: C901
     name: str,
     modules: list[str] | None = None,
@@ -89,12 +122,31 @@ def import_global(  # noqa: C901
             of one-character names. Names that start with an underscore are
             never imported. Declared or explicitly requested names may be
             provided lazily by the module, even if absent from ``dir()``.
+            A requested name that the module does not export is skipped
+            without an error, so check the scope afterwards when the name
+            is required.
         exceptions (Exception): the exception to catch, e.g. ImportError
         locals_: the `locals()` method (in case you need a different scope)
         globals_: the `globals()` method (in case you need a different scope)
         level (int): the level to import from, this can be used for
         relative imports
+
+    Raises:
+        TypeError: When ``name`` is not a string. This error is raised
+            before anything else and ``exceptions`` does not catch it.
+        ValueError: When ``level`` is above ``2**31 - 1``.
+        ImportError: When the module cannot be imported, which includes a
+            relative ``name`` in a scope that names no package, spec or
+            module to start from.
     """
+    # The annotation is a promise of the caller, the check is for the rest.
+    candidate: object = typing.cast(object, name)
+    if not isinstance(candidate, str):
+        raise TypeError(
+            f'name must be a str, got {type(candidate).__name__}: '
+            f'{candidate!r}'
+        )
+
     frame = None
     name_parts: list[str] = name.split('.')
     modules_set: set[object] = set()
@@ -130,6 +182,7 @@ def import_global(  # noqa: C901
                     level = 1
 
             try:
+                _check_level(level, globals_)
                 module = __import__(
                     name=name_parts[0] or '.',
                     globals=globals_,
