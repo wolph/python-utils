@@ -6,10 +6,38 @@ are settled here, in one place, for ``python_utils.time`` and
 ``python_utils.generators``.
 """
 
+import typing
+
 from python_utils import _aliases
 
 #: Positive infinity, the duration that never ends.
 INFINITY: float = float('inf')
+
+
+def saturating_float(value: typing.Any) -> float:
+    """Convert a number to a float, with infinity for one beyond its range.
+
+    A finite number that is too large for a float, such as the int
+    ``10**400`` or ``Fraction(10**400)``, becomes infinity with the sign of
+    the number instead of raising ``OverflowError``.
+
+    Args:
+        value: Anything that ``float()`` takes.
+
+    Raises:
+        TypeError: If ``float()`` does not take the value.
+
+    >>> saturating_float(2)
+    2.0
+    >>> saturating_float(10**400)
+    inf
+    >>> saturating_float(-(10**400))
+    -inf
+    """
+    try:
+        return float(value)
+    except OverflowError:
+        return INFINITY if value > 0 else -INFINITY
 
 
 def to_seconds(seconds: _aliases.Number, name: str) -> float:
@@ -40,11 +68,7 @@ def to_seconds(seconds: _aliases.Number, name: str) -> float:
         ...
     ValueError: interval must not be nan
     """
-    float_seconds: float
-    try:
-        float_seconds = float(seconds)
-    except OverflowError:
-        float_seconds = INFINITY if seconds > 0 else -INFINITY
+    float_seconds: float = saturating_float(seconds)
     if float_seconds != float_seconds:
         raise ValueError(f'{name} must not be nan')
     return float_seconds

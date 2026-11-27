@@ -59,7 +59,14 @@
   4.2.2 `timeout_generator(0.5, -1)` yielded one item and then raised the
   `ValueError` of the platform's `time.sleep`, while
   `aio_timeout_generator(0.5, -1)` ran without sleeping at all, and
-  `aio_timeout_generator(0.5, float('inf'))` never stopped.
+  `aio_timeout_generator(0.5, float('inf'))` never stopped. The
+  `interval_multiplier` is converted to a float when it is checked. A
+  finite one beyond the float range counts as infinite:
+  `timeout_generator(100, 0.01, interval_multiplier=fractions.Fraction(
+  10**400))` raised `OverflowError` after its first sleep in 4.2.2 and now
+  raises the `ValueError` before the first item. A `decimal.Decimal`
+  multiplier raised `TypeError` after the first sleep and is now used as
+  its float.
 - Never ask the sleep function for more than `2**31 - 1` seconds in
   `timeout_generator` and `aio_timeout_generator`. A longer sleep, an
   infinite one included, becomes a sleep until the timeout, requested in
