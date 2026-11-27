@@ -166,8 +166,14 @@
   `Decimal('1E-600000')`. Such a call is repeated with the widest exponent
   range at the same precision, and the context then judges the result with
   its own traps and flags, so a result that does not fit still signals
-  `Overflow` or `Underflow`. Calls without such an intermediate value keep
-  their result, exponent, flags and exceptions. Two Decimal bounds are an
+  `Overflow` or `Underflow`. The repeat works while every intermediate
+  value fits the widest range itself, `decimal.MAX_EMAX` and
+  `decimal.MIN_EMIN`. An intermediate value beyond it signals as it did in
+  4.2.2: with `Emax` at `decimal.MAX_EMAX // 2 + 1` the same call for the
+  largest power of ten of that context still raises `decimal.Overflow`, or
+  returns `Decimal('Infinity')` with the flag when the trap is off. Calls
+  without such an intermediate value keep their result, exponent, flags and
+  exceptions. Two Decimal bounds are an
   empty range only when they are equal, where 4.2.2 also raised `ValueError`
   for bounds whose difference underflowed to zero.
 

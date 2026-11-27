@@ -1036,6 +1036,13 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     >>> remap(large, 0, large, 0, large) == large
     True
 
+    That works while every intermediate value fits the widest exponent range
+    that ``decimal`` has, ``decimal.MAX_EMAX`` and ``decimal.MIN_EMIN``. An
+    intermediate value beyond it signals ``decimal.Overflow`` or
+    ``decimal.Underflow`` in the current context, even when the result
+    itself would fit. With the default traps the first is an exception and
+    the second gives a zero and sets its flag.
+
     An argument that cannot be read as a number raises ``ValueError`` on
     every path. On the Decimal path that does not depend on the traps of the
     current decimal context.

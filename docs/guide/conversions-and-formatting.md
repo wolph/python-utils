@@ -68,6 +68,13 @@ converters.remap(decimal.Decimal('250.0'), 0.0, 1000.0, 0.0, 100.0)
 # Decimal('25.0')
 ```
 
+On the `Decimal` path an intermediate value may leave the exponent range of
+the current decimal context, as long as the result fits in it. That works
+while every intermediate value fits the widest exponent range that `decimal`
+has, `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. An intermediate value beyond
+it signals `decimal.Overflow` or `decimal.Underflow` in the current context,
+even when the result itself would fit.
+
 ## `camel_to_underscore` & `apply_recursive`
 
 Convert CamelCase to snake_case, and apply any string transform to every key of a
