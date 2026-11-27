@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 import typing
 from fractions import Fraction
 
@@ -625,6 +626,74 @@ class _RealStub:
 
 
 numbers.Real.register(_RealStub)
+
+
+class _RationalStub(_RealStub):
+    """A rational number that is neither an ``int`` nor a ``Fraction``."""
+
+
+numbers.Rational.register(_RationalStub)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((0.5, 0, 1, 0, 100), 50.0),
+        ((_RationalStub(0.5), 0, 1, 0, 100), 50.0),
+        ((decimal.Decimal('0.5'), 0, 1, 0, 100), decimal.Decimal('50.0')),
+    ],
+    ids=['float', 'rational that needs the lookup', 'Decimal with ints'],
+)
+def test_remap_while_fractions_is_being_imported(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[typing.Any, ...],
+    expected: float | decimal.Decimal,
+) -> None:
+    """Remap while another thread is importing ``fractions`` (C2, R1).
+
+    Python lists a module in ``sys.modules`` before its body has run, so the
+    module can be there without its ``Fraction`` class.
+    """
+    monkeypatch.setitem(
+        sys.modules, 'fractions', types.ModuleType('fractions')
+    )
+
+    result: typing.Any = _remap(*arguments)
+
+    assert result == expected
+    assert type(result) is type(expected)
+
+
+class _ModuleTable:
+    """A stand-in for ``sys.modules`` that counts its lookups."""
+
+    def __init__(self) -> None:
+        self.lookups: list[str] = []
+
+    def get(self, name: str) -> types.ModuleType | None:
+        self.lookups.append(name)
+        return sys.modules.get(name)
+
+
+def test_remap_looks_fractions_up_only_for_a_rational(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skip the module lookup for a number that cannot be a Fraction (R1)."""
+    table: _ModuleTable = _ModuleTable()
+    monkeypatch.setattr(
+        converters,
+        'sys',
+        types.SimpleNamespace(modules=table, float_info=sys.float_info),
+    )
+
+    assert converters.remap(0.5, 0.0, 1.0, 0.0, 100.0) == 50.0
+    assert converters.remap(
+        decimal.Decimal('0.5'), 0.0, 1.0, 0.0, decimal.Decimal(100)
+    ) == decimal.Decimal('50.0')
+    assert table.lookups == []
+
+    assert _remap(Fraction(1, 2), 0.0, 1.0, 0.0, 100.0) == 50.0
+    assert table.lookups == ['fractions']
 
 
 @pytest.mark.parametrize(
