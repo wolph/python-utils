@@ -260,9 +260,16 @@ def to_unicode(
     'a'
     >>> to_unicode(Foo)
     "<class 'python_utils.converters.Foo'>"
+
+    A ``bytearray`` or ``memoryview`` is decoded like the ``bytes`` it holds:
+
+    >>> to_unicode(bytearray(b'12'))
+    '12'
     """
     if isinstance(input_, bytes):
         input_ = input_.decode(encoding, errors)
+    elif isinstance(input_, (bytearray, memoryview)):
+        input_ = bytes(input_).decode(encoding, errors)
     else:
         input_ = str(input_)
     return input_
@@ -289,7 +296,15 @@ def to_str(
     b'a'
     >>> to_str(Foo)
     b"<class 'python_utils.converters.Foo'>"
+
+    A ``bytearray`` or ``memoryview`` gives the ``bytes`` it holds:
+
+    >>> to_str(bytearray(b'12'))
+    b'12'
     """
+    if isinstance(input_, (bytearray, memoryview)):
+        return bytes(input_)
+
     if not isinstance(input_, bytes):
         if not hasattr(input_, 'encode'):
             input_ = str(input_)

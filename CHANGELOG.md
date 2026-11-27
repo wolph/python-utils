@@ -42,6 +42,10 @@
   4.2.2 and now returns `'11 months and 4 weeks ago'`. The same holds for
   360 to 364 days on top of any number of years. Shorter and longer
   differences are unchanged.
+- Read a `bytearray` or `memoryview` as the bytes it holds in `to_unicode`
+  and `to_str`. `to_unicode(bytearray(b'12'))` returned `"bytearray(b'12')"`
+  in 4.2.2 and now returns `'12'`. `to_str(memoryview(b'ab'))` returned
+  `b'<memory at 0x...>'` and now returns `b'ab'`.
 
 ## 4.2.2 - 2026-11-13
 
