@@ -581,6 +581,165 @@ def test_import_global_accepts_a_module_of_another_type(
     assert scope == {'spam': 'spam'}
 
 
+class Replacement:
+    """A stand-in for a module that replaced itself with an instance.
+
+    Attributes:
+        spam: A public name to import.
+        alias: Another object, for a path that is an ordinary attribute.
+    """
+
+    spam: str = 'spam'
+    alias: types.Any = None
+
+    def __init__(self, name: str) -> None:
+        """Store the name that a module has."""
+        self.__name__: str = name
+
+
+@pytest.fixture
+def replaced(monkeypatch: pytest.MonkeyPatch) -> Replacement:
+    """Register ``python_utils_replaced_fixture.nested`` as an instance.
+
+    The top-level package is a module. Its ``alias`` attribute and that of
+    the instance point to the same object, which ``sys.modules`` only holds
+    as ``python_utils_replaced_fixture.nested``.
+    """
+    package: ModuleType = ModuleType('python_utils_replaced_fixture')
+    package.__dict__['__path__'] = []
+    nested: Replacement = Replacement(f'{package.__name__}.nested')
+    nested.alias = nested
+    package.__dict__['nested'] = nested
+    package.__dict__['alias'] = nested
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(sys.modules, nested.__name__, nested)
+    return nested
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'python_utils_replaced_fixture.alias',
+        'python_utils_replaced_fixture.nested.alias',
+        'python_utils_replaced_fixture.nested.alias.alias',
+    ],
+)
+def test_import_global_alias_of_a_replaced_module(
+    replaced: Replacement, name: str
+) -> None:
+    """Raise ``ImportError`` for an attribute that aliases a module (R4-05).
+
+    The object is registered in ``sys.modules``, but not under the name
+    that is imported, so that name is an ordinary attribute.
+    """
+    scope: dict[str, types.Any] = {}
+    with pytest.raises(ImportError, match=f'{name} is not a module'):
+        import_.import_global(name, ['spam'], locals_={}, globals_=scope)
+
+    assert scope == {}
+
+    import_.import_global(
+        'python_utils_replaced_fixture.nested',
+        ['spam'],
+        locals_={},
+        globals_=scope,
+    )
+    assert scope == {'spam': 'spam'}
+
+
+def test_import_global_alias_in_the_existing_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Raise ``ImportError`` for the alias that the review names (R4-05).
+
+    ``python_utils_object_fixture.eggs`` is the object that ``sys.modules``
+    holds as ``python_utils_namespace_fixture.nested`` only.
+    """
+
+    class Namespace:
+        """A stand-in for a module that is an instance of a class."""
+
+        spam: str = 'spam'
+        eggs: types.Any = None
+
+    package: ModuleType = ModuleType('python_utils_namespace_fixture')
+    namespace: Namespace = Namespace()
+    nested: Namespace = Namespace()
+    package.__dict__['nested'] = nested
+    namespace.eggs = nested
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(sys.modules, f'{package.__name__}.nested', nested)
+    monkeypatch.setitem(sys.modules, 'python_utils_object_fixture', namespace)
+
+    scope: dict[str, types.Any] = {}
+    with pytest.raises(ImportError, match='eggs is not a module'):
+        import_.import_global(
+            'python_utils_object_fixture.eggs',
+            ['spam'],
+            locals_={},
+            globals_=scope,
+        )
+
+    assert scope == {}
+
+
+class Spec:
+    """A module spec that only knows its parent package."""
+
+    parent: str = 'python_utils_replaced_fixture'
+
+
+@pytest.mark.parametrize(
+    'globals_',
+    [
+        {'__package__': 'python_utils_replaced_fixture'},
+        {'__spec__': Spec()},
+        {'__package__': None, '__spec__': Spec()},
+        {'__name__': 'python_utils_replaced_fixture', '__path__': []},
+        {'__name__': 'python_utils_replaced_fixture.spam'},
+    ],
+    ids=lambda globals_: '+'.join(globals_),
+)
+def test_import_global_relative_replaced_module(
+    replaced: Replacement, globals_: dict[str, types.Any]
+) -> None:
+    """Find a replaced module under its relative name (R4-05).
+
+    The name is resolved against the package of the scope, which Python
+    takes from ``__package__``, from ``__spec__`` or from ``__name__``.
+    An alias next to it stays an ordinary attribute.
+    """
+    scope: dict[str, types.Any] = dict(globals_)
+    import_.import_global('.nested', ['spam'], locals_={}, globals_=scope)
+    assert scope == {**globals_, 'spam': 'spam'}
+
+    scope = dict(globals_)
+    with pytest.raises(ImportError, match='is not a module'):
+        import_.import_global(
+            '.nested.alias', ['spam'], locals_={}, globals_=scope
+        )
+
+    assert scope == globals_
+
+
+def test_import_global_relative_replaced_module_two_levels_up(
+    replaced: Replacement,
+) -> None:
+    """Resolve a multi-dot name to a replaced module as well (R4-05)."""
+    package: str = 'python_utils_replaced_fixture.eggs.bacon'
+    scope: dict[str, types.Any] = {'__package__': package}
+    import_.import_global('...nested', ['spam'], locals_={}, globals_=scope)
+    assert scope == {'__package__': package, 'spam': 'spam'}
+
+    scope = {'__package__': package}
+    with pytest.raises(ImportError, match='is not a module'):
+        import_.import_global(
+            '...nested.alias', ['spam'], locals_={}, globals_=scope
+        )
+
+    assert scope == {'__package__': package}
+
+
 def test_import_global_target_that_is_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
