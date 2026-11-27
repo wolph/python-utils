@@ -121,7 +121,11 @@
   so do a nan or infinite `start` or `step` and a nan `stop`:
   `acount(0, 0, stop=3)` and `acount(float('nan'), stop=3)` never stopped
   in 4.2.2. Int counts are unchanged, and `Decimal` or `Fraction` arguments
-  count in their own arithmetic by the same formula.
+  count in their own arithmetic by the same formula. For a `Decimal` only
+  the value itself has to fit the exponent range of the current context,
+  not the product of index and step: with a precision of 3 and an `Emax` of
+  2, `acount(Decimal('-900'), Decimal('900'), stop=Decimal('950'))` yields
+  `-900`, `0` and `900`, as it did in 4.2.2.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
