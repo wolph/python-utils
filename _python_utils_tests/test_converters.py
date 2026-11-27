@@ -232,3 +232,28 @@ def test_to_str_keeps_bytes_object() -> None:
     """Return a ``bytes`` input itself, as 4.2.2 did."""
     data: bytes = b'ab'
     assert converters.to_str(data) is data
+
+
+@pytest.mark.parametrize(
+    'input_', [math.inf, -math.inf, decimal.Decimal('Infinity')]
+)
+def test_to_int_overflow_gives_default(input_: object) -> None:
+    """Return the default when ``int()`` raises ``OverflowError`` (C11)."""
+    assert _to_int(input_, default=-1) == -1
+
+
+@pytest.mark.parametrize('input_', [10**400, Fraction(10**400)])
+def test_to_float_overflow_gives_default(input_: object) -> None:
+    """Return the default when ``float()`` raises ``OverflowError`` (C11)."""
+    assert _to_float(input_, default=-1) == -1
+
+
+def test_to_int_and_to_float_own_exception_tuple() -> None:
+    """Use an ``exception`` tuple from the caller as given (C11)."""
+    with pytest.raises(OverflowError):
+        _to_int(math.inf, default=-1, exception=(ValueError, TypeError))
+
+    with pytest.raises(OverflowError):
+        _to_float(10**400, default=-1, exception=(ValueError, TypeError))
+
+    assert _to_int(math.inf, default=-1, exception=OverflowError) == -1
