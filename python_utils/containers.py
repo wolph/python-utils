@@ -192,6 +192,9 @@ def _slice_part(part: object) -> int | None:
     """
     Reads one part of a slice once, as an integer or `None`.
 
+    A part that is neither `None` nor an integer is handed to a list,
+    which refuses it with the error of the running interpreter.
+
     Args:
         part (object): The start, the stop or the step of a slice.
 
@@ -200,17 +203,15 @@ def _slice_part(part: object) -> int | None:
             left out.
 
     Raises:
-        TypeError: If the part is neither `None` nor an integer, with the
-            message of a list.
+        TypeError: If the part is neither `None` nor an integer.
     """
     if part is None:
         return None
 
     if not hasattr(type(part), '__index__'):
-        raise TypeError(
-            'slice indices must be integers or None or have an '
-            '__index__ method'
-        )
+        refusing: list[object] = []
+        refused: typing.Any = part
+        operator.getitem(refusing, slice(refused))
 
     return operator.index(typing.cast('typing.SupportsIndex', part))
 
@@ -226,7 +227,8 @@ def _resolved_slice(indices: slice) -> slice:
 
     The parts are read as a list reads them: the step first, which is
     refused right away when it is zero, followed by the start and the
-    stop. The errors are those of a list as well.
+    stop. A list raises the errors, so they are those of the running
+    interpreter.
 
     Args:
         indices (slice): The slice as it was given.
@@ -240,7 +242,8 @@ def _resolved_slice(indices: slice) -> slice:
     """
     step: int | None = _slice_part(indices.step)
     if step == 0:
-        raise ValueError('slice step cannot be zero')
+        refusing: list[object] = []
+        operator.getitem(refusing, slice(None, None, step))
 
     start: int | None = _slice_part(indices.start)
     stop: int | None = _slice_part(indices.stop)
