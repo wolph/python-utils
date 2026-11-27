@@ -27,12 +27,12 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
     """Return the batch size as an int, or raise when it is not one.
 
     A batch is full when its length equals the size, so the size has to
-    equal an integer of at least 1. ``2``, ``True``, ``2.0`` and
-    ``Decimal(2)`` do. A size such as ``2.5`` or infinity never equals a
-    length, and the batch would grow until the source ends.
+    equal an integer of at least 1. ``2``, ``True``, ``2.0``,
+    ``Decimal(2)`` and ``2 + 0j`` do. A size such as ``2.5`` or infinity
+    never equals a length, and the batch would grow until the source ends.
 
     Raises:
-        TypeError: If the size is not a number, or a complex one.
+        TypeError: If the size is not a number, or has an imaginary part.
         ValueError: If the size does not equal an integer of at least 1.
     """
     wrong_type: TypeError = TypeError(
@@ -42,9 +42,13 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
     if isinstance(batch_size, (str, bytes, bytearray)):
         # `int()` would read the text as a number.
         raise wrong_type
+    number: typing.Any = batch_size
+    if isinstance(batch_size, complex) and not batch_size.imag:
+        # `2 + 0j` equals 2 and always batched by two. `int()` refuses it.
+        number = batch_size.real
     size: int | None
     try:
-        size = int(batch_size)
+        size = int(number)
     except TypeError:
         raise wrong_type from None
     except (ValueError, OverflowError):
@@ -69,7 +73,7 @@ def _abatcher_batch_size(
         interval.
 
     Raises:
-        TypeError: If the size is not a number, or a complex one.
+        TypeError: If the size is not a number, or has an imaginary part.
         ValueError: If the size does not equal an integer of at least 1,
             or if there is neither a size nor an interval.
     """
