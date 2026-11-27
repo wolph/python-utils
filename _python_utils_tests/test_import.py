@@ -491,6 +491,65 @@ def test_import_global_level_beyond_c_int(level: int) -> None:
     assert 'sep' not in globals_
 
 
+@pytest.mark.parametrize('name', ['.formatters', '..formatters'])
+@pytest.mark.parametrize('level', [2**31, sys.maxsize, 10**30])
+def test_import_global_level_beyond_c_int_with_a_relative_name(
+    name: str, level: int
+) -> None:
+    """Check the level that was passed, also for a relative name (R4-06).
+
+    The leading dots of a relative name replace the level. The check ran
+    after that, so the name was imported with a level that the same call
+    with an absolute name rejects.
+    """
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ValueError, match='level must be at most'):
+        import_.import_global(
+            name,
+            ['camel_to_underscore'],
+            locals_={},
+            globals_=globals_,
+            level=level,
+        )
+
+    error: types.Any = import_.import_global(
+        name, ['camel_to_underscore'], ValueError, {}, globals_, level
+    )
+    assert type(error) is ValueError
+    assert globals_ == {'__package__': 'python_utils'}
+
+
+def test_import_global_relative_name_replaces_a_level_that_fits() -> None:
+    """Keep ignoring a level that fits when the name has leading dots."""
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    for level in (-1, 0, 1, 5, 2**31 - 1):
+        import_.import_global(
+            '.formatters',
+            ['camel_to_underscore'],
+            locals_={},
+            globals_=globals_,
+            level=level,
+        )
+        assert globals_.pop('camel_to_underscore')
+
+
+def test_import_global_level_that_is_not_an_int() -> None:
+    """Leave a level of another type as it was handled before.
+
+    Only an ``int`` is compared with the limit up front. A float above the
+    limit is still rejected for an absolute name, where the level is used.
+    """
+    import_global: types.Any = import_.import_global
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ValueError, match='level must be at most'):
+        import_global('os', ['sep'], locals_={}, globals_=globals_, level=1e30)
+
+    with pytest.raises(TypeError):
+        import_global('os', ['sep'], locals_={}, globals_=globals_, level=None)
+
+    assert globals_ == {'__package__': 'python_utils'}
+
+
 def test_import_global_largest_level_is_passed_on() -> None:
     """Leave a level that fits to the import system."""
     globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}

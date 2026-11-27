@@ -104,7 +104,10 @@
   catches. `import_global(None)` raised `AttributeError` and now raises
   `TypeError`, as every name that is not a string does. A `level` above
   `2**31 - 1`, such as `sys.maxsize`, raised `OverflowError` and now raises
-  `ValueError`. A requested name that the module does not export is still
+  `ValueError`. The same goes for such a level next to a relative name,
+  where the leading dots replace the level and 4.2.2 imported the name:
+  `import_global('.formatters', level=2**31)` raises `ValueError`. A
+  requested name that the module does not export is still
   skipped without an error, which the docstring now states.
 - Measure the terminal on standard input or standard error in
   `get_terminal_size` when standard output is redirected (S5). For
