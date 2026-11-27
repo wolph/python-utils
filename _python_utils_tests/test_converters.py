@@ -908,3 +908,43 @@ def test_remap_wide_ranges(
 ) -> None:
     """Remap exactly when an offset or range leaves the float range (C3)."""
     assert converters.remap(*arguments) == expected
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((1.5, 0.0, 1.0, -1.7e308, 0.0), 8.5e307),
+        ((3.0, 0.0, 2.0, -1.5e308, 0.0), 7.5e307),
+        ((1e308, 0.0, 0.5e308, -1.5e308, 0.0), 1.5e308),
+        ((1.0, 0.0, 0.5, -1e308, 0.0), 1e308),
+        ((-1.0, 0.0, 0.25, 1e308, 1.5e308), -1e308),
+    ],
+    ids=[
+        'product',
+        'product with a range of two',
+        'product of large numbers',
+        'quotient',
+        'quotient with a negative value',
+    ],
+)
+def test_remap_overflowing_intermediate(
+    arguments: tuple[float, ...], expected: float
+) -> None:
+    """Add ``new_min`` before the result is rounded to a float (C4)."""
+    assert converters.remap(*arguments) == expected
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((2.0, 0.0, 1.0, 1e308, 1.5e308), math.inf),
+        ((2.0, 0.0, 1.0, -1e308, -1.5e308), -math.inf),
+        ((1e308, 0.0, 0.5, 0.0, -2.0), -math.inf),
+    ],
+    ids=['sum', 'negative sum', 'negative product'],
+)
+def test_remap_final_overflow_is_infinity(
+    arguments: tuple[float, ...], expected: float
+) -> None:
+    """Return infinity with its sign for a result beyond the floats."""
+    assert converters.remap(*arguments) == expected
