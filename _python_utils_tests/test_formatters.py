@@ -505,6 +505,77 @@ def test_apply_recursive_converts_a_shared_sequence_once(
     assert bottom == kind([{'AbC': 1}])
 
 
+@pytest.mark.parametrize('reached', ['directly', 'in a list', 'in a tuple'])
+def test_apply_recursive_converts_a_shared_dict_once(reached: str) -> None:
+    """Convert a dict that is referred to twice only once (C18b, R2).
+
+    Every level refers to the level below twice, so a walk that follows
+    every reference calls the function 2**30 times for the bottom key.
+    """
+    calls: list[str] = []
+
+    def record(key: str) -> str:
+        calls.append(key)
+        assert len(calls) <= 200, 'a shared dict was converted again'
+        return key.lower()
+
+    bottom: dict[str, typing.Any] = {'AbC': 1}
+    level: dict[str, typing.Any] = bottom
+    depth: int
+    for depth in range(30):
+        level = {f'L{depth}': level, f'R{depth}': level}
+
+    shapes: dict[str, dict[str, typing.Any]] = {
+        'directly': {'A': level, 'B': level},
+        'in a list': {'K': [level]},
+        'in a tuple': {'K': (level, level)},
+    }
+    data: dict[str, typing.Any] = shapes[reached]
+    result = formatters.apply_recursive(record, data)
+
+    # Once per distinct key: the bottom key, two per level and the wrapper.
+    assert len(calls) == 1 + 2 * 30 + len(data)
+    assert len(set(calls)) == len(calls)
+    assert result is not None
+    top: typing.Any = next(iter(result.values()))
+    converted: typing.Any = top if reached == 'directly' else top[0]
+
+    for depth in reversed(range(30)):
+        assert set(converted) == {f'l{depth}', f'r{depth}'}
+        assert converted[f'l{depth}'] is converted[f'r{depth}']
+        converted = converted[f'l{depth}']
+
+    assert converted == {'abc': 1}
+    # The input is not modified.
+    assert bottom == {'AbC': 1}
+
+
+def test_apply_recursive_shared_dict_is_one_dict_in_the_result() -> None:
+    """Refer to one new dict wherever the data referred to one (R2)."""
+    shared: dict[str, int] = {'AbC': 1}
+    data: dict[str, typing.Any] = {'X': shared, 'Y': [shared], 'Z': {'AbC': 1}}
+
+    first = formatters.apply_recursive(formatters.camel_to_underscore, data)
+    second = formatters.apply_recursive(formatters.camel_to_underscore, data)
+
+    assert (
+        first
+        == second
+        == {
+            'x': {'ab_c': 1},
+            'y': [{'ab_c': 1}],
+            'z': {'ab_c': 1},
+        }
+    )
+    assert first is not None
+    assert second is not None
+    assert first['x'] is first['y'][0]
+    # An equal dict is another dict, and so is the result of another call.
+    assert first['x'] is not first['z']
+    assert first['x'] is not second['x']
+    assert first['x'] is not shared
+
+
 def test_apply_recursive_does_not_share_between_calls() -> None:
     """Convert a sequence again in the next call (C18b, R2)."""
     shared: list[dict[str, int]] = [{'AbC': 1}]
