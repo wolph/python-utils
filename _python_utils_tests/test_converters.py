@@ -457,3 +457,81 @@ def test_scale_1024_rounds_to_zero(value: object) -> None:
     result = _scale_1024(value, 9)
     assert result == (0.0, 0)
     assert type(result[0]) is float
+
+
+@pytest.mark.parametrize(
+    ('value', 'n_prefixes', 'expected'),
+    [
+        (-2048, 3, (-2.0, 1)),
+        (-2048.0, 3, (-2.0, 1)),
+        (-(2**40), 9, (-1.0, 4)),
+        (-1, 9, (-1.0, 0)),
+        (-0.5, 9, (-0.5, 0)),
+        (-2048, 0, (-2048.0, 0)),
+        (-(2**1024), 200, (-16.0, 102)),
+        (decimal.Decimal(-2048), 3, (-2.0, 1)),
+        (-math.inf, 9, (-math.inf, 8)),
+        (-math.inf, 1, (-math.inf, 0)),
+        (-math.inf, 0, (-math.inf, 0)),
+        (-math.inf, -1, (-math.inf, 0)),
+        (decimal.Decimal('-Infinity'), 9, (-math.inf, 8)),
+        (Fraction(-(10**400)), 9, (-math.inf, 8)),
+    ],
+    ids=[
+        '-2048',
+        '-2048.0',
+        '-2**40',
+        '-1',
+        '-0.5',
+        'no prefixes',
+        '-2**1024',
+        'Decimal(-2048)',
+        '-inf',
+        '-inf one prefix',
+        '-inf no prefixes',
+        '-inf negative prefixes',
+        'Decimal(-Infinity)',
+        'Fraction(-10**400)',
+    ],
+)
+def test_scale_1024_negative(
+    value: object, n_prefixes: int, expected: tuple[float, int]
+) -> None:
+    """Scale the size of a negative number and restore its sign (C17)."""
+    assert _scale_1024(value, n_prefixes) == expected
+
+
+@pytest.mark.parametrize('power', range(1, 9))
+def test_scale_1024_negative_mirrors_positive(power: int) -> None:
+    """Give a negative number the prefix of its positive twin (C17)."""
+    boundary: int = 1024**power
+    value: int | float
+    for value in (
+        boundary - 1,
+        boundary,
+        boundary + 1,
+        math.nextafter(float(boundary), 0.0),
+        float(boundary),
+    ):
+        scaled, used = converters.scale_1024(value, 9)
+        assert converters.scale_1024(-value, 9) == (-scaled, used)
+
+
+def test_scale_1024_negative_zero() -> None:
+    """Keep the sign of a negative zero, as 4.2.2 did."""
+    scaled, power = converters.scale_1024(-0.0, 9)
+    assert (scaled, power) == (0.0, 0)
+    assert math.copysign(1.0, scaled) == -1.0
+
+
+@pytest.mark.parametrize('n_prefixes', [2.5, 3.0, math.inf, math.nan, '3'])
+def test_scale_1024_n_prefixes_must_be_an_integer(n_prefixes: object) -> None:
+    """Raise ``TypeError`` for an ``n_prefixes`` that is no integer (C17)."""
+    with pytest.raises(TypeError):
+        _scale_1024(2**30, n_prefixes)
+
+
+def test_scale_1024_n_prefixes_integer_types() -> None:
+    """Read ``n_prefixes`` with ``operator.index`` (C17)."""
+    assert _scale_1024(2**30, _IntegralStub(3)) == (1024.0, 2)
+    assert converters.scale_1024(2**30, True) == (float(2**30), 0)

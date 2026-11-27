@@ -415,7 +415,20 @@ def scale_1024(
     (0.5, 0)
     >>> scale_1024(1, 2)
     (1.0, 0)
+
+    A negative number, such as the difference of two sizes, is scaled by its
+    size and keeps its sign:
+
+    >>> scale_1024(-2048, 3)
+    (-2.0, 1)
+
+    ``n_prefixes`` has to be an integer, because the returned power indexes
+    a list of prefixes. A ``float`` raises ``TypeError``.
     """
+    # A float here would leak into the returned power, which indexes a list
+    # of prefixes.
+    n_prefixes = operator.index(n_prefixes)
+
     exact: int | float
     if isinstance(x, numbers.Integral):
         # An integer type that is not an ``int``, such as ``numpy.int64``,
@@ -434,27 +447,33 @@ def scale_1024(
         if math.isnan(exact):
             raise ValueError('cannot scale nan')
 
+    # The size of the number picks the prefix, and the sign goes back on the
+    # scaled value, so a negative number scales like its positive twin.
+    negative: bool = exact < 0
+    magnitude: int | float = -exact if negative else exact
+
     power: int
-    if exact <= 0:
+    if magnitude == 0:
         power = 0
-    elif exact == math.inf:
+    elif magnitude == math.inf:
         # Infinity has no logarithm to pick a prefix with, and dividing it
         # by a large power of 1024 would fail. It takes the largest prefix.
         return exact, max(n_prefixes - 1, 0)
     else:
         # Never below zero: a number under 1 has a negative logarithm, and a
         # negative power would index the prefixes from the wrong end.
-        power = max(min(int(math.log(exact, 2) / 10), n_prefixes - 1), 0)
+        power = max(min(int(math.log(magnitude, 2) / 10), n_prefixes - 1), 0)
         # A logarithm can round a value just below a prefix boundary up to
         # that boundary. Compare with the exact integer power, which for an
         # integer input happens before the input is rounded to float.
-        if power and exact < 2 ** (10 * power):
+        if power and magnitude < 2 ** (10 * power):
             power -= 1
 
     # Int true division rounds the exact quotient once, so an int above the
     # float range still scales. Where ``float(x)`` exists the result is the
     # same, because dividing by a power of two is exact.
-    return exact / 2 ** (10 * power), power
+    scaled: float = magnitude / 2 ** (10 * power)
+    return (-scaled if negative else scaled), power
 
 
 @typing.overload
