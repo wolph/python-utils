@@ -535,3 +535,71 @@ def test_scale_1024_n_prefixes_integer_types() -> None:
     """Read ``n_prefixes`` with ``operator.index`` (C17)."""
     assert _scale_1024(2**30, _IntegralStub(3)) == (1024.0, 2)
     assert converters.scale_1024(2**30, True) == (float(2**30), 0)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [
+        ((1, -5, -5, 0, 1), 'Input range (-5 to -5) is empty'),
+        ((1, 0, 1, -5, -5), 'Output range (-5 to -5) is empty'),
+        (
+            (decimal.Decimal(1), -5, -5, 0, 1),
+            'Input range (-5 to -5) is empty',
+        ),
+        (
+            (decimal.Decimal(1), 0, 1, decimal.Decimal('-5.0'), -5),
+            'Output range (-5.0 to -5) is empty',
+        ),
+    ],
+)
+def test_remap_empty_range_message(
+    arguments: tuple[typing.Any, ...], message: str
+) -> None:
+    """Separate the bounds of an empty range with a word (C16)."""
+    with pytest.raises(ValueError) as exc_info:
+        converters.remap(*arguments)
+
+    assert str(exc_info.value) == message
+
+
+@pytest.mark.parametrize(
+    'arguments',
+    [(1.0, -5, -5.0, 0, 1), (1.0, 0, 1, -5, -5.0)],
+)
+def test_remap_empty_range_float(arguments: tuple[float, ...]) -> None:
+    """Raise ``ValueError`` for an empty range on the float path."""
+    with pytest.raises(ValueError, match=r'range \(.*\) is empty$'):
+        converters.remap(*arguments)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'name'),
+    [
+        ((decimal.Decimal('1'), 0, 'abc', 0, 1), 'old_max'),
+        (('abc', 0, 1, 0, decimal.Decimal('1')), 'value'),
+        ((decimal.Decimal('1'), 0, 1, '', 1), 'new_min'),
+    ],
+)
+def test_remap_decimal_rejects_text(
+    arguments: tuple[typing.Any, ...], name: str
+) -> None:
+    """Raise ``ValueError`` for text that is no number, as ints do (C16)."""
+    with pytest.raises(ValueError) as exc_info:
+        _remap(*arguments)
+
+    assert not isinstance(exc_info.value, decimal.DecimalException)
+    assert str(exc_info.value).startswith(f'{name} must be a number, got ')
+    assert isinstance(exc_info.value.__cause__, decimal.InvalidOperation)
+
+
+def test_remap_decimal_rounds_to_context_precision() -> None:
+    """Pin the documented rounding of the Decimal path (C16)."""
+    value: decimal.Decimal = decimal.Decimal(
+        '12345678901234567890123456789012345.5'
+    )
+    assert converters.remap(value, 0, 1, 0, 1) == decimal.Decimal(
+        '1.234567890123456789012345679E+34'
+    )
+    assert _remap(decimal.Decimal(1), '0', '4', 0, 1) == decimal.Decimal(
+        '0.25'
+    )
