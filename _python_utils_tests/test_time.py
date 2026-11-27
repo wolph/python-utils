@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import contextvars
 import datetime
 import decimal
 import fractions
@@ -837,6 +838,69 @@ async def test_aio_generator_timeout_detector_infinite_timeout_ends(
     ]
 
     assert items == [0, 1, 2]
+
+
+#: Set by the source of the test below, read by its consumer.
+_seen_by: contextvars.ContextVar[str] = contextvars.ContextVar('seen_by')
+
+
+async def context_after_read(
+    timeout: types.Optional[types.delta_type],
+    total_timeout: types.Optional[types.delta_type],
+) -> str:
+    """Return what the consumer finds in the variable its source has set."""
+
+    async def source() -> types.AsyncGenerator[int, None]:
+        """Leave a mark in the context it runs in, then yield."""
+        _seen_by.set('source')
+        yield 0
+
+    async def consumer() -> str:
+        """Read one item through the detector and look at the variable."""
+        _seen_by.set('consumer')
+        detector: types.AsyncGenerator[int, None] = (
+            python_utils.aio_generator_timeout_detector(
+                source(), timeout=timeout, total_timeout=total_timeout
+            )
+        )
+        assert await detector.__anext__() == 0
+        seen: str = _seen_by.get()
+        await detector.aclose()
+        return seen
+
+    # A task of its own, so the mark never reaches another test.
+    return await asyncio.ensure_future(consumer())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'timeout,total_timeout',
+    [
+        (float('inf'), None),
+        (TOO_LONG, None),
+        (None, float('inf')),
+        (None, TOO_LONG),
+        (float('inf'), float('inf')),
+    ],
+    ids=['item', 'huge_item', 'total', 'huge_total', 'both'],
+)
+async def test_aio_generator_timeout_detector_infinite_timeout_shares_context(
+    timeout: types.Optional[types.delta_type],
+    total_timeout: types.Optional[types.delta_type],
+) -> None:
+    """Await the source in the consumer task, as without a timeout."""
+    # Without a timeout the source runs in the task of the consumer, so the
+    # consumer sees the variable that the source has set. A timeout that
+    # never fires takes the same path. `asyncio.wait_for` ran the source in
+    # a child task with a context of its own on Python 3.10 and 3.11.
+    unlimited: str
+    for unlimited in [
+        await context_after_read(None, None),
+        await context_after_read(0, 0),
+    ]:
+        assert unlimited == 'source'
+
+    assert await context_after_read(timeout, total_timeout) == 'source'
 
 
 @pytest.mark.asyncio
