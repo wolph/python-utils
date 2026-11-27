@@ -591,14 +591,16 @@ async def aio_generator_timeout_detector(
     This function is used to detect if an asyncio generator has not yielded
     an element for a set amount of time.
 
-    The `timeout` is the time a single element may take. A `timeout` of `None`
-    or `0` means that there is no timeout per element. The `total_timeout` is
-    the time all elements together may take. It is checked between elements,
-    so it does not end the wait for an element that does not arrive. Use
-    `timeout` for that.
+    The `timeout` is the time a single element may take. The `total_timeout`
+    is the time all elements together may take. It is checked between
+    elements, so it does not end the wait for an element that does not
+    arrive. Use `timeout` for that.
 
-    An int that is too large for a float, such as `10**400`, is read as
-    infinity for both timeouts, and an infinite timeout never fires.
+    For both, `None`, `0` and `timedelta(0)` mean that there is no such
+    timeout, and nan raises `ValueError` when the first element is
+    requested. A negative timeout fires at once. An int that is too large
+    for a float, such as `10**400`, is read as infinity, and an infinite
+    timeout never fires.
 
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
@@ -610,19 +612,21 @@ async def aio_generator_timeout_detector(
     # Imported lazily so importing `python_utils.time` stays asyncio-free.
     import asyncio
 
-    total_timeout_end: float | None
-    if total_timeout is None:
-        total_timeout_end = None
-    else:
-        total_timeout_end = time.perf_counter() + _duration_to_seconds(
-            total_timeout, 'total_timeout'
-        )
-
     timeout_s: float | None = _duration_to_seconds_or_none(timeout, 'timeout')
+    total_timeout_s: float | None = _duration_to_seconds_or_none(
+        total_timeout, 'total_timeout'
+    )
+    # Zero means the same as `None` for both: no timeout.
+    total_timeout_end: float | None = None
+    if total_timeout_s:
+        total_timeout_end = time.perf_counter() + total_timeout_s
 
     while True:
         try:
-            if total_timeout_end and time.perf_counter() >= total_timeout_end:
+            if (
+                total_timeout_end is not None
+                and time.perf_counter() >= total_timeout_end
+            ):
                 raise asyncio.TimeoutError(  # noqa: TRY301
                     'Total timeout reached'
                 )
@@ -677,7 +681,7 @@ def aio_generator_timeout_detector_decorator(
             ``on_timeout`` fires. ``None`` or ``0`` disables the per-item
             check.
         total_timeout: Overall timeout across the whole generator. It is
-            checked between items.
+            checked between items. ``None`` or ``0`` disables it.
         on_timeout: Callback invoked on a timeout; defaults to re-raising.
         **on_timeout_kwargs: Extra keyword arguments passed to ``on_timeout``.
 

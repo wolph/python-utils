@@ -73,6 +73,14 @@
   float('inf'))` raises `ValueError` when that sleep is due. A sleep of up
   to `2**31 - 1` seconds is passed on as it was and is not shortened to the
   timeout.
+- Read a `total_timeout` of zero in `aio_generator_timeout_detector` as "no
+  timeout", the way `timeout` already reads it.
+  `aio_generator_timeout_detector(source, total_timeout=0)` raised
+  `TimeoutError: Total timeout reached` before the first item in 4.2.2 and
+  now yields every item. nan raises `ValueError` for both parameters when
+  the first item is requested. In 4.2.2 `timeout=float('nan')` raised
+  `TimeoutError` at once and `total_timeout=float('nan')` never fired.
+  Negative timeouts still fire at once.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first
