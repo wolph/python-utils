@@ -80,6 +80,13 @@
   reads the deque once, forwards or in reverse for a negative step, and the
   time is linear. The results are those of `list` slicing for every start,
   stop and step, as before.
+- Read the index of `SliceableDeque.pop` as an integer.
+  `SliceableDeque([10, 20, 30]).pop(0.0)` returned `10` in 4.2.2 and
+  `pop(None)` raised `IndexError`. Both now raise `TypeError`, as
+  `list.pop` does, and an object with an `__index__` method is accepted.
+  `pop(-3)` on that deque, the negative index of the first item, raised
+  `IndexError` and now returns `10`. Every other integer still raises the
+  documented `IndexError`.
 
 ## 4.2.2 - 2026-11-13
 

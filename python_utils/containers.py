@@ -1517,7 +1517,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
              lists, tuples, and sets.
         pop(index: int = -1) -> T:
             Removes and returns the item at the given index. Only supports
-            index 0 and the last index.
+            the first and the last item.
     """
 
     @typing.overload
@@ -1666,29 +1666,36 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
 
     def pop(self, index: int = -1) -> T:
         """
-        Removes and returns the item at the given index. Only supports index 0
-        and the last index.
+        Removes and returns the item at the given index. Only supports the
+        first and the last item, each by its positive and its negative
+        index: 0 or `-len(self)`, and `len(self) - 1` or -1.
 
         Args:
             index (int, optional): The index of the item to remove. Defaults to
-            -1.
+            -1. Anything with an `__index__` method is accepted, as for a
+            list.
 
         Returns:
             T: The removed item.
 
         Raises:
-            IndexError: If the index is not 0 or the last index.
+            IndexError: If the index is not that of the first or the last
+                item, or if the deque is empty.
+            TypeError: If the index is not an integer.
 
         Examples:
-            >>> d = SliceableDeque([1, 2, 3])
+            >>> d = SliceableDeque([1, 2, 3, 4])
             >>> d.pop(0)
             1
             >>> d.pop()
-            3
+            4
+            >>> d.pop(-2)
+            2
         """
-        if index == 0:
+        position: int = operator.index(index)
+        if position in {0, -len(self)}:
             return super().popleft()
-        elif index in {-1, len(self) - 1}:
+        elif position in {-1, len(self) - 1}:
             return super().pop()
         else:
             raise IndexError(
