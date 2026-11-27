@@ -278,13 +278,15 @@ def _truncate_wall_clock(
     The distance to the naive epoch is counted in whole microseconds, so
     the result is exact for every datetime, in every local zone and on
     every platform. A result before the first datetime becomes that first
-    datetime. The ``fold`` of the input is put back, because it selects the
-    offset of an aware datetime in a repeated hour.
+    datetime. The ``fold`` of the input is put back on both, because it
+    selects the offset of an aware datetime in a repeated hour.
     """
     wall_clock: datetime.datetime = timestamp.replace(tzinfo=None)
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     if remainder > wall_clock - datetime.datetime.min:
-        return datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
+        return datetime.datetime.min.replace(
+            tzinfo=timestamp.tzinfo, fold=timestamp.fold
+        )
     return (timestamp - remainder).replace(fold=timestamp.fold)
 
 

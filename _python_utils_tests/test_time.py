@@ -1576,6 +1576,49 @@ def test_format_time_aware_keeps_fold(fold: int, expected: str) -> None:
     assert python_utils.format_time(value, hour) == expected
 
 
+class _FoldOffset(datetime.tzinfo):
+    """A zone whose offset is two hours, and one hour for a second fold."""
+
+    def utcoffset(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> datetime.timedelta:
+        """Return the offset of the fold that ``dt`` is in."""
+        second: bool = dt is not None and dt.fold == 1
+        return datetime.timedelta(hours=1 if second else 2)
+
+    def dst(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell nothing about daylight saving time."""
+        return None
+
+    def tzname(self, dt: types.Optional[datetime.datetime]) -> str:
+        """Name the zone."""
+        return 'fold'
+
+
+@pytest.mark.parametrize(
+    'fold,expected',
+    [(0, '0001-01-01 00:00:00+02:00'), (1, '0001-01-01 00:00:00+01:00')],
+)
+@pytest.mark.parametrize(
+    'value',
+    [datetime.datetime.min, datetime.datetime(1, 1, 1, 0, 0, 30)],
+    ids=['minimum', 'after_minimum'],
+)
+def test_format_time_aware_keeps_fold_at_minimum(
+    value: datetime.datetime, fold: int, expected: str
+) -> None:
+    """Keep the fold when the truncated value stops at the first datetime."""
+    # The truncated value lies before the first datetime, so the result is
+    # that first datetime. Its offset is the one of the fold of the input.
+    aware: datetime.datetime = value.replace(tzinfo=_FoldOffset(), fold=fold)
+
+    result: str = python_utils.format_time(aware, datetime.timedelta.max)
+
+    assert result == expected
+
+
 def test_format_time_aware_offset_of_truncated_wall_time() -> None:
     """Print the offset that holds at the truncated time, not at the input."""
     amsterdam: zoneinfo.ZoneInfo = zoneinfo.ZoneInfo('Europe/Amsterdam')
