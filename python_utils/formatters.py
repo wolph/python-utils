@@ -225,6 +225,12 @@ def timesince(
     '1 hour and 2 minutes ago'
     >>> timesince(datetime.timedelta(seconds=3721))
     '1 hour and 2 minutes ago'
+
+    A year counts as 365 days and a month as 30 days. Inside a year the
+    months stop at eleven, and the days that are left go to the weeks:
+
+    >>> timesince(datetime.timedelta(days=360))
+    '11 months and 4 weeks ago'
     """
     if isinstance(dt, datetime.timedelta):
         # A negative timedelta has negative days and positive seconds, so
@@ -252,7 +258,11 @@ def timesince(
     weeks: int
     days: int
     years, days = divmod(diff.days, 365)
-    months, days = divmod(days, 30)
+    # A year of 365 days is twelve months of 30 days and 5 days more. Twelve
+    # months would read as a year that is not there yet, so the months stop
+    # at eleven and the rest falls to the weeks and days.
+    months = min(days // 30, 11)
+    days -= months * 30
     weeks, days = divmod(days, 7)
 
     periods = (

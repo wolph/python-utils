@@ -37,6 +37,11 @@
   tuples, are left untouched. A `dict` subclass still comes back as a plain
   `dict` and other mapping types are still returned unconverted, which the
   docstring now states.
+- Cap the months of `timesince` at eleven inside a year.
+  `timesince(datetime.timedelta(days=360))` returned `'12 months ago'` in
+  4.2.2 and now returns `'11 months and 4 weeks ago'`. The same holds for
+  360 to 364 days on top of any number of years. Shorter and longer
+  differences are unchanged.
 
 ## 4.2.2 - 2026-11-13
 

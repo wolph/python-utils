@@ -513,3 +513,22 @@ def test_apply_recursive_mapping_types() -> None:
         )
         is dict
     )
+
+
+@pytest.mark.parametrize(
+    ('days', 'expected'),
+    [
+        (329, '10 months and 4 weeks ago'),
+        (330, '11 months ago'),
+        (359, '11 months and 4 weeks ago'),
+        (360, '11 months and 4 weeks ago'),
+        (364, '11 months and 4 weeks ago'),
+        (365, '1 year ago'),
+        (365 + 360, '1 year and 11 months ago'),
+        (-360, '11 months and 4 weeks ago'),
+    ],
+)
+def test_timesince_caps_months_inside_a_year(days: int, expected: str) -> None:
+    """Never report twelve months for less than a year (C18e)."""
+    delta: datetime.timedelta = datetime.timedelta(days=days)
+    assert formatters.timesince(delta) == expected
