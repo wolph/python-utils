@@ -78,7 +78,8 @@ GD = typing.TypeVar('GD')
 #: The key and value types of the other operand of a dictionary union.
 _T1 = typing.TypeVar('_T1')
 _T2 = typing.TypeVar('_T2')
-#: Marks a key that ``LazyCastedDict.get`` did not find.
+#: Marks a key that a ``LazyCastedDict`` did not find, or that its key cast
+#: rejected.
 _MISSING: typing.Final[object] = object()
 #: A type alias for a dictionary with keys of type KT and values of type VT.
 DT = dict[KT, VT]
@@ -799,8 +800,10 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
 
     Every read through the dictionary returns the cast value: indexing,
     `get`, `pop`, `popitem`, `setdefault`, `values`, `items` and `==`. `in`,
-    `del` and `pop` cast the key first, as indexing does. `copy()` and
-    `d | other` keep the values as they are stored.
+    `del`, `pop` and `get` cast the key first, as indexing does. A key that
+    the key cast rejects with a `TypeError`, a `ValueError` or an
+    `ArithmeticError` is missing for them, and it is never looked up as it
+    is. `copy()` and `d | other` keep the values as they are stored.
 
     `dict(d)` copies the storage on the fast path that CPython has for a
     `dict`, so it holds the values as they are stored. That path is only
@@ -930,16 +933,17 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         Casts a key that is looked up and not stored.
 
-        A key that the key cast rejects cannot have been stored through the
-        casts. It is looked up as it is, which keeps `in` False and the
-        error of `del` and `pop` a `KeyError`, as `get` does.
+        A key that the key cast rejects is missing. It is not looked up as
+        it is: the key cast decides what a key of this dictionary is, and
+        a cast can reject the very key it produced, as `int(key, 10)` does
+        for an integer.
 
         Args:
             key (typing.Any): The key to look up, before casting.
 
         Returns:
-            typing.Any: The cast key, or the key itself when there is no
-                key cast or the cast rejects it.
+            typing.Any: The cast key, the key itself when there is no key
+                cast, or `_MISSING` when the cast rejects the key.
         """
         if self._key_cast is None:
             return key
@@ -947,7 +951,7 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         try:
             return self._key_cast(key)
         except (TypeError, ValueError, ArithmeticError):
-            return key
+            return _MISSING
 
     def _remove_read(self, key: typing.Any, stored: typing.Any) -> None:
         """
@@ -973,9 +977,11 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             key (object): The key to look up, before casting.
 
         Returns:
-            bool: True if the cast key is in the dictionary.
+            bool: True if the cast key is in the dictionary. False as well
+                for a key that the key cast rejects.
         """
-        return super().__contains__(self._cast_lookup_key(key))
+        lookup: typing.Any = self._cast_lookup_key(key)
+        return lookup is not _MISSING and super().__contains__(lookup)
 
     def __delitem__(self, key: typing.Any) -> None:
         """
@@ -985,11 +991,12 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             key (typing.Any): The key to delete, before casting.
 
         Raises:
-            KeyError: If the cast key is not in the dictionary. The error
-                names the key as it was given.
+            KeyError: If the cast key is not in the dictionary or the key
+                cast rejects the key. The error names the key as it was
+                given.
         """
         lookup: typing.Any = self._cast_lookup_key(key)
-        if not super().__contains__(lookup):
+        if lookup is _MISSING or not super().__contains__(lookup):
             raise KeyError(key)
 
         super().__delitem__(lookup)
@@ -1019,17 +1026,20 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Args:
             key (typing.Any): The key to remove, before casting.
             default (typing.Any, optional): Returned as it is when the key
-                is missing.
+                is missing or the key cast rejects it.
 
         Returns:
             typing.Any: The cast value, or the default for a missing key.
 
         Raises:
-            KeyError: If the key is missing and no default is given. The
-                error names the key as it was given.
+            KeyError: If the key is missing or rejected and no default is
+                given. The error names the key as it was given.
         """
         lookup: typing.Any = self._cast_lookup_key(key)
-        stored: typing.Any = super().get(lookup, _MISSING)
+        stored: typing.Any = _MISSING
+        if lookup is not _MISSING:
+            stored = super().get(lookup, _MISSING)
+
         if stored is _MISSING:
             if default is _MISSING:
                 raise KeyError(key)
@@ -1082,17 +1092,16 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """Read a lazily cast value, returning ``default`` for missing keys.
 
         Value conversion errors propagate just as they do for indexed reads.
-        A key that the key cast rejects cannot have been stored, so it is
-        missing. A missing default is not converted or stored, and
+        A key that the key cast rejects is missing and is not looked up as
+        it is. A missing default is not converted or stored, and
         ``__missing__`` is not called, as with ``dict.get``. A stored ``None``
         is returned as it is.
         """
-        if self._key_cast is not None:
-            try:
-                key = self._key_cast(key)
-            except (TypeError, ValueError, ArithmeticError):
-                return super().get(key, default)
-        value = super().get(key, _MISSING)
+        lookup: typing.Any = self._cast_lookup_key(key)
+        if lookup is _MISSING:
+            return default
+
+        value: typing.Any = super().get(lookup, _MISSING)
         if value is _MISSING:
             return default
         return self._cast_read_value(value)

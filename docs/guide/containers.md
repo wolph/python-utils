@@ -61,13 +61,18 @@ list(d.values())        # [4, 6]
 
 Every read through the dictionary casts: indexing, `get`, `pop`, `popitem`,
 `setdefault`, `values`, `items` and `==`. The key of a lookup is cast too, for
-`in`, `del` and `pop` as for indexing:
+`in`, `get`, `del` and `pop` as for indexing:
 
 ```python
 '3' in d                # True
 d == {3: 4, 5: 6}       # True
 d.pop('5')              # 6
 ```
+
+A key that the key cast rejects with a `TypeError`, a `ValueError` or an
+`ArithmeticError` is missing for `in`, `get`, `del` and `pop`: `'spam' in d`
+is `False` and `del d['spam']` raises `KeyError`. Such a key is never looked
+up as it is.
 
 A stored `None` is returned as `None` and is not passed to the value cast.
 `copy()` and `d | other` return a `LazyCastedDict` with the values still raw.
