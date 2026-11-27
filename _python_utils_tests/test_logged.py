@@ -388,3 +388,31 @@ def test_logger_assigned_on_class_wins() -> None:
     assert Late.logger is custom
     assert Late().logger is custom
     assert Late.logger is custom
+
+
+@pytest.mark.parametrize(
+    ('class_name', 'module', 'expected'),
+    [
+        (' ', '', 'python_utils.logged.unnamed'),
+        ('root', '', 'python_utils.logged.root'),
+        ('root', ' ', 'python_utils.logged.root'),
+        ('', 'root', 'python_utils.logged.unnamed'),
+        ('Spam', None, 'None.Spam'),
+        ('Spam', ' eggs ', 'eggs.Spam'),
+    ],
+)
+def test_logger_is_never_the_root_logger(
+    class_name: str, module: object, expected: str
+) -> None:
+    """Give a class a named logger, whatever its name and module are.
+
+    ``logging.getLogger`` returns the root logger for an empty name and for
+    the name ``'root'``. A class that logs to the root logger would also
+    configure it.
+    """
+    odd: type[logger.Logged] = type(
+        class_name, (logger.Logged,), {'__module__': module}
+    )
+    assert odd.logger is not logging.getLogger()
+    assert odd.logger.name == expected
+    assert odd().logger is odd.logger

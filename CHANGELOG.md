@@ -42,6 +42,14 @@
   `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
   changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`
   works before `MyClass()`, where 4.2.2 raised `AttributeError`.
+- Never hand the root logger to a `Logged` class (S15).
+  `type(' ', (Logged,), {'__module__': ''})()` logged to the root logger in
+  4.2.2, because `logging.getLogger` returns it for an empty name and for
+  the name `'root'`, and a class with `__module__ = None` raised
+  `AttributeError`. Such a name now becomes
+  `'python_utils.logged.<qualname>'`, with `'unnamed'` for an empty
+  qualified name, and the parts of the name go through `str()`, so the
+  class with `__module__ = None` gets the logger `'None.<name>'`.
 
 ## 4.2.2 - 2026-11-13
 
