@@ -31,6 +31,10 @@ _T = typing.TypeVar('_T')
 _P = typing.ParamSpec('_P')
 
 
+#: The longest sleep that is requested in one piece, in seconds. The sleep
+#: functions of the platforms and event loops overflow somewhere above it.
+_MAX_SLEEP: float = float(2**31 - 1)
+
 #: The Unix epoch (1970-01-01) as a naive ``datetime``, used as a reference.
 # There might be a better way to get the epoch with tzinfo; please open a
 # pull request if you know one.
@@ -140,6 +144,109 @@ def _duration_to_seconds_or_none(
     if duration is None:
         return None
     return _duration_to_seconds(duration, name)
+
+
+def _backoff_arguments(
+    interval: _aliases.delta_type,
+    interval_multiplier: float,
+    maximum_interval: _aliases.delta_type | None,
+) -> tuple[float, float, float | None]:
+    """Check and convert the interval arguments of the timeout generators.
+
+    Returns:
+        The interval in seconds, the multiplier and the maximum interval in
+        seconds. The maximum is None when there is none, which includes a
+        maximum of zero.
+
+    Raises:
+        ValueError: If the interval or the maximum is negative or nan, or
+            if the multiplier is negative, nan or infinite.
+        TypeError: If the multiplier does not compare with a number.
+    """
+    float_interval: float = _duration_to_seconds(interval, 'interval')
+    if float_interval < 0:
+        raise ValueError(f'interval must not be negative: {interval!r}')
+
+    multiplier: float = interval_multiplier
+    if isinstance(interval_multiplier, int):
+        # An int beyond the float range would overflow in the multiplication.
+        multiplier = _durations.to_seconds(
+            interval_multiplier, 'interval_multiplier'
+        )
+    try:
+        usable: bool = 0 <= multiplier < _durations.INFINITY
+    except TypeError:
+        raise TypeError(
+            'interval_multiplier must be a number, not '
+            f'{type(interval_multiplier)}: {interval_multiplier!r}'
+        ) from None
+    if not usable:
+        raise ValueError(
+            'interval_multiplier must be finite and not negative: '
+            f'{interval_multiplier!r}'
+        )
+
+    float_maximum: float | None = _duration_to_seconds_or_none(
+        maximum_interval, 'maximum_interval'
+    )
+    if float_maximum is not None and float_maximum < 0:
+        raise ValueError(
+            f'maximum_interval must not be negative: {maximum_interval!r}'
+        )
+    # Zero is not a maximum here, it means the same as `None`.
+    return float_interval, multiplier, float_maximum or None
+
+
+def _capped(interval: float, maximum: float | None) -> float:
+    """Return the interval, held to the maximum when there is one."""
+    return interval if maximum is None else min(interval, maximum)
+
+
+def _next_interval(
+    interval: float, multiplier: float, maximum: float | None
+) -> float:
+    """Return the interval after a sleep: multiplied first, capped second."""
+    interval *= multiplier
+    if interval != interval:
+        # An infinite interval times a multiplier of zero. Any finite
+        # interval times zero is zero, so this one counts as zero as well.
+        interval = 0.0
+    return _capped(interval, maximum)
+
+
+def _sleep_requests(
+    sleep: float, end: float
+) -> collections.abc.Iterator[float]:
+    """Yield what the sleep function is asked for one sleep of ``sleep``.
+
+    A sleep up to ``_MAX_SLEEP`` is requested as it is, even when it runs
+    past the deadline. A longer one, infinite included, becomes a sleep
+    until the deadline, in pieces of at most ``_MAX_SLEEP``. Without a
+    deadline there is nothing to sleep until.
+
+    Args:
+        sleep: The sleep in seconds, after the maximum interval was applied.
+        end: The deadline on the ``time.perf_counter`` clock.
+
+    Raises:
+        ValueError: If the sleep is longer than ``_MAX_SLEEP`` and the
+            deadline is infinite.
+    """
+    if sleep <= _MAX_SLEEP:
+        yield sleep
+        return
+
+    if end == _durations.INFINITY:
+        raise ValueError(
+            f'cannot sleep {sleep!r} seconds without a timeout: the longest '
+            f'single sleep is {_MAX_SLEEP!r} seconds'
+        )
+
+    while True:
+        remaining: float = end - time.perf_counter()
+        if remaining <= 0:
+            return
+        yield min(remaining, _MAX_SLEEP)
 
 
 def _truncate_wall_clock(
@@ -319,9 +426,18 @@ def timeout_generator(
     A `maximum_interval` of `None` or `0` means that there is no maximum.
 
     The arguments are checked when the first item is requested. A `timeout`
-    of nan raises `ValueError`, because no clock ever reaches it. An int
-    that is too large for a float, such as `10**400`, is read as infinity
-    for `timeout`, `interval` and `maximum_interval`.
+    of nan raises `ValueError`, because no clock ever reaches it. So does an
+    `interval` or `maximum_interval` that is negative or nan, and an
+    `interval_multiplier` that is negative, nan or infinite. An int that is
+    too large for a float, such as `10**400`, is read as infinity for
+    `timeout`, `interval` and `maximum_interval`.
+
+    A sleep is not shortened to the timeout, so the generator can run past
+    it by one interval. The exception is a sleep of more than `2**31 - 1`
+    seconds, which no platform can be asked for in one piece. That includes
+    an infinite one, whether it was passed in or reached by multiplying.
+    With a finite `timeout` the generator sleeps until the timeout instead.
+    Without one it raises `ValueError` when that sleep is due.
 
     >>> for i in timeout_generator(0.1, 0.06):
     ...     # Put your slow code here
@@ -350,29 +466,31 @@ def timeout_generator(
     2
     """
     float_timeout: float = _duration_to_seconds(timeout, 'timeout')
-    float_interval: float = _duration_to_seconds(interval, 'interval')
-    float_maximum_interval: float | None = _duration_to_seconds_or_none(
-        maximum_interval, 'maximum_interval'
+    float_interval: float
+    multiplier: float
+    float_maximum_interval: float | None
+    float_interval, multiplier, float_maximum_interval = _backoff_arguments(
+        interval, interval_multiplier, maximum_interval
     )
     iterable_ = _to_iterable(iterable)
 
-    end = float_timeout + time.perf_counter()
+    end: float = float_timeout + time.perf_counter()
     for item in iterable_:
         yield item
 
         if time.perf_counter() >= end:
             break
 
-        # The maximum holds for the first sleep as well. Zero is not a
-        # maximum here, it means the same as `None`.
-        if float_maximum_interval:
-            time.sleep(min(float_interval, float_maximum_interval))
-        else:
-            time.sleep(float_interval)
+        # The maximum holds for the first sleep as well.
+        request: float
+        for request in _sleep_requests(
+            _capped(float_interval, float_maximum_interval), end
+        ):
+            time.sleep(request)
 
-        float_interval *= interval_multiplier
-        if float_maximum_interval:
-            float_interval = min(float_interval, float_maximum_interval)
+        float_interval = _next_interval(
+            float_interval, multiplier, float_maximum_interval
+        )
 
 
 async def aio_timeout_generator(
@@ -396,9 +514,18 @@ async def aio_timeout_generator(
     of `None` or `0` means that there is no maximum.
 
     The arguments are checked when the first item is requested. A `timeout`
-    of nan raises `ValueError`, because no clock ever reaches it. An int
-    that is too large for a float, such as `10**400`, is read as infinity
-    for `timeout`, `interval` and `maximum_interval`.
+    of nan raises `ValueError`, because no clock ever reaches it. So does an
+    `interval` or `maximum_interval` that is negative or nan, and an
+    `interval_multiplier` that is negative, nan or infinite. An int that is
+    too large for a float, such as `10**400`, is read as infinity for
+    `timeout`, `interval` and `maximum_interval`.
+
+    A sleep is not shortened to the timeout, so the generator can run past
+    it by one interval. The exception is a sleep of more than `2**31 - 1`
+    seconds, which no platform can be asked for in one piece. That includes
+    an infinite one, whether it was passed in or reached by multiplying.
+    With a finite `timeout` the generator sleeps until the timeout instead.
+    Without one it raises `ValueError` when that sleep is due.
 
     Doctests and asyncio are not friends, so no examples. But this function is
     effectively the same as the `timeout_generator` but it uses `async for`
@@ -417,29 +544,31 @@ async def aio_timeout_generator(
         )
 
     float_timeout: float = _duration_to_seconds(timeout, 'timeout')
-    float_interval: float = _duration_to_seconds(interval, 'interval')
-    float_maximum_interval: float | None = _duration_to_seconds_or_none(
-        maximum_interval, 'maximum_interval'
+    float_interval: float
+    multiplier: float
+    float_maximum_interval: float | None
+    float_interval, multiplier, float_maximum_interval = _backoff_arguments(
+        interval, interval_multiplier, maximum_interval
     )
     iterable_ = _to_iterable(iterable)
 
-    end = float_timeout + time.perf_counter()
+    end: float = float_timeout + time.perf_counter()
     async for item in iterable_:  # pragma: no branch
         yield item
 
         if time.perf_counter() >= end:
             break
 
-        # The maximum holds for the first sleep as well. Zero is not a
-        # maximum here, it means the same as `None`.
-        if float_maximum_interval:
-            await asyncio.sleep(min(float_interval, float_maximum_interval))
-        else:
-            await asyncio.sleep(float_interval)
+        # The maximum holds for the first sleep as well.
+        request: float
+        for request in _sleep_requests(
+            _capped(float_interval, float_maximum_interval), end
+        ):
+            await asyncio.sleep(request)
 
-        float_interval *= interval_multiplier
-        if float_maximum_interval:  # pragma: no branch
-            float_interval = min(float_interval, float_maximum_interval)
+        float_interval = _next_interval(
+            float_interval, multiplier, float_maximum_interval
+        )
 
 
 async def aio_generator_timeout_detector(

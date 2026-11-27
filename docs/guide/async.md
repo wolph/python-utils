@@ -80,6 +80,13 @@ async def main():
 asyncio.run(main())
 ```
 
+Both generators check their arguments when the first item is requested. A
+`timeout`, `interval` or `maximum_interval` that is nan, a negative `interval`
+or `maximum_interval` and an `interval_multiplier` that is negative, nan or
+infinite raise `ValueError`. A sleep of more than `2**31 - 1` seconds, which
+a growing interval can reach, becomes a sleep until the `timeout`. Without a
+finite `timeout` it raises `ValueError` when it is due.
+
 ## `aio_generator_timeout_detector` — fail fast on a stalled generator
 
 Wrap an async generator so that, if it goes quiet for longer than `timeout`

@@ -52,6 +52,27 @@
   timeout=10**400)` or `total_timeout=10**400` never times out. For an
   infinite `interval` in `abatcher` and an infinite `timeout` in the detector
   the wait is now started without a timer.
+- Check the interval arguments of `timeout_generator` and
+  `aio_timeout_generator` when the first item is requested, with the same
+  result in both. A negative or nan `interval` or `maximum_interval` and a
+  negative, nan or infinite `interval_multiplier` raise `ValueError`. In
+  4.2.2 `timeout_generator(0.5, -1)` yielded one item and then raised the
+  `ValueError` of the platform's `time.sleep`, while
+  `aio_timeout_generator(0.5, -1)` ran without sleeping at all, and
+  `aio_timeout_generator(0.5, float('inf'))` never stopped.
+- Never ask the sleep function for more than `2**31 - 1` seconds in
+  `timeout_generator` and `aio_timeout_generator`. A longer sleep, an
+  infinite one included, becomes a sleep until the timeout, requested in
+  pieces of at most that length. `timeout_generator(0.5, float('inf'))`
+  raised `OverflowError: timestamp out of range for platform time_t` after
+  the first item in 4.2.2 and now yields two items, half a second apart.
+  `timeout_generator(100, 0.01, interval_multiplier=1e308)` raised the same
+  `OverflowError` on its second sleep and now sleeps `0.01`, then until the
+  100 seconds are over, and ends. Without a finite `timeout` there is
+  nothing to sleep until, so `timeout_generator(float('inf'),
+  float('inf'))` raises `ValueError` when that sleep is due. A sleep of up
+  to `2**31 - 1` seconds is passed on as it was and is not shortened to the
+  timeout.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first
