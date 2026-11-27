@@ -1713,14 +1713,23 @@ class UniqueList(list[HT]):
         # items to replace are read after that.
         new_values: list[HT] = list(values)
         old_values: list[HT] = self[indices]
+        replaced: set[HT] = set(old_values)
         duplicates: set[HT] = self._find_duplicates(
-            new_values, replaced=set(old_values)
+            new_values, replaced=replaced
         )
         if duplicates:
             raise ValueError(f'Duplicate values: {duplicates}')
 
+        # Every value is hashed here, before the list changes. A
+        # `__hash__` can raise, and after the assignment that would leave
+        # the items that were replaced behind as members. The sets below
+        # are combined with the hashes they hold.
+        added: set[HT] = set(new_values)
+        fresh: set[HT] = added.difference(self._set)
+        # Only what really leaves the list. A value that the slice reuses
+        # stays a member the whole time.
+        leaving: set[HT] = replaced.difference(added)
         # The membership first, for the same reason as in `insert`.
-        fresh: set[HT] = set(new_values).difference(self._set)
         self._set.update(fresh)
         try:
             super().__setitem__(indices, new_values)
@@ -1728,9 +1737,7 @@ class UniqueList(list[HT]):
             self._set.difference_update(fresh)
             raise
 
-        # Only what really left the list. A value that the slice reuses
-        # stays a member the whole time.
-        self._set.difference_update(set(old_values).difference(new_values))
+        self._set.difference_update(leaving)
 
     def _set_index(self, index: typing.SupportsIndex, value: HT) -> None:
         """
