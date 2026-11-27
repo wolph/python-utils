@@ -1,5 +1,6 @@
 """Tests for the decorators in ``python_utils.decorators``."""
 
+import decimal
 import inspect
 import logging
 import typing
@@ -76,6 +77,52 @@ def test_sample_logs_on_module_logger(
     names: list[str] = [record.name for record in caplog.records]
     assert names == ['python_utils.decorators']
     assert 'Skipped execution' in caplog.records[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    'sample_rate',
+    [50, 1.5, 1 + 2**-52, float('inf'), -1, -5e-324, float('nan')],
+)
+def test_sample_rejects_rate_outside_zero_to_one(sample_rate: float) -> None:
+    """Raise at decoration for a rate that is not a fraction."""
+    with pytest.raises(ValueError, match='sample_rate must be a fraction'):
+        decorators.sample(sample_rate)
+
+
+@pytest.mark.parametrize('sample_rate', ['0.5', None, 1j, [0.5]])
+def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
+    """Raise at decoration, not on the first call, for a non-number."""
+    with pytest.raises(TypeError, match='sample_rate must be a number'):
+        decorators.sample(sample_rate)
+
+
+@pytest.mark.parametrize(
+    'sample_rate,calls',
+    [
+        (0, 0),
+        (-0.0, 0),
+        (False, 0),
+        (5e-324, 1),
+        (0.5, 2),
+        (decimal.Decimal('0.5'), 2),
+        (1 - 2**-53, 2),
+        (1, 3),
+        (True, 3),
+    ],
+)
+def test_sample_keeps_valid_rates(
+    random: mock.MagicMock, sample_rate: typing.Any, calls: int
+) -> None:
+    """Sample every rate from 0 to 1 as before."""
+    demo_function = mock.MagicMock()
+    decorated = decorators.sample(sample_rate)(demo_function)
+    roll: float
+    # The smallest roll, one in the middle and the largest one below 1.
+    for roll in (0.0, 0.25, 1 - 2**-53):
+        random.return_value = roll
+        decorated()
+
+    assert demo_function.call_count == calls
 
 
 def test_listify_keeps_metadata() -> None:

@@ -112,6 +112,12 @@
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first
   item is requested.
+- Check the rate of the `sample` decorator when it is created. The rate is
+  a fraction between 0 and 1, and the docstring called it a percentage.
+  `sample(50)` let every call through in 4.2.2 and `sample(float('nan'))`
+  none at all, and both now raise `ValueError`. `sample('0.5')` raised
+  `TypeError` on the first call of the decorated function and now raises it
+  at decoration.
 - Raise `TypeError` from `timedelta_to_seconds` for a value that is not a
   `timedelta`. `timedelta_to_seconds(1)` raised `AttributeError: 'int' object
   has no attribute 'seconds'` in 4.2.2. `delta_to_seconds(1)` still returns
