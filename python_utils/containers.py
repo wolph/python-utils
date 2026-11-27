@@ -161,6 +161,11 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     Any other value, a misspelled `'Raise'` for example, would silently
     behave as a mix of both policies.
 
+    The policy has to be a string with the text of one of the two
+    literals, and the literal itself is returned. An object that only
+    compares equal to a literal is refused, because its own `__eq__` can
+    answer differently the next time the policy is read.
+
     Args:
         on_duplicate (object): The policy to check.
 
@@ -170,12 +175,17 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     Raises:
         ValueError: If the policy is neither `'ignore'` nor `'raise'`.
     """
-    if on_duplicate not in ('ignore', 'raise'):
-        raise ValueError(
-            f"on_duplicate must be 'ignore' or 'raise', got {on_duplicate!r}"
-        )
+    if isinstance(on_duplicate, str):
+        # Compared as plain text, without the `__eq__` of a subclass.
+        if str.__eq__(on_duplicate, 'ignore'):
+            return 'ignore'
 
-    return on_duplicate
+        if str.__eq__(on_duplicate, 'raise'):
+            return 'raise'
+
+    raise ValueError(
+        f"on_duplicate must be 'ignore' or 'raise', got {on_duplicate!r}"
+    )
 
 
 def _resolved_slice(indices: slice) -> slice:

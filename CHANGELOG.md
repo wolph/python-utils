@@ -119,6 +119,8 @@
   `'raise'`. `UniqueList(1, 2, on_duplicate='Raise')` was accepted in 4.2.2
   and then ignored duplicates in `append`, `insert` and `extend` while it
   allowed slice assignment, a mix of both modes. It now raises `ValueError`.
+  The policy has to be a string, and an object that only compares equal to
+  `'ignore'` or `'raise'` is refused as well.
   A subclass that sets an unknown value on the class gets the same
   `ValueError` when the list reads the policy.
 - Keep the membership of a `UniqueList` in sync when a sort key changes the
