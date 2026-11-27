@@ -3302,7 +3302,6 @@ def test_casted_dict_equals_itself_with_nan(dict_type: CastedDictType) -> None:
     )
     values['x'] = 'nan'
     values['y'] = '1'
-    twin: containers.CastedDictBase[str, typing.Any] = values.copy()
     same: typing.Any = values
     lazy: bool = dict_type is containers.LazyCastedDict
 
@@ -3312,7 +3311,44 @@ def test_casted_dict_equals_itself_with_nan(dict_type: CastedDictType) -> None:
     # them when they were stored.
     assert calls == ['nan', '1'] * lazy
     assert (values != same) is False
-    # Another dict holds other NaN objects, unless both store the same.
+
+
+class NeverEqual:
+    """A value that is not equal to anything, itself included."""
+
+    def __eq__(self, other: object) -> bool:
+        """Deny every equality."""
+        return False
+
+    def __hash__(self) -> int:
+        """Stay hashable next to the ``__eq__`` above."""
+        return 0
+
+
+def never_equal(value: object) -> NeverEqual:
+    """Return a new value for every read, as a cast."""
+    return NeverEqual()
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_equals_itself_by_identity(
+    dict_type: CastedDictType,
+) -> None:
+    """Compare the values of one read of a dict with themselves."""
+    values: containers.CastedDictBase[str, typing.Any] = dict_type(
+        None, never_equal
+    )
+    values['x'] = 'spam'
+    twin: containers.CastedDictBase[str, typing.Any] = values.copy()
+    same: typing.Any = values
+    lazy: bool = dict_type is containers.LazyCastedDict
+
+    assert (values == same) is True
+    assert (values != same) is False
+    # Another dict is read on its own, which gives the lazy dict another
+    # object. The copy of the eager dict stores the same object.
     assert (values == twin) is not lazy
     assert (values != twin) is lazy
 
