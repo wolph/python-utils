@@ -170,7 +170,11 @@
   method is read once, where 4.2.2 read it for the lookup and again for the
   assignment and could replace other items than it had looked up. The items
   to replace are still read after the values have been produced, so values
-  from a generator that changes the list leave the membership in sync.
+  from a generator that changes the list leave the membership in sync. The
+  values are no longer hashed after the list has changed: a `__hash__` that
+  raised at that point left the replaced items behind as members in 4.2.2,
+  so they could not be added again, and it now raises before anything
+  changes.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,

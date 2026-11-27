@@ -3621,3 +3621,49 @@ def test_unique_list_rebuild_reads_stored_items(how: str) -> None:
             values.append(point)
 
     assert changed not in members
+
+
+class FailingHash:
+    """A value whose ``__hash__`` raises after a number of calls."""
+
+    def __init__(self, number: int) -> None:
+        """Store the hash and start without a limit."""
+        self.number: int = number
+        self.calls_left: int | None = None
+
+    def __hash__(self) -> int:
+        """Return the number until the calls have run out."""
+        if self.calls_left is not None:
+            self.calls_left -= 1
+            if self.calls_left < 0:
+                raise RuntimeError('spam')
+
+        return self.number
+
+
+@pytest.mark.parametrize('failing', [0, 1, 3, 4])
+@pytest.mark.parametrize('calls', range(10))
+def test_unique_list_slice_with_a_hash_that_raises(
+    calls: int, failing: int
+) -> None:
+    """Keep list and membership in step whenever a ``__hash__`` raises."""
+    items: list[FailingHash] = [FailingHash(number) for number in range(5)]
+    values: containers.UniqueList[FailingHash] = containers.UniqueList(
+        *items[:3], on_duplicate='raise'
+    )
+    # Replace the items 0 and 1 by 1, 3 and 4. The hash of an item that
+    # leaves, stays or arrives stops working after some calls.
+    items[failing].calls_left = calls
+    with contextlib.suppress(RuntimeError):
+        values[0:2] = [items[1], items[3], items[4]]
+
+    item: FailingHash
+    for item in items:
+        item.calls_left = None
+
+    stored: list[FailingHash] = list(values)
+    members: set[FailingHash] = vars(values)['_set']
+    assert stored in ([items[1], items[3], items[4], items[2]], items[:3])
+    assert len(members) == len(stored)
+    for item in items:
+        assert (item in members) is (item in stored)
