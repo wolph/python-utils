@@ -4,6 +4,7 @@
 import collections.abc
 import functools
 import logging
+import sys
 import typing
 
 import loguru as loguru_lib
@@ -244,9 +245,12 @@ def test_logurud_formats_a_message_that_is_not_a_string(
     ],
 )
 def test_logurud_reports_a_percent_mismatch(
-    message: str, args: tuple[object, ...]
+    records: list[typing.Any], message: str, args: tuple[object, ...]
 ) -> None:
-    """Raise the error of the ``%`` operator for arguments that do not fit."""
+    """Raise the error of the ``%`` operator for arguments that do not fit.
+
+    The record is formatted when a sink takes it, so there has to be one.
+    """
 
     class MyClass(loguru.Logurud):
         pass
@@ -256,6 +260,140 @@ def test_logurud_reports_a_percent_mismatch(
 
     with pytest.raises(TypeError):
         MyClass().info(message, *args)
+
+
+class Explosive:
+    """An object that cannot be turned into text."""
+
+    def __str__(self) -> str:
+        """Fail, as an object with a broken ``__str__`` does."""
+        raise RuntimeError('converted to a string')
+
+
+class Stateful:
+    """A message whose text changes with every conversion.
+
+    Attributes:
+        texts: The texts that the conversions return, in order.
+        conversions: How many times the message was converted.
+    """
+
+    def __init__(self, *texts: str) -> None:
+        """Store the texts to hand out."""
+        self.texts: tuple[str, ...] = texts
+        self.conversions: int = 0
+
+    def __str__(self) -> str:
+        """Return the next text."""
+        self.conversions += 1
+        return self.texts[self.conversions - 1]
+
+
+@pytest.fixture
+def info_only() -> collections.abc.Iterator[list[str]]:
+    """Leave loguru with a single sink, which starts at ``INFO``.
+
+    The sink that loguru installs itself takes ``DEBUG`` records. It is
+    replaced afterwards by a new sink on standard error.
+    """
+    collected: list[str] = []
+    loguru_lib.logger.remove()
+    sink_id: int = loguru_lib.logger.add(
+        collected.append, format='{message}', level='INFO'
+    )
+    yield collected
+    loguru_lib.logger.remove(sink_id)
+    loguru_lib.logger.add(sys.stderr)
+
+
+def test_logurud_leaves_a_filtered_call_alone(info_only: list[str]) -> None:
+    """Convert nothing for a record that no sink takes (R4-03).
+
+    ``logging`` formats a record after its level check, and loguru formats
+    after its own. A ``debug`` call below every sink must not call
+    ``__str__`` on the message or on an argument, which can be slow or
+    can raise.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: loguru.Logurud = MyClass()
+    message: Stateful = Stateful('spam %s')
+    my_class.debug('%s', Explosive())
+    my_class.debug('{}', Explosive())
+    my_class.debug(Explosive())
+    my_class.debug(Explosive(), 'eggs')
+    my_class.debug(message, 'eggs')
+    my_class.debug('spam', 5)
+    my_class.log(logging.DEBUG, '%s', Explosive())
+    assert message.conversions == 0
+    assert info_only == []
+
+    with pytest.raises(RuntimeError, match='converted to a string'):
+        my_class.info('%s', Explosive())
+
+    with pytest.raises(RuntimeError, match='converted to a string'):
+        my_class.info(Explosive(), 'eggs')
+
+    my_class.info(message, 'eggs')
+    assert info_only == ['spam eggs\n']
+
+
+def test_logurud_leaves_a_disabled_module_alone(
+    records: list[typing.Any],
+) -> None:
+    """Convert nothing for a module that loguru has disabled (R4-03)."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: loguru.Logurud = MyClass()
+    message: Stateful = Stateful('spam %s')
+    loguru_lib.logger.disable(__name__)
+    try:
+        my_class.error('%s', Explosive())
+        my_class.error(Explosive(), 'eggs')
+        my_class.error(message, 'eggs')
+        my_class.error('spam', 5)
+    finally:
+        loguru_lib.logger.enable(__name__)
+
+    assert message.conversions == 0
+    assert records == []
+
+    my_class.error(message, 'eggs')
+    assert [record['message'] for record in records] == ['spam eggs']
+
+
+@pytest.mark.parametrize(
+    ('texts', 'args', 'expected'),
+    [
+        (('spam %s', '{} eggs'), ('bacon',), 'spam bacon'),
+        (('{} eggs', 'spam %s'), ('bacon',), 'bacon eggs'),
+        (('spam', 'eggs'), (), 'spam'),
+        (('{spam}', 'eggs'), (), '{spam}'),
+    ],
+)
+def test_logurud_converts_the_message_once(
+    records: list[typing.Any],
+    texts: tuple[str, ...],
+    args: tuple[object, ...],
+    expected: str,
+) -> None:
+    """Choose the format and fill it in from one conversion (R4-03).
+
+    A message object whose text changes used to have its format chosen
+    from the first text and its arguments formatted into the second.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    message: Stateful = Stateful(*texts)
+    MyClass().info(message, *args)
+    assert message.conversions == 1
+    assert [record['message'] for record in records] == [expected]
 
 
 def test_logurud_formats_in_every_method(records: list[typing.Any]) -> None:
