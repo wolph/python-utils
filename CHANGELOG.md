@@ -80,6 +80,15 @@
   `ValueError: cannot scale nan`, as `decimal.Decimal('NaN')` does where it
   raised `decimal.InvalidOperation`. `scale_1024(decimal.Decimal('1E-400'),
   9)` raised `ValueError: math domain error` and now returns `(0.0, 0)`.
+- Scale negative numbers in `scale_1024`. The size of the number picks the
+  prefix and the sign is put back on the scaled value.
+  `scale_1024(-2048, 3)` returned `(-2048.0, 0)` in 4.2.2 and now returns
+  `(-2.0, 1)`. `scale_1024(float('-inf'), 9)` returned `(-inf, 0)` and now
+  returns `(-inf, 8)`, the same power as for `inf`.
+- Read `n_prefixes` in `scale_1024` with `operator.index`.
+  `scale_1024(2**30, 2.5)` returned `(32768.0, 1.5)` in 4.2.2, a power that
+  cannot index a list of prefixes, and now raises `TypeError`. So does a
+  float with an integer value, such as `3.0`.
 
 ## 4.2.2 - 2026-11-13
 

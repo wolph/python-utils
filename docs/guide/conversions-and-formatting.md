@@ -47,6 +47,7 @@ from python_utils import converters
 
 converters.scale_1024(1, 3)       # (1.0, 0)   -> 1 B
 converters.scale_1024(2048, 3)    # (2.0, 1)   -> 2 KiB
+converters.scale_1024(-2048, 3)   # (-2.0, 1)  -> -2 KiB
 ```
 
 ## `remap` — move a value between ranges
