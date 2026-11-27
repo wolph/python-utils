@@ -108,6 +108,10 @@
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
   themselves no longer carry the added-up error: the ninth is `0.8` where
   it was `0.7999999999999999`.
+- Raise `ValueError` from `abatcher` when neither a `batch_size` nor an
+  `interval` is given. `abatcher(source)` and `abatcher(source, 0)` raised
+  `AssertionError` in 4.2.2, and under `python -O`, which drops asserts,
+  they returned everything as one batch.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first

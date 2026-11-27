@@ -3,6 +3,8 @@
 import asyncio
 import datetime
 import gc
+import os
+import subprocess
 import sys
 import warnings
 from types import SimpleNamespace
@@ -584,7 +586,7 @@ async def test_abatcher_warns_without_interval(
     assert consumed == []
     with pytest.warns(DeprecationWarning, match='ValueError.*5.0') as caught:
         if batch_size == 0:
-            with pytest.raises(AssertionError, match='Must specify either'):
+            with pytest.raises(ValueError, match='Must specify either'):
                 await batcher.__anext__()
             assert consumed == []
         else:
@@ -594,6 +596,72 @@ async def test_abatcher_warns_without_interval(
 
     assert len(caught) == 1
     assert caught[0].filename == __file__
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'batch_size,interval',
+    [
+        (None, None),
+        (None, 0),
+        (None, 0.0),
+        (None, datetime.timedelta(0)),
+    ],
+)
+async def test_abatcher_requires_size_or_interval(
+    batch_size: int | None, interval: types.Optional[types.delta_type]
+) -> None:
+    """Raise ``ValueError`` when nothing says where a batch ends."""
+    source: FutureIterator = FutureIterator(3)
+    batcher: types.AsyncGenerator[types.List[int], None] = (
+        python_utils.abatcher(source, batch_size, interval)
+    )
+
+    with pytest.raises(ValueError, match='Must specify either'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
+#: Run by `python -O`, which drops every `assert` of the package.
+OPTIMIZED_ABATCHER: str = """
+import asyncio
+import sys
+
+import python_utils
+
+
+async def source():
+    for item in range(5):
+        yield item
+
+
+async def main():
+    assert False, 'asserts are on'
+    try:
+        print([batch async for batch in python_utils.abatcher(source())])
+    except ValueError as error:
+        print(f'ValueError: {error}')
+
+
+sys.flags.optimize or sys.exit('asserts are on')
+asyncio.run(main())
+"""
+
+
+def test_abatcher_requires_size_or_interval_without_asserts() -> None:
+    """Raise the same ``ValueError`` when ``python -O`` drops asserts."""
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-O', '-W', 'ignore', '-c', OPTIMIZED_ABATCHER],
+        capture_output=True,
+        text=True,
+        env={**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        'ValueError: Must specify either batch_size or interval'
+    )
 
 
 @pytest.mark.asyncio

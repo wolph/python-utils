@@ -152,6 +152,11 @@ async def abatcher(
         collections.abc.AsyncGenerator[list[_T], None]: A generator that yields
         batches of items.
 
+    Raises:
+        ValueError: If neither a batch_size nor an interval is given. It is
+            raised when iteration begins, before any source item is
+            consumed.
+
     Warns:
         DeprecationWarning: If batch_size is below 1 without an interval.
             The existing behavior is preserved until version 5.0.
@@ -160,7 +165,10 @@ async def abatcher(
 
     batch: list[_T] = []
 
-    assert batch_size or interval, 'Must specify either batch_size or interval'
+    if not (batch_size or interval):
+        # Not an `assert`: `python -O` drops those, and the call then ran
+        # as one batch without any limit.
+        raise ValueError('Must specify either batch_size or interval')
 
     # If interval is specified, use it to determine when to yield the batch
     # Alternatively set a really long timeout to keep the code simpler
