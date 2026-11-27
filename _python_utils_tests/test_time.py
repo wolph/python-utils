@@ -687,6 +687,107 @@ async def test_aio_generator_timeout_detector_infinite_timeout_cancels() -> (
         await consumer
 
 
+#: Every way to say that there is no timeout.
+NO_TIMEOUTS: types.List[types.Any] = [
+    None,
+    0,
+    0.0,
+    -0.0,
+    False,
+    datetime.timedelta(0),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('parameter', ['timeout', 'total_timeout'])
+@pytest.mark.parametrize('value', NO_TIMEOUTS, ids=repr)
+async def test_aio_generator_timeout_detector_zero_is_no_timeout(
+    fake_clock: clock.FakeClock,
+    parameter: str,
+    value: types.Optional[types.delta_type],
+) -> None:
+    """Read zero as "no timeout" for the total timeout as well."""
+    exceptions: types.List[BaseException] = []
+
+    def on_timeout(
+        generator: types.AsyncGenerator[int, None],
+        timeout: types.Optional[types.delta_type],
+        total_timeout: types.Optional[types.delta_type],
+        exception: BaseException,
+    ) -> None:
+        """Record a timeout, which is not supposed to happen."""
+        exceptions.append(exception)
+
+    # A real clock is never at zero. On a clock at zero the deadline of a
+    # zero timeout is zero as well, which 4.2.2 happened to read as none.
+    fake_clock.now = 5.0
+    timeout: types.Optional[types.delta_type] = None
+    total_timeout: types.Optional[types.delta_type] = None
+    if parameter == 'timeout':
+        timeout = value
+    else:
+        total_timeout = value
+
+    items: types.List[int] = [
+        i
+        async for i in python_utils.aio_generator_timeout_detector(
+            ticking_generator(fake_clock),
+            timeout=timeout,
+            total_timeout=total_timeout,
+            on_timeout=on_timeout,
+        )
+    ]
+
+    assert items == list(range(10))
+    assert exceptions == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'timeout,total_timeout,message',
+    [
+        (float('nan'), None, 'timeout must not be nan'),
+        (None, float('nan'), 'total_timeout must not be nan'),
+        (float('nan'), 5, 'timeout must not be nan'),
+        (5, float('nan'), 'total_timeout must not be nan'),
+    ],
+)
+async def test_aio_generator_timeout_detector_rejects_nan(
+    timeout: types.Optional[types.delta_type],
+    total_timeout: types.Optional[types.delta_type],
+    message: str,
+) -> None:
+    """Raise for a nan timeout when the first element is requested."""
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(
+            three_items(), timeout=timeout, total_timeout=total_timeout
+        )
+    )
+
+    with pytest.raises(ValueError, match=f'^{message}$'):
+        await detector.__anext__()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'timeout,total_timeout',
+    [(-1, None), (None, -1), (None, datetime.timedelta(seconds=-1))],
+)
+async def test_aio_generator_timeout_detector_negative_fires_at_once(
+    timeout: types.Optional[types.delta_type],
+    total_timeout: types.Optional[types.delta_type],
+) -> None:
+    """Keep firing at once for a timeout below zero."""
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(
+            stalling_generator(), timeout=timeout, total_timeout=total_timeout
+        )
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await detector.__anext__()
+
+
 def test_timeout_generator_real_clock() -> None:
     """Keep yielding on the real clock until the timeout has passed."""
     timeout: float = 0.05
