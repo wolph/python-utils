@@ -188,6 +188,31 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     )
 
 
+def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
+    """
+    Reads an index once.
+
+    An index can be any object with an `__index__` method, and that method
+    can return something else every time or change the list it is used
+    on. Reading it once makes a lookup and the write that follows it use
+    the same position.
+
+    An object without an `__index__` method is returned as it is, so that
+    the list refuses it with its own error.
+
+    Args:
+        index (typing.SupportsIndex): The index as it was given.
+
+    Returns:
+        typing.SupportsIndex: The index as an integer, or the object
+            itself when it cannot be an index.
+    """
+    if hasattr(type(index), '__index__'):
+        return operator.index(index)
+
+    return index
+
+
 def _slice_part(part: object) -> int | None:
     """
     Reads one part of a slice once, as an integer or `None`.
@@ -1389,6 +1414,9 @@ class UniqueList(list[HT]):
             ValueError: If the value is a duplicate and `on_duplicate` is set
                 to 'raise'.
         """
+        # The index first, as a list reads it. Its `__index__` method can
+        # change the list, and the check below has to see the result.
+        index = _resolved_index(index)
         if value in self._set:
             if self._duplicate_policy() == 'raise':
                 raise ValueError(f'Duplicate value: {value}')
@@ -1711,6 +1739,9 @@ class UniqueList(list[HT]):
             ValueError: If the value is a duplicate of another item and
                 `on_duplicate` is set to 'raise'.
         """
+        # Read once, so that the lookup and the assignment below use the
+        # same position.
+        index = _resolved_index(index)
         old_value: HT = self[index]
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
@@ -1745,10 +1776,14 @@ class UniqueList(list[HT]):
             index (typing.SupportsIndex | slice): The index or slice
                 to delete the item(s) at.
         """
+        # The index or the parts of the slice are read once, so that the
+        # lookup and the deletion below select the same items.
         removed: list[HT]
         if isinstance(index, slice):
+            index = _resolved_slice(index)
             removed = self[index]
         else:
+            index = _resolved_index(index)
             removed = [self[index]]
 
         # The list first, then the membership, like every other mutator.

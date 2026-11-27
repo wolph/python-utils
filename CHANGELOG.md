@@ -163,6 +163,20 @@
   assignment and could replace other items than it had looked up. The items
   to replace are still read after the values have been produced, so values
   from a generator that changes the list leave the membership in sync.
+- Read the index of an item assignment, a deletion and an `insert` on a
+  `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
+  `__index__` method returns 0 the first time and 1 after that,
+  `l[index] = 9` left `[1, 9, 3]` in 4.2.2, with 2 still a member and 1 no
+  longer one, so `l.append(1)` added a second 1. It now leaves `[9, 2, 3]`
+  with those three as members. `del l[index]` left `[1, 3]` with 2 and 3 as
+  members and now leaves `[2, 3]`. `del l[index:]` left `[1]` without any
+  member and now leaves an empty list. An index that was out of range the
+  second time it was read made the assignment and the deletion raise
+  `IndexError` in 4.2.2, and both now use the position of the one read. `l.insert(index, 9)` with an
+  `__index__` method that calls `l.clear()` left `[9]` without any member,
+  and 9 is a member now. `insert` reads the index before it looks at the
+  value, as a `list` does, so an `__index__` method runs for a duplicate
+  value as well, where 4.2.2 ignored or refused the duplicate first.
 
 ## 4.2.2 - 2026-11-13
 
