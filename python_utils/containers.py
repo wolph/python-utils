@@ -293,6 +293,44 @@ def _copy_attributes(source: object, target: object) -> None:
             member.__set__(target, value)
 
 
+def _take_stored(
+    target: dict[typing.Any, typing.Any],
+    source: dict[typing.Any, typing.Any],
+) -> None:
+    """
+    Adds the items of a dictionary to another one as they are stored.
+
+    Both sides go through `dict` itself. An `__iter__`, `__getitem__` or
+    `__setitem__` of a subclass does not run, so nothing is cast.
+
+    A source whose class keeps the `__iter__` of `dict` is taken over by
+    `dict.update`, which copies an entry with the hash it was stored
+    under. A copy into an empty dictionary therefore does not call the
+    `__hash__` of a key, and a key that can no longer be hashed is copied
+    like any other.
+
+    For a source with an `__iter__` of its own, `dict.update` reads
+    through the `keys` and `__getitem__` of that class. Its stored items
+    are read and stored one by one instead, which hashes every key again
+    and raises for a key that can no longer be hashed.
+
+    Args:
+        target (dict[typing.Any, typing.Any]): The dictionary to add the
+            items to.
+        source (dict[typing.Any, typing.Any]): The dictionary to read the
+            stored items from.
+    """
+    base: type[dict[typing.Any, typing.Any]] = dict
+    if type(source).__iter__ is base.__iter__:
+        base.update(target, source)
+        return
+
+    key: typing.Any
+    value: typing.Any
+    for key, value in base.items(source):
+        base.__setitem__(target, key, value)
+
+
 class CastedDictBase(dict[KT, VT], abc.ABC):
     """
     Abstract base class for dictionaries that cast keys and values.
@@ -475,30 +513,13 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         """
         return super().copy()
 
-    def _update_raw(self, other: dict[typing.Any, typing.Any]) -> None:
-        """
-        Takes over the items of another dictionary as they are stored.
-
-        Both sides go through `dict` itself. An `__iter__`, `__getitem__` or
-        `__setitem__` of a subclass does not run, so nothing is cast.
-
-        Args:
-            other (dict[typing.Any, typing.Any]): The dictionary to read the
-                stored items from.
-        """
-        base: type[dict[typing.Any, typing.Any]] = dict
-        key: typing.Any
-        value: typing.Any
-        for key, value in base.items(other):
-            base.__setitem__(self, key, value)
-
     def _copy_raw(self) -> 'typing_extensions.Self':
         """
         Creates a dictionary of the same class with the same stored items.
 
         Neither `__init__` nor the pickle hooks run, which a subclass can
         override. The copy gets the instance attributes, the casts among
-        them, and the items as they are stored.
+        them, and the items as they are stored, see `_take_stored`.
 
         Returns:
             typing_extensions.Self: The new dictionary.
@@ -507,7 +528,7 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         allocate: typing.Any = base.__new__
         result: typing_extensions.Self = allocate(type(self))
         _copy_attributes(self, result)
-        result._update_raw(self)
+        _take_stored(result, self)
         return result
 
     def _has_casts_of(self, other: object) -> bool:
@@ -537,7 +558,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
 
         The copy has the class, the casts and the other instance attributes
         of this dictionary. The stored items are taken over as they are and
-        are not cast again.
+        are not cast again. The keys are not hashed again either, unless a
+        subclass has an `__iter__` of its own: its items are read and
+        stored one by one, which calls the `__hash__` of every key.
 
         Returns:
             typing_extensions.Self: The copy.
@@ -576,7 +599,7 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         )
         result: CastedDictBase[KT, VT] = self._copy_raw()
         if self._has_casts_of(merged):
-            result._update_raw(merged)
+            _take_stored(result, merged)
         else:
             result.update(merged)
 

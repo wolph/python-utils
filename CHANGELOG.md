@@ -54,7 +54,11 @@
   so they win and are cast once, where 4.2.2 kept them as they were:
   `CastedDict(int, int) | {'1': '2'}` was `{'1': '2'}` and is now `{1: 2}`.
   An `other` of the same class with the identical casts is taken over as it
-  is stored. `d | other` still needs a `dict` on the right.
+  is stored. `d | other` still needs a `dict` on the right. `d.copy()` does
+  not hash the keys again, as in 4.2.2, so a key whose `__hash__` raises by
+  now is copied like any other. The exception is a subclass with an
+  `__iter__` of its own: its stored items are read and stored one by one,
+  which hashes every key again and raises for such a key.
 - Add the cast items of a `LazyCastedDict` to a plain `dict` on the left of
   a union. With the dict above, `{} | d` was `{1: '10'}` and is now
   `{1: 10}`. The result is still a plain `dict`, for a `CastedDict` as well.
