@@ -81,6 +81,12 @@
   the first item is requested. In 4.2.2 `timeout=float('nan')` raised
   `TimeoutError` at once and `total_timeout=float('nan')` never fired.
   Negative timeouts still fire at once.
+- Reject a negative or nan `interval` in `abatcher` with `ValueError`, when
+  iteration begins and before the source is consumed. `abatcher(source, 2,
+  interval=-1)` ignored the size in 4.2.2, returned `[[0], [1], [2], [3],
+  [4]]` for five items and called `asyncio.wait` in a busy loop while the
+  source was idle. `interval=float('nan')` gave the same batches. An
+  interval of `None`, `0` or `timedelta(0)` still means no interval.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first

@@ -82,6 +82,21 @@ async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
             )
 
 
+def _interval_to_seconds(interval: _aliases.delta_type) -> float:
+    """Convert the interval of ``abatcher`` to seconds.
+
+    Raises:
+        ValueError: If the interval is negative or nan. A wait with such a
+            timeout returns at once, so every item would leave on its own.
+    """
+    interval_s: float = _durations.to_seconds(
+        python_utils.delta_to_seconds(interval), 'interval'
+    )
+    if interval_s < 0:
+        raise ValueError(f'interval must not be negative: {interval!r}')
+    return interval_s
+
+
 def _wait_timeout(interval_s: float, deadline: float | None) -> float | None:
     """Return how long the next wait for an item may take.
 
@@ -125,7 +140,10 @@ async def abatcher(
             1 means no size limit. Without an interval, sizes below 1 are
             deprecated and will raise ValueError in version 5.0.
         interval (typing.Optional[_aliases.delta_type], optional): The time
-            interval to wait before yielding a batch. Defaults to None. An
+            interval to wait before yielding a batch. Defaults to None.
+            None, 0 and timedelta(0) mean that there is no interval. A
+            negative or nan interval raises ValueError when iteration
+            begins, before any source item is consumed. An
             infinite interval, or an int that is too large for a float such
             as `10**400`, never ends: the batches are flushed by their size
             and at the end of the source.
@@ -148,9 +166,7 @@ async def abatcher(
     # Alternatively set a really long timeout to keep the code simpler
     interval_s: float
     if interval:
-        interval_s = _durations.to_seconds(
-            python_utils.delta_to_seconds(interval), 'interval'
-        )
+        interval_s = _interval_to_seconds(interval)
     else:
         # Set the timeout to 10 years
         interval_s = 60 * 60 * 24 * 365 * 10.0

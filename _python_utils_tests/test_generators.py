@@ -375,6 +375,62 @@ async def test_abatcher_infinite_interval_cancellation() -> None:
     assert closed == ['closed']
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', [None, 2])
+@pytest.mark.parametrize(
+    'interval,message',
+    [
+        (-1, 'interval must not be negative'),
+        (-0.001, 'interval must not be negative'),
+        (datetime.timedelta(seconds=-1), 'interval must not be negative'),
+        (datetime.timedelta.min, 'interval must not be negative'),
+        (-float('inf'), 'interval must not be negative'),
+        (-TOO_LONG, 'interval must not be negative'),
+        (float('nan'), 'interval must not be nan'),
+    ],
+    ids=[
+        '-1',
+        '-0.001',
+        'timedelta(-1)',
+        'timedelta.min',
+        '-inf',
+        '-too_long',
+        'nan',
+    ],
+)
+async def test_abatcher_rejects_negative_and_nan_interval(
+    batch_size: types.Optional[int],
+    interval: types.delta_type,
+    message: str,
+) -> None:
+    """Raise for an interval that would let every item leave on its own."""
+    source: FutureIterator = FutureIterator(5)
+    batcher: types.AsyncGenerator[types.List[int], None] = (
+        python_utils.abatcher(source, batch_size, interval)
+    )
+
+    with pytest.raises(ValueError, match=message):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interval', [None, 0, 0.0, datetime.timedelta(0)])
+async def test_abatcher_zero_interval_is_no_interval(
+    interval: types.Optional[types.delta_type],
+) -> None:
+    """Keep reading an interval of zero as none at all."""
+    batches: types.List[types.List[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), 2, interval
+        )
+    ]
+
+    assert batches == [[0, 1], [2, 3], [4]]
+
+
 def test_abatcher_collected_after_its_loop_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
