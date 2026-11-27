@@ -50,6 +50,36 @@
   `'python_utils.logged.<qualname>'`, with `'unnamed'` for an empty
   qualified name, and the parts of the name go through `str()`, so the
   class with `__module__ = None` gets the logger `'None.<name>'`.
+- Translate the `logging` arguments of the `Logurud` log methods for
+  `loguru` instead of dropping them (S16). With `l` an instance of a
+  `Logurud` class:
+  - `l.info('pct %s', 5)` logged `'pct %s'` in 4.2.2 and logs `'pct 5'`
+    now. A message without a `{` that comes with positional arguments is
+    formatted with `%` under the rule of `logging`, so a single non-empty
+    mapping is the operand itself and `l.info('%(id)s', {'id': 5})` logs
+    `'5'`. Arguments that do not fit such a message raise the `TypeError`
+    of the `%` operator, where 4.2.2 ignored them: `l.info('spam', 5)`
+    logged `'spam'`. A message with a `{` is still formatted by `loguru`,
+    so `l.info('{}', 5)` logs `'5'` as before, also when it contains a `%`.
+    A call without positional arguments is logged as written.
+  - `l.info('{', extra={'a': 1})` raised `ValueError` in 4.2.2 and logs
+    `'{'` now, because `extra` no longer reaches `loguru` as a keyword
+    argument.
+  - `l.info('x', extra={'a': 1})` gave the record the extra
+    `{'extra': {'a': 1}}` in 4.2.2 and gives it `{'a': 1}` now, through
+    `bind(**extra)`. Code that read `record['extra']['extra']` needs to
+    read `record['extra']`. The test `test_logurud_keeps_explicit_extra`
+    pinned the nested form and changes with it.
+  - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
+    the active exception now, through `opt(exception=...)`.
+    `l.exception('x', exc_info=False)` attached the exception in 4.2.2 and
+    leaves it out now.
+  - `l.log(logging.INFO, 'x')` had the level name `'Level 20'` in 4.2.2 and
+    has `'INFO'` now. The same goes for `DEBUG`, `WARNING`, `ERROR` and
+    `CRITICAL`. Other numbers keep their anonymous `loguru` level.
+  - `stack_info` and `stacklevel` are still ignored, which the class
+    docstring states. A `loguru` logger from the class body keeps its bound
+    values and patchers, and its other `opt()` options are not used.
 
 ## 4.2.2 - 2026-11-13
 

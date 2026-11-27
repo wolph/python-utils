@@ -2,6 +2,7 @@
 """Tests for the loguru mixin in ``python_utils.loguru``."""
 
 import collections.abc
+import logging
 import typing
 
 import loguru as loguru_lib
@@ -17,6 +18,23 @@ BRACE_MESSAGES: tuple[str, ...] = (
     'set {1, 2}',
     'unbalanced {',
     'positional {}',
+)
+
+
+#: A message, its positional arguments and the text that is logged.
+FORMAT_CASES: tuple[tuple[str, tuple[object, ...], str], ...] = (
+    ('pct %s', (5,), 'pct 5'),
+    ('%s and %s', ('spam', 'eggs'), 'spam and eggs'),
+    ('%05.1f%%', (2.5,), '002.5%'),
+    ('%(id)s', ({'id': 5},), '5'),
+    ('%s', ({},), '{}'),
+    ('%s', ({'id': 5},), "{'id': 5}"),
+    ('%s', ((1, 2),), '(1, 2)'),
+    ('{}', (5,), '5'),
+    ('{} and {}', ('spam', 'eggs'), 'spam and eggs'),
+    ('{} %s', (5,), '5 %s'),
+    ('pct %s', (), 'pct %s'),
+    ('100%', (), '100%'),
 )
 
 
@@ -113,25 +131,265 @@ def test_logurud_braces_in_every_method(messages: list[str]) -> None:
     assert all(logged.startswith(message) for logged in messages)
 
 
-def test_logurud_keeps_explicit_extra() -> None:
-    """Keep passing an explicit ``extra`` on to the loguru record."""
+@pytest.fixture
+def records() -> collections.abc.Iterator[list[typing.Any]]:
+    """Collect the record of every message loguru emits during a test."""
+    collected: list[typing.Any] = []
+    sink_id: int = loguru_lib.logger.add(
+        lambda message: collected.append(message.record),
+        format='{message}',
+        level=0,
+    )
+    yield collected
+    loguru_lib.logger.remove(sink_id)
+
+
+def test_logurud_keeps_explicit_extra(records: list[typing.Any]) -> None:
+    """Bind an explicit ``extra`` to the loguru record, key by key."""
 
     class MyClass(loguru.Logurud):
         pass
 
-    extras: list[dict[str, object]] = []
-    sink_id: int = loguru_lib.logger.add(
-        lambda message: extras.append(dict(message.record['extra'])),
-        format='{message}',
-    )
+    my_class: loguru.Logurud = MyClass()
+    my_class.info('spam')
+    my_class.info('spam', extra={'eggs': 1})
+    my_class.info('spam', extra={})
+    my_class.info('spam')
+
+    assert [dict(record['extra']) for record in records] == [
+        {},
+        {'eggs': 1},
+        {},
+        {},
+    ]
+
+
+def test_logurud_extra_adds_to_bound_values(records: list[typing.Any]) -> None:
+    """Keep what a logger from the class body has bound itself."""
+
+    class MyClass(loguru.Logurud):
+        logger = loguru_lib.logger.bind(spam='spam')
+
+    MyClass().info('bacon', extra={'eggs': 1})
+    assert dict(records[0]['extra']) == {'spam': 'spam', 'eggs': 1}
+
+
+@pytest.mark.parametrize(
+    'message', ['{', 'brace {x} extra', 'payload {"spam": 1}', '100%']
+)
+def test_logurud_extra_leaves_the_message_alone(
+    records: list[typing.Any], message: str
+) -> None:
+    """Log a message as written when only an ``extra`` comes with it."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    MyClass().info(message, extra={'a': 1})
+    assert records[0]['message'] == message
+    assert dict(records[0]['extra']) == {'a': 1}
+
+
+@pytest.mark.parametrize(('message', 'args', 'expected'), FORMAT_CASES)
+def test_logurud_formats_positional_arguments(
+    records: list[typing.Any],
+    message: str,
+    args: tuple[object, ...],
+    expected: str,
+) -> None:
+    """Format positional arguments as ``logging`` or as loguru would.
+
+    A message with a brace is a loguru message and is formatted with
+    ``str.format``. Any other message that comes with arguments is a
+    ``logging`` message and is formatted with ``%``, where a single
+    non-empty mapping is the operand itself. A call without positional
+    arguments is logged as written.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    MyClass().info(message, *args)
+    assert records[0]['message'] == expected
+
+
+def test_logurud_formats_a_message_that_is_not_a_string(
+    records: list[typing.Any],
+) -> None:
+    """Format the text of a message object, as ``logging`` does."""
+
+    class Template:
+        def __str__(self) -> str:
+            """Return a ``%`` template."""
+            return 'spam %s'
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    MyClass().info(Template(), 'eggs')
+    MyClass().info(Template())
+    assert [record['message'] for record in records] == [
+        'spam eggs',
+        'spam %s',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('message', 'args'),
+    [
+        ('spam', (5,)),
+        ('%s %s', (5,)),
+        ('%d', ('eggs',)),
+    ],
+)
+def test_logurud_reports_a_percent_mismatch(
+    message: str, args: tuple[object, ...]
+) -> None:
+    """Raise the error of the ``%`` operator for arguments that do not fit."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    with pytest.raises(TypeError):
+        _: str = message % args
+
+    with pytest.raises(TypeError):
+        MyClass().info(message, *args)
+
+
+def test_logurud_formats_in_every_method(records: list[typing.Any]) -> None:
+    """Format ``%`` arguments in every log-level method."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: loguru.Logurud = MyClass()
+    my_class.debug('%s', 'debug')
+    my_class.info('%s', 'info')
+    my_class.warning('%s', 'warning')
+    my_class.error('%s', 'error')
+    my_class.critical('%s', 'critical')
+    my_class.exception('%s', 'exception')
+    my_class.log(logging.INFO, '%s', 'log')
+
+    assert [
+        (record['level'].name, record['message']) for record in records
+    ] == [
+        ('DEBUG', 'debug'),
+        ('INFO', 'info'),
+        ('WARNING', 'warning'),
+        ('ERROR', 'error'),
+        ('CRITICAL', 'critical'),
+        ('ERROR', 'exception'),
+        ('INFO', 'log'),
+    ]
+
+
+def test_logurud_records_name_the_caller(records: list[typing.Any]) -> None:
+    """Report the calling function in every record, not the mixin."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    class Bound(loguru.Logurud):
+        logger = loguru_lib.logger.bind(spam='eggs')
+
+    my_class: loguru.Logurud = MyClass()
+    my_class.debug('debug')
+    my_class.info('info')
+    my_class.warning('warning')
+    my_class.error('error')
+    my_class.critical('critical')
+    my_class.exception('exception')
+    my_class.log(logging.INFO, 'log')
+    my_class.info('extra', extra={'a': 1})
+    my_class.info('exc_info', exc_info=True)
+    my_class.info('%s', 'formatted')
+    Bound().info('class body logger')
+
+    assert len(records) == 11
+    assert {record['function'] for record in records} == {
+        'test_logurud_records_name_the_caller'
+    }
+    assert {record['file'].name for record in records} == {'test_logger.py'}
+
+
+def test_logurud_attaches_exc_info(records: list[typing.Any]) -> None:
+    """Attach the exception that ``exc_info`` asks for to the record."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: loguru.Logurud = MyClass()
+    error: KeyError = KeyError('bacon')
     try:
-        my_class: loguru.Logurud = MyClass()
-        my_class.info('spam')
-        my_class.info('spam', extra={'eggs': 1})
+        int('eggs')
+    except ValueError:
+        my_class.info('active', exc_info=True)
+        my_class.info('instance', exc_info=error)
+        my_class.info('triple', exc_info=(KeyError, error, None))
+        my_class.info('none')
+        my_class.info('off', exc_info=False)
+        my_class.exception('exception')
+        my_class.exception('exception off', exc_info=False)
+
+    types: list[type[BaseException] | None] = [
+        record['exception'] and record['exception'].type for record in records
+    ]
+    assert types == [
+        ValueError,
+        KeyError,
+        KeyError,
+        None,
+        None,
+        ValueError,
+        None,
+    ]
+    assert records[1]['exception'].value is error
+
+
+@pytest.mark.parametrize(
+    ('level', 'name'),
+    [
+        (logging.DEBUG, 'DEBUG'),
+        (logging.INFO, 'INFO'),
+        (logging.WARNING, 'WARNING'),
+        (logging.ERROR, 'ERROR'),
+        (logging.CRITICAL, 'CRITICAL'),
+        (0, 'Level 0'),
+        (25, 'Level 25'),
+        (True, 'Level 1'),
+    ],
+)
+def test_logurud_log_names_the_logging_levels(
+    records: list[typing.Any], level: int, name: str
+) -> None:
+    """Log the standard ``logging`` levels under their loguru names."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    MyClass().log(level, 'spam')
+    assert records[0]['level'].name == name
+    assert records[0]['level'].no == level
+
+
+def test_logurud_log_keeps_the_level_errors_of_loguru() -> None:
+    """Leave a level that loguru rejects to loguru."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: typing.Any = MyClass()
+    sink_id: int = loguru_lib.logger.add(lambda message: None, level=0)
+    try:
+        with pytest.raises(ValueError, match='positive integer'):
+            my_class.log(-1, 'spam')
+
+        with pytest.raises(TypeError, match='Invalid level'):
+            my_class.log(2.5, 'spam')
     finally:
         loguru_lib.logger.remove(sink_id)
-
-    assert extras == [{}, {'extra': {'eggs': 1}}]
 
 
 def test_logurud_new_forwards_arguments() -> None:

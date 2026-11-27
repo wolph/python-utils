@@ -17,18 +17,70 @@ Usage example:
 from __future__ import annotations
 
 import collections.abc
+import logging
+import types
 import typing
 
 import loguru
 
-from . import logger as logger_module
+from . import (
+    decorators,
+    logger as logger_module,
+)
 
 __all__ = ['Logurud']
+
+#: Accepted values for the ``exc_info`` parameter, as `logging` defines them:
+#: a bool, an ``(type, value, traceback)`` triple, an exception or ``None``.
+_ExcInfoType: typing.TypeAlias = (
+    bool
+    | tuple[
+        type[BaseException],
+        BaseException,
+        types.TracebackType | None,
+    ]
+    | tuple[None, None, None]
+    | BaseException
+    | None
+)
+#: The standard `logging` level numbers and the `loguru` level of that name.
+_LEVEL_NAMES: dict[int, str] = {
+    10: 'DEBUG',
+    20: 'INFO',
+    30: 'WARNING',
+    40: 'ERROR',
+    50: 'CRITICAL',
+}
+#: Frames between the `loguru` call in ``Logurud._emit`` and the caller of a
+#: log method: ``_emit`` itself and the log method.
+_DEPTH: int = 2
 
 
 class Logurud(logger_module.LoggerBase):
     """
     A class that extends `LoggerBase` and uses `loguru` for logging.
+
+    The log methods take the arguments of the `logging` methods and hand
+    them to `loguru` in its own terms:
+
+    - A message with a ``{`` in it is a `loguru` message. Positional
+      arguments are formatted into it with ``str.format``, by `loguru`.
+    - Any other message that comes with positional arguments is a `logging`
+      message and is formatted with ``%``. As in `logging`, a single
+      non-empty mapping is the operand itself, so
+      ``info('%(id)s', {'id': 5})`` logs ``5``. Arguments that do not fit
+      the message raise the error of the ``%`` operator.
+    - A message without positional arguments is logged as written.
+    - ``extra`` is bound to the record with ``bind(**extra)``.
+    - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
+    - ``log()`` logs the five standard `logging` levels under the `loguru`
+      level of the same name, so ``log(logging.INFO, ...)`` is an ``INFO``
+      record. Any other number is passed on as it is.
+    - ``stack_info`` and ``stacklevel`` are ignored, `loguru` has no
+      counterpart for them. A record names the caller of the log method.
+
+    A `loguru` logger from the class body keeps its bound values and its
+    patchers. Its other ``opt()`` options are not used by the log methods.
 
     Attributes:
         logger (loguru.Logger): The `loguru` logger instance.
@@ -44,39 +96,154 @@ class Logurud(logger_module.LoggerBase):
         """Create the `loguru` logger of this class.
 
         Returns:
-            The `loguru` logger, one frame up so records name the caller.
+            The `loguru` logger, one frame up as it was in 4.2.2.
         """
         return loguru.logger.opt(depth=1)
 
     @classmethod
-    def _log_kwargs(
+    def _emit(
         cls,
-        exc_info: object,
-        stack_info: bool,
-        stacklevel: int,
+        level: int | str,
+        msg: object,
+        args: tuple[object, ...],
+        exc_info: _ExcInfoType,
         extra: collections.abc.Mapping[str, object] | None,
-    ) -> dict[str, typing.Any]:
-        """Forward only an explicit ``extra`` to the `loguru` logger.
+    ) -> None:
+        """Log one message on the `loguru` logger of the class.
 
-        `loguru` runs ``str.format`` over the message as soon as a call has
-        any arguments. The `logging` keyword arguments would turn every
-        message with a brace in it into a broken format string, so they are
-        left out. An ``extra`` that the caller passed is still forwarded, as
-        it always reached the `loguru` record.
+        No keyword arguments reach `loguru`, because it runs ``str.format``
+        over the message as soon as a call has any, and a message with a
+        brace in it would be a broken format string.
 
         Args:
-            exc_info: Ignored, `loguru` does not take this argument.
-            stack_info: Ignored, `loguru` does not take this argument.
-            stacklevel: Ignored, `loguru` does not take this argument.
-            extra: Forwarded when it is not ``None``.
+            level: The `loguru` level name, or a level number.
+            msg: The message.
+            args: The positional arguments for the message.
+            exc_info: The exception to attach, in any form that `logging`
+                takes. Nothing is attached for a false value.
+            extra: Values to bind to the record.
 
-        Returns:
-            The keyword arguments for the `loguru` logger.
+        Raises:
+            TypeError: When ``args`` do not fit a ``%`` message.
         """
-        if extra is None:
-            return {}
+        target: loguru.Logger = cls.logger
+        if extra:
+            target = target.bind(**extra)
 
-        return {'extra': extra}
+        target = target.opt(depth=_DEPTH, exception=exc_info or None)
+        if not args or '{' in str(msg):
+            target.log(level, msg, *args)
+            return
+
+        # The rule of `logging.LogRecord` for a single mapping argument.
+        operand: object = args
+        if (
+            len(args) == 1
+            and isinstance(args[0], collections.abc.Mapping)
+            and args[0]
+        ):
+            (operand,) = args
+
+        target.log(level, str(msg) % operand)
+
+    @decorators.wraps_classmethod(logging.Logger.debug)
+    @classmethod
+    def debug(
+        cls,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = None,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
+        cls._emit('DEBUG', msg, args, exc_info, extra)
+
+    @decorators.wraps_classmethod(logging.Logger.info)
+    @classmethod
+    def info(
+        cls,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = None,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
+        cls._emit('INFO', msg, args, exc_info, extra)
+
+    @decorators.wraps_classmethod(logging.Logger.warning)
+    @classmethod
+    def warning(
+        cls,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = None,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
+        cls._emit('WARNING', msg, args, exc_info, extra)
+
+    @decorators.wraps_classmethod(logging.Logger.error)
+    @classmethod
+    def error(
+        cls,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = None,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
+        cls._emit('ERROR', msg, args, exc_info, extra)
+
+    @decorators.wraps_classmethod(logging.Logger.critical)
+    @classmethod
+    def critical(
+        cls,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = None,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
+        cls._emit('CRITICAL', msg, args, exc_info, extra)
+
+    @decorators.wraps_classmethod(logging.Logger.exception)
+    @classmethod
+    def exception(
+        cls,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = True,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at ``ERROR`` level with exception info attached."""
+        cls._emit('ERROR', msg, args, exc_info, extra)
+
+    @decorators.wraps_classmethod(logging.Logger.log)
+    @classmethod
+    def log(
+        cls,
+        level: int,
+        msg: object,
+        *args: object,
+        exc_info: _ExcInfoType = None,
+        stack_info: bool = False,
+        stacklevel: int = 1,
+        extra: collections.abc.Mapping[str, object] | None = None,
+    ) -> None:
+        """Log ``msg`` at the integer ``level`` on the `loguru` logger."""
+        cls._emit(_LEVEL_NAMES.get(level, level), msg, args, exc_info, extra)
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
