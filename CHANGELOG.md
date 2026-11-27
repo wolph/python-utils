@@ -108,6 +108,20 @@
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
   themselves no longer carry the added-up error: the ninth is `0.8` where
   it was `0.7999999999999999`.
+- Require a `batch_size` in `batcher` and `abatcher` that equals an integer
+  of at least 1. `list(batcher(range(5), 2.5))` returned `[[0, 1, 2, 3, 4]]`
+  in 4.2.2, one batch without a warning, because no batch length ever equals
+  `2.5`, and on an endless source the batch grew until memory ran out. It
+  now raises `ValueError`, as do `float('inf')` and nan. `2`, `True`, `2.0`
+  and `Decimal(2)` are accepted and converted to `int`. The
+  `DeprecationWarning` that 4.2.0 introduced for sizes below 1 is now this
+  `ValueError`, as announced: `list(batcher(range(5), 0))` returned
+  `[[0, 1, 2, 3, 4]]` with the warning and now raises. A size that is not a
+  real number raises `TypeError`: `batcher(range(5), '2')` returned one
+  batch and `batcher(range(5), 2 + 0j)` batches of two. The errors are
+  raised when iteration begins, before the source is consumed. With an
+  interval, `abatcher` keeps accepting `None` or a size below 1 as no size
+  limit, and a size of 0 still yields an empty batch for an idle interval.
 - Raise `ValueError` from `abatcher` when neither a `batch_size` nor an
   `interval` is given. `abatcher(source)` and `abatcher(source, 0)` raised
   `AssertionError` in 4.2.2, and under `python -O`, which drops asserts,

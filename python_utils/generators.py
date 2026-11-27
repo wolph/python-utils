@@ -15,7 +15,6 @@ import asyncio
 import collections.abc
 import time
 import typing
-import warnings
 
 import python_utils
 from python_utils import _aliases, _durations
@@ -24,27 +23,71 @@ from python_utils import _aliases, _durations
 _T = typing.TypeVar('_T')
 
 
-def _warn_nonpositive_batch_size(
-    batch_size: int | None, interval: _aliases.delta_type | None = None
-) -> None:
-    """Warn for a size below 1 that is used without an interval.
+def _checked_batch_size(batch_size: typing.Any) -> int:
+    """Return the batch size as an int, or raise when it is not one.
 
-    The size itself is left alone, so 4.x keeps its results: with an
-    interval, a size of 0 still yields an empty batch for an idle interval.
+    A batch is full when its length equals the size, so the size has to
+    equal an integer of at least 1. ``2``, ``True``, ``2.0`` and
+    ``Decimal(2)`` do. A size such as ``2.5`` or infinity never equals a
+    length, and the batch would grow until the source ends.
+
+    Raises:
+        TypeError: If the size is not a number, or a complex one.
+        ValueError: If the size does not equal an integer of at least 1.
     """
+    wrong_type: TypeError = TypeError(
+        'batch_size must be an integer of at least 1, not '
+        f'{type(batch_size)}: {batch_size!r}'
+    )
+    if isinstance(batch_size, (str, bytes, bytearray)):
+        # `int()` would read the text as a number.
+        raise wrong_type
+    size: int | None
     try:
-        nonpositive: bool = batch_size is not None and batch_size < 1
+        size = int(batch_size)
     except TypeError:
-        # A size that does not compare with 1 never matched a batch length
-        # either, so it keeps its 4.x result.
-        return
-    if nonpositive and not interval:
-        warnings.warn(
-            'batch_size must be greater than zero; sizes below 1 are '
-            'deprecated and will raise ValueError in python-utils 5.0',
-            DeprecationWarning,
-            stacklevel=3,
+        raise wrong_type from None
+    except (ValueError, OverflowError):
+        # nan and the infinities.
+        size = None
+    if size is None or size != batch_size or size < 1:
+        raise ValueError(
+            f'batch_size must be an integer of at least 1: {batch_size!r}'
         )
+    return size
+
+
+def _abatcher_batch_size(
+    batch_size: typing.Any, interval: _aliases.delta_type | None
+) -> typing.Any:
+    """Check the batch size of ``abatcher``, which may have an interval.
+
+    Returns:
+        The size as an int. With an interval, None stays None and a size
+        below 1 is returned as it is: both mean that there is no size
+        limit, and a size of 0 keeps yielding an empty batch for an idle
+        interval.
+
+    Raises:
+        TypeError: If the size is not a number, or a complex one.
+        ValueError: If the size does not equal an integer of at least 1,
+            or if there is neither a size nor an interval.
+    """
+    if interval:
+        if batch_size is None:
+            return None
+        unlimited: bool
+        try:
+            unlimited = batch_size < 1
+        except TypeError:
+            unlimited = False
+        if unlimited:
+            return batch_size
+    elif not batch_size:
+        # Not an `assert`: `python -O` drops those, and the call then ran
+        # as one batch without any limit.
+        raise ValueError('Must specify either batch_size or interval')
+    return _checked_batch_size(batch_size)
 
 
 async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
@@ -136,9 +179,10 @@ async def abatcher(
     Args:
         generator: The async generator or iterator to batch.
         batch_size (typing.Optional[int], optional): The number of items per
-            batch. Defaults to None. With an interval, None or a value below
-            1 means no size limit. Without an interval, sizes below 1 are
-            deprecated and will raise ValueError in version 5.0.
+            batch. Defaults to None. It has to equal an integer of at least
+            1: 2, True, 2.0 and Decimal(2) are accepted and converted to
+            int. With an interval, None or a value below 1 means no size
+            limit.
         interval (typing.Optional[_aliases.delta_type], optional): The time
             interval to wait before yielding a batch. Defaults to None.
             None, 0 and timedelta(0) mean that there is no interval. A
@@ -153,22 +197,15 @@ async def abatcher(
         batches of items.
 
     Raises:
-        ValueError: If neither a batch_size nor an interval is given. It is
-            raised when iteration begins, before any source item is
-            consumed.
+        ValueError: If neither a batch_size nor an interval is given, or if
+            the batch_size does not equal an integer of at least 1, such as
+            2.5, infinity or, without an interval, a size below 1.
+        TypeError: If the batch_size is not a number.
 
-    Warns:
-        DeprecationWarning: If batch_size is below 1 without an interval.
-            The existing behavior is preserved until version 5.0.
+    Both are raised when iteration begins, before any source item is
+    consumed.
     """
-    _warn_nonpositive_batch_size(batch_size, interval)
-
     batch: list[_T] = []
-
-    if not (batch_size or interval):
-        # Not an `assert`: `python -O` drops those, and the call then ran
-        # as one batch without any limit.
-        raise ValueError('Must specify either batch_size or interval')
 
     # If interval is specified, use it to determine when to yield the batch
     # Alternatively set a really long timeout to keep the code simpler
@@ -178,6 +215,8 @@ async def abatcher(
     else:
         # Set the timeout to 10 years
         interval_s = 60 * 60 * 24 * 365 * 10.0
+
+    size: int | None = _abatcher_batch_size(batch_size, interval)
 
     next_yield: float = time.perf_counter() + interval_s
 
@@ -213,7 +252,7 @@ async def abatcher(
 
                 break
 
-            if batch_size is not None and len(batch) == batch_size:
+            if size is not None and len(batch) == size:
                 yield batch
                 batch = []
                 # A full batch starts a new interval as well. Otherwise the
@@ -251,24 +290,34 @@ def batcher(
     Args:
         iterable (collections.abc.Iterable[_T]): The iterable to batch.
         batch_size (int, optional): The number of items per batch. Defaults
-            to 10. Sizes below 1 are deprecated and will raise ValueError in
-            version 5.0. Until then, they yield all items in a single batch,
-            or no batches for an empty iterable.
+            to 10. It has to equal an integer of at least 1: 2, True, 2.0
+            and Decimal(2) are accepted and converted to int.
 
     Yields:
         collections.abc.Generator[list[_T], None, None]: A generator that
             yields batches of items.
 
-    Warns:
-        DeprecationWarning: If batch_size is below 1. The warning is issued
-            when iteration begins, before consuming any source items.
+    Raises:
+        ValueError: If batch_size does not equal an integer of at least 1,
+            such as 0, 2.5 or infinity.
+        TypeError: If batch_size is not a number.
+
+    Both are raised when iteration begins, before any source item is
+    consumed.
+
+    >>> list(batcher(range(5), 2))
+    [[0, 1], [2, 3], [4]]
+    >>> list(batcher(range(5), 2.5))
+    Traceback (most recent call last):
+        ...
+    ValueError: batch_size must be an integer of at least 1: 2.5
     """
-    _warn_nonpositive_batch_size(batch_size)
+    size: int = _checked_batch_size(batch_size)
 
     batch: list[_T] = []
     for item in iterable:
         batch.append(item)
-        if len(batch) == batch_size:
+        if len(batch) == size:
             yield batch
             batch = []
 

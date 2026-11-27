@@ -52,6 +52,13 @@ async for batch in generators.abatcher(source(), interval=0.1):
 After each yield the interval timer resets from the current time, so a slow,
 blocking loop never causes a runaway burst.
 
+A `batch_size` has to equal an integer of at least 1, so `2`, `2.0` and
+`Decimal(2)` are fine and `0`, `2.5` or `float('inf')` raise `ValueError`
+when iteration begins. With an `interval`, `None` or a size below 1 means
+that there is no size limit. A negative or nan `interval` raises
+`ValueError` as well, and calling `abatcher` without a size and without an
+interval does too.
+
 There's a synchronous counterpart too:
 
 ```python

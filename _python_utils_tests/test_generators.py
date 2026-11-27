@@ -2,11 +2,13 @@
 
 import asyncio
 import datetime
+import decimal
+import fractions
 import gc
 import os
 import subprocess
 import sys
-import warnings
+import typing
 from types import SimpleNamespace
 
 import pytest
@@ -531,12 +533,61 @@ async def test_abatcher_with_future_returning_iterator() -> None:
     assert batches == [[0, 1], [2, 3], [4]]
 
 
-@pytest.mark.parametrize('batch_size', [0, -1])
+#: Sizes that never equal the length of a batch, or equal one below 1.
+UNUSABLE_SIZES: list[typing.Any] = [
+    0,
+    -1,
+    False,
+    0.5,
+    1.5,
+    2.5,
+    -2.0,
+    float('inf'),
+    -float('inf'),
+    float('nan'),
+    decimal.Decimal('2.5'),
+    decimal.Decimal('NaN'),
+    decimal.Decimal('Infinity'),
+    fractions.Fraction(5, 2),
+]
+
+#: Sizes that are no number at all, or one without an order.
+WRONG_TYPE_SIZES: list[typing.Any] = ['2', b'2', None, 2 + 0j, [2]]
+
+#: Sizes that equal an integer of at least 1, with the batches they give
+#: for the numbers 0 to 4.
+USABLE_SIZES: list[tuple[typing.Any, list[list[int]]]] = [
+    (2, [[0, 1], [2, 3], [4]]),
+    (2.0, [[0, 1], [2, 3], [4]]),
+    (decimal.Decimal(2), [[0, 1], [2, 3], [4]]),
+    (fractions.Fraction(4, 2), [[0, 1], [2, 3], [4]]),
+    (True, [[0], [1], [2], [3], [4]]),
+    (1, [[0], [1], [2], [3], [4]]),
+    (5, [[0, 1, 2, 3, 4]]),
+    (2**63, [[0, 1, 2, 3, 4]]),
+    (10**400, [[0, 1, 2, 3, 4]]),
+]
+
+#: Short names for the sizes above, the last one has 401 digits.
+USABLE_SIZE_IDS: list[str] = [
+    '2',
+    '2.0',
+    'Decimal(2)',
+    'Fraction(4, 2)',
+    'True',
+    '1',
+    '5',
+    '2**63',
+    '10**400',
+]
+
+
+@pytest.mark.parametrize('batch_size', UNUSABLE_SIZES, ids=repr)
 @pytest.mark.parametrize('count', [0, 3])
-def test_batcher_warns_for_nonpositive_size(
-    batch_size: int, count: int
+def test_batcher_rejects_unusable_size(
+    batch_size: typing.Any, count: int
 ) -> None:
-    """Warn once while keeping the existing result and consumption order."""
+    """Raise when iteration begins, before the source is consumed."""
     consumed: list[int] = []
 
     def source() -> types.Generator[int, None, None]:
@@ -546,56 +597,108 @@ def test_batcher_warns_for_nonpositive_size(
 
     batcher = python_utils.batcher(source(), batch_size)
     assert consumed == []
-    with pytest.warns(DeprecationWarning, match='ValueError.*5.0') as caught:
-        result = list(batcher)
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        next(batcher)
 
-    assert result == ([list(range(count))] if count else [])
-    assert consumed == list(range(count))
-    assert len(caught) == 1
-    assert caught[0].filename == __file__
+    assert consumed == []
 
 
-@pytest.mark.parametrize('batch_size', [0, -1])
-def test_batcher_warning_as_error_does_not_consume(batch_size: int) -> None:
-    """Let callers opt into failure before taking the first source item."""
+@pytest.mark.parametrize('batch_size', WRONG_TYPE_SIZES, ids=repr)
+def test_batcher_rejects_size_of_wrong_type(batch_size: typing.Any) -> None:
+    """Raise ``TypeError`` for a size that is not a real number."""
     source = iter(range(3))
     batcher = python_utils.batcher(source, batch_size)
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', DeprecationWarning)
-        with pytest.raises(DeprecationWarning, match='batch_size'):
-            next(batcher)
+    with pytest.raises(TypeError, match='batch_size must be an integer'):
+        next(batcher)
+
     assert list(source) == [0, 1, 2]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('batch_size', [0, -1])
-@pytest.mark.parametrize('count', [0, 3])
-@pytest.mark.parametrize('interval', [None, 0])
-async def test_abatcher_warns_without_interval(
-    batch_size: int, count: int, interval: int | None
+@pytest.mark.parametrize(
+    'batch_size,expected', USABLE_SIZES, ids=USABLE_SIZE_IDS
+)
+def test_batcher_accepts_size_that_equals_an_integer(
+    batch_size: typing.Any, expected: list[list[int]]
 ) -> None:
-    """Keep the old zero-size error and negative-size result in 4.x."""
-    consumed: list[int] = []
+    """Batch by a size that equals an integer, whatever its type."""
+    assert list(python_utils.batcher(range(5), batch_size)) == expected
 
-    async def source() -> types.AsyncGenerator[int, None]:
-        for item in range(count):
-            consumed.append(item)
-            yield item
 
-    batcher = python_utils.abatcher(source(), batch_size, interval)
-    assert consumed == []
-    with pytest.warns(DeprecationWarning, match='ValueError.*5.0') as caught:
-        if batch_size == 0:
-            with pytest.raises(ValueError, match='Must specify either'):
-                await batcher.__anext__()
-            assert consumed == []
-        else:
-            result = [batch async for batch in batcher]
-            assert result == ([list(range(count))] if count else [])
-            assert consumed == list(range(count))
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', UNUSABLE_SIZES, ids=repr)
+@pytest.mark.parametrize('interval', [None, 0])
+async def test_abatcher_rejects_unusable_size_without_interval(
+    batch_size: typing.Any, interval: int | None
+) -> None:
+    """Raise when iteration begins, before the source is asked for an item."""
+    source = FutureIterator(3)
+    batcher = python_utils.abatcher(source, batch_size, interval)
+    # A size of zero reads as no size at all, the others as a wrong one.
+    with pytest.raises(
+        ValueError, match=r'batch_size must be an integer|Must specify either'
+    ):
+        await batcher.__anext__()
 
-    assert len(caught) == 1
-    assert caught[0].filename == __file__
+    assert source.current == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'batch_size',
+    [
+        1.5,
+        2.5,
+        float('inf'),
+        float('nan'),
+        decimal.Decimal('2.5'),
+        fractions.Fraction(5, 2),
+    ],
+    ids=repr,
+)
+async def test_abatcher_rejects_unusable_size_with_interval(
+    batch_size: typing.Any,
+) -> None:
+    """Raise for a size of 1 or more that no batch length ever equals."""
+    source = FutureIterator(3)
+    batcher = python_utils.abatcher(source, batch_size, 10)
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', ['2', b'2', 2 + 0j, [2]], ids=repr)
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_abatcher_rejects_size_of_wrong_type(
+    batch_size: typing.Any, interval: int | None
+) -> None:
+    """Raise ``TypeError`` for a size that is not a real number."""
+    source = FutureIterator(3)
+    batcher = python_utils.abatcher(source, batch_size, interval)
+    with pytest.raises(TypeError, match='batch_size must be an integer'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'batch_size,expected', USABLE_SIZES, ids=USABLE_SIZE_IDS
+)
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_abatcher_accepts_size_that_equals_an_integer(
+    batch_size: typing.Any, expected: list[list[int]], interval: int | None
+) -> None:
+    """Batch by a size that equals an integer, with or without interval."""
+    batches: list[list[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), batch_size, interval
+        )
+    ]
+
+    assert batches == expected
 
 
 @pytest.mark.asyncio
@@ -665,21 +768,6 @@ def test_abatcher_requires_size_or_interval_without_asserts() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('batch_size', [0, -1])
-async def test_abatcher_warning_as_error_does_not_consume(
-    batch_size: int,
-) -> None:
-    """Warn before scheduling even the first asynchronous source item."""
-    source = FutureIterator(3)
-    batcher = python_utils.abatcher(source, batch_size)
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', DeprecationWarning)
-        with pytest.raises(DeprecationWarning, match='batch_size'):
-            await batcher.__anext__()
-    assert source.current == 0
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('batch_size', [None, 0, -1])
 @pytest.mark.parametrize('count', [0, 3])
 async def test_abatcher_interval_only_sizes(
@@ -700,28 +788,6 @@ def test_batcher_positive_size_is_lazy() -> None:
     batcher = python_utils.batcher(source, 1)
     assert next(batcher) == [0]
     assert list(source) == [1, 2]
-
-
-@pytest.mark.parametrize(
-    'batch_size,expected',
-    [('2', [[0, 1, 2, 3, 4]]), (2 + 0j, [[0, 1], [2, 3], [4]])],
-)
-def test_batcher_noncomparable_size(
-    batch_size: types.Any, expected: list[list[int]]
-) -> None:
-    """A size that does not compare with 1 keeps its 4.x result."""
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', DeprecationWarning)
-        assert list(python_utils.batcher(range(5), batch_size)) == expected
-
-
-@pytest.mark.asyncio
-async def test_abatcher_noncomparable_size_with_interval() -> None:
-    """A size that does not compare with 1 leaves the interval in charge."""
-    size: types.Any = '2'
-    source = FutureIterator(5)
-    result = [batch async for batch in python_utils.abatcher(source, size, 10)]
-    assert result == [[0, 1, 2, 3, 4]]
 
 
 @pytest.mark.asyncio
