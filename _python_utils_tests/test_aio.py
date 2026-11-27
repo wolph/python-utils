@@ -3,6 +3,7 @@
 import asyncio
 import decimal
 import fractions
+import itertools
 
 import pytest
 
@@ -262,8 +263,10 @@ async def test_acount_bool_counts_as_int() -> None:
     """Count bools as the ints they are, as ``count`` does."""
     items: types.List[int] = await count(True, True, 3)
 
+    # CPython starts with the int 1 and PyPy with `True` itself, which is
+    # what `itertools.count` does on each of them.
     assert items == [1, 2]
-    assert all(type(item) is int for item in items)
+    assert items == list(itertools.islice(itertools.count(True, True), 2))
 
 
 @pytest.mark.asyncio
