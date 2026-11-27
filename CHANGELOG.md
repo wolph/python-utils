@@ -173,9 +173,13 @@
 - Return the correctly rounded result from `remap` when the float product
   is subnormal, which is nonzero but below `sys.float_info.min` and has
   lost most of its bits. `remap(1e-160, 0.0, 1e-160, 0.0, 1e-160)` returned
-  `9.99988867182683e-161` in 4.2.2 and now returns `1e-160`. A call whose
-  product is a normal float keeps its result bit for bit, the low bits that
-  float arithmetic loses to cancellation included.
+  `9.99988867182683e-161` in 4.2.2 and now returns `1e-160`. A call keeps
+  its 4.2.2 result bit for bit, the low bits that float arithmetic loses to
+  cancellation included, when none of the recoveries in this list applies
+  to it: the conversion to `float` loses no argument, no intermediate value
+  leaves the float range, and the product is neither subnormal nor rounded
+  to zero. A normal product alone does not decide that:
+  `remap(1.0, 0.0, 0.5, -1e308, 0.0)` has one, and its quotient overflows.
 - Keep the result of `remap` on the Decimal path when an intermediate value
   leaves the exponent range of the context and the result fits in it.
   `remap(decimal.Decimal('1E+500000'), 0, decimal.Decimal('1E+500000'), 0,
