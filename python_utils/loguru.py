@@ -34,7 +34,19 @@ class Logurud(logger_module.LoggerBase):
         logger (loguru.Logger): The `loguru` logger instance.
     """
 
-    logger: loguru.Logger
+    if typing.TYPE_CHECKING:
+        logger: loguru.Logger
+    else:
+        logger = logger_module._ClassLogger()
+
+    @classmethod
+    def _create_logger(cls) -> loguru.Logger:
+        """Create the `loguru` logger of this class.
+
+        Returns:
+            The `loguru` logger, one frame up so records name the caller.
+        """
+        return loguru.logger.opt(depth=1)
 
     @classmethod
     def _log_kwargs(
@@ -68,8 +80,7 @@ class Logurud(logger_module.LoggerBase):
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
-        Creates a new instance of `Logurud` and initializes the `loguru`
-        logger.
+        Creates a new instance of `Logurud`.
 
         Args:
             *args (typing.Any): Variable length argument list.
@@ -78,9 +89,6 @@ class Logurud(logger_module.LoggerBase):
         Returns:
             Logurud: A new instance of `Logurud`.
         """
-        # `logger` is already declared at class scope; assign without
-        # re-annotating to avoid an obscured-declaration error.
-        cls.logger = loguru.logger.opt(depth=1)
         return logger_module._create_instance(  # pyright: ignore[reportPrivateUsage]
             super().__new__, cls, args, kwargs
         )

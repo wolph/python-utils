@@ -267,28 +267,83 @@ def test_new_falls_back_for_builtin_with_init() -> None:
     assert named.name == 'eggs'
 
 
-def test_logger_is_created_at_first_instance() -> None:
-    """Create the logger of a class when it is first instantiated.
+def test_logger_is_created_at_first_use() -> None:
+    """Create the logger of a class when it is first used.
 
     ``logging.config.dictConfig`` disables every logger that exists when it
     runs. A logger that is created when the class is defined would be gone
-    for an application that configures logging after its imports.
+    for an application that configures logging after its imports. The first
+    use is the first instance or the first read of ``logger`` on the class,
+    whichever comes first.
     """
 
     class LateSpam(logger.Logged):
         pass
 
-    name: str = f'{LateSpam.__module__}.LateSpam'
-    assert name not in logging.Logger.manager.loggerDict
+    class LateEggs(logger.Logged):
+        pass
+
+    spam: str = f'{LateSpam.__module__}.LateSpam'
+    eggs: str = f'{LateEggs.__module__}.LateEggs'
+    assert spam not in logging.Logger.manager.loggerDict
+    assert eggs not in logging.Logger.manager.loggerDict
     assert 'logger' not in vars(LateSpam)
 
     LateSpam()
-    assert name in logging.Logger.manager.loggerDict
-    assert LateSpam.logger.name == name
+    assert spam in logging.Logger.manager.loggerDict
+    assert eggs not in logging.Logger.manager.loggerDict
+    assert LateSpam.logger.name == spam
+
+    assert LateEggs.logger.name == eggs
+    assert eggs in logging.Logger.manager.loggerDict
+    assert 'logger' not in vars(LateEggs)
+
+
+def test_class_logs_before_first_instance(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Log through the class methods before any instance exists."""
+
+    class Spam(logger.Logged):
+        pass
+
+    # The checkers type the log methods for calls on an instance.
+    spam: typing.Any = Spam
+    name: str = f'{Spam.__module__}.Spam'
+    with caplog.at_level(logging.DEBUG, logger=name):
+        spam.info('eggs')
+
+    record: logging.LogRecord = records_of(caplog, name)[-1]
+    assert record.getMessage() == 'eggs'
+    assert record.funcName == 'test_class_logs_before_first_instance'
+
+
+def test_subclass_gets_its_own_logger() -> None:
+    """Name the logger of a subclass after the subclass at every moment."""
+
+    class Parent(logger.Logged):
+        pass
+
+    class Child(Parent):
+        pass
+
+    Parent()
+    assert Parent.logger.name.endswith('.Parent')
+    assert Child.logger.name.endswith('.Child')
+    assert Child.logger is not Parent.logger
+
+    Child()
+    assert Parent.logger.name.endswith('.Parent')
+    assert Child.logger.name.endswith('.Child')
+    assert Child().logger is Child.logger
 
 
 def test_subclass_inherits_class_body_logger() -> None:
-    """Let a subclass use the logger from the class body of its parent."""
+    """Let a subclass use the logger from the class body of its parent.
+
+    An instance does not change which logger a class has, so the custom
+    logger stays after ``Parent()`` and ``Child()``.
+    """
     custom: logging.Logger = logging.getLogger('python_utils.tests.custom')
 
     class Parent(logger.Logged):
@@ -298,5 +353,38 @@ def test_subclass_inherits_class_body_logger() -> None:
         pass
 
     assert Child.logger is custom
+    Parent()
     Child()
+    assert Parent.logger is custom
+    assert Child.logger is custom
+
+
+def test_logger_assigned_on_class_wins() -> None:
+    """Prefer a logger that is assigned on a class over the default one.
+
+    The assignment counts for the subclasses too, also for one that used
+    its default logger before.
+    """
+    custom: logging.Logger = logging.getLogger('python_utils.tests.assigned')
+
+    class Parent(logger.Logged):
+        pass
+
+    class Child(Parent):
+        pass
+
+    class Sibling(Parent):
+        logger = logging.getLogger('python_utils.tests.sibling')
+
     assert Child.logger.name.endswith('.Child')
+    Parent.logger = custom
+    assert Parent.logger is custom
+    assert Child.logger is custom
+    assert Sibling.logger.name == 'python_utils.tests.sibling'
+
+    class Late(Parent):
+        pass
+
+    assert Late.logger is custom
+    assert Late().logger is custom
+    assert Late.logger is custom
