@@ -340,3 +340,29 @@ def test_to_int_int_string_limit() -> None:
         assert converters.to_int(digits, default=-1) == 10**4301 - 1
 
     assert converters.to_int('9' * 400, default=-1) == 10**400 - 1
+
+
+@pytest.mark.parametrize(
+    ('value', 'n_prefixes', 'expected'),
+    [
+        (2**1024, 200, (16.0, 102)),
+        (2**1100, 200, (1.0, 110)),
+        (2**1024 - 1, 200, (16.0, 102)),
+        (2**1100, 9, (2.0**1020, 8)),
+        (10**400, 200, (10**400 / 2**1320, 132)),
+    ],
+    ids=['2**1024', '2**1100', '2**1024-1', '2**1100/9', '10**400'],
+)
+def test_scale_1024_int_beyond_float_range(
+    value: int, n_prefixes: int, expected: tuple[float, int]
+) -> None:
+    """Divide an int exactly instead of converting it to float (C8)."""
+    result = converters.scale_1024(value, n_prefixes)
+    assert result == expected
+    assert type(result[0]) is float
+
+
+def test_scale_1024_scaled_int_beyond_float_range() -> None:
+    """Keep ``OverflowError`` when the scaled value itself has no float."""
+    with pytest.raises(OverflowError):
+        converters.scale_1024(2**2000, 9)

@@ -64,6 +64,10 @@
   `to_float('12', regexp=r'(a)?\d+', default=-1)` returned `-1` in 4.2.2 and
   now return `12` and `12.0`. A group that took part and matched the empty
   string still gives the default.
+- Scale an `int` beyond the float range in `scale_1024`. The int is divided
+  with int true division instead of being converted to `float` first.
+  `scale_1024(2**1024, 200)` raised `OverflowError` in 4.2.2 and now returns
+  `(16.0, 102)`. Ints inside the float range give the result they gave.
 
 ## 4.2.2 - 2026-11-13
 
