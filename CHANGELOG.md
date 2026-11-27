@@ -108,9 +108,13 @@
   list. With `l = UniqueList(3, 1, 2)` and a key function that calls
   `l.append(99)`, `l.sort(key=f)` raises `ValueError` and restores
   `[1, 2, 3]`, as a `list` does. In 4.2.2 `99 in l` stayed `True` afterwards
-  and `l.append(99)` was ignored. `sort` now rebuilds the membership from
-  the list when it ends, so `99 in l` is `False` and the value can be
-  appended.
+  and `l.append(99)` was ignored. A sort ends with the items it started
+  with, so `sort` now puts the membership of that moment back when it ends:
+  `99 in l` is `False` and the value can be appended. A key function that
+  calls `l.clear()` left a list of three items that reported none of them
+  as a member, and they now stay members. The membership is copied and not
+  built again from the items, so a subclass with its own `__iter__` and
+  items that can no longer be hashed do not change it.
 - Check the slice before the values in a slice assignment to a
   `UniqueList`. `UniqueList(1, 2, 3, on_duplicate='raise')[::0] = 5` raised
   `TypeError` for the value in 4.2.2 and now raises the `ValueError` for the
