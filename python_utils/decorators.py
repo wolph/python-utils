@@ -198,7 +198,11 @@ def sample(
     ValueError: sample_rate must be a fraction between 0 and 1: 50
     """
     try:
-        usable: bool = 0 <= sample_rate <= 1
+        # A nan is asked for first: comparing a `Decimal` nan raises
+        # `decimal.InvalidOperation` in the default context.
+        usable: bool = (
+            not _special.is_nan(sample_rate) and 0 <= sample_rate <= 1
+        )
     except TypeError:
         raise TypeError(
             'sample_rate must be a number between 0 and 1, not '

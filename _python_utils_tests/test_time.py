@@ -722,6 +722,35 @@ async def test_timeout_generators_reject_multiplier_that_is_no_real_number(
     assert fake_clock.sleeps == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier', ['NaN', '-NaN', 'sNaN', '-sNaN']
+)
+async def test_timeout_generators_reject_decimal_nan_multiplier(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: str,
+) -> None:
+    """Raise ``ValueError`` for a ``Decimal`` nan, quiet or signalling."""
+    # A quiet nan cannot be compared in the default context and a
+    # signalling one has no float either.
+    assert decimal.getcontext().traps[decimal.InvalidOperation]
+
+    with pytest.raises(ValueError, match='interval_multiplier must be finite'):
+        await run_timeout_generator(
+            variant,
+            fake_clock,
+            monkeypatch,
+            0.5,
+            0.01,
+            decimal.Decimal(interval_multiplier),
+        )
+
+    assert fake_clock.sleeps == []
+
+
 #: An int with more digits than the interpreter converts to text by default.
 UNPRINTABLE: int = 10**5000
 

@@ -159,6 +159,10 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
     Raises:
         TypeError: If the multiplier is not a real number.
     """
+    if _special.is_nan(interval_multiplier):
+        # Any nan fails the check that follows. A signalling `Decimal` nan
+        # has no float to fail it with.
+        return float('nan')
     # `float()` reads text as a number, so text never gets that far.
     if not isinstance(interval_multiplier, (str, bytes, bytearray)):
         with contextlib.suppress(TypeError):

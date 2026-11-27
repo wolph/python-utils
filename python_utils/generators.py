@@ -104,7 +104,9 @@ def _abatcher_batch_size(
             return None
         unlimited: bool
         try:
-            unlimited = batch_size < 1
+            # A nan is asked for first: comparing a `Decimal` nan raises
+            # `decimal.InvalidOperation` in the default context.
+            unlimited = not _special.is_nan(batch_size) and batch_size < 1
         except TypeError:
             unlimited = False
         if unlimited:

@@ -779,6 +779,42 @@ async def test_abatcher_requires_size_or_interval(
     assert source.current == 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', ['NaN', '-NaN', 'sNaN', '-sNaN'])
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_abatcher_rejects_decimal_nan_size(
+    batch_size: str, interval: int | None
+) -> None:
+    """Raise ``ValueError`` for a ``Decimal`` nan, quiet or signalling."""
+    # The default context raises `decimal.InvalidOperation` when a nan is
+    # compared, which is how a size below 1 is told from the others.
+    assert decimal.getcontext().traps[decimal.InvalidOperation]
+    source = FutureIterator(3)
+    batcher = python_utils.abatcher(
+        source, typing.cast(typing.Any, decimal.Decimal(batch_size)), interval
+    )
+
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
+@pytest.mark.parametrize('batch_size', ['NaN', '-NaN', 'sNaN', '-sNaN'])
+def test_batcher_rejects_decimal_nan_size(batch_size: str) -> None:
+    """Raise ``ValueError`` for a ``Decimal`` nan, quiet or signalling."""
+    assert decimal.getcontext().traps[decimal.InvalidOperation]
+    source = iter(range(3))
+    batcher = python_utils.batcher(
+        source, typing.cast(typing.Any, decimal.Decimal(batch_size))
+    )
+
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        next(batcher)
+
+    assert list(source) == [0, 1, 2]
+
+
 #: Sizes that are as false as a missing one, and no number.
 EMPTY_SIZES: list[typing.Any] = ['', b'', bytearray(), [], (), {}, set()]
 
