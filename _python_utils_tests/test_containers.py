@@ -2620,3 +2620,79 @@ def test_lazy_casted_dict_delitem_rejected_key() -> None:
     assert raw_items(values) == {1: '10'}
     del values['1']
     assert raw_items(values) == {}
+
+
+def create_dict(slotted: typing.Any) -> typing.Any:
+    """Create a casted dict of the given class with one item."""
+    return slotted(int, int, {'1': '2'})
+
+
+def copy_dict(values: typing.Any) -> typing.Any:
+    """Copy a casted dict with its own ``copy``."""
+    return values.copy()
+
+
+def create_deque(slotted: typing.Any) -> typing.Any:
+    """Create a deque of the given class with three items."""
+    return slotted(range(3))
+
+
+def slice_deque(values: typing.Any) -> typing.Any:
+    """Copy a deque with a slice of everything."""
+    return values[:]
+
+
+#: Creates or copies an instance of a class with slots.
+SlotStep = collections.abc.Callable[[typing.Any], typing.Any]
+
+#: The two users of the attribute copy: ``CastedDict.copy`` and a slice of a
+#: ``SliceableDeque``, each with the class to derive from.
+SLOT_COPIERS: tuple[tuple[type, SlotStep, SlotStep], ...] = (
+    (containers.CastedDict, create_dict, copy_dict),
+    (containers.SliceableDeque, create_deque, slice_deque),
+)
+
+
+@pytest.mark.parametrize(
+    'base,create,copier', SLOT_COPIERS, ids=['CastedDict', 'SliceableDeque']
+)
+def test_copy_slots_declared_by_an_iterator(
+    base: type, create: SlotStep, copier: SlotStep
+) -> None:
+    """Copy a slot whose declaration cannot be read a second time."""
+    slotted: type = type('Slotted', (base,), {'__slots__': iter(('tag',))})
+    values: typing.Any = create(slotted)
+    unset: typing.Any = copier(values)
+    values.tag = 'spam'
+    copied: typing.Any = copier(values)
+
+    assert list(vars(slotted)['__slots__']) == []
+    assert copied.tag == 'spam'
+    assert not hasattr(unset, 'tag')
+    assert list(copied) == list(values)
+    assert type(copied) is slotted
+
+
+@pytest.mark.parametrize(
+    'base,create,copier', SLOT_COPIERS, ids=['CastedDict', 'SliceableDeque']
+)
+def test_copy_slot_shadowed_by_a_subclass(
+    base: type, create: SlotStep, copier: SlotStep
+) -> None:
+    """Copy a slot of a parent that a subclass declares again."""
+    parent: type = type('Parent', (base,), {'__slots__': ('tag', 'unset')})
+    child: type = type('Child', (parent,), {'__slots__': ('tag', 'unset')})
+    hidden: typing.Any = vars(parent)['tag']
+    hidden_unset: typing.Any = vars(parent)['unset']
+    values: typing.Any = create(child)
+    values.tag = 'child'
+    hidden.__set__(values, 'parent')
+    copied: typing.Any = copier(values)
+
+    assert copied.tag == 'child'
+    assert hidden.__get__(copied, child) == 'parent'
+    assert not hasattr(copied, 'unset')
+    with pytest.raises(AttributeError):
+        hidden_unset.__get__(copied, child)
+    assert list(copied) == list(values)
+    assert type(copied) is child

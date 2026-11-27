@@ -64,6 +64,7 @@ import collections.abc
 import contextlib
 import itertools
 import operator
+import types
 import typing
 
 if typing.TYPE_CHECKING:
@@ -232,6 +233,12 @@ def _copy_attributes(source: object, target: object) -> None:
     that holds a value, for each class in the method resolution order. No
     method of the class runs, so a subclass cannot change what is copied.
 
+    The slots are taken from the descriptors that a class with `__slots__`
+    gets for them, and each one is read and written through its own
+    descriptor. The declaration itself can be an iterator that is used up
+    when the class exists, and a subclass can declare a name again, which
+    hides the slot of its parent from `getattr` while both hold a value.
+
     Args:
         source (object): The instance to read the attributes from.
         target (object): A new instance of the same class.
@@ -239,29 +246,26 @@ def _copy_attributes(source: object, target: object) -> None:
     vars(target).update(vars(source))
     klass: type
     for klass in type(source).__mro__:
-        slots: typing.Any = vars(klass).get('__slots__', ())
-        names: tuple[str, ...] = (
-            (slots,) if isinstance(slots, str) else tuple(slots)
-        )
-        name: str
-        for name in names:
-            if name in {'__dict__', '__weakref__'}:
-                # Not attributes of their own. The dictionary is copied
-                # above and weak references stay with their object.
+        namespace: types.MappingProxyType[str, object] = vars(klass)
+        if '__slots__' not in namespace:
+            continue
+
+        member: object
+        for member in namespace.values():
+            # `__dict__` and `__weakref__` can be named as slots too. They
+            # get another kind of descriptor and are skipped here: the
+            # dictionary is copied above and weak references stay with
+            # their object.
+            if not isinstance(member, types.MemberDescriptorType):
                 continue
 
-            # A private name is stored under the name of its class.
-            owner: str = klass.__name__.lstrip('_')
-            if owner and name.startswith('__') and not name.endswith('__'):
-                name = f'_{owner}{name}'
-
             try:
-                value: object = getattr(source, name)
+                value: object = member.__get__(source, klass)
             except AttributeError:
                 # A slot that was never set.
                 continue
 
-            setattr(target, name, value)
+            member.__set__(target, value)
 
 
 class CastedDictBase(dict[KT, VT], abc.ABC):

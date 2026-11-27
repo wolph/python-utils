@@ -83,7 +83,10 @@
   allocated and filled by `collections.deque` and gets a shallow copy of the
   instance attributes and slots, so a subclass with its own `__init__` or
   `__new__` signature keeps its items and attributes where 4.2.2 returned an
-  empty deque or raised `TypeError`.
+  empty deque or raised `TypeError`. Every slot that holds a value is
+  copied through its own descriptor, here and in the `copy()` of a casted
+  dict, which includes a slot that a subclass declares again under the same
+  name and slots that were declared with an iterator.
 - Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice
   up by its position, and a deque walks to a position from one of its ends,
   so `d[:]` took time quadratic in the length of the deque. A slice now
