@@ -3244,3 +3244,30 @@ def test_casted_dict_copy_with_own_iter_hashes_keys_again() -> None:
 
     assert raised.value.args == ('broken hash',)
     assert len(values) == 2
+
+
+def test_casted_dict_eq_reads_stored_items_of_a_subclass() -> None:
+    """Compare and merge the stored pairs, not those of a subclass read."""
+    base: type[dict[typing.Any, typing.Any]] = dict
+    values: IteratingCastedDict = IteratingCastedDict(int, int)
+    values['1'] = '2'
+    stored: dict[int, int] = {1: 2}
+    tenfold: dict[int, int] = {1: 20}
+    twin: IteratingCastedDict = values.copy()
+    plain: dict[int, int] = {}
+    merged: dict[int, int] = plain | values
+
+    assert values[1] == 20
+    assert list(base.items(values)) == [(1, 2)]
+    equal: typing.Any
+    for equal in (stored, twin, containers.CastedDict(int, int, stored)):
+        assert (values == equal) is True
+        assert (equal == values) is True
+        assert (values != equal) is False
+        assert (equal != values) is False
+    assert (values == tenfold) is False
+    assert (tenfold == values) is False
+    assert (values != tenfold) is True
+    assert type(merged) is dict
+    assert merged == stored
+    assert {1: 0, 3: 4} | values == {1: 2, 3: 4}
