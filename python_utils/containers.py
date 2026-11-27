@@ -1484,7 +1484,8 @@ class UniqueList(list[HT]):
 
         Raises:
             RuntimeError: If `on_duplicate` is 'ignore'.
-            ValueError: If storing the values would create a duplicate.
+            ValueError: If storing the values would create a duplicate, or
+                if the step of the slice is zero.
         """
         if self._duplicate_policy() == 'ignore':
             raise RuntimeError(
@@ -1492,8 +1493,10 @@ class UniqueList(list[HT]):
                 'behaviour and is therefore not supported'
             )
 
-        new_values: list[HT] = list(values)
+        # The slice first. A list reports a slice it cannot use, a zero
+        # step for example, before it looks at the values.
         old_values: list[HT] = self[indices]
+        new_values: list[HT] = list(values)
         duplicates: set[HT] = self._find_duplicates(
             new_values, replaced=set(old_values)
         )
