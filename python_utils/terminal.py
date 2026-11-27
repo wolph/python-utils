@@ -30,6 +30,56 @@ _StrDimensions = tuple[str, str]
 _OptionalStrDimensions = _StrDimensions | None
 
 
+#: The size that is reported when nothing can be measured, before the last
+#: column is taken off.
+_DEFAULT: Dimensions = (80, 24)
+
+
+def _has_ioctl() -> bool:
+    """Return whether this platform has the window size ioctl.
+
+    Where it exists, it is the authority on whether a terminal is attached.
+    Where it does not, such as a Windows Python in a Cygwin terminal, only
+    ``tput`` can tell.
+
+    Returns:
+        ``True`` when ``fcntl.ioctl`` and ``termios.TIOCGWINSZ`` exist.
+    """
+    try:
+        import fcntl
+        import termios
+    except ImportError:
+        return False
+
+    return hasattr(fcntl, 'ioctl') and hasattr(termios, 'TIOCGWINSZ')
+
+
+def _measured(
+    size: OptionalDimensions, requested: Dimensions
+) -> OptionalDimensions:
+    """Turn the size of a terminal into the size to report.
+
+    ``COLUMNS`` and ``LINES`` win over the terminal, each on its own, as
+    they do in ``shutil.get_terminal_size``. One column is taken off,
+    because a progress bar that fills the last column makes some terminals
+    wrap the line.
+
+    Args:
+        size: The ``(width, height)`` of the terminal, or ``None`` when it
+            could not be measured.
+        requested: The ``(width, height)`` from the environment, with 0 for
+            a dimension that it does not give.
+
+    Returns:
+        The ``(width, height)`` to report, or ``None`` when ``size`` is
+        not usable.
+    """
+    if size is None or not all(size):
+        return None
+
+    return (requested[0] or size[0]) - 1, requested[1] or size[1]
+
+
 def get_terminal_size() -> Dimensions:  # pragma: no cover
     """Get the current size of your terminal.
 
@@ -37,11 +87,21 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     simplifies the code so I believe it's justified. It's not the prettiest
     function but that's never really possible with cross-platform code.
 
+    The terminal on standard output is asked first. When standard output is
+    redirected, the terminal on standard input or standard error is
+    measured instead, and after those the controlling terminal. A measured
+    width is reported minus one column. Without any terminal the result is
+    ``(79, 24)``, where ``COLUMNS`` and ``LINES`` replace the dimension
+    they give.
+
     Returns:
         width, height: Two integers containing width and height
     """
     w: int | None
     h: int | None
+    size: OptionalDimensions
+    # What `COLUMNS` and `LINES` ask for, 0 where they say nothing.
+    requested: Dimensions = (0, 0)
 
     with contextlib.suppress(Exception):
         # Default to 79 characters for IPython notebooks
@@ -57,11 +117,17 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         # it's supported so let's always try
         import shutil
 
-        w, h = shutil.get_terminal_size()
+        # `shutil` only asks standard output. With its default fallback a
+        # redirected standard output looks like a terminal of 80 by 24, so
+        # the fallback is 0, which no terminal reports.
+        w, h = shutil.get_terminal_size(fallback=(0, 0))
         if w and h:
             # The off by one is needed due to progressbars in some cases, for
             # safety we'll always subtract it.
             return w - 1, h
+
+        # A dimension that is not 0 here comes from the environment.
+        requested = (w, h)
     with contextlib.suppress(Exception):
         # Fall back to the COLUMNS/LINES environment variables when set.
         w = converters.to_int(os.environ.get('COLUMNS'))
@@ -73,29 +139,31 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         import blessings  # type: ignore[import-untyped]
 
         terminal = blessings.Terminal()
-        w = terminal.width
-        h = terminal.height
-        if w and h:
-            return w, h
+        size = _measured((terminal.width, terminal.height), requested)
+        if size is not None:
+            return size
     with contextlib.suppress(Exception):
         # The method can return None so we don't unpack it
-        wh = _get_terminal_size_linux()
-        if wh is not None and all(wh):
-            return wh
+        size = _measured(_get_terminal_size_linux(), requested)
+        if size is not None:
+            return size
 
     with contextlib.suppress(Exception):
         # Windows detection doesn't always work, let's try anyhow
-        wh = _get_terminal_size_windows()
-        if wh is not None and all(wh):
-            return wh
+        size = _measured(_get_terminal_size_windows(), requested)
+        if size is not None:
+            return size
 
-    with contextlib.suppress(Exception):
-        # needed for window's python in cygwin's xterm!
-        wh = _get_terminal_size_tput()
-        if wh is not None and all(wh):
-            return wh
+    if not _has_ioctl():
+        # needed for window's python in cygwin's xterm! Where the ioctl
+        # exists it has answered above: no terminal is attached, and `tput`
+        # would only print the size from the terminfo entry.
+        with contextlib.suppress(Exception):
+            size = _measured(_get_terminal_size_tput(), requested)
+            if size is not None:
+                return size
 
-    return 79, 24
+    return (requested[0] or _DEFAULT[0]) - 1, requested[1] or _DEFAULT[1]
 
 
 def _get_terminal_size_windows() -> OptionalDimensions:  # pragma: no cover
@@ -186,12 +254,15 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
             import struct
             import termios
 
+            # The kernel writes a `winsize` of four shorts: rows, columns
+            # and the size in pixels. A shorter buffer is an overflow, which
+            # Python 3.14 reports as a SystemError.
             return typing.cast(
                 _OptionalStrDimensions,
                 struct.unpack(
-                    'hh',
-                    fcntl.ioctl(fd, termios.TIOCGWINSZ, '1234'),  # type: ignore[call-overload]
-                ),
+                    'hhhh',
+                    fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8)),
+                )[:2],
             )
         except Exception:
             return None
