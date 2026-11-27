@@ -383,7 +383,11 @@ def scale_1024(
     Use to format numbers of bytes to KiB, MiB, etc.
 
     A prefix is used only when the input reaches its power of 1024. For
-    integer inputs, the prefix is chosen before converting the value to float.
+    integer inputs, the prefix is chosen before converting the value to float,
+    and the division is exact, so an int beyond the float range scales too:
+
+    >>> scale_1024(2**1024, 200)
+    (16.0, 102)
 
     >>> scale_1024(310, 3)
     (310.0, 0)
@@ -410,7 +414,17 @@ def scale_1024(
         exact: int | float = x if isinstance(x, int) else float(x)
         if power and exact < 2 ** (10 * power):
             power -= 1
-    scaled = float(x) / (2 ** (10 * power))
+
+    divisor: int = 2 ** (10 * power)
+    scaled: float
+    if isinstance(x, int):
+        # Int true division rounds the exact quotient once, so an int above
+        # the float range still scales. Where ``float(x)`` exists the result
+        # is the same, because dividing by a power of two is exact.
+        scaled = x / divisor
+    else:
+        scaled = float(x) / divisor
+
     return scaled, power
 
 
