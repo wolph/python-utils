@@ -689,3 +689,98 @@ async def test_acontainer_custom_container_types() -> None:
     summary = await aio.acontainer(numbers, summarize)
     assert_type(summary, dict[str, int])
     assert summary == {'total': 3}
+
+
+def small_context(overflow_trap: bool) -> decimal.Context:
+    """Return a context of three digits whose largest number is 999."""
+    context: decimal.Context = decimal.Context(prec=3, Emax=2, Emin=-2)
+    context.traps[decimal.Overflow] = overflow_trap
+    return context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('overflow_trap', [True, False], ids=['trap', 'flag'])
+@pytest.mark.parametrize('direction', [1, -1], ids=['up', 'down'])
+async def test_acount_decimal_intermediate_beyond_the_context_cancels(
+    overflow_trap: bool, direction: int
+) -> None:
+    """Count to a ``Decimal`` whose product with the index does not fit."""
+    start: decimal.Decimal = decimal.Decimal(-900 * direction)
+    step: decimal.Decimal = decimal.Decimal(900 * direction)
+    stop: decimal.Decimal = decimal.Decimal(950 * direction)
+    context: decimal.Context = small_context(overflow_trap)
+
+    with decimal.localcontext(context) as active:
+        # The third value is `-900 + 2 * 900`. The product of 1800 is
+        # beyond this context, the value of 900 is not.
+        items: types.List[decimal.Decimal] = await count(start, step, stop)
+
+        assert not active.flags[decimal.Overflow]
+        # The count leaves the context of the caller as it found it.
+        assert active.Emax == 2
+        assert active.Emin == -2
+
+    assert items == [start, decimal.Decimal(0), step]
+    assert all(isinstance(item, decimal.Decimal) for item in items)
+
+
+@pytest.mark.asyncio
+async def test_acount_decimal_value_beyond_the_context_raises() -> None:
+    """Raise the ``Overflow`` of the caller for a value that does not fit."""
+    context: decimal.Context = small_context(overflow_trap=True)
+    with decimal.localcontext(context), pytest.raises(decimal.Overflow):
+        await count(decimal.Decimal(0), decimal.Decimal(900), limit=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('overflow_trap', [True, False], ids=['trap', 'flag'])
+async def test_acount_decimal_value_beyond_the_context_ends_the_count(
+    overflow_trap: bool,
+) -> None:
+    """End at a value past ``stop`` that the context has no room for."""
+    with decimal.localcontext(small_context(overflow_trap)) as active:
+        # The third value is 1800. It is past the stop of 950, which ends
+        # the count before anything has to hold it.
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal(0), decimal.Decimal(900), decimal.Decimal(950)
+        )
+
+        assert not active.flags[decimal.Overflow]
+
+    assert items == [decimal.Decimal(0), decimal.Decimal(900)]
+
+
+@pytest.mark.asyncio
+async def test_acount_decimal_value_that_underflows_onto_stop() -> None:
+    """End when the context of the caller rounds a value onto ``stop``."""
+    with decimal.localcontext(small_context(overflow_trap=True)) as active:
+        # The smallest number of this context is 0.0001. The second value,
+        # 0.00004, is above the stop of zero and rounds to it.
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal('0.00011'),
+            decimal.Decimal('-0.00007'),
+            decimal.Decimal(0),
+        )
+
+        assert active.flags[decimal.Underflow]
+
+    assert items == [decimal.Decimal('0.0001')]
+
+
+@pytest.mark.asyncio
+async def test_acount_decimal_keeps_rounding_signals_of_the_caller() -> None:
+    """Report a value that had to be rounded to the caller, as before."""
+    context: decimal.Context = decimal.Context(prec=3)
+    with decimal.localcontext(context) as active:
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal('1.23'), decimal.Decimal('0.001'), limit=2
+        )
+
+        assert active.flags[decimal.Inexact]
+        assert active.flags[decimal.Rounded]
+
+    assert items == [decimal.Decimal('1.23'), decimal.Decimal('1.23')]
+
+    context.traps[decimal.Inexact] = True
+    with decimal.localcontext(context), pytest.raises(decimal.Inexact):
+        await count(decimal.Decimal('1.23'), decimal.Decimal('0.001'), limit=2)

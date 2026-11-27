@@ -155,13 +155,56 @@ def _float_count(
         index += 1
 
 
+def _wide_decimal_item(
+    start: typing.Any, step: typing.Any, index: int
+) -> typing.Any:
+    """Return ``start + index * step`` in the widest exponent range.
+
+    The product can lie beyond the exponent range of the context where the
+    value itself does not: ``-900 + 2 * 900`` with a largest number of 999.
+    The value is therefore computed with the precision and the rounding of
+    the caller, in the widest exponent range that ``decimal`` has. The
+    caller of this function brings it into the context as the last step,
+    so an overflow or an underflow is that of the value, never that of the
+    product.
+    """
+    context: decimal.Context = decimal.getcontext()
+    wide: decimal.Context = context.copy()
+    wide.Emax = decimal.MAX_EMAX
+    wide.Emin = decimal.MIN_EMIN
+    raised: list[typing.Any]
+    with decimal.localcontext(wide) as active:
+        item: typing.Any = start + index * step
+        raised = [signal for signal, flag in active.flags.items() if flag]
+    # What the arithmetic signalled without a trap, a rounded value for
+    # one, is flagged for the caller as it was before.
+    for signal in raised:
+        context.flags[signal] = True
+    return item
+
+
 def _generic_count(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[typing.Any]:
     """Count in the arithmetic of the arguments, ``Decimal`` for one."""
+    decimals: bool = isinstance(start, decimal.Decimal) or isinstance(
+        step, decimal.Decimal
+    )
     index: int = 0
     while True:
-        item: typing.Any = start + index * step
+        item: typing.Any
+        if decimals:
+            item = _wide_decimal_item(start, step, index)
+            # Compared first: a value at or past `stop` ends the count,
+            # also when it does not fit the context of the caller.
+            if _reached(item, step, stop):
+                return
+            # The unary plus applies the context of the caller, with its
+            # exponent range, its traps and its flags. An underflow can
+            # round a value onto `stop`.
+            item = +item
+        else:
+            item = start + index * step
         if _reached(item, step, stop):
             return
         yield item
@@ -213,7 +256,9 @@ async def acount(
     float and that float is yielded more than once: counting from ``1e16``
     in steps of ``1`` starts with ``1e16`` twice. ``Decimal`` and
     ``Fraction`` arguments count in their own arithmetic, by the same
-    formula.
+    formula. A ``Decimal`` value is computed in the precision of the
+    current context and only the value itself has to fit its exponent
+    range, not ``index * step``.
 
     Args:
         start: First value to yield.
