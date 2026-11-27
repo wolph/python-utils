@@ -595,7 +595,8 @@ def _remap_float_arithmetic(
     """Remap finite floats as 4.2.2 did, or return ``None``.
 
     ``None`` means that float arithmetic lost the result on the way: an
-    intermediate value left the float range, or the product rounded to zero.
+    intermediate value left the float range, or the product fell below the
+    smallest normal float and lost its precision there.
     """
     offset: float = value - old_min
     old_range: float = old_max - old_min
@@ -608,7 +609,9 @@ def _remap_float_arithmetic(
         return None
 
     product: float = offset * new_range
-    if not math.isfinite(product) or (offset != 0 and product == 0):
+    if not math.isfinite(product) or (
+        offset != 0 and abs(product) < sys.float_info.min
+    ):
         return None
 
     quotient: float = product / old_range
@@ -903,12 +906,15 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     -38.6
 
     Avoid losing a representable float result to an intermediate product
-    that overflows or rounds to zero:
+    that overflows, rounds to zero or falls below the smallest normal float,
+    where it keeps only a few of its bits:
 
     >>> remap(1e200, 0.0, 1e200, 0.0, 1e200)
     1e+200
     >>> remap(1e-200, 0.0, 1e-200, 0.0, 1e-200)
     1e-200
+    >>> remap(1e-160, 0.0, 1e-160, 0.0, 1e-160)
+    1e-160
 
     An ``int`` that is too large for a ``float``, and bounds that only differ
     beyond the precision of a ``float``, are calculated exactly instead of
