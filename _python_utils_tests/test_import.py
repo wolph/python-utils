@@ -165,14 +165,19 @@ def test_import_global_nested_module_import_error(nested_module: str) -> None:
 def test_import_global_looks_an_attribute_up_once(
     nested_module: str, tmp_path: pathlib.Path
 ) -> None:
-    """Ask a module for an attribute once, also when it computes it."""
+    """Ask a module for an attribute once, also when it computes it.
+
+    The computed attribute is a module. Up to 4.2.2 this test let it be a
+    list, which is a target that is not a module and raises since S17.
+    """
     lazy: pathlib.Path = tmp_path / NESTED_PACKAGE / 'eggs' / 'lazy.py'
     lazy.write_text(
+        'import types\n\n'
         'calls = []\n\n\n'
         'def __getattr__(name):\n'
         "    if name == 'computed':\n"
         '        calls.append(name)\n'
-        '        return calls\n'
+        "        return types.ModuleType('computed')\n"
         '    raise AttributeError(name)\n',
         encoding='utf-8',
     )
@@ -185,6 +190,39 @@ def test_import_global_looks_an_attribute_up_once(
     )
 
     assert sys.modules[f'{NESTED_PACKAGE}.eggs.lazy'].calls == ['computed']
+
+
+def test_import_global_computed_attribute_that_is_not_a_module(
+    nested_module: str, tmp_path: pathlib.Path
+) -> None:
+    """Raise ``ImportError`` for a computed attribute that is no module (S17).
+
+    A module's ``__getattr__`` serves a list here. 4.2.2 copied the public
+    methods of that list into the scope.
+    """
+    lazy: pathlib.Path = tmp_path / NESTED_PACKAGE / 'eggs' / 'lazy.py'
+    lazy.write_text(
+        'calls = []\n\n\n'
+        'def __getattr__(name):\n'
+        "    if name == 'computed':\n"
+        '        calls.append(name)\n'
+        '        return calls\n'
+        '    raise AttributeError(name)\n',
+        encoding='utf-8',
+    )
+    name: str = f'{NESTED_PACKAGE}.eggs.lazy.computed'
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    with pytest.raises(ImportError, match=f'{name} is not a module'):
+        import_.import_global(name, locals_={}, globals_=globals_)
+
+    assert globals_ == {'__name__': __name__}
+    assert sys.modules[f'{NESTED_PACKAGE}.eggs.lazy'].calls == ['computed']
+
+    error: types.Any = import_.import_global(
+        name, exceptions=ImportError, locals_={}, globals_=globals_
+    )
+    assert type(error) is ImportError
+    assert globals_ == {'__name__': __name__}
 
 
 def test_import_global_missing_below_detached_module(
@@ -465,3 +503,100 @@ def test_import_global_largest_level_is_passed_on() -> None:
         'os', ['sep'], locals_={}, globals_=globals_, level=0
     )
     assert globals_['sep'] == os.sep
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'collections.OrderedDict',
+        'sys.maxsize',
+        'os.path.join',
+        'os.path.sep.upper',
+        'os.environ',
+    ],
+)
+def test_import_global_target_that_is_not_a_module(name: str) -> None:
+    """Raise ``ImportError`` for a name that ends at another object (S17).
+
+    4.2.2 copied the public attributes of that object into the scope, the
+    methods of ``OrderedDict`` for one, or did nothing at all without an
+    error.
+    """
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    with pytest.raises(ImportError, match=f'{name} is not a module'):
+        import_.import_global(name, locals_={}, globals_=globals_)
+
+    error: types.Any = import_.import_global(
+        name, exceptions=ImportError, locals_={}, globals_=globals_
+    )
+    assert type(error) is ImportError
+    assert globals_ == {'__name__': __name__}
+
+
+def test_import_global_relative_target_that_is_not_a_module() -> None:
+    """Raise ``ImportError`` for a relative name that ends at a function."""
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ImportError, match='is not a module'):
+        import_.import_global(
+            '.formatters.camel_to_underscore', locals_={}, globals_=globals_
+        )
+
+    assert globals_ == {'__package__': 'python_utils'}
+
+
+def test_import_global_accepts_a_module_of_another_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep importing from an object that the import system has as a module.
+
+    A module may replace itself in ``sys.modules`` with an object of
+    another type. Whatever is registered there is a module to ``import``.
+    """
+
+    class Namespace:
+        """A stand-in for a module that is an instance of a class."""
+
+        spam: str = 'spam'
+        eggs: types.Any = None
+
+    package: ModuleType = ModuleType('python_utils_namespace_fixture')
+    namespace: Namespace = Namespace()
+    nested: Namespace = Namespace()
+    package.__dict__['nested'] = nested
+    namespace.eggs = nested
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(sys.modules, f'{package.__name__}.nested', nested)
+    monkeypatch.setitem(sys.modules, 'python_utils_object_fixture', namespace)
+
+    scope: dict[str, types.Any] = {}
+    import_.import_global(
+        'python_utils_object_fixture', locals_={}, globals_=scope
+    )
+    assert scope == {'spam': 'spam', 'eggs': nested}
+
+    scope = {}
+    import_.import_global(
+        f'{package.__name__}.nested', ['spam'], locals_={}, globals_=scope
+    )
+    assert scope == {'spam': 'spam'}
+
+
+def test_import_global_target_that_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Raise ``ImportError`` for a name that ends at ``None`` (S17).
+
+    ``sys.modules`` holds ``None`` for a name whose import is blocked, which
+    does not make ``None`` a module.
+    """
+    module: ModuleType = ModuleType('python_utils_none_fixture')
+    module.__dict__['nothing'] = None
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setitem(sys.modules, 'python_utils_blocked_fixture', None)
+    scope: dict[str, types.Any] = {}
+    with pytest.raises(ImportError, match='nothing is not a module'):
+        import_.import_global(
+            f'{module.__name__}.nothing', locals_={}, globals_=scope
+        )
+
+    assert scope == {}
