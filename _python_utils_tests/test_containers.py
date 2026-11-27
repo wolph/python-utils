@@ -2075,3 +2075,52 @@ def test_sliceable_deque_slice_matches_list() -> None:
             for step in steps:
                 part: slice = slice(start, stop, step)
                 assert list(values[part]) == plain[part], part
+
+
+@pytest.mark.parametrize('index', [0.0, -1.0, 2.0, 0j, None, 'a', [0]])
+def test_sliceable_deque_pop_needs_an_integer(index: typing.Any) -> None:
+    """Raise ``TypeError`` for an index that is not an integer, as a list."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        [10, 20, 30]
+    )
+    plain: list[int] = [10, 20, 30]
+    with pytest.raises(TypeError):
+        plain.pop(index)
+    with pytest.raises(TypeError):
+        values.pop(index)
+
+    assert list(values) == [10, 20, 30]
+
+
+def test_sliceable_deque_pop_first_by_negative_index() -> None:
+    """Accept ``-len(deque)`` as the index of the first item."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        [10, 20, 30]
+    )
+
+    assert values.pop(-3) == 10
+    assert values.pop(-2) == 20
+    assert values.pop(-1) == 30
+    with pytest.raises(IndexError, match='empty deque'):
+        values.pop(0)
+    with pytest.raises(IndexError, match='empty deque'):
+        values.pop(-1)
+
+
+def test_sliceable_deque_pop_index_protocol() -> None:
+    """Read the index of ``pop`` through ``__index__``."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        [10, 20, 30]
+    )
+    first: typing.Any = ShiftingIndex()
+
+    assert values.pop(first) == 10
+    assert values.pop(True) == 30
+    assert values.pop(False) == 20
+    for middle in (1, -2, 3, -4, 2**70):
+        refilled: containers.SliceableDeque[int] = containers.SliceableDeque(
+            [10, 20, 30]
+        )
+        with pytest.raises(IndexError, match='Only index 0 and the last'):
+            refilled.pop(middle)
+        assert list(refilled) == [10, 20, 30]
