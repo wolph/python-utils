@@ -118,6 +118,11 @@
   none at all, and both now raise `ValueError`. `sample('0.5')` raised
   `TypeError` on the first call of the decorated function and now raises it
   at decoration.
+- Pass an empty tuple to the `collection` of `listify` when the decorated
+  function returns `None`. With `listify(collection=str)` such a function
+  returned `'<tuple_iterator object at 0x...>'` in 4.2.2 and now returns
+  `'()'`, and `listify(collection=len)` raised `TypeError` and now returns
+  `0`. Every collection type gives the empty collection it gave before.
 - Raise `TypeError` from `timedelta_to_seconds` for a value that is not a
   `timedelta`. `timedelta_to_seconds(1)` raised `AttributeError: 'int' object
   has no attribute 'seconds'` in 4.2.2. `delta_to_seconds(1)` still returns
