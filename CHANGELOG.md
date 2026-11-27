@@ -152,9 +152,13 @@
   redirected standard output gives `(99, 50)` in that terminal, where
   4.2.2 gave `(99, 24)`. Without any terminal the result stays `(79, 24)`,
   and `tput` is only asked on a platform without the window size ioctl
-  when standard input, output or error is a terminal, because it prints
-  the columns of the terminfo entry otherwise. Each `tput` call gets one
-  second to answer. After that it is killed and counts as no answer, where
+  when standard input, output or error is a terminal or the `TERM`
+  environment variable is set and not empty, because it prints the columns
+  of a terminfo entry otherwise. `TERM` counts for a Windows Python in a
+  Cygwin or mintty terminal, whose standard streams can be pipes. A
+  process on such a platform with neither a terminal nor `TERM` gets
+  `(79, 24)` without a `tput` call. Each `tput` call gets one second to
+  answer. After that it is killed and counts as no answer, where
   4.2.2 waited for it without a limit.
 - Never return a width or height of zero or less from `get_terminal_size`
   (S6). With `COLUMNS=1 LINES=24` the result was `(0, 24)` in 4.2.2 and is

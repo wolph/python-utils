@@ -58,13 +58,21 @@ def _has_ioctl() -> bool:
     return hasattr(fcntl, 'ioctl') and hasattr(termios, 'TIOCGWINSZ')
 
 
-def _has_terminal() -> bool:
-    """Return whether a standard stream of this process is a terminal.
+def _may_have_terminal() -> bool:
+    """Return whether this process can be running in a terminal.
+
+    It is when standard input, output or error is a terminal. A Windows
+    Python in a Cygwin or mintty terminal without a pseudo console has
+    pipes for all three, and there the terminal shows in ``TERM``, which it
+    sets. A detached process has neither.
 
     Returns:
-        ``True`` when standard input, output or error is a terminal.
+        ``True`` when a standard stream is a terminal, or ``TERM`` is set
+        and not empty.
     """
-    return any(os.isatty(descriptor) for descriptor in (0, 1, 2))
+    return any(os.isatty(descriptor) for descriptor in (0, 1, 2)) or bool(
+        os.environ.get('TERM')
+    )
 
 
 def _tput(capability: str) -> int:
@@ -226,7 +234,9 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     not carried over to the next terminal or to the default.
 
     On a platform without the window size ioctl, ``tput`` is asked last,
-    and only when a standard stream is a terminal: a process without one
+    and only when a standard stream is a terminal or the ``TERM``
+    environment variable is set and not empty, as it is in a Cygwin or
+    mintty terminal that hands the process pipes. A process with neither
     gets the default. A ``tput`` that does not answer within a second
     counts as no answer.
 
@@ -303,12 +313,13 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         if size is not None:
             return size
 
-    if not _has_ioctl() and _has_terminal():
+    if not _has_ioctl() and _may_have_terminal():
         # needed for window's python in cygwin's xterm! Where the ioctl
         # exists it has answered above: no terminal is attached, and `tput`
         # would only print the size from the terminfo entry. It prints that
         # for a process without a terminal on any platform, so it is only
-        # asked when a standard stream is a terminal.
+        # asked when a standard stream is a terminal or `TERM` is set. In
+        # that xterm the streams can be pipes, and `TERM` is all there is.
         with contextlib.suppress(Exception):
             size = _measured(_get_terminal_size_tput(), requested)
             if size is not None:
