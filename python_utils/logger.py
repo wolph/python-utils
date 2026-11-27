@@ -3,7 +3,8 @@ This module provides a base class `LoggerBase` and a derived class `Logged`
 for adding logging capabilities to classes. The `LoggerBase` class expects
 a `logger` attribute to be a `logging.Logger` or compatible instance and
 provides methods for logging at various levels. The `Logged` class
-automatically adds a named logger to the class.
+automatically adds a named logger to the class, which is created the first
+time the class or one of its instances uses it.
 
 Classes:
     LoggerBase:
@@ -255,6 +256,35 @@ def _create_instance(
             raise error from None
 
 
+#: Name of the class attribute that caches the default logger of a class.
+_LOGGER_CACHE: str = '_python_utils_logger'
+
+
+class _ClassLogger:
+    """Descriptor that creates the default logger of a class on first use.
+
+    It is a non-data descriptor, so a ``logger`` that is assigned in a class
+    body or on a class is found first, for that class and its subclasses.
+    Without one, every class gets a logger of its own from its
+    ``_create_logger`` classmethod. That logger is cached on the class
+    itself, under a private name that is read from the namespace of the
+    class, so a subclass never gets the logger of its parent.
+
+    Nothing is created when a class is defined. A logger that exists at
+    import time is disabled by a later ``logging.config.dictConfig``.
+    """
+
+    def __get__(self, instance: object, owner: type[typing.Any]) -> typing.Any:
+        """Return the logger of ``owner``, creating it on the first call."""
+        namespace: collections.abc.Mapping[str, typing.Any] = vars(owner)
+        cached: typing.Any = namespace.get(_LOGGER_CACHE)
+        if cached is None:
+            cached = owner._create_logger()
+            setattr(owner, _LOGGER_CACHE, cached)
+
+        return cached
+
+
 class LoggerBase(abc.ABC):
     """Class which automatically adds logging utilities to your class when
     inheriting. Expects `logger` to be a logging.Logger or compatible instance.
@@ -474,9 +504,26 @@ class Logged(LoggerBase):
 
     >>> my_class._Logged__get_name('spam')
     'spam'
+
+    The logger is named after the module and the class. It is created on the
+    first use of ``logger``, through the class or an instance, and every
+    subclass gets a logger with its own name. A ``logger`` that is assigned
+    in a class body or on a class is used instead, by that class and its
+    subclasses.
+
+    >>> class Child(MyClass):
+    ...     pass
+
+    >>> Child.logger.name.rpartition('.')[2]
+    'Child'
+    >>> MyClass.logger.name.rpartition('.')[2]
+    'MyClass'
     """
 
-    logger: logging.Logger  # pragma: no cover
+    if typing.TYPE_CHECKING:
+        logger: logging.Logger
+    else:
+        logger = _ClassLogger()
 
     @classmethod
     def __get_name(cls, *name_parts: str) -> str:
@@ -486,13 +533,23 @@ class Logged(LoggerBase):
             LoggerBase._LoggerBase__get_name(*name_parts),  # type: ignore[attr-defined]  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType, reportAttributeAccessIssue]
         )
 
+    @classmethod
+    def _create_logger(cls) -> logging.Logger:
+        """Create the default logger, named after the module and the class.
+
+        Returns:
+            The logger for this class.
+        """
+        return logging.getLogger(cls.__get_name(cls.__module__, cls.__name__))
+
     def __new__(
         cls, *args: typing.Any, **kwargs: typing.Any
     ) -> typing_extensions.Self:
         """
-        Create a new instance of the class and initialize the logger.
+        Create a new instance of the class.
 
-        The logger is named using the module and class name.
+        The logger of the class exists after the first instance at the
+        latest. It is named using the module and class name.
 
         Args:
             *args: Variable length argument list.
@@ -501,7 +558,5 @@ class Logged(LoggerBase):
         Returns:
             An instance of the class.
         """
-        cls.logger = logging.getLogger(
-            cls.__get_name(cls.__module__, cls.__name__)
-        )
+        _: logging.Logger = cls.logger
         return _create_instance(super().__new__, cls, args, kwargs)

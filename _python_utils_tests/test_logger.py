@@ -2,6 +2,7 @@
 """Tests for the loguru mixin in ``python_utils.loguru``."""
 
 import collections.abc
+import typing
 
 import loguru as loguru_lib
 import pytest
@@ -42,6 +43,41 @@ def test_logurud() -> None:
     my_class.critical('critical')
     my_class.exception('exception')
     my_class.log(0, 'log')
+
+
+def test_logurud_class_logs_before_first_instance(
+    messages: list[str],
+) -> None:
+    """Log through the class methods before any instance exists."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    # The checkers type the log methods for calls on an instance.
+    my_class: typing.Any = MyClass
+    my_class.info('spam')
+    assert messages == ['spam\n']
+
+
+def test_logurud_keeps_class_body_logger() -> None:
+    """Keep a logger from the class body, also after the first instance."""
+    custom: loguru_lib.Logger = loguru_lib.logger.bind(spam='eggs')
+
+    class Parent(loguru.Logurud):
+        logger = custom
+
+    class Child(Parent):
+        pass
+
+    class Other(loguru.Logurud):
+        pass
+
+    Parent()
+    Child()
+    assert Parent.logger is custom
+    assert Child.logger is custom
+    assert Other.logger is not custom
+    assert Other.logger is Other().logger
 
 
 @pytest.mark.parametrize('message', BRACE_MESSAGES)

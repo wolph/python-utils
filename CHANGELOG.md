@@ -27,6 +27,21 @@
   without them. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a base
   `__new__` without parameters under a class with its own `__init__` keep
   their results.
+- Give every `Logged` class a logger of its own from the first use on (S14).
+  With `class A(Logged)` and `class B(A)`, `A.info('x')` before any instance
+  raised `AttributeError` in 4.2.2, and after `A()` the name of `B.logger`
+  was `'__main__.A'` until `B()` ran. `A.info('x')` now logs, and
+  `B.logger.name` is `'__main__.B'` at every moment. The logger is created
+  on the first read of `logger` on the class or at the first instance,
+  never when the class is defined, so a later `logging.config.dictConfig`
+  still finds no logger to disable. A `logger` that is assigned in a class
+  body or on a class now wins for that class and its subclasses before and
+  after instantiation: with `logger = custom` in the body of `Parent` and
+  `class Child(Parent)`, `Child.logger` after `Child()` was a new logger
+  named after `Child` in 4.2.2 and is `custom` now. The test
+  `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
+  changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`
+  works before `MyClass()`, where 4.2.2 raised `AttributeError`.
 
 ## 4.2.2 - 2026-11-13
 
