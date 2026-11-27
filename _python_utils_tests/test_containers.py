@@ -2278,3 +2278,24 @@ def test_unique_list_sort_with_broken_hash() -> None:
     values.sort(key=id, reverse=True)
 
     assert values == sorted([first, second], key=id, reverse=True)
+
+
+def test_unique_list_slice_step_zero_before_values() -> None:
+    """Report a zero step before the values, as a list does."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    plain: list[int] = [1, 2, 3]
+    not_iterable: typing.Any = 5
+    with pytest.raises(ValueError) as expected:
+        plain[::0] = not_iterable
+    with pytest.raises(ValueError) as raised:
+        values[::0] = not_iterable
+
+    assert str(raised.value) == str(expected.value)
+    with pytest.raises(ValueError):
+        values[::0] = [7, 8, 9]
+    with pytest.raises(TypeError):
+        values[0:1] = not_iterable
+    assert values == [1, 2, 3]
+    assert 7 not in values
