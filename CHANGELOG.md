@@ -76,7 +76,11 @@
   For a `CastedDict` the stored values are the cast values, so its results
   do not change. Its items are read from the storage of the `dict` and not
   through an `__iter__` or `__getitem__` of a subclass, in `==` and `!=` as
-  in 4.2.2, and in a union with a plain `dict` on the left as well. Because the comparison and the union with a plain `dict` on
+  in 4.2.2. A union with a plain `dict` on the left reads them from the
+  storage as well, where 4.2.2 went through the `__getitem__` of a subclass
+  that overrides `__iter__`: with a `CastedDict` subclass whose
+  `__getitem__` returns ten times the stored value and that stores `1: 2`,
+  `{} | d` was `{1: 20}` and is now `{1: 2}`. Because the comparison and the union with a plain `dict` on
   the left read every value, a stored value that the value cast refuses
   raises there as it does in `list(d.values())`: after `d['2'] = 'spam'`,
   `d == {}` was `False` and `{} | d` returned the raw values, and both now
