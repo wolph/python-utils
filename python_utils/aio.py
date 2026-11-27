@@ -7,6 +7,7 @@ into a concrete container.
 
 import asyncio
 import collections.abc
+import decimal
 import itertools
 import math
 import typing
@@ -30,8 +31,16 @@ def _is_finite(value: typing.Any) -> bool:
     if isinstance(value, int):
         # An int is always finite, and it can be too large for `isfinite`.
         return True
+    if isinstance(value, decimal.Decimal):
+        # Asked without a float in between: `Decimal('1e400')` is finite
+        # where its float is infinity, and a signalling nan has no float.
+        return value.is_finite()
     try:
         return math.isfinite(value)
+    except OverflowError:
+        # Too large for a float, which only a finite number can be:
+        # `Fraction(10**400)` for one.
+        return True
     except TypeError:
         # Not a real number. It counts, or fails, the way it always did.
         return True
@@ -71,7 +80,7 @@ def _check_count_arguments(
         raise ValueError(f'step must be finite: {_special.describe(step)}')
     if stop is None:
         return
-    if stop != stop:
+    if _special.is_nan(stop):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
     if not step:
         raise ValueError(

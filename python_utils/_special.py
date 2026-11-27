@@ -2,8 +2,12 @@
 
 An error message shows the value that was refused. The modules that check
 their arguments build that part of the message here, so that a value which
-cannot be shown never replaces the error it belongs to.
+cannot be shown never replaces the error it belongs to. They also ask here
+whether a value is nan, because a ``Decimal`` nan cannot be compared.
 """
+
+import decimal
+import typing
 
 
 def describe(value: object) -> str:
@@ -33,3 +37,28 @@ def describe(value: object) -> str:
         return repr(value)
     except ValueError:
         return f'<{type(value).__name__} without a printable value>'
+
+
+def is_nan(value: typing.Any) -> bool:
+    """Tell whether a value is nan, without comparing a ``Decimal``.
+
+    A float nan is the one value that differs from itself. A ``Decimal``
+    is asked instead: in the default context an ordered comparison with a
+    nan raises ``decimal.InvalidOperation``, and for a signalling nan
+    ``==`` and ``!=`` raise it as well.
+
+    Args:
+        value: The value to check, of any type.
+
+    >>> is_nan(float('nan'))
+    True
+    >>> is_nan(decimal.Decimal('sNaN'))
+    True
+    >>> is_nan(decimal.Decimal('Infinity'))
+    False
+    >>> is_nan(2)
+    False
+    """
+    if isinstance(value, decimal.Decimal):
+        return value.is_nan()
+    return bool(value != value)
