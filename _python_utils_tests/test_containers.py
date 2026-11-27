@@ -2172,3 +2172,54 @@ def test_sliceable_deque_eq_frozenset_unhashable() -> None:
 
     assert (values == other) is False
     assert (values != other) is True
+
+
+class MisspelledUniqueList(containers.UniqueList[int]):
+    """A list whose class sets a duplicate policy that does not exist."""
+
+    on_duplicate: typing.Any = 'Raise'
+
+    def __init__(self, *values: int) -> None:
+        """Fill the list without calling ``UniqueList.__init__``."""
+        super(containers.UniqueList, self).__init__()
+        self._set = set()
+        for value in values:
+            self.append(value)
+
+
+@pytest.mark.parametrize(
+    'on_duplicate', ['Raise', 'ignore ', '', 'bogus', None, 1, ['raise']]
+)
+def test_unique_list_rejects_unknown_on_duplicate(
+    on_duplicate: typing.Any,
+) -> None:
+    """Refuse a duplicate policy that is not one of the two literals."""
+    with pytest.raises(ValueError, match="on_duplicate must be 'ignore'"):
+        containers.UniqueList(1, 2, on_duplicate=on_duplicate)
+
+
+def test_unique_list_unknown_on_duplicate_names_the_value() -> None:
+    """Name the rejected policy in the error."""
+    policy: typing.Any = 'Raise'
+    with pytest.raises(ValueError, match="got 'Raise'"):
+        containers.UniqueList(on_duplicate=policy)
+
+
+def test_unique_list_rejects_unknown_class_on_duplicate() -> None:
+    """Refuse an unknown policy of a subclass wherever it is read."""
+    values: MisspelledUniqueList = MisspelledUniqueList(1, 2, 3)
+    values.append(4)
+    with pytest.raises(ValueError, match='on_duplicate must be'):
+        values.append(1)
+    with pytest.raises(ValueError, match='on_duplicate must be'):
+        values.insert(0, 1)
+    with pytest.raises(ValueError, match='on_duplicate must be'):
+        values.extend([5])
+    with pytest.raises(ValueError, match='on_duplicate must be'):
+        values[0] = 2
+    with pytest.raises(ValueError, match='on_duplicate must be'):
+        values[0:1] = [7]
+
+    assert values == [1, 2, 3, 4]
+    assert 5 not in values
+    assert 7 not in values

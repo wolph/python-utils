@@ -152,6 +152,30 @@ def _restore_attributes(
             setattr(instance, name, value)
 
 
+def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
+    """
+    Returns a duplicate policy after checking that it is a known one.
+
+    Any other value, a misspelled `'Raise'` for example, would silently
+    behave as a mix of both policies.
+
+    Args:
+        on_duplicate (object): The policy to check.
+
+    Returns:
+        OnDuplicate: The policy, `'ignore'` or `'raise'`.
+
+    Raises:
+        ValueError: If the policy is neither `'ignore'` nor `'raise'`.
+    """
+    if on_duplicate not in ('ignore', 'raise'):
+        raise ValueError(
+            f"on_duplicate must be 'ignore' or 'raise', got {on_duplicate!r}"
+        )
+
+    return on_duplicate
+
+
 def _copy_attributes(source: object, target: object) -> None:
     """
     Copies the instance attributes of an object to another of its class.
@@ -1037,6 +1061,10 @@ class UniqueList(list[HT]):
     A list that only allows unique values. Duplicate values are ignored by
     default, but can be configured to raise an exception instead.
 
+    `on_duplicate` is either `'ignore'` or `'raise'`. Any other value raises
+    `ValueError`, when the list is created or, for a value that a subclass
+    sets on the class, when the list reads it.
+
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
     >>> l.append(4)
@@ -1123,8 +1151,11 @@ class UniqueList(list[HT]):
             *args (HT): Initial values for the list.
             on_duplicate (OnDuplicate, optional): Behavior on duplicates.
                 Defaults to 'ignore'.
+
+        Raises:
+            ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
         """
-        self.on_duplicate = on_duplicate
+        self.on_duplicate = _checked_on_duplicate(on_duplicate)
         self._set = set()
         super().__init__()
         for arg in args:
@@ -1147,6 +1178,21 @@ class UniqueList(list[HT]):
         inherited: typing.Any = getattr(super(), '__setstate__', None)
         _restore_attributes(self, state, inherited)
         self._set = set(self)
+
+    def _duplicate_policy(self) -> OnDuplicate:
+        """
+        Returns the duplicate policy of this list after checking it.
+
+        A subclass can set `on_duplicate` on the class and skip `__init__`,
+        so the policy is checked every time it is read.
+
+        Returns:
+            OnDuplicate: The policy, `'ignore'` or `'raise'`.
+
+        Raises:
+            ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
+        """
+        return _checked_on_duplicate(self.on_duplicate)
 
     def _release(self, value: HT) -> None:
         """
@@ -1181,7 +1227,7 @@ class UniqueList(list[HT]):
                 to 'raise'.
         """
         if value in self._set:
-            if self.on_duplicate == 'raise':
+            if self._duplicate_policy() == 'raise':
                 raise ValueError(f'Duplicate value: {value}')
             else:
                 return
@@ -1208,7 +1254,7 @@ class UniqueList(list[HT]):
                 to 'raise'.
         """
         if value in self._set:
-            if self.on_duplicate == 'raise':
+            if self._duplicate_policy() == 'raise':
                 raise ValueError(f'Duplicate value: {value}')
             else:
                 return
@@ -1229,7 +1275,7 @@ class UniqueList(list[HT]):
                 The list is left unchanged in that case.
         """
         new_values: list[HT] = list(values)
-        if self.on_duplicate == 'raise':
+        if self._duplicate_policy() == 'raise':
             duplicates: set[HT] = self._find_duplicates(new_values)
             if duplicates:
                 raise ValueError(f'Duplicate values: {duplicates}')
@@ -1412,7 +1458,7 @@ class UniqueList(list[HT]):
             RuntimeError: If `on_duplicate` is 'ignore'.
             ValueError: If storing the values would create a duplicate.
         """
-        if self.on_duplicate == 'ignore':
+        if self._duplicate_policy() == 'ignore':
             raise RuntimeError(
                 'ignore mode while setting slices introduces ambiguous '
                 'behaviour and is therefore not supported'
@@ -1454,7 +1500,7 @@ class UniqueList(list[HT]):
         old_value: HT = self[index]
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
-            if self.on_duplicate == 'raise':
+            if self._duplicate_policy() == 'raise':
                 raise ValueError(f'Duplicate value: {value}')
             else:
                 return

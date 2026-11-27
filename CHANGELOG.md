@@ -98,6 +98,12 @@
   `SliceableDeque([1, 2]) == frozenset({1, 2})` was `False` and is now
   `True`. A deque without duplicates still equals the set of its items in
   any order.
+- Refuse an `on_duplicate` for `UniqueList` that is not `'ignore'` or
+  `'raise'`. `UniqueList(1, 2, on_duplicate='Raise')` was accepted in 4.2.2
+  and then ignored duplicates in `append`, `insert` and `extend` while it
+  allowed slice assignment, a mix of both modes. It now raises `ValueError`.
+  A subclass that sets an unknown value on the class gets the same
+  `ValueError` when the list reads the policy.
 
 ## 4.2.2 - 2026-11-13
 
