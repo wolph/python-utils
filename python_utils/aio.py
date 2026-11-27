@@ -98,6 +98,26 @@ def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
     return reached
 
 
+def _exact_stop(stop: typing.Any) -> typing.Any:
+    """Return ``stop`` as a bound that an exact ``Fraction`` compares with.
+
+    Returns:
+        An int, a float or a ``Fraction`` as it is. A finite ``Decimal``
+        as the ``Fraction`` that equals it and an infinite one as the
+        float infinity, so no comparison depends on the decimal context.
+        None for every other type, which only the rounded float is
+        compared with.
+    """
+    # Imported lazily, only a count with a float needs it.
+    import fractions
+
+    if isinstance(stop, (int, float, fractions.Fraction)):
+        return stop
+    if isinstance(stop, decimal.Decimal):
+        return fractions.Fraction(stop) if stop.is_finite() else float(stop)
+    return None
+
+
 def _float_count(
     start: float, step: float, stop: typing.Any
 ) -> collections.abc.Iterator[float]:
@@ -113,8 +133,7 @@ def _float_count(
 
     exact_start: fractions.Fraction = fractions.Fraction(start)
     exact_step: fractions.Fraction = fractions.Fraction(step)
-    # The exact value only compares with a real number.
-    exact_stop: float | None = stop if isinstance(stop, (int, float)) else None
+    exact_stop: typing.Any = _exact_stop(stop)
     index: int = 0
     while True:
         exact: fractions.Fraction = exact_start + index * exact_step

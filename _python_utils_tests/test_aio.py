@@ -140,6 +140,73 @@ async def test_acount_float_count_ends(
     assert all(type(item) is float for item in items)
 
 
+def exact_decimal(value: fractions.Fraction) -> decimal.Decimal:
+    """Return the ``Decimal`` that equals a binary fraction, digit by digit."""
+    with decimal.localcontext() as context:
+        # The default 28 digits round a value such as `1 + 2**-54`.
+        context.prec = 100
+        return decimal.Decimal(value.numerator) / decimal.Decimal(
+            value.denominator
+        )
+
+
+#: The exact second value of a count from 1.0 in steps of `2**-54`. As a
+#: float it is 1.0 again, because the step is a quarter of the distance
+#: between 1.0 and the next float.
+SECOND: fractions.Fraction = fractions.Fraction(2**54 + 1, 2**54)
+
+#: A bound between the exact second and third value of that count.
+BETWEEN: fractions.Fraction = fractions.Fraction(2**55 + 3, 2**55)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'direction',
+    [1, -1],
+    ids=['up', 'down'],
+)
+@pytest.mark.parametrize(
+    'bound,expected',
+    [(SECOND, [1.0]), (BETWEEN, [1.0, 1.0])],
+    ids=['second', 'between'],
+)
+@pytest.mark.parametrize(
+    'convert', [fractions.Fraction, exact_decimal], ids=['fraction', 'decimal']
+)
+async def test_acount_exact_value_reaches_fraction_or_decimal_stop(
+    direction: int,
+    bound: fractions.Fraction,
+    expected: types.List[float],
+    convert: types.Callable[[fractions.Fraction], types.Any],
+) -> None:
+    """End when the exact value reaches a ``stop`` that is no float."""
+    # The rounded values stay at 1.0 for three rounds, below the bound, so
+    # only the exact value can tell that the bound was reached.
+    stop: types.Any = convert(direction * bound)
+    assert float(stop) == direction * 1.0
+    assert stop != direction
+
+    items: types.List[float] = await count(
+        direction * 1.0, direction * 2.0**-54, stop
+    )
+
+    assert items == [direction * item for item in expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('direction', [1, -1], ids=['up', 'down'])
+async def test_acount_float_count_with_infinite_decimal_stop(
+    direction: int,
+) -> None:
+    """End a float count at the float range for an infinite ``Decimal``."""
+    stop: decimal.Decimal = decimal.Decimal('Infinity') * direction
+    items: types.List[float] = await count(
+        direction * 1e308, direction * 1e308, stop
+    )
+
+    assert items == [direction * 1e308]
+
+
 @pytest.mark.asyncio
 async def test_acount_absorbed_step_stays_below_stop() -> None:
     """Never yield ``stop`` itself when rounding lifts a value onto it."""
