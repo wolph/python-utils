@@ -38,6 +38,10 @@ class FakeClock:
         self.sleeps.append(seconds)
         self.now += seconds
 
+    async def async_sleep(self, seconds: float) -> None:
+        """Do the same as ``sleep``, in the place of ``asyncio.sleep``."""
+        self.sleep(seconds)
+
 
 @pytest.fixture
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:

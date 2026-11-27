@@ -133,6 +133,44 @@ def test_timeout_generator(
     assert fake_clock.sleeps == pytest.approx(sleeps)
 
 
+#: Never-ending in 4.2.2, because no clock value compares with nan.
+NAN_TIMEOUTS: types.List[types.Any] = [float('nan'), -float('nan')]
+
+
+@pytest.mark.parametrize('timeout', NAN_TIMEOUTS)
+def test_timeout_generator_rejects_nan_timeout(
+    fake_clock: clock.FakeClock, timeout: float
+) -> None:
+    """Raise for a nan timeout before the first item."""
+    generator: types.Iterator[int] = iter(
+        python_utils.timeout_generator(timeout, 0.01, itertools.count())
+    )
+
+    with pytest.raises(ValueError, match='timeout must not be nan'):
+        next(generator)
+
+    assert fake_clock.sleeps == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', NAN_TIMEOUTS)
+async def test_aio_timeout_generator_rejects_nan_timeout(
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    timeout: float,
+) -> None:
+    """Raise for a nan timeout before the first item, async variant."""
+    monkeypatch.setattr(asyncio, 'sleep', fake_clock.async_sleep)
+    generator: types.AsyncGenerator[int, None] = (
+        python_utils.aio_timeout_generator(timeout, 0.01)
+    )
+
+    with pytest.raises(ValueError, match='timeout must not be nan'):
+        await generator.__anext__()
+
+    assert fake_clock.sleeps == []
+
+
 def test_timeout_generator_real_clock() -> None:
     """Keep yielding on the real clock until the timeout has passed."""
     timeout: float = 0.05

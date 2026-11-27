@@ -118,6 +118,23 @@ def delta_to_seconds_or_none(
         return delta_to_seconds(interval)
 
 
+def _duration_to_seconds(duration: _aliases.delta_type, name: str) -> float:
+    """Convert a duration to float seconds, rejecting nan.
+
+    Args:
+        duration: A timedelta or a number of seconds.
+        name: The name of the parameter, for the error message.
+
+    Raises:
+        ValueError: If the duration is nan, which compares false with every
+            deadline and so would never end a wait.
+    """
+    seconds: float = float(delta_to_seconds(duration))
+    if seconds != seconds:
+        raise ValueError(f'{name} must not be nan: {duration!r}')
+    return seconds
+
+
 def _truncate_wall_clock(
     timestamp: datetime.datetime, precision: datetime.timedelta
 ) -> datetime.datetime:
@@ -294,6 +311,9 @@ def timeout_generator(
     sleep is longer than `maximum_interval`, and that includes the first one.
     A `maximum_interval` of `None` or `0` means that there is no maximum.
 
+    The arguments are checked when the first item is requested. A `timeout`
+    of nan raises `ValueError`, because no clock ever reaches it.
+
     >>> for i in timeout_generator(0.1, 0.06):
     ...     # Put your slow code here
     ...     print(i)
@@ -320,13 +340,14 @@ def timeout_generator(
     1
     2
     """
+    float_timeout: float = _duration_to_seconds(timeout, 'timeout')
     float_interval: float = delta_to_seconds(interval)
     float_maximum_interval: float | None = delta_to_seconds_or_none(
         maximum_interval
     )
     iterable_ = _to_iterable(iterable)
 
-    end = delta_to_seconds(timeout) + time.perf_counter()
+    end = float_timeout + time.perf_counter()
     for item in iterable_:
         yield item
 
@@ -365,6 +386,9 @@ async def aio_timeout_generator(
     `maximum_interval`, and that includes the first one. A `maximum_interval`
     of `None` or `0` means that there is no maximum.
 
+    The arguments are checked when the first item is requested. A `timeout`
+    of nan raises `ValueError`, because no clock ever reaches it.
+
     Doctests and asyncio are not friends, so no examples. But this function is
     effectively the same as the `timeout_generator` but it uses `async for`
     instead.
@@ -381,13 +405,14 @@ async def aio_timeout_generator(
             aio.acount,
         )
 
+    float_timeout: float = _duration_to_seconds(timeout, 'timeout')
     float_interval: float = delta_to_seconds(interval)
     float_maximum_interval: float | None = delta_to_seconds_or_none(
         maximum_interval
     )
     iterable_ = _to_iterable(iterable)
 
-    end = delta_to_seconds(timeout) + time.perf_counter()
+    end = float_timeout + time.perf_counter()
     async for item in iterable_:  # pragma: no branch
         yield item
 
