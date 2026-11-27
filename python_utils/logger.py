@@ -314,10 +314,15 @@ class LoggerBase(abc.ABC):
 
     @classmethod
     def __get_name(  # pyright: ignore[reportUnusedFunction]
-        cls, *name_parts: str
+        cls, *name_parts: object
     ) -> str:
-        """Join the non-empty, stripped ``name_parts`` into a dotted name."""
-        return '.'.join(n.strip() for n in name_parts if n.strip())
+        """Join the non-empty, stripped ``name_parts`` into a dotted name.
+
+        Every part goes through ``str()`` first, so a ``__module__`` that is
+        ``None`` gives the part ``'None'``.
+        """
+        parts: list[str] = [str(part).strip() for part in name_parts]
+        return '.'.join(part for part in parts if part)
 
     @classmethod
     def _log_kwargs(
@@ -526,7 +531,7 @@ class Logged(LoggerBase):
         logger = _ClassLogger()
 
     @classmethod
-    def __get_name(cls, *name_parts: str) -> str:
+    def __get_name(cls, *name_parts: object) -> str:
         """Build the dotted logger name via ``LoggerBase``'s joiner."""
         return typing.cast(
             str,
@@ -537,10 +542,20 @@ class Logged(LoggerBase):
     def _create_logger(cls) -> logging.Logger:
         """Create the default logger, named after the module and the class.
 
+        ``logging.getLogger`` returns the root logger for an empty name and
+        for the name of the root logger itself. A class never gets that one:
+        such a name becomes ``python_utils.logged.<qualname>``, with
+        ``unnamed`` for a class without a usable qualified name.
+
         Returns:
             The logger for this class.
         """
-        return logging.getLogger(cls.__get_name(cls.__module__, cls.__name__))
+        name: str = cls.__get_name(cls.__module__, cls.__name__)
+        if not name or name == logging.root.name:
+            qualname: str = cls.__get_name(cls.__qualname__) or 'unnamed'
+            name = f'python_utils.logged.{qualname}'
+
+        return logging.getLogger(name)
 
     def __new__(
         cls, *args: typing.Any, **kwargs: typing.Any
