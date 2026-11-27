@@ -67,7 +67,9 @@
   was `True` and is now `False`. `!=` is the opposite of `==`. A comparison
   between two casted dicts compares the cast items of both, in either order.
   For a `CastedDict` the stored values are the cast values, so its results
-  do not change. Because the comparison and the union with a plain `dict` on
+  do not change. Its items are read from the storage of the `dict` and not
+  through an `__iter__` or `__getitem__` of a subclass, in `==` and `!=` as
+  in 4.2.2, and in a union with a plain `dict` on the left as well. Because the comparison and the union with a plain `dict` on
   the left read every value, a stored value that the value cast refuses
   raises there as it does in `list(d.values())`: after `d['2'] = 'spam'`,
   `d == {}` was `False` and `{} | d` returned the raw values, and both now

@@ -504,6 +504,10 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         """
         Returns the items as a read returns them, in a plain dictionary.
 
+        The base class returns the items as they are stored. They are read
+        from the storage of `dict`, see `_take_stored`, and never through
+        `copy`, `__iter__` or `__getitem__`, which a subclass can override.
+
         A subclass that casts when a value is read overrides this method
         together with `_cast_read_value`.
 
@@ -511,7 +515,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             dict[KT, VT]: A new dictionary with the keys and the values that
                 a read returns.
         """
-        return super().copy()
+        items: dict[KT, VT] = {}
+        _take_stored(items, self)
+        return items
 
     def _copy_raw(self) -> 'typing_extensions.Self':
         """
