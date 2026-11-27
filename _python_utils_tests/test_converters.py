@@ -402,3 +402,58 @@ def test_scale_1024_integral_type(power: int) -> None:
 
     assert _scale_1024(_IntegralStub(2**60 - 1), 9) == (1024.0, 5)
     assert _scale_1024(_IntegralStub(2**1024), 200) == (16.0, 102)
+
+
+@pytest.mark.parametrize(
+    ('value', 'n_prefixes', 'power'),
+    [
+        (math.inf, 9, 8),
+        (math.inf, 200, 199),
+        (math.inf, 1, 0),
+        (math.inf, 0, 0),
+        (math.inf, -1, 0),
+        (decimal.Decimal('Infinity'), 9, 8),
+        (decimal.Decimal('1E+400'), 200, 199),
+        (Fraction(10**400), 9, 8),
+    ],
+    ids=repr,
+)
+def test_scale_1024_infinity(
+    value: object, n_prefixes: int, power: int
+) -> None:
+    """Give infinity the largest prefix, never a negative one (C9)."""
+    assert _scale_1024(value, n_prefixes) == (math.inf, power)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        math.nan,
+        decimal.Decimal('NaN'),
+        decimal.Decimal('-NaN'),
+        decimal.Decimal('sNaN'),
+    ],
+    ids=repr,
+)
+def test_scale_1024_nan(value: object) -> None:
+    """Raise one ``ValueError`` for every kind of nan (C9)."""
+    with pytest.raises(ValueError, match=r'nan|NaN'):
+        _scale_1024(value, 9)
+
+
+def test_scale_1024_nan_message() -> None:
+    """Name the problem in the ``ValueError`` for nan (C9)."""
+    with pytest.raises(ValueError, match=r'^cannot scale nan$'):
+        converters.scale_1024(math.nan, 9)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [decimal.Decimal('1E-400'), Fraction(1, 10**400)],
+    ids=repr,
+)
+def test_scale_1024_rounds_to_zero(value: object) -> None:
+    """Return zero unscaled for a number that rounds to ``0.0`` (C9)."""
+    result = _scale_1024(value, 9)
+    assert result == (0.0, 0)
+    assert type(result[0]) is float

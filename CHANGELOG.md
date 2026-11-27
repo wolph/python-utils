@@ -71,6 +71,15 @@
 - Choose the prefix in `scale_1024` exactly for every `numbers.Integral`,
   not only for `int`. `scale_1024(numpy.int64(2**60 - 1), 9)` returned
   `(1.0, 6)` in 4.2.2 and now returns `(1024.0, 5)`, as the equal `int` does.
+- Give `scale_1024` one outcome for infinity, nan and numbers that round to
+  zero. A number that is not a `numbers.Integral` is converted to `float`
+  once, and a number too large for a float counts as infinity.
+  `scale_1024(float('inf'), 9)` raised `OverflowError` in 4.2.2 and now
+  returns `(inf, 8)`, the largest prefix. `scale_1024(float('nan'), 9)`
+  raised a `ValueError` about integers and now raises
+  `ValueError: cannot scale nan`, as `decimal.Decimal('NaN')` does where it
+  raised `decimal.InvalidOperation`. `scale_1024(decimal.Decimal('1E-400'),
+  9)` raised `ValueError: math domain error` and now returns `(0.0, 0)`.
 
 ## 4.2.2 - 2026-11-13
 
