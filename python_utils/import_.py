@@ -218,7 +218,9 @@ def import_global(  # noqa: C901
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
-            before anything else and ``exceptions`` does not catch it.
+            before anything else and ``exceptions`` does not catch it. Also
+            when ``level`` is not an ``int`` and ``name`` has no leading
+            dots to replace it, whatever the number and the scope are.
         ValueError: When ``level`` is above ``2**31 - 1``, also when
             ``name`` has leading dots that replace the level.
         ImportError: When the module cannot be imported, which includes a
@@ -254,7 +256,8 @@ def import_global(  # noqa: C901
         try:
             # The level of the caller is checked before the leading dots of
             # a relative name replace it. Only an int can be compared here:
-            # a level of another type under a relative name was never used.
+            # a level of another type under a relative name was never used,
+            # and under an absolute name it is rejected below.
             supplied_level: object = typing.cast(object, level)
             if isinstance(supplied_level, int):
                 _check_level_limit(supplied_level)
@@ -274,6 +277,15 @@ def import_global(  # noqa: C901
                 else:
                     name_parts = name_parts[1:]
                     level = 1
+
+            # The type comes before the value: a float is not a level,
+            # however large it is and whatever scope the call has.
+            effective_level: object = typing.cast(object, level)
+            if not isinstance(effective_level, int):
+                raise TypeError(
+                    'level must be an int, got '
+                    f'{type(effective_level).__name__}: {effective_level!r}'
+                )
 
             try:
                 _check_level(level, globals_)
