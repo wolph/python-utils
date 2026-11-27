@@ -369,6 +369,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         out before the default is stored, so a default that a cast refuses
         raises and leaves the dictionary unchanged.
 
+        A cast is free to store a value under the missing key itself. That
+        value stays, and it is the one that is returned.
+
         Args:
             key (typing.Any): The key to look up, before casting.
             default (typing.Any, optional): The value to store when the key
@@ -389,7 +392,12 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             stored = self._cast_stored_value(default)
 
         value: VT = self._cast_read_value(stored)
-        super().__setitem__(key, stored)
+        # The casts above ran with the key still missing and can have
+        # stored it in the meantime. What is there now wins.
+        won: typing.Any = super().setdefault(key, stored)
+        if won is not stored:
+            value = self._cast_read_value(won)
+
         return value
 
     def _cast_stored_value(self, value: typing.Any) -> typing.Any:
@@ -941,6 +949,22 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         except (TypeError, ValueError, ArithmeticError):
             return key
 
+    def _remove_read(self, key: typing.Any, stored: typing.Any) -> None:
+        """
+        Removes an entry after its value was read and cast.
+
+        The value cast ran between the read and this call and can have
+        changed the dictionary. Only the entry that was read is removed: a
+        value that was stored under the key in the meantime stays, and an
+        entry that is gone already is left at that.
+
+        Args:
+            key (typing.Any): The key of the entry, as it is stored.
+            stored (typing.Any): The stored value that was read.
+        """
+        if super().get(key, _MISSING) is stored:
+            super().__delitem__(key)
+
     def __contains__(self, key: object) -> bool:
         """
         Checks for a key, casting it if a key cast callable is provided.
@@ -989,7 +1013,8 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Removes a key and returns its value, cast like an indexed read.
 
         The value is cast before the item is removed. A value cast that
-        raises leaves the item in the dictionary.
+        raises leaves the item in the dictionary, and so does a value cast
+        that stores another value under the key.
 
         Args:
             key (typing.Any): The key to remove, before casting.
@@ -1012,7 +1037,7 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             return default
 
         value: VT = self._cast_read_value(stored)
-        super().__delitem__(lookup)
+        self._remove_read(lookup, stored)
         return value
 
     def popitem(self) -> tuple[KT, VT]:
@@ -1020,7 +1045,8 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Removes the last item and returns it with its cast value.
 
         The value is cast before the item is removed. A value cast that
-        raises leaves the item in the dictionary.
+        raises leaves the item in the dictionary, and so does a value cast
+        that stores another value under the key.
 
         Returns:
             tuple[KT, VT]: The key and the cast value of the last item.
@@ -1033,8 +1059,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             return super().popitem()
 
         key: KT = next(super().__reversed__())
-        value: VT = self._cast_read_value(super().__getitem__(key))
-        super().__delitem__(key)
+        stored: typing.Any = super().__getitem__(key)
+        value: VT = self._cast_read_value(stored)
+        self._remove_read(key, stored)
         return key, value
 
     @typing.overload

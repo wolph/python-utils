@@ -30,10 +30,13 @@
   `KeyError` and now remove the item. A key that the key cast rejects is
   still missing, so `'spam' in d` stays `False` and `del d['spam']` stays a
   `KeyError`. `pop` and `popitem` cast the value before they remove the
-  item, so a value cast that raises leaves the item in place.
+  item, so a value cast that raises leaves the item in place. They remove
+  the entry they read: a value that the cast stores under the same key in
+  the meantime stays in the dictionary.
   `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
   returned it. It now raises the `ValueError` of the value cast and stores
-  nothing.
+  nothing. A value that a cast stores under the missing key itself is kept
+  and returned by `setdefault`, for a `CastedDict` as well.
 - Return a casted dict from `copy()` and `|` on a `CastedDict` and a
   `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in
   4.2.2, which no longer cast what was stored in it afterwards. Both now
