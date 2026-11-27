@@ -3181,3 +3181,66 @@ def test_unique_list_sort_reverse(reverse: typing.Any) -> None:
 
     assert values == plain
     assert sorted(vars(values)['_set']) == [1, 2, 3]
+
+
+class IteratingCastedDict(containers.CastedDict[typing.Any, typing.Any]):
+    """A casted dict that iterates and looks up in its own way.
+
+    CPython reads such a dict through ``keys`` and ``__getitem__`` when it
+    copies or updates from it, so a read of the storage has to avoid both.
+    """
+
+    def __iter__(self) -> collections.abc.Iterator[typing.Any]:
+        """Iterate over a snapshot of the keys."""
+        return iter(list(super().__iter__()))
+
+    def __getitem__(self, key: typing.Any) -> typing.Any:
+        """Return ten times the stored value."""
+        return 10 * super().__getitem__(key)
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+def test_casted_dict_copy_keeps_key_with_broken_hash(
+    dict_type: CastedDictType,
+) -> None:
+    """Copy a key whose hash broke after it was stored, without hashing."""
+    base: type[dict[typing.Any, typing.Any]] = dict
+    key: BrokenHash = BrokenHash()
+    values: containers.CastedDictBase[typing.Any, typing.Any] = dict_type()
+    values[key] = 1
+    values[2] = 3
+    key.broken = True
+
+    copied: containers.CastedDictBase[typing.Any, typing.Any] = values.copy()
+    merged: dict[typing.Any, typing.Any] = values | {}
+
+    assert type(copied) is type(merged) is dict_type
+    stored: list[tuple[typing.Any, typing.Any]]
+    for stored in (list(base.items(copied)), list(base.items(merged))):
+        assert len(stored) == 2
+        assert stored[0][0] is key
+        assert stored[0][1] == 1
+        assert stored[1] == (2, 3)
+
+
+def test_casted_dict_copy_with_own_iter_hashes_keys_again() -> None:
+    """Read a subclass with its own ``__iter__`` item by item."""
+    base: type[dict[typing.Any, typing.Any]] = dict
+    key: BrokenHash = BrokenHash()
+    values: IteratingCastedDict = IteratingCastedDict()
+    values[key] = 1
+    values[2] = 3
+
+    # The stored values, not the tenfold ones of the own ``__getitem__``.
+    copied: IteratingCastedDict = values.copy()
+    assert type(copied) is IteratingCastedDict
+    assert list(base.items(copied)) == [(key, 1), (2, 3)]
+
+    key.broken = True
+    with pytest.raises(ValueError) as raised:
+        values.copy()
+
+    assert raised.value.args == ('broken hash',)
+    assert len(values) == 2
