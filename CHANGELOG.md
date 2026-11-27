@@ -109,6 +109,16 @@
   4.2.2 gave `(99, 24)`. Without any terminal the result stays `(79, 24)`,
   and `tput` is only asked on a platform without the window size ioctl,
   because it prints the 80 columns of the terminfo entry otherwise.
+- Never return a width or height of zero or less from `get_terminal_size`
+  (S6). With `COLUMNS=1 LINES=24` the result was `(0, 24)` in 4.2.2 and is
+  `(1, 24)` now, because the last column is only taken off when the width
+  is above 1. A size from any source now counts only when both numbers are
+  positive. The branch that reads `COLUMNS` and `LINES` itself returned
+  `(-5, -5)` for `COLUMNS=-5 LINES=-5` when `shutil` failed, and such
+  values now give `(79, 24)` when no terminal is attached. The ioctl probe
+  checks every file descriptor on its own, so a terminal without a window
+  size on standard input, which answers `(0, 0)`, no longer hides a sized
+  terminal on standard error.
 
 ## 4.2.2 - 2026-11-13
 
