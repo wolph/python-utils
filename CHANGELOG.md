@@ -70,22 +70,32 @@
     of the `%` operator, where 4.2.2 ignored them: `l.info('spam', 5)`
     logged `'spam'`. A message with a `{` is still formatted by `loguru`,
     so `l.info('{}', 5)` logs `'5'` as before, also when it contains a `%`.
-    A call without positional arguments is logged as written. The message
-    is converted with `str()` once, and formatted, only when `loguru` emits
-    the record: with every sink at `INFO`, `l.debug('%s', value)` does not
-    call `value.__str__`, and `l.debug('spam', 5)` raises nothing.
+    A call without positional arguments is logged as written, and a
+    message that is not a string goes to `loguru` as the object it is, as
+    before. A message object that comes with positional arguments raised
+    the `ValueError` of `loguru` in 4.2.2, which cannot format an object,
+    and is now formatted under the same two rules from its `str()`. What
+    the log method formats itself is converted with `str()` once, and
+    formatted, only when `loguru` emits the record: with
+    every sink at `INFO`, `l.debug('%s', value)` does not call
+    `value.__str__`, and `l.debug('spam', 5)` raises nothing. The text
+    reaches `loguru` as the one lazy argument of the message `'{}'`, so
+    `record['template']` is `'{}'` for `l.info('pct %s', 5)`, where 4.2.2
+    had `'pct %s'`. A sink filter or patcher that reads the template sees
+    the message as written for every other call, as in 4.2.2.
   - `l.info('{', extra={'a': 1})` raised `ValueError` in 4.2.2 and logs
     `'{'` now, because `extra` no longer reaches `loguru` as a keyword
     argument.
   - `l.info('x', extra={'a': 1})` gave the record the extra
     `{'extra': {'a': 1}}` in 4.2.2 and gives it `{'a': 1}` now, through
     `bind(**extra)`. Code that read `record['extra']['extra']` needs to
-    read `record['extra']`. The test `test_logurud_keeps_explicit_extra`
+    read `record['extra']`. An empty `extra` adds nothing, where 4.2.2
+    added `{'extra': {}}`. The test `test_logurud_keeps_explicit_extra`
     pinned the nested form and changes with it.
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
-    `l.exception('x', exc_info=False)` attached the exception in 4.2.2 and
-    leaves it out now.
+    `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`
+    attached the exception in 4.2.2 and leave it out now.
   - `l.log(logging.INFO, 'x')` had the level name `'Level 20'` in 4.2.2 and
     has `'INFO'` now. The same goes for `DEBUG`, `WARNING`, `ERROR` and
     `CRITICAL`. Other numbers keep their anonymous `loguru` level, and the
@@ -98,15 +108,16 @@
   - `stack_info` and `stacklevel` are still ignored, which the class
     docstring states.
   - A call that needs none of these translations goes to the logger of
-    the class exactly as it did in 4.2.2: a string without positional
-    arguments or with a `{` in it, without `exc_info` or `extra`, and
+    the class exactly as it did in 4.2.2: a message without positional
+    arguments or a string with a `{` in it, without `exc_info` or `extra`, and
     `l.exception('x')` with its default `exc_info`. A `loguru` logger from
     the class body keeps every `opt()` option for those calls, so with
     `logger = loguru.logger.opt(record=True, depth=1)` in the class body,
     `l.info('{record[level].name}')` logs `'INFO'`. The log method is one
     frame between the caller and `loguru`: a class-body logger without
     `opt(depth=1)` names the log method in those records, as it did for a
-    call on the class in 4.2.2. The translated calls (`%` formatting, a
+    call on the class in 4.2.2, now with the module `python_utils.loguru`
+    where it was `python_utils.logger`. The translated calls (`%` formatting, a
     true `exc_info`, an `extra`) go through `opt()` with the options of
     the log method. They name the caller, and of a class-body logger they
     keep the bound values and the patchers, not its other `opt()` options.

@@ -376,8 +376,6 @@ def test_logurud_leaves_a_disabled_module_alone(
     [
         (('spam %s', '{} eggs'), ('bacon',), 'spam bacon'),
         (('{} eggs', 'spam %s'), ('bacon',), 'bacon eggs'),
-        (('spam', 'eggs'), (), 'spam'),
-        (('{spam}', 'eggs'), (), '{spam}'),
     ],
 )
 def test_logurud_converts_the_message_once(
@@ -389,7 +387,9 @@ def test_logurud_converts_the_message_once(
     """Choose the format and fill it in from one conversion (R4-03).
 
     A message object whose text changes used to have its format chosen
-    from the first text and its arguments formatted into the second.
+    from the first text and its arguments formatted into the second. This
+    is about a message object that comes with arguments. Without them the
+    object goes to loguru, which converts it as it sees fit.
     """
 
     class MyClass(loguru.Logurud):
@@ -399,6 +399,127 @@ def test_logurud_converts_the_message_once(
     MyClass().info(message, *args)
     assert message.conversions == 1
     assert [record['message'] for record in records] == [expected]
+
+
+class Text:
+    """A message object with a fixed text.
+
+    Attributes:
+        text: What ``str()`` returns.
+    """
+
+    def __init__(self, text: str) -> None:
+        """Store the text."""
+        self.text: str = text
+
+    def __str__(self) -> str:
+        """Return the text."""
+        return self.text
+
+
+#: Calls that 4.2.2 handed to loguru as they were, and their template.
+TEMPLATE_CASES: tuple[tuple[object, tuple[object, ...], str], ...] = (
+    ('spam', (), 'spam'),
+    ('{spam} 100%', (), '{spam} 100%'),
+    ('{} and {}', ('spam', 'eggs'), '{} and {}'),
+    (Text('spam'), (), 'spam'),
+    (Text('{spam} %s'), (), '{spam} %s'),
+    (5, (), '5'),
+    (None, (), 'None'),
+)
+
+
+@pytest.mark.parametrize(('message', 'args', 'template'), TEMPLATE_CASES)
+def test_logurud_keeps_the_template_of_a_loguru_call(
+    message: object, args: tuple[object, ...], template: str
+) -> None:
+    """Leave ``record['template']`` to loguru for its own calls (PR4-04).
+
+    A sink filter or a patcher can select records by the message as it
+    was written. A message object without arguments went in as the lazy
+    argument of the message ``'{}'``, so a filter on its text dropped the
+    record. The filter and the patcher see the same record on the class,
+    on an instance and with an ``extra``.
+    """
+    patched: list[str] = []
+    taken: list[str] = []
+    sink_id: int = loguru_lib.logger.add(
+        lambda text: taken.append(text.record['message']),
+        filter=lambda record: record['template'] == template,
+        level=0,
+    )
+
+    class MyClass(loguru.Logurud):
+        logger = loguru_lib.logger.opt(depth=1).patch(
+            lambda record: patched.append(record['template'])
+        )
+
+    my_class: typing.Any = MyClass
+    try:
+        my_class.info(message, *args)
+        my_class().warning(message, *args)
+        my_class.log(logging.ERROR, message, *args, extra={'bacon': 1})
+        my_class().info(message, *args, exc_info=True)
+    finally:
+        loguru_lib.logger.remove(sink_id)
+
+    assert patched == [template] * 4
+    assert len(taken) == 4
+
+
+@pytest.mark.parametrize(
+    ('message', 'args', 'expected'),
+    [
+        ('pct %s', (5,), 'pct 5'),
+        ('%(id)s', ({'id': 5},), '5'),
+        (Text('spam %s'), ('eggs',), 'spam eggs'),
+        (Text('spam {}'), ('eggs',), 'spam eggs'),
+    ],
+)
+def test_logurud_template_of_a_formatted_call(
+    records: list[typing.Any],
+    message: object,
+    args: tuple[object, ...],
+    expected: str,
+) -> None:
+    """Pin the template ``'{}'`` of the calls that the mixin formats.
+
+    Those are a ``%`` message with arguments and a message object with
+    arguments, neither of which loguru can format. Their text is the one
+    lazy argument of the message ``'{}'``.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: typing.Any = MyClass()
+    my_class.info(message, *args)
+    assert [(record['template'], record['message']) for record in records] == [
+        ('{}', expected)
+    ]
+
+
+def test_logurud_hands_a_message_object_on_as_it_is(
+    records: list[typing.Any],
+) -> None:
+    """Give a message object without arguments to loguru itself (PR4-04).
+
+    The record is the one that the same call on a loguru logger gives,
+    whatever loguru does with the object.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    loguru_lib.logger.info(Stateful('spam', 'eggs', 'bacon'))
+    MyClass().info(Stateful('spam', 'eggs', 'bacon'))
+    MyClass.info(Stateful('spam', 'eggs', 'bacon'), extra={'sausage': 1})
+    direct, forwarded, translated = records
+    assert forwarded['message'] == direct['message'] == translated['message']
+    assert forwarded['template'] == direct['template']
+    assert translated['template'] == direct['template']
+    assert forwarded['function'] == direct['function']
+    assert translated['function'] == direct['function']
 
 
 def test_logurud_formats_in_every_method(records: list[typing.Any]) -> None:

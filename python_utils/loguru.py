@@ -61,19 +61,16 @@ def _render(text: str, args: tuple[object, ...]) -> str:
 
     Args:
         text: The message, as a string.
-        args: The positional arguments of the log call.
+        args: The positional arguments of the log call, at least one.
 
     Returns:
-        ``text`` itself without arguments, ``text.format(*args)`` when it
-        has a ``{`` in it, and otherwise ``text % args``, where a single
-        non-empty mapping is the operand itself as in `logging`.
+        ``text.format(*args)`` when the text has a ``{`` in it, and
+        otherwise ``text % args``, where a single non-empty mapping is the
+        operand itself as in `logging`.
 
     Raises:
         TypeError: When ``args`` do not fit a ``%`` message.
     """
-    if not args:
-        return text
-
     if '{' in text:
         return text.format(*args)
 
@@ -97,10 +94,11 @@ def _is_forwarded(
 ) -> bool:
     """Return whether a log call can go to `loguru` exactly as it came.
 
-    That is a call that `loguru` understands without translation: a string
-    without positional arguments, or a string with a ``{`` in it, and no
-    ``exc_info`` or ``extra`` to attach. Version 4.2.2 handed these calls
-    to the logger of the class as they were, and they still go that way.
+    That is a call that `loguru` understands without translation: any
+    message without positional arguments, or a string with a ``{`` in it,
+    and no ``exc_info`` or ``extra`` to attach. Version 4.2.2 handed these
+    calls to the logger of the class as they were, and they still go that
+    way.
 
     Args:
         msg: The message of the log call.
@@ -114,7 +112,25 @@ def _is_forwarded(
     if exc_info or extra:
         return False
 
-    return isinstance(msg, str) and (not args or '{' in msg)
+    return _is_loguru_message(msg, args)
+
+
+def _is_loguru_message(msg: object, args: tuple[object, ...]) -> bool:
+    """Return whether `loguru` formats ``msg`` with ``args`` by itself.
+
+    Without positional arguments there is nothing to format, and `loguru`
+    converts a message that is not a string on its own. With arguments it
+    needs a string for ``str.format``, and a string without a ``{`` is a
+    ``%`` message.
+
+    Args:
+        msg: The message of the log call.
+        args: The positional arguments for the message.
+
+    Returns:
+        ``True`` when the message and its arguments are for `loguru`.
+    """
+    return not args or (isinstance(msg, str) and '{' in msg)
 
 
 class Logurud(logger_module.LoggerBase):
@@ -131,11 +147,15 @@ class Logurud(logger_module.LoggerBase):
       non-empty mapping is the operand itself, so
       ``info('%(id)s', {'id': 5})`` logs ``5``. Arguments that do not fit
       the message raise the error of the ``%`` operator.
-    - A message without positional arguments is logged as written.
-    - A message is converted with ``str()`` once, and formatted, when
-      `loguru` emits the record. A call that no sink takes, or that comes
-      from a module that `loguru` has disabled, converts nothing and so
-      raises nothing, as a filtered `logging` call does.
+    - A message without positional arguments is logged as written. One
+      that is not a string is handed to `loguru` as the object it is.
+    - A message that the log method formats itself, which is a ``%``
+      message or a message object with positional arguments, is converted
+      with ``str()`` once, and formatted, when `loguru` emits the record.
+      The ``template`` of such a record is ``'{}'``. A call that no sink
+      takes, or that comes from a module that `loguru` has disabled,
+      converts nothing and so raises nothing, as a filtered `logging` call
+      does.
     - ``extra`` is bound to the record with ``bind(**extra)``.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
@@ -148,13 +168,14 @@ class Logurud(logger_module.LoggerBase):
       counterpart for them.
 
     A call that `loguru` understands as it is, goes to the logger of the
-    class untouched: a string without positional arguments or with a ``{``
-    in it, without ``exc_info`` or ``extra``, and ``exception()`` with its
-    default ``exc_info``. Every ``opt()`` option of a `loguru` logger from
-    the class body counts for those calls, ``record``, ``lazy``, ``raw``,
-    ``colors`` and ``depth`` included. The log method is one frame between
-    the caller and `loguru`, so such a logger needs ``opt(depth=1)`` to
-    name the caller in its records, as the default logger has.
+    class untouched: a message without positional arguments or a string
+    with a ``{`` in it, without ``exc_info`` or ``extra``, and
+    ``exception()`` with its default ``exc_info``. Every ``opt()`` option
+    of a `loguru` logger from the class body counts for those calls,
+    ``record``, ``lazy``, ``raw``, ``colors`` and ``depth`` included. The
+    log method is one frame between the caller and `loguru`, so such a
+    logger needs ``opt(depth=1)`` to name the caller in its records, as the
+    default logger has.
 
     A call that has to be translated, which is ``%`` formatting, a true
     ``exc_info`` or an ``extra``, goes through ``opt()`` with the options
@@ -199,10 +220,13 @@ class Logurud(logger_module.LoggerBase):
         log method does not hand on itself. The options of ``opt()`` are
         set here, which resets the ones of a logger from the class body.
 
-        Nothing is converted or formatted here. A string that `loguru` can
-        take as it is, goes to `loguru` as it is. Any other message goes in
-        as a callable, which `loguru` calls once it has decided to emit the
-        record, so a call below the level of every sink costs no ``str()``.
+        Nothing is converted or formatted here. A message that `loguru`
+        can take as it is, goes to `loguru` as it is, with its template.
+        A ``%`` message with arguments and a message object with arguments
+        go in as a callable under the message ``'{}'``, which is then the
+        template of the record. `loguru` calls it once it has decided to
+        emit the record, so a call below the level of every sink costs no
+        ``str()``.
 
         Args:
             level: The `loguru` level name, or a level number.
@@ -221,7 +245,7 @@ class Logurud(logger_module.LoggerBase):
             target = target.bind(**extra)
 
         exception: _ExcInfoType = exc_info or None
-        if isinstance(msg, str) and (not args or '{' in msg):
+        if _is_loguru_message(msg, args):
             target.opt(depth=_DEPTH, exception=exception).log(
                 level, msg, *args
             )
