@@ -446,3 +446,70 @@ def test_apply_recursive_returns_other_data_as_is() -> None:
     """Return data that is not a dict untouched, as 4.2.2 did."""
     data: list[dict[str, int]] = [{'AbC': 1}]
     assert _apply_recursive(formatters.camel_to_underscore, data) is data
+
+
+def test_apply_recursive_walks_lists_and_tuples() -> None:
+    """Convert dicts inside a ``list`` or ``tuple`` value (C18b)."""
+    data: dict[str, typing.Any] = {
+        'A': [{'BcD': 1}],
+        'B': ({'CdE': 2}, 'KeptValue'),
+        'C': [[({'DeF': 3},)]],
+    }
+    result = formatters.apply_recursive(formatters.camel_to_underscore, data)
+    assert result == {
+        'a': [{'bc_d': 1}],
+        'b': ({'cd_e': 2}, 'KeptValue'),
+        'c': [[({'de_f': 3},)]],
+    }
+    assert result is not None
+    assert type(result['a']) is list
+    assert type(result['b']) is tuple
+    # The input is not modified.
+    assert data['A'] == [{'BcD': 1}]
+
+
+class _Pair(typing.NamedTuple):
+    """A tuple subclass whose constructor takes named fields."""
+
+    first: dict[str, int]
+    second: int
+
+
+class _Items(list[typing.Any]):
+    """A list subclass."""
+
+
+def test_apply_recursive_leaves_sequence_subclasses_untouched() -> None:
+    """Return a ``list`` or ``tuple`` subclass as it is (C18b)."""
+    pair: _Pair = _Pair({'AbC': 1}, 2)
+    items: _Items = _Items([{'AbC': 1}])
+    result = formatters.apply_recursive(
+        formatters.camel_to_underscore, {'P': pair, 'I': items}
+    )
+    assert result is not None
+    assert result['p'] is pair
+    assert result['i'] is items
+    assert result == {'p': ({'AbC': 1}, 2), 'i': [{'AbC': 1}]}
+
+
+def test_apply_recursive_mapping_types() -> None:
+    """Return a dict subclass as a ``dict`` and other mappings as is."""
+    import collections
+
+    ordered: collections.OrderedDict[str, int] = collections.OrderedDict(AbC=1)
+    proxy: types.MappingProxyType[str, int] = types.MappingProxyType(
+        {'AbC': 1}
+    )
+    result = formatters.apply_recursive(
+        formatters.camel_to_underscore, {'O': [ordered], 'P': [proxy]}
+    )
+    assert result is not None
+    assert type(result['o'][0]) is dict
+    assert result['o'] == [{'ab_c': 1}]
+    assert result['p'][0] is proxy
+    assert (
+        type(
+            formatters.apply_recursive(formatters.camel_to_underscore, ordered)
+        )
+        is dict
+    )

@@ -104,6 +104,19 @@ def apply_recursive(
 
     >>> apply_recursive(camel_to_underscore, None)
 
+    A value whose type is exactly ``list`` or ``tuple`` is walked too, and
+    comes back as a new ``list`` or ``tuple``. A subclass of them, such as a
+    named tuple, is left untouched, because its constructor is not known:
+
+    >>> apply_recursive(camel_to_underscore, {'A': [{'BcD': 1}, ({'E': 2},)]})
+    {'a': [{'bc_d': 1}, ({'e': 2},)]}
+
+    A ``dict`` or a subclass of it, such as ``collections.OrderedDict``,
+    comes back as a plain ``dict``. Any other mapping type is returned as it
+    is, with its keys unconverted. The walk is recursive, so a dict that
+    contains itself, or one nested deeper than the recursion limit, ends in
+    ``RecursionError``.
+
     Two keys of one dict that convert to the same name raise ``ValueError``,
     because one of the two values would be lost:
 
@@ -155,6 +168,14 @@ def _apply_to_value(
     kind: type[object] = typing.cast('type[object]', type(value))
     if issubclass(kind, dict):
         return _apply_to_dict(function, value, kwargs)
+
+    # Only the exact builtin types: the constructor of a subclass, such as a
+    # named tuple, is not known.
+    if kind is list:
+        return [_apply_to_value(function, item, kwargs) for item in value]
+
+    if kind is tuple:
+        return tuple(_apply_to_value(function, item, kwargs) for item in value)
 
     return value
 

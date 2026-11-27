@@ -29,6 +29,14 @@
   to the same name. `apply_recursive(camel_to_underscore, {'AbC': 1,
   'ab_c': 2})` returned `{'ab_c': 2}` in 4.2.2 and lost the first value. It
   now raises `ValueError: keys 'AbC' and 'ab_c' both convert to 'ab_c'`.
+- Convert the keys of dicts inside lists and tuples in `apply_recursive`.
+  `apply_recursive(camel_to_underscore, {'A': [{'BcD': 1}]})` returned
+  `{'a': [{'BcD': 1}]}` in 4.2.2 and now returns `{'a': [{'bc_d': 1}]}`.
+  Only values whose type is exactly `list` or `tuple` are walked, and they
+  come back as a new `list` or `tuple`. Subclasses of them, such as named
+  tuples, are left untouched. A `dict` subclass still comes back as a plain
+  `dict` and other mapping types are still returned unconverted, which the
+  docstring now states.
 
 ## 4.2.2 - 2026-11-13
 

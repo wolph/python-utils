@@ -65,7 +65,7 @@ converters.remap(decimal.Decimal('250.0'), 0.0, 1000.0, 0.0, 100.0)
 ## `camel_to_underscore` & `apply_recursive`
 
 Convert CamelCase to snake_case, and apply any string transform to every key of a
-(possibly nested) mapping:
+(possibly nested) `dict`, including the dicts inside its lists and tuples:
 
 ```python
 from python_utils import formatters
