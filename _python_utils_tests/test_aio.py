@@ -880,3 +880,40 @@ async def test_acount_float_with_other_number_keeps_its_arithmetic() -> None:
     # A float and a `Decimal` do not add up, as in every sum of the two.
     with pytest.raises(TypeError, match='unsupported operand'):
         await count(0.5, decimal.Decimal(1), limit=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,first',
+    [
+        (1, decimal.Decimal('0.5'), "Decimal('1.0')"),
+        (1, fractions.Fraction(1, 2), 'Fraction(1, 1)'),
+        (decimal.Decimal('900'), decimal.Decimal('0.5'), "Decimal('900.0')"),
+        (decimal.Decimal('-0'), 1, "Decimal('0')"),
+        (-0.0, 1, '0.0'),
+        (-0.0, 0.5, '0.0'),
+        (
+            decimal.Decimal('1.' + '1' * 40),
+            1,
+            "Decimal('1.111111111111111111111111111')",
+        ),
+    ],
+    ids=[
+        'int_with_decimal',
+        'int_with_fraction',
+        'decimal_exponent',
+        'decimal_negative_zero',
+        'negative_zero',
+        'negative_zero_float_step',
+        'decimal_precision',
+    ],
+)
+async def test_acount_first_value_comes_out_of_the_formula(
+    start: types.Any, step: types.Any, first: str
+) -> None:
+    """Yield ``start + 0 * step`` first, and not ``start`` as it was given."""
+    # The first value has the type, the exponent and the sign of zero of
+    # the sum, like every value after it.
+    items: types.List[types.Any] = await count(start, step, limit=1)
+
+    assert [repr(item) for item in items] == [first]
