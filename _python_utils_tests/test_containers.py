@@ -2,6 +2,7 @@
 
 import collections
 import collections.abc
+import contextlib
 import copy
 import dataclasses
 import pickle
@@ -2223,3 +2224,57 @@ def test_unique_list_rejects_unknown_class_on_duplicate() -> None:
     assert values == [1, 2, 3, 4]
     assert 5 not in values
     assert 7 not in values
+
+
+def test_unique_list_sort_keeps_membership() -> None:
+    """Sort like a list and keep the membership of the same items."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+    values.sort()
+    assert values == [1, 2, 3]
+    values.sort(reverse=True)
+    assert values == [3, 2, 1]
+    values.sort(key=lambda value: (value % 2, value))
+    assert values == [2, 1, 3]
+    values.sort(key=lambda value: (value % 2, value), reverse=True)
+    assert values == [3, 1, 2]
+
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.append(1)
+    values.append(4)
+    assert values == [3, 1, 2, 4]
+
+
+def test_unique_list_sort_key_that_appends() -> None:
+    """Rebuild the membership when a sort key changed the list."""
+    values: containers.UniqueList[int] = containers.UniqueList(3, 1, 2)
+
+    def appending(value: int) -> int:
+        """Append to the list that is being sorted."""
+        values.append(99)
+        return value
+
+    # CPython refuses the sort, and what is left of the appended value
+    # differs between interpreters. The membership has to follow the list.
+    with contextlib.suppress(ValueError):
+        values.sort(key=appending)
+
+    assert sorted(vars(values)['_set']) == sorted(values)
+    assert (99 in values) is (99 in list(values))
+    values.append(99)
+    assert 99 in list(values)
+
+
+def test_unique_list_sort_with_broken_hash() -> None:
+    """Sort a list whose items can no longer be hashed."""
+    first: BrokenHash = BrokenHash()
+    second: BrokenHash = BrokenHash()
+    values: containers.UniqueList[BrokenHash] = containers.UniqueList(
+        first, second
+    )
+    first.broken = True
+    second.broken = True
+    values.sort(key=id, reverse=True)
+
+    assert values == sorted([first, second], key=id, reverse=True)

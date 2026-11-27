@@ -1363,6 +1363,34 @@ class UniqueList(list[HT]):
         super().clear()
         self._set.clear()
 
+    def sort(
+        self,
+        *,
+        key: collections.abc.Callable[[HT], typing.Any] | None = None,
+        reverse: bool = False,
+    ) -> None:
+        """
+        Sorts the list in place and keeps the membership in sync.
+
+        The list is empty while it is sorted. A key function that adds to
+        the list in the meantime leaves a value in the membership set that
+        is not in the list afterwards, so the set is rebuilt from the list
+        when the sort ends, whether it succeeded or not. As in `_release`,
+        the set stays as it is when it cannot be rebuilt.
+
+        Args:
+            key (Callable[[HT], typing.Any] | None, optional): Returns the
+                value to compare an item by. Defaults to the item itself.
+            reverse (bool, optional): Sort in descending order. Defaults to
+                False.
+        """
+        sort: typing.Any = super().sort
+        try:
+            sort(key=key, reverse=reverse)
+        finally:
+            with contextlib.suppress(Exception):
+                self._set = set(self)
+
     def _find_duplicates(
         self,
         values: list[HT],

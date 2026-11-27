@@ -104,6 +104,13 @@
   allowed slice assignment, a mix of both modes. It now raises `ValueError`.
   A subclass that sets an unknown value on the class gets the same
   `ValueError` when the list reads the policy.
+- Keep the membership of a `UniqueList` in sync when a sort key changes the
+  list. With `l = UniqueList(3, 1, 2)` and a key function that calls
+  `l.append(99)`, `l.sort(key=f)` raises `ValueError` and restores
+  `[1, 2, 3]`, as a `list` does. In 4.2.2 `99 in l` stayed `True` afterwards
+  and `l.append(99)` was ignored. `sort` now rebuilds the membership from
+  the list when it ends, so `99 in l` is `False` and the value can be
+  appended.
 
 ## 4.2.2 - 2026-11-13
 
