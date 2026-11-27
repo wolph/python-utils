@@ -267,6 +267,114 @@ async def test_abatcher_accepts_source_that_ends_on_cancellation() -> None:
     assert reported == []
 
 
+#: An int that no float can hold. `float(TOO_LONG)` raises `OverflowError`.
+TOO_LONG: int = 10**400
+
+
+def record_wait_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> types.List[types.Optional[float]]:
+    """Record the timeout of every ``asyncio.wait`` call from here on."""
+    timeouts: types.List[types.Optional[float]] = []
+    original_wait = asyncio.wait
+
+    async def wait(
+        pending: set[asyncio.Future[int]],
+        *,
+        timeout: types.Optional[float],
+        return_when: str,
+    ) -> tuple[set[asyncio.Future[int]], set[asyncio.Future[int]]]:
+        """Note the timeout and wait as usual."""
+        timeouts.append(timeout)
+        return await original_wait(
+            pending, timeout=timeout, return_when=return_when
+        )
+
+    monkeypatch.setattr(asyncio, 'wait', wait)
+    return timeouts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'interval',
+    [TOO_LONG, float('inf'), datetime.timedelta.max],
+    ids=['too_long', 'inf', 'timedelta_max'],
+)
+async def test_abatcher_infinite_interval_batches_by_size(
+    monkeypatch: pytest.MonkeyPatch, interval: types.delta_type
+) -> None:
+    """Batch by size alone and flush the rest when the source ends."""
+    timeouts: types.List[types.Optional[float]] = record_wait_timeouts(
+        monkeypatch
+    )
+
+    batches: types.List[types.List[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), 2, interval=interval
+        )
+    ]
+
+    assert batches == [[0, 1], [2, 3], [4]]
+    # An interval that never ends takes the wait without a timeout. The
+    # largest timedelta is a finite interval and keeps its timeout.
+    if isinstance(interval, datetime.timedelta):
+        assert None not in timeouts
+    else:
+        assert set(timeouts) == {None}
+
+
+@pytest.mark.asyncio
+async def test_abatcher_infinite_interval_without_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Collect everything in one batch when nothing limits it."""
+    timeouts: types.List[types.Optional[float]] = record_wait_timeouts(
+        monkeypatch
+    )
+
+    batches: types.List[types.List[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), interval=TOO_LONG
+        )
+    ]
+
+    assert batches == [[0, 1, 2, 3, 4]]
+    assert set(timeouts) == {None}
+
+
+@pytest.mark.asyncio
+async def test_abatcher_infinite_interval_cancellation() -> None:
+    """Cancel the pending source item during a wait without a timeout."""
+    started: asyncio.Event = asyncio.Event()
+    closed: types.List[str] = []
+    before: types.Set[asyncio.Task[types.Any]] = asyncio.all_tasks()
+
+    batcher: types.AsyncGenerator[types.List[int], None] = (
+        python_utils.abatcher(
+            blocked_generator(started, closed), interval=TOO_LONG
+        )
+    )
+    consumer: asyncio.Task[types.List[int]] = asyncio.create_task(
+        batcher.__anext__()
+    )
+    waiting: asyncio.Task[bool] = asyncio.create_task(started.wait())
+    # A batcher that fails on its interval ends the consumer here, and the
+    # source never starts.
+    await asyncio.wait(
+        {consumer, waiting}, return_when=asyncio.FIRST_COMPLETED
+    )
+    waiting.cancel()
+    assert not consumer.done()
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+
+    assert asyncio.all_tasks() - {waiting} == before
+    assert closed == ['closed']
+
+
 def test_abatcher_collected_after_its_loop_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
