@@ -413,11 +413,11 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
             import struct
             import termios
 
-            # The kernel writes a `winsize` of four shorts: rows, columns
-            # and the size in pixels. A shorter buffer is an overflow, which
-            # Python 3.14 reports as a SystemError.
+            # The kernel writes a `winsize` of four unsigned shorts: rows,
+            # columns and the size in pixels. A shorter buffer is an
+            # overflow, which Python 3.14 reports as a SystemError.
             rows, cols, _, _ = struct.unpack(
-                'hhhh', fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8))
+                'HHHH', fcntl.ioctl(fd, termios.TIOCGWINSZ, bytes(8))
             )
         except Exception:
             return None

@@ -159,7 +159,9 @@
   process on such a platform with neither a terminal nor `TERM` gets
   `(79, 24)` without a `tput` call. Each `tput` call gets one second to
   answer. After that it is killed and counts as no answer, where
-  4.2.2 waited for it without a limit.
+  4.2.2 waited for it without a limit. The window size of a redirected
+  terminal is read as the unsigned numbers it consists of, so a terminal
+  of 40,000 columns by 50 rows on standard error gives `(39999, 50)`.
 - Never return a width or height of zero or less from `get_terminal_size`
   (S6). With `COLUMNS=1 LINES=24` the result was `(0, 24)` in 4.2.2 and is
   `(1, 24)` now, because the last column is only taken off when the width
