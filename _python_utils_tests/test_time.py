@@ -9,7 +9,6 @@ import fractions
 import itertools
 import os
 import time
-import zoneinfo
 
 import pytest
 
@@ -1676,6 +1675,66 @@ def test_format_time_aware_keeps_wall_clock_and_offset(
         assert python_utils.format_time(value, precision) == expected
 
 
+class _AmsterdamAutumn2024(datetime.tzinfo):
+    """Europe/Amsterdam around the end of summer time on 2024-10-27.
+
+    The clocks went from 03:00 back to 02:00 that night: two hours ahead
+    of UTC before, one hour after, and the hour from 02:00 happened twice.
+    The tests get the zone from here, because the IANA database that
+    ``zoneinfo`` reads is not installed everywhere.
+    """
+
+    #: The wall clock time at which the repeated hour starts and ends.
+    repeat_start: datetime.datetime = datetime.datetime(2024, 10, 27, 2)
+    repeat_end: datetime.datetime = datetime.datetime(2024, 10, 27, 3)
+
+    def utcoffset(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> datetime.timedelta:
+        """Return the offset at the wall clock time and fold of ``dt``."""
+        assert dt is not None
+        wall_clock: datetime.datetime = dt.replace(tzinfo=None)
+        summer: bool = wall_clock < self.repeat_start or (
+            wall_clock < self.repeat_end and dt.fold == 0
+        )
+        return datetime.timedelta(hours=2 if summer else 1)
+
+    def dst(self, dt: types.Optional[datetime.datetime]) -> datetime.timedelta:
+        """Return the hour that summer time adds, or nothing."""
+        return self.utcoffset(dt) - datetime.timedelta(hours=1)
+
+    def tzname(self, dt: types.Optional[datetime.datetime]) -> str:
+        """Name the zone as the database does."""
+        return 'CEST' if self.dst(dt) else 'CET'
+
+
+def test_amsterdam_autumn_2024_follows_the_transition() -> None:
+    """Check the stand-in zone against the offsets of that night."""
+    zone: _AmsterdamAutumn2024 = _AmsterdamAutumn2024()
+    night: datetime.datetime = datetime.datetime(2024, 10, 27, tzinfo=zone)
+
+    offsets: types.List[str] = [
+        f'{moment:%H:%M%z %Z}'
+        for moment in (
+            night.replace(hour=1, minute=59),
+            night.replace(hour=2),
+            night.replace(hour=2, minute=59),
+            night.replace(hour=2, fold=1),
+            night.replace(hour=2, minute=59, fold=1),
+            night.replace(hour=3),
+        )
+    ]
+
+    assert offsets == [
+        '01:59+0200 CEST',
+        '02:00+0200 CEST',
+        '02:59+0200 CEST',
+        '02:00+0100 CET',
+        '02:59+0100 CET',
+        '03:00+0100 CET',
+    ]
+
+
 @pytest.mark.parametrize(
     'fold,expected',
     [(0, '2024-10-27 02:00:00+02:00'), (1, '2024-10-27 02:00:00+01:00')],
@@ -1684,7 +1743,7 @@ def test_format_time_aware_keeps_fold(fold: int, expected: str) -> None:
     """Keep both occurrences of a repeated hour on their own offset."""
     # Amsterdam went from 03:00 back to 02:00 that night, so 02:45 happened
     # twice. `fold` says which of the two it is.
-    amsterdam: zoneinfo.ZoneInfo = zoneinfo.ZoneInfo('Europe/Amsterdam')
+    amsterdam: datetime.tzinfo = _AmsterdamAutumn2024()
     value: datetime.datetime = datetime.datetime(
         2024, 10, 27, 2, 45, tzinfo=amsterdam, fold=fold
     )
@@ -1738,7 +1797,7 @@ def test_format_time_aware_keeps_fold_at_minimum(
 
 def test_format_time_aware_offset_of_truncated_wall_time() -> None:
     """Print the offset that holds at the truncated time, not at the input."""
-    amsterdam: zoneinfo.ZoneInfo = zoneinfo.ZoneInfo('Europe/Amsterdam')
+    amsterdam: datetime.tzinfo = _AmsterdamAutumn2024()
     # 03:30 on that day is winter time already, midnight was summer time.
     value: datetime.datetime = datetime.datetime(
         2024, 10, 27, 3, 30, tzinfo=amsterdam
