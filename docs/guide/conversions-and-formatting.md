@@ -25,7 +25,8 @@ converters.to_float('pi is 3.14', regexp=True)  # 3.14
 ## Text and bytes
 
 `to_str` and `to_unicode` normalise between `str` and `bytes` with configurable
-encoding and error handling:
+encoding and error handling. A `bytearray` or `memoryview` is read as the bytes
+it holds:
 
 ```python
 from python_utils import converters

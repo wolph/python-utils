@@ -3,11 +3,20 @@
 import decimal
 import math
 import re
+import typing
 from fractions import Fraction
 
 import pytest
 
 from python_utils import converters
+
+#: Untyped handles for calls with arguments outside the annotations.
+_to_int: typing.Any = converters.to_int
+_to_float: typing.Any = converters.to_float
+_to_unicode: typing.Any = converters.to_unicode
+_to_str: typing.Any = converters.to_str
+_scale_1024: typing.Any = converters.scale_1024
+_remap: typing.Any = converters.remap
 
 
 @pytest.mark.parametrize('regexp', [r'\d+', re.compile(r'\d+')])
@@ -192,3 +201,34 @@ def test_remap_preserves_nonfinite_arithmetic(
         assert math.isnan(result)
     else:
         assert result == expected
+
+
+@pytest.mark.parametrize(
+    'input_',
+    [bytearray(b'12'), memoryview(b'12'), memoryview(bytearray(b'12'))],
+)
+def test_to_unicode_and_to_str_bytes_like(
+    input_: bytearray | memoryview,
+) -> None:
+    """Read a ``bytearray`` or ``memoryview`` as its bytes (C13)."""
+    text = _to_unicode(input_)
+    assert text == '12'
+    assert type(text) is str
+
+    data = _to_str(input_)
+    assert data == b'12'
+    assert type(data) is bytes
+
+
+def test_to_unicode_bytes_like_uses_encoding_and_errors() -> None:
+    """Decode a ``bytearray`` with the given encoding and errors (C13)."""
+    assert _to_unicode(bytearray(b'\xe9'), encoding='latin-1') == '\xe9'
+    assert _to_unicode(memoryview(b'\xff')) == '\ufffd'
+    with pytest.raises(UnicodeDecodeError):
+        _to_unicode(bytearray(b'\xff'), errors='strict')
+
+
+def test_to_str_keeps_bytes_object() -> None:
+    """Return a ``bytes`` input itself, as 4.2.2 did."""
+    data: bytes = b'ab'
+    assert converters.to_str(data) is data
