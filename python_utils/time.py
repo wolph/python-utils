@@ -631,6 +631,12 @@ async def aio_generator_timeout_detector(
     for a float, such as `10**400`, is read as infinity, and an infinite
     timeout never fires.
 
+    Without a `timeout`, and with an infinite one, the generator is awaited
+    in the task of the consumer. A `contextvars.ContextVar` that the
+    generator sets is then set for the consumer as well. A finite `timeout`
+    goes through `asyncio.wait_for`, which runs the generator in a task of
+    its own on Python 3.10 and 3.11.
+
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
     arguments. It can be a plain function or a coroutine function.

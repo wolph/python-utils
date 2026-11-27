@@ -51,7 +51,12 @@
   the rest when the source ends, and `aio_generator_timeout_detector(source,
   timeout=10**400)` or `total_timeout=10**400` never times out. For an
   infinite `interval` in `abatcher` and an infinite `timeout` in the detector
-  the wait is now started without a timer.
+  the wait is now started without a timer. The detector awaits its source in
+  the task of the consumer then, exactly as it does without a timeout. With
+  `timeout=float('inf')` 4.2.2 went through `asyncio.wait_for`, which runs
+  the source in a task of its own on Python 3.10 and 3.11, so a
+  `contextvars.ContextVar` that the source sets is now set for the consumer
+  as well on those versions.
 - Check the interval arguments of `timeout_generator` and
   `aio_timeout_generator` when the first item is requested, with the same
   result in both. A negative or nan `interval` or `maximum_interval` and a
