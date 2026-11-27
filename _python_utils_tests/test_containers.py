@@ -1371,3 +1371,31 @@ def test_lazy_casted_dict_none_with_str_cast() -> None:
 
     assert values['spam'] is None
     assert list(values.values()) == [None, '5']
+
+
+@pytest.mark.parametrize(
+    'dict_type', [containers.CastedDict, containers.LazyCastedDict]
+)
+@pytest.mark.parametrize(
+    'arguments,name',
+    [
+        (({'a': 1},), 'key_cast'),
+        (([('a', 1)],), 'key_cast'),
+        (('int', 'int'), 'key_cast'),
+        ((None, {'a': 1}), 'value_cast'),
+        ((int, 0), 'value_cast'),
+    ],
+)
+def test_casted_dict_rejects_uncallable_cast(
+    dict_type: CastedDictType, arguments: tuple[typing.Any, ...], name: str
+) -> None:
+    """Refuse data in the place of a cast instead of dropping it."""
+    with pytest.raises(TypeError, match=f'{name} must be callable or None'):
+        dict_type(*arguments)
+
+
+def test_casted_dict_uncallable_cast_names_the_value() -> None:
+    """Name the rejected value, so that misplaced data is recognised."""
+    data: typing.Any = {'a': 1}
+    with pytest.raises(TypeError, match=r"got \{'a': 1\}"):
+        containers.LazyCastedDict(data)

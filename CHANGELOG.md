@@ -21,6 +21,13 @@
   iteration as well. They now return `None`, because the lazy value cast
   skips a stored `None`. This also changes `LazyCastedDict(None, str)`, which
   returned `'None'` for a stored `None` and now returns `None`.
+- Refuse a `key_cast` or `value_cast` that is neither `None` nor callable
+  when a `CastedDict` or `LazyCastedDict` is created. `CastedDict({'a': 1})`
+  returned `{}` in 4.2.2, because the mapping was taken for the key cast, and
+  failed at the first store. `LazyCastedDict({'a': 1}).get('a', 'D')`
+  returned `'D'` without any error. Both constructors now raise `TypeError`.
+  The initial data still follows the two casts, as in
+  `CastedDict(None, None, {'a': 1})`.
 
 ## 4.2.2 - 2026-11-13
 

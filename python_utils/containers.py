@@ -195,7 +195,21 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
                 the dictionary.
             **kwargs (VT): Keyword arguments to initialize the
                 dictionary.
+
+        Raises:
+            TypeError: If `key_cast` or `value_cast` is neither None nor
+                callable. The initial data comes after both casts, so a
+                mapping in the first position is refused instead of being
+                taken for a cast.
         """
+        name: str
+        cast: object
+        for name, cast in (('key_cast', key_cast), ('value_cast', value_cast)):
+            if cast is not None and not callable(cast):
+                raise TypeError(
+                    f'{name} must be callable or None, got {cast!r}'
+                )
+
         self._value_cast = value_cast
         self._key_cast = key_cast
         self.update(*args, **kwargs)
