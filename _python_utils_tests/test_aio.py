@@ -784,3 +784,71 @@ async def test_acount_decimal_keeps_rounding_signals_of_the_caller() -> None:
     context.traps[decimal.Inexact] = True
     with decimal.localcontext(context), pytest.raises(decimal.Inexact):
         await count(decimal.Decimal('1.23'), decimal.Decimal('0.001'), limit=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        # The product of index and step is beyond the float range at the
+        # third value, the value itself is not.
+        (
+            -1e308,
+            fractions.Fraction.from_float(1e308),
+            1.6e308,
+            [-1e308, 0.0, 1e308],
+        ),
+        (
+            fractions.Fraction.from_float(-1e308),
+            1e308,
+            1.6e308,
+            [-1e308, 0.0, 1e308],
+        ),
+        (
+            1e308,
+            fractions.Fraction.from_float(-1e308),
+            -1.6e308,
+            [1e308, 0.0, -1e308],
+        ),
+        (fractions.Fraction(1, 2), 0.25, 1.5, [0.5, 0.75, 1.0, 1.25]),
+        (
+            0.5,
+            fractions.Fraction(1, 4),
+            fractions.Fraction(3, 2),
+            [0.5, 0.75, 1.0, 1.25],
+        ),
+        # A third is no float. Its exact value counts, rounded once.
+        (0.0, fractions.Fraction(1, 3), 1, [0.0, 1 / 3, 2 / 3]),
+    ],
+    ids=[
+        'fraction_step',
+        'fraction_start',
+        'fraction_step_down',
+        'ordinary_start',
+        'ordinary_step',
+        'third',
+    ],
+)
+async def test_acount_float_with_fraction_counts_exactly(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[float],
+) -> None:
+    """Count a float with a ``Fraction`` as a float count, without overflow."""
+    items: types.List[types.Any] = await count(start, step, stop, limit=4)
+
+    assert items == expected
+    assert all(isinstance(item, float) for item in items)
+
+
+@pytest.mark.asyncio
+async def test_acount_float_with_other_number_keeps_its_arithmetic() -> None:
+    """Leave a float next to a complex or a ``Decimal`` to their own sums."""
+    items: types.List[types.Any] = await count(0.5, 1j, limit=3)
+
+    assert items == [0.5, 0.5 + 1j, 0.5 + 2j]
+
+    # A float and a `Decimal` do not add up, as in every sum of the two.
+    with pytest.raises(TypeError, match='unsupported operand'):
+        await count(0.5, decimal.Decimal(1), limit=3)
