@@ -34,10 +34,14 @@
   `{'a': [{'BcD': 1}]}` in 4.2.2 and now returns `{'a': [{'bc_d': 1}]}`.
   Only values whose type is exactly `list` or `tuple` are walked, and they
   come back as a new `list` or `tuple`. Subclasses of them, such as named
-  tuples, are left untouched. A `list` or `tuple` that the data refers to
-  more than once is converted once per call: the function sees the keys
-  inside it once, and the result refers to one new `list` or `tuple` in the
-  same places. A `dict` subclass still comes back as a plain `dict` and
+  tuples, are left untouched. A `dict`, `list` or `tuple` that the data
+  refers to more than once is converted once per call: the function sees
+  the keys inside it once, and the result refers to one new `dict`, `list`
+  or `tuple` in the same places. With `shared = {'AbC': 1}`,
+  `apply_recursive(f, {'X': shared, 'Y': shared})` called `f('AbC')` once
+  per reference in 4.2.2 and returned two separate dicts, which doubled the
+  work with every level of dicts that share a dict. It now calls `f('AbC')`
+  once, and `result['x'] is result['y']`. A `dict` subclass still comes back as a plain `dict` and
   other mapping types are still returned unconverted, which the docstring
   now states.
 - Cap the months of `timesince` at eleven inside a year.
