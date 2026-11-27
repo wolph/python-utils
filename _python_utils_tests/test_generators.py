@@ -779,6 +779,46 @@ async def test_abatcher_requires_size_or_interval(
     assert source.current == 0
 
 
+#: Sizes that are as false as a missing one, and no number.
+EMPTY_SIZES: list[typing.Any] = ['', b'', bytearray(), [], (), {}, set()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', EMPTY_SIZES, ids=repr)
+@pytest.mark.parametrize('interval', [None, 0, 10])
+async def test_abatcher_rejects_empty_size_of_wrong_type(
+    batch_size: typing.Any, interval: int | None
+) -> None:
+    """Raise ``TypeError`` for a size that is empty and not a number."""
+    # An empty text or list is as false as a missing size, but it was
+    # passed in, so its type is what is wrong with it.
+    source = FutureIterator(3)
+    batcher = python_utils.abatcher(source, batch_size, interval)
+    with pytest.raises(TypeError, match='batch_size must be an integer'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'batch_size',
+    [0, 0.0, -0.0, False, 0j, decimal.Decimal(0), fractions.Fraction(0)],
+    ids=repr,
+)
+@pytest.mark.parametrize('interval', [None, 0])
+async def test_abatcher_reads_numeric_zero_as_no_size(
+    batch_size: typing.Any, interval: int | None
+) -> None:
+    """Keep the ``ValueError`` of the missing size for a zero of any type."""
+    source = FutureIterator(3)
+    batcher = python_utils.abatcher(source, batch_size, interval)
+    with pytest.raises(ValueError, match='Must specify either'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
 #: Run by `python -O`, which drops every `assert` of the package.
 OPTIMIZED_ABATCHER: str = """
 import asyncio
