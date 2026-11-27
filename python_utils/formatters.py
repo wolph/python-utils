@@ -111,11 +111,22 @@ def apply_recursive(
     >>> apply_recursive(camel_to_underscore, {'A': [{'BcD': 1}, ({'E': 2},)]})
     {'a': [{'bc_d': 1}, ({'e': 2},)]}
 
+    A ``list`` or ``tuple`` that the data refers to more than once is
+    converted once per call, so ``function`` sees the keys inside it once and
+    the result refers to one new ``list`` or ``tuple`` in the same places:
+
+    >>> shared = [{'AbC': 1}]
+    >>> b = apply_recursive(camel_to_underscore, {'X': shared, 'Y': shared})
+    >>> b
+    {'x': [{'ab_c': 1}], 'y': [{'ab_c': 1}]}
+    >>> b['x'] is b['y']
+    True
+
     A ``dict`` or a subclass of it, such as ``collections.OrderedDict``,
     comes back as a plain ``dict``. Any other mapping type is returned as it
-    is, with its keys unconverted. The walk is recursive, so a dict that
-    contains itself, or one nested deeper than the recursion limit, ends in
-    ``RecursionError``.
+    is, with its keys unconverted. The walk is recursive, so a dict or a list
+    that contains itself, or one nested deeper than the recursion limit, ends
+    in ``RecursionError``.
 
     Two keys of one dict that convert to the same name raise ``ValueError``,
     because one of the two values would be lost:
@@ -129,15 +140,23 @@ def apply_recursive(
         return None
 
     elif isinstance(data, dict):
-        return _apply_to_dict(function, data, kwargs)
+        return _apply_to_dict(function, data, kwargs, {})
     else:
         return data
+
+
+#: The lists and tuples that one call of ``apply_recursive`` has converted,
+#: by the ``id`` of the original. Every entry holds the original next to its
+#: conversion, which keeps the original alive and its ``id`` its own for the
+#: length of the call.
+_Converted: typing.TypeAlias = dict[int, tuple[typing.Any, typing.Any]]
 
 
 def _apply_to_dict(
     function: collections.abc.Callable[..., str],
     data: dict[typing.Any, typing.Any],
     kwargs: dict[str, typing.Any],
+    converted_sequences: _Converted,
 ) -> _aliases.Scope:
     """Convert the keys of one dict and walk its values."""
     output: _aliases.Scope = {}
@@ -152,7 +171,9 @@ def _apply_to_dict(
             )
 
         sources[converted] = key
-        output[converted] = _apply_to_value(function, value, kwargs)
+        output[converted] = _apply_to_value(
+            function, value, kwargs, converted_sequences
+        )
 
     return output
 
@@ -161,23 +182,40 @@ def _apply_to_value(
     function: collections.abc.Callable[..., str],
     value: typing.Any,
     kwargs: dict[str, typing.Any],
+    converted_sequences: _Converted,
 ) -> typing.Any:
     """Walk one value of a scope and return it with converted keys."""
     # The type is compared without narrowing ``value``, so that it stays the
     # untyped value it is.
     kind: type[object] = typing.cast('type[object]', type(value))
     if issubclass(kind, dict):
-        return _apply_to_dict(function, value, kwargs)
+        return _apply_to_dict(function, value, kwargs, converted_sequences)
 
     # Only the exact builtin types: the constructor of a subclass, such as a
     # named tuple, is not known.
-    if kind is list:
-        return [_apply_to_value(function, item, kwargs) for item in value]
+    if kind is not list and kind is not tuple:
+        return value
 
-    if kind is tuple:
-        return tuple(_apply_to_value(function, item, kwargs) for item in value)
+    # A sequence that is referred to from several places is converted once.
+    # Without this, sequences that share their items level after level cost
+    # twice the work with every level.
+    done: tuple[typing.Any, typing.Any] | None = converted_sequences.get(
+        id(value)
+    )
+    if done is not None:
+        return done[1]
 
-    return value
+    items: list[typing.Any] = [
+        _apply_to_value(function, item, kwargs, converted_sequences)
+        for item in value
+    ]
+    result: list[typing.Any] | tuple[typing.Any, ...] = (
+        items if kind is list else tuple(items)
+    )
+    # Stored only when the conversion is complete, so a sequence that
+    # contains itself still ends in ``RecursionError``.
+    converted_sequences[id(value)] = (value, result)
+    return result
 
 
 def timesince(

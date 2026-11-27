@@ -468,6 +468,85 @@ def test_apply_recursive_walks_lists_and_tuples() -> None:
     assert data['A'] == [{'BcD': 1}]
 
 
+@pytest.mark.parametrize('kind', [list, tuple])
+def test_apply_recursive_converts_a_shared_sequence_once(
+    kind: type[list[typing.Any]] | type[tuple[typing.Any, ...]],
+) -> None:
+    """Convert a sequence that is referred to twice only once (C18b, R2).
+
+    Every level refers to the level below twice, so a walk that follows
+    every reference visits the dict at the bottom 2**30 times.
+    """
+    calls: list[str] = []
+
+    def record(key: str) -> str:
+        calls.append(key)
+        assert len(calls) <= 100, 'a shared sequence was converted again'
+        return key.lower()
+
+    bottom: typing.Any = kind([{'AbC': 1}])
+    level: typing.Any = bottom
+    for _ in range(30):
+        level = kind([level, level])
+
+    result = formatters.apply_recursive(record, {'Top': level})
+
+    assert calls == ['Top', 'AbC']
+    assert result is not None
+    converted: typing.Any = result['top']
+    for _ in range(30):
+        assert type(converted) is kind
+        assert len(converted) == 2
+        assert converted[0] is converted[1]
+        converted = converted[0]
+
+    assert converted == kind([{'abc': 1}])
+    # The input is not modified.
+    assert bottom == kind([{'AbC': 1}])
+
+
+def test_apply_recursive_does_not_share_between_calls() -> None:
+    """Convert a sequence again in the next call (C18b, R2)."""
+    shared: list[dict[str, int]] = [{'AbC': 1}]
+    data: dict[str, typing.Any] = {'X': shared, 'Y': (shared, shared)}
+
+    first = formatters.apply_recursive(formatters.camel_to_underscore, data)
+    second = formatters.apply_recursive(formatters.camel_to_underscore, data)
+
+    assert first == second == {'x': [{'ab_c': 1}], 'y': ([{'ab_c': 1}],) * 2}
+    assert first is not None
+    assert second is not None
+    assert first['x'] is first['y'][0] is first['y'][1]
+    assert first['x'] is not second['x']
+    assert first['x'] is not shared
+
+
+def test_apply_recursive_equal_sequences_stay_separate() -> None:
+    """Share a conversion by identity and never by equality (C18b, R2)."""
+    result = formatters.apply_recursive(
+        formatters.camel_to_underscore, {'X': [{'AbC': 1}], 'Y': [{'AbC': 1}]}
+    )
+
+    assert result is not None
+    assert result['x'] == result['y'] == [{'ab_c': 1}]
+    assert result['x'] is not result['y']
+
+
+def test_apply_recursive_cyclic_sequence_ends_in_recursion_error() -> None:
+    """Keep the documented ``RecursionError`` for a cycle (C18b, R2)."""
+    cycle: list[typing.Any] = [{'AbC': 1}]
+    cycle.append(cycle)
+    with pytest.raises(RecursionError):
+        formatters.apply_recursive(
+            formatters.camel_to_underscore, {'A': cycle}
+        )
+
+    scope: dict[str, typing.Any] = {}
+    scope['Self'] = (scope,)
+    with pytest.raises(RecursionError):
+        formatters.apply_recursive(formatters.camel_to_underscore, scope)
+
+
 class _Pair(typing.NamedTuple):
     """A tuple subclass whose constructor takes named fields."""
 

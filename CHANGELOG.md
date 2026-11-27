@@ -34,9 +34,12 @@
   `{'a': [{'BcD': 1}]}` in 4.2.2 and now returns `{'a': [{'bc_d': 1}]}`.
   Only values whose type is exactly `list` or `tuple` are walked, and they
   come back as a new `list` or `tuple`. Subclasses of them, such as named
-  tuples, are left untouched. A `dict` subclass still comes back as a plain
-  `dict` and other mapping types are still returned unconverted, which the
-  docstring now states.
+  tuples, are left untouched. A `list` or `tuple` that the data refers to
+  more than once is converted once per call: the function sees the keys
+  inside it once, and the result refers to one new `list` or `tuple` in the
+  same places. A `dict` subclass still comes back as a plain `dict` and
+  other mapping types are still returned unconverted, which the docstring
+  now states.
 - Cap the months of `timesince` at eleven inside a year.
   `timesince(datetime.timedelta(days=360))` returned `'12 months ago'` in
   4.2.2 and now returns `'11 months and 4 weeks ago'`. The same holds for
