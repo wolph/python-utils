@@ -1502,6 +1502,10 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
     """
     A deque that supports slicing and enhanced equality checks.
 
+    A slice is a new deque of the same class with the same `maxlen` and a
+    shallow copy of the instance attributes. It is created without calling
+    `__new__` or `__init__` of a subclass, so their signatures do not matter.
+
     Methods::
 
         __getitem__(index: typing.SupportsIndex | slice) ->
@@ -1545,12 +1549,42 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             >>> d = SliceableDeque[str](['a', 'b', 'c'])
             >>> d[-2:]
             SliceableDeque(['b', 'c'])
+
+            A slice of a bounded deque is bounded as well:
+
+            >>> d = SliceableDeque(range(10), maxlen=5)
+            >>> d[1:4]
+            SliceableDeque([6, 7, 8], maxlen=5)
         """
         if isinstance(index, slice):
             start, stop, step = index.indices(len(self))
-            return self.__class__(self[i] for i in range(start, stop, step))
+            return self._from_items(self[i] for i in range(start, stop, step))
         else:
             return super().__getitem__(index)
+
+    def _from_items(
+        self, items: collections.abc.Iterable[T]
+    ) -> 'typing_extensions.Self':
+        """
+        Creates a deque of the same class and bound with the given items.
+
+        The deque is allocated and filled by `collections.deque` itself.
+        A subclass can require other arguments in its `__new__` or
+        `__init__`, so neither of them is called. The instance attributes
+        are copied instead.
+
+        Args:
+            items (Iterable[T]): The items of the new deque.
+
+        Returns:
+            typing_extensions.Self: The new deque.
+        """
+        base: type[collections.deque[T]] = collections.deque
+        allocate: typing.Any = base.__new__
+        result: typing_extensions.Self = allocate(type(self))
+        base.__init__(result, items, self.maxlen)
+        _copy_attributes(self, result)
+        return result
 
     def __eq__(self, other: typing.Any) -> bool:
         """

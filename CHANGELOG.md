@@ -66,6 +66,14 @@
   returned `'D'` without any error. Both constructors now raise `TypeError`.
   The initial data still follows the two casts, as in
   `CastedDict(None, None, {'a': 1})`.
+- Keep the bound of a `SliceableDeque` in its slices.
+  `SliceableDeque(range(10), maxlen=5)[1:4].maxlen` was `None` in 4.2.2, so a
+  slice of a bounded deque could grow without limit, and is now `5`. A slice
+  is no longer created by calling the class with a generator. It is
+  allocated and filled by `collections.deque` and gets a shallow copy of the
+  instance attributes and slots, so a subclass with its own `__init__` or
+  `__new__` signature keeps its items and attributes where 4.2.2 returned an
+  empty deque or raised `TypeError`.
 
 ## 4.2.2 - 2026-11-13
 
