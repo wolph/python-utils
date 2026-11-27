@@ -99,4 +99,9 @@ time.format_time(None)                                       # '--:--:--'
 For timezone-aware datetimes, `timesince` counts elapsed time across daylight
 saving transitions. Naive datetimes are compared with the current local time.
 
+`format_time` truncates a datetime to its `precision` on the wall clock the
+datetime shows, so the local time zone plays no part. An aware datetime keeps
+its offset: `format_time(datetime.datetime(2000, 1, 2, 3, 4, 5,
+tzinfo=datetime.timezone.utc))` gives `'2000-01-02 03:04:05+00:00'`.
+
 See the {doc}`API reference <../python_utils>` for every parameter.
