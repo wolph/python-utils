@@ -92,7 +92,8 @@
   so `d[:]` took time quadratic in the length of the deque. A slice now
   reads the deque once, forwards or in reverse for a negative step, and the
   time is linear. The results are those of `list` slicing for every start,
-  stop and step, as before.
+  stop and step, as before. A subclass that overrides `__getitem__` keeps
+  the lookup per item, so its slices hold what its own lookup returns.
 - Read the index of `SliceableDeque.pop` as an integer.
   `SliceableDeque([10, 20, 30]).pop(0.0)` returned `10` in 4.2.2 and
   `pop(None)` raised `IndexError`. Both now raise `TypeError`, as
