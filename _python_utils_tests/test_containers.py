@@ -1994,3 +1994,84 @@ def test_sliceable_deque_slice_copies_slots() -> None:
     assert part.tag == 'spam'
     assert part.maxlen == 7
     assert not hasattr(part, 'unset')
+
+
+class CountingDeque(containers.SliceableDeque[int]):
+    """A deque that counts how often a single item is looked up."""
+
+    lookups: int = 0
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        """Count the lookups by position and leave slices alone."""
+        self.lookups += int(not isinstance(index, slice))
+        parent: typing.Any = super()
+        return parent.__getitem__(index)
+
+
+@pytest.mark.parametrize(
+    'bounds',
+    [
+        slice(None),
+        slice(None, None, -1),
+        slice(10, 900, 7),
+        slice(900, 10, -7),
+        slice(-5, None),
+        slice(None, None, 2**100),
+        slice(None, None, -(2**100)),
+        slice(500, 500),
+    ],
+    ids=str,
+)
+def test_sliceable_deque_slice_is_one_pass(bounds: slice) -> None:
+    """Slice in one pass over the deque, without a lookup per item."""
+    values: CountingDeque = CountingDeque(range(1000))
+    part: containers.SliceableDeque[int] = values[bounds]
+
+    assert list(part) == list(range(1000))[bounds]
+    assert values.lookups == 0
+
+
+def test_sliceable_deque_slice_matches_list() -> None:
+    """Slice like a list for every combination of bounds and steps."""
+    plain: list[int] = list(range(7))
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(plain)
+    limit: int = 2**63 - 1
+    bounds: list[int | None] = [
+        None,
+        0,
+        1,
+        -1,
+        3,
+        -3,
+        7,
+        8,
+        -8,
+        limit,
+        -limit - 1,
+        2**70,
+        -(2**70),
+        True,
+    ]
+    steps: list[int | None] = [
+        None,
+        1,
+        -1,
+        2,
+        -2,
+        3,
+        -3,
+        limit,
+        -limit,
+        -limit - 1,
+        2**70,
+        -(2**100),
+        True,
+    ]
+    start: int | None
+    stop: int | None
+    step: int | None
+    for start in bounds:
+        for stop in bounds:
+            for step in steps:
+                part: slice = slice(start, stop, step)
+                assert list(values[part]) == plain[part], part

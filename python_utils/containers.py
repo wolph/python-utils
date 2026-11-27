@@ -62,6 +62,7 @@ import abc
 import collections
 import collections.abc
 import contextlib
+import itertools
 import operator
 import typing
 
@@ -1558,9 +1559,43 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         """
         if isinstance(index, slice):
             start, stop, step = index.indices(len(self))
-            return self._from_items(self[i] for i in range(start, stop, step))
+            return self._from_items(self._slice_items(start, stop, step))
         else:
             return super().__getitem__(index)
+
+    def _slice_items(
+        self, start: int, stop: int, step: int
+    ) -> collections.abc.Iterable[T]:
+        """
+        Selects the items of a slice in a single pass over the deque.
+
+        Looking up an item by position walks the deque from one of its
+        ends, so a lookup per item makes a slice quadratic. One pass over
+        the deque, or over its reverse for a negative step, is linear.
+
+        Args:
+            start (int): The first position, as `slice.indices` returns it.
+            stop (int): The position to stop before.
+            step (int): The distance between two positions, never 0.
+
+        Returns:
+            Iterable[T]: The selected items in the order of the slice.
+        """
+        positions: range = range(start, stop, step)
+        if len(positions) <= 1:
+            # At most one lookup. This also covers a step that is too large
+            # for `itertools.islice`, which can never select a second item.
+            lookup: collections.abc.Callable[[int], T] = super().__getitem__
+            return [lookup(position) for position in positions]
+
+        if step > 0:
+            return itertools.islice(self, start, stop, step)
+
+        # The same positions counted from the right end.
+        last: int = len(self) - 1
+        return itertools.islice(
+            reversed(self), last - start, last - stop, -step
+        )
 
     def _from_items(
         self, items: collections.abc.Iterable[T]
