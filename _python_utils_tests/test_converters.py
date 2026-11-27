@@ -795,3 +795,86 @@ def test_remap_decimal_nonfinite_value_keeps_its_result() -> None:
     ) == decimal.Decimal('-Infinity')
     with pytest.raises(decimal.InvalidOperation):
         converters.remap(decimal.Decimal('sNaN'), 0, 1, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        ((10**400, 0.0, 10**400, 0, 100), 100.0),
+        ((2**1024, 0, 2**1025, 0.0, 1.0), 0.5),
+        ((Fraction(10**400), 0, 10**400, 0, 100), 100.0),
+        ((5, 0, 10, 0.0, 10**400), math.inf),
+        ((5, 0, 10, 0.0, -(10**400)), -math.inf),
+        ((2**53 + 1, 2**53, 2**53 + 1, 0.0, 1.0), 1.0),
+        ((0.5, 0.0, 1.0, 2**53 + 1, 2**53), float(2**53)),
+        ((2**53 + 1, 2**53, 2**53 + 2, 0.0, 1.0), 0.5),
+    ],
+    ids=[
+        'huge value and bound',
+        'huge ints',
+        'huge Fraction',
+        'result overflows',
+        'result overflows downwards',
+        'collapsed input range',
+        'collapsed output range',
+        'collapsed offset',
+    ],
+)
+def test_remap_beyond_float_precision(
+    arguments: tuple[typing.Any, ...], expected: float
+) -> None:
+    """Remap exactly what the conversion to float would lose (C6)."""
+    result = _remap(*arguments)
+    assert result == expected
+    assert type(result) is float
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [
+        ((1.0, '0', 0, 0.0, 1.0), 'Input range (0.0 to 0) is empty'),
+        ((1.0, -5, -5.0, 0, 1), 'Input range (-5 to -5.0) is empty'),
+        (
+            (1.0, 0, 1, Fraction(1, 2), 0.5),
+            'Output range (1/2 to 0.5) is empty',
+        ),
+        (
+            (1.0, 10**400, 10**400, 0, 1),
+            f'Input range ({10**400} to {10**400}) is empty',
+        ),
+    ],
+    ids=['text', 'int and float', 'Fraction and float', 'huge ints'],
+)
+def test_remap_exact_bounds_decide_an_empty_range(
+    arguments: tuple[typing.Any, ...], message: str
+) -> None:
+    """Compare the bounds before anything is rounded (C6)."""
+    with pytest.raises(ValueError) as exc_info:
+        _remap(*arguments)
+
+    assert str(exc_info.value) == message
+
+
+def test_remap_nonfinite_value_keeps_errors_of_bounds() -> None:
+    """Keep the 4.2.2 outcome of a nan or infinite value in every case."""
+    with pytest.raises(OverflowError):
+        converters.remap(math.inf, 0, 10**400, 0.0, 1.0)
+
+    with pytest.raises(ValueError, match=r'^Input range \(.*\) is empty$'):
+        converters.remap(math.inf, 2**53, 2**53 + 1, 0.0, 1.0)
+
+    with pytest.raises(ValueError, match=r'^Output range \(.*\) is empty$'):
+        converters.remap(math.nan, 0.0, 1.0, 2**53, 2**53 + 1)
+
+    assert converters.remap(-math.inf, 0, 1, 0.0, 1.0) == -math.inf
+    assert converters.remap(math.inf, 0, 1, 1.0, 0.0) == -math.inf
+
+
+def test_remap_rounded_promotion_keeps_its_result() -> None:
+    """Keep the 4.2.2 result when an int only loses bits as a float."""
+    assert converters.remap(2**53 + 1, 0, 2**54, 0.0, 1.0) == (
+        float(2**53 + 1) / float(2**54)
+    )
+    assert converters.remap(3, 0, 10**300, 0.0, 7.0) == (
+        3.0 * 7.0 / float(10**300)
+    )

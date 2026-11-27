@@ -120,6 +120,17 @@
   `remap(decimal.Decimal('0.5'), decimal.Decimal('NaN'),
   decimal.Decimal('NaN'), 0, 1)` returned `Decimal('NaN')`. A `value` that
   is nan or infinite keeps its result when the bounds are finite.
+- Remap exactly in `remap` where the conversion to `float` loses an
+  argument. `remap(10**400, 0.0, 10**400, 0, 100)` raised `OverflowError` in
+  4.2.2 and now returns `100.0`. `remap(2**53 + 1, 2**53, 2**53 + 1, 0.0,
+  1.0)` raised `ValueError` for an empty range, because both bounds became
+  the same float, and now returns `1.0`. A result beyond the float range is
+  infinity: `remap(5, 0, 10, 0.0, 10**400)` raised `OverflowError` and now
+  returns `inf`. An empty range is decided by comparing the bounds as they
+  were passed, and the message shows them that way:
+  `remap(1.0, 0, 0, 0.0, 1.0)` now reports `Input range (0 to 0) is empty`,
+  where 4.2.2 wrote `(0.0-0.0)`. Such results are calculated with
+  `fractions.Fraction`, which `remap` imports on the first such call.
 
 ## 4.2.2 - 2026-11-13
 

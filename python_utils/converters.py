@@ -486,6 +486,11 @@ _REMAP_BOUNDS: tuple[str, str, str, str] = (
     'new_max',
 )
 
+#: An argument of the float path of ``remap`` after normalisation: an ``int``
+#: for every integer type, a ``fractions.Fraction`` as it came in and a
+#: ``float`` for everything else.
+_ExactReal: typing.TypeAlias = int | float | numbers.Rational
+
 #: An argument of the Decimal path of ``remap``: a ``Decimal``, or a
 #: ``fractions.Fraction`` that is divided out in the context of the arithmetic.
 _DecimalOperand: typing.TypeAlias = decimal.Decimal | numbers.Rational
@@ -541,38 +546,56 @@ def _remap_int(
     return (number - low) * new_range // old_range + out_low
 
 
-def _remap_float(
-    value: typing.Any,
-    old_min: typing.Any,
-    old_max: typing.Any,
-    new_min: typing.Any,
-    new_max: typing.Any,
+def _exact_real(number: typing.Any) -> _ExactReal:
+    """Normalise one argument of the float path of ``remap``.
+
+    Nothing is rounded here, so the bounds can be compared exactly and an
+    int beyond the float range stays usable.
+    """
+    if isinstance(number, numbers.Integral):
+        return operator.index(number)
+    elif _is_fraction(number):
+        return typing.cast(numbers.Rational, number)
+    else:
+        return float(number)
+
+
+def _remap_exact(
+    value: _ExactReal,
+    old_min: _ExactReal,
+    old_max: _ExactReal,
+    new_min: _ExactReal,
+    new_max: _ExactReal,
 ) -> float:
-    """Remap with float arithmetic."""
-    number: float = float(value)
-    low: float = float(old_min)
-    high: float = float(old_max)
-    out_high: float = float(new_max)
-    out_low: float = float(new_min)
+    """Remap finite numbers exactly and round the result once.
 
-    name: str
-    bound: float
-    for name, bound in zip(
-        _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
-    ):
-        if not math.isfinite(bound):
-            raise ValueError(f'{name} must be finite, got {bound!r}')
+    A result beyond the float range is infinity with the sign of the result.
+    """
+    # Ordinary calculations do not need the fractions import.
+    from fractions import Fraction
 
-    old_range: float = high - low
-    new_range: float = out_high - out_low
+    low: Fraction = Fraction(old_min)
+    out_low: Fraction = Fraction(new_min)
+    exact: Fraction = (Fraction(value) - low) * (
+        Fraction(new_max) - out_low
+    ) / (Fraction(old_max) - low) + out_low
+    try:
+        return float(exact)
+    except OverflowError:
+        return math.inf if exact > 0 else -math.inf
 
-    if old_range == 0:
-        raise ValueError(f'Input range ({low} to {high}) is empty')
 
-    if new_range == 0:
-        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
-
-    offset: float = number - low
+def _remap_float_arithmetic(
+    value: float,
+    old_min: float,
+    old_max: float,
+    new_min: float,
+    new_max: float,
+) -> float | None:
+    """Remap finite floats with the arithmetic of 4.2.2."""
+    offset: float = value - old_min
+    old_range: float = old_max - old_min
+    new_range: float = new_max - new_min
     product: float = offset * new_range
     if (
         (math.isinf(product) or product == 0)
@@ -593,9 +616,103 @@ def _remap_float(
             # A genuinely overflowing quotient keeps the original result.
             pass
         else:
-            return rounded + out_low
+            return rounded + new_min
 
-    return product / old_range + out_low
+    return product / old_range + new_min
+
+
+def _remap_nonfinite_value(
+    value: float,
+    old_min: _ExactReal,
+    old_max: _ExactReal,
+    new_min: _ExactReal,
+    new_max: _ExactReal,
+) -> float:
+    """Remap a nan or infinite value with the arithmetic of 4.2.2.
+
+    There is no exact result to save here, so every outcome of 4.2.2 stays,
+    its errors for bounds that do not survive the conversion to float
+    included.
+    """
+    low: float = float(old_min)
+    old_range: float = float(old_max) - low
+    out_low: float = float(new_min)
+    new_range: float = float(new_max) - out_low
+
+    if old_range == 0:
+        raise ValueError(f'Input range ({old_min} to {old_max}) is empty')
+
+    if new_range == 0:
+        raise ValueError(f'Output range ({new_min} to {new_max}) is empty')
+
+    return (value - low) * new_range / old_range + out_low
+
+
+def _remap_float(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> float:
+    """Remap with float arithmetic, exactly where a float would be lost."""
+    number: _ExactReal = _exact_real(value)
+    low: _ExactReal = _exact_real(old_min)
+    high: _ExactReal = _exact_real(old_max)
+    out_low: _ExactReal = _exact_real(new_min)
+    out_high: _ExactReal = _exact_real(new_max)
+
+    name: str
+    bound: _ExactReal
+    for name, bound in zip(
+        _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
+    ):
+        if isinstance(bound, float) and not math.isfinite(bound):
+            raise ValueError(f'{name} must be finite, got {bound!r}')
+
+    # The bounds are compared before anything is rounded: distinct ints that
+    # share a float are a range, and '0' next to 0 is an empty one.
+    if low == high:
+        raise ValueError(f'Input range ({low} to {high}) is empty')
+
+    if out_low == out_high:
+        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+
+    if isinstance(number, float) and not math.isfinite(number):
+        return _remap_nonfinite_value(number, low, high, out_low, out_high)
+
+    result: float | None
+    try:
+        float_number: float = float(number)
+        float_low: float = float(low)
+        float_high: float = float(high)
+        float_out_low: float = float(out_low)
+        float_out_high: float = float(out_high)
+    except OverflowError:
+        # An int or Fraction beyond the float range.
+        result = None
+    else:
+        if (
+            float_low == float_high
+            or float_out_low == float_out_high
+            or (float_number == float_low and number != low)
+        ):
+            # The conversion to float collapsed a range or the offset, which
+            # the exact numbers do not have at zero.
+            result = None
+        else:
+            result = _remap_float_arithmetic(
+                float_number,
+                float_low,
+                float_high,
+                float_out_low,
+                float_out_high,
+            )
+
+    if result is None:
+        return _remap_exact(number, low, high, out_low, out_high)
+
+    return result
 
 
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
@@ -794,6 +911,15 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     1e+200
     >>> remap(1e-200, 0.0, 1e-200, 0.0, 1e-200)
     1e-200
+
+    An ``int`` that is too large for a ``float``, and bounds that only differ
+    beyond the precision of a ``float``, are calculated exactly instead of
+    being converted first:
+
+    >>> remap(10**400, 0.0, 10**400, 0, 100)
+    100.0
+    >>> remap(2**53 + 1, 2**53, 2**53 + 1, 0.0, 1.0)
+    1.0
 
     I added using decimal.Decimal so floating point math errors can be avoided.
     Here is an example of a floating point math error
