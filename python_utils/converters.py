@@ -23,7 +23,7 @@ import re
 import sys
 import typing
 
-from python_utils import _aliases
+from python_utils import _aliases, _messages
 
 #: Numeric type variable for ``remap`` (any ``int``, ``float`` or ``Decimal``).
 _TN = typing.TypeVar('_TN', bound=_aliases.DecimalNumber)
@@ -148,7 +148,10 @@ def to_int(
     elif hasattr(regexp, 'search'):
         pass
     elif regexp is not None:
-        raise TypeError(f'unknown argument for regexp parameter: {regexp!r}')
+        raise TypeError(
+            'unknown argument for regexp parameter: '
+            f'{_messages.shown(regexp, repr)}'
+        )
 
     try:
         # An empty string is searched like any other, and other empty input
@@ -440,7 +443,7 @@ def scale_1024(
     # ``__float__`` or ``__index__``.
     kind: type[object] = typing.cast('type[object]', type(x))
     if not (hasattr(kind, '__float__') or hasattr(kind, '__index__')):
-        raise TypeError(f'x must be a number, got {x!r}')
+        raise TypeError(f'x must be a number, got {_messages.shown(x, repr)}')
 
     # A float here would leak into the returned power, which indexes a list
     # of prefixes.
@@ -546,6 +549,14 @@ def _is_inexact_real(number: object) -> bool:
     )
 
 
+def _empty_range(kind: str, low: object, high: object) -> ValueError:
+    """Return the error for an input or output range without a width."""
+    return ValueError(
+        f'{kind} range ({_messages.shown(low)} to {_messages.shown(high)}) '
+        'is empty'
+    )
+
+
 def _remap_int(
     value: typing.Any,
     old_min: typing.Any,
@@ -564,10 +575,10 @@ def _remap_int(
     new_range: int = out_high - out_low
 
     if old_range == 0:
-        raise ValueError(f'Input range ({low} to {high}) is empty')
+        raise _empty_range('Input', low, high)
 
     if new_range == 0:
-        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+        raise _empty_range('Output', out_low, out_high)
 
     # Floor division keeps the result integral.
     return (number - low) * new_range // old_range + out_low
@@ -668,10 +679,10 @@ def _remap_nonfinite_value(
     new_range: float = float(new_max) - out_low
 
     if old_range == 0:
-        raise ValueError(f'Input range ({old_min} to {old_max}) is empty')
+        raise _empty_range('Input', old_min, old_max)
 
     if new_range == 0:
-        raise ValueError(f'Output range ({new_min} to {new_max}) is empty')
+        raise _empty_range('Output', new_min, new_max)
 
     return (value - low) * new_range / old_range + out_low
 
@@ -701,10 +712,10 @@ def _remap_float(
     # The bounds are compared before anything is rounded: distinct ints that
     # share a float are a range, and '0' next to 0 is an empty one.
     if low == high:
-        raise ValueError(f'Input range ({low} to {high}) is empty')
+        raise _empty_range('Input', low, high)
 
     if out_low == out_high:
-        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+        raise _empty_range('Output', out_low, out_high)
 
     if isinstance(number, float) and not math.isfinite(number):
         return _remap_nonfinite_value(number, low, high, out_low, out_high)
@@ -829,10 +840,10 @@ def _remap_decimal_nonfinite_value(
     )
 
     if old_range == 0:
-        raise ValueError(f'Input range ({old_min} to {old_max}) is empty')
+        raise _empty_range('Input', old_min, old_max)
 
     if new_range == 0:
-        raise ValueError(f'Output range ({new_min} to {new_max}) is empty')
+        raise _empty_range('Output', new_min, new_max)
 
     product: decimal.Decimal = context.multiply(
         context.subtract(value, low), new_range
@@ -897,10 +908,10 @@ def _remap_decimal(
     probe: decimal.Context = wide.copy()
     probe.clear_traps()
     if _in_context(probe, low) == _in_context(probe, high):
-        raise ValueError(f'Input range ({low} to {high}) is empty')
+        raise _empty_range('Input', low, high)
 
     if _in_context(probe, out_low) == _in_context(probe, out_high):
-        raise ValueError(f'Output range ({out_low} to {out_high}) is empty')
+        raise _empty_range('Output', out_low, out_high)
 
     # The arithmetic of 4.2.2 runs first, in a copy of the caller's context,
     # so that the flags of a discarded attempt never reach the caller.

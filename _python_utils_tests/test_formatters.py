@@ -1,6 +1,7 @@
 """Tests for the formatting helpers in ``python_utils.formatters``."""
 
 import datetime
+import sys
 import types
 import typing
 from zoneinfo import ZoneInfo, available_timezones
@@ -416,6 +417,41 @@ def test_apply_recursive_passes_kwargs_to_function() -> None:
         suffixed, {'AbC': {'dE': 1}}, extra=5
     ) == {'AbC5': {'dE5': 1}}
     assert formatters.apply_recursive(suffixed, {'AbC': 1}) == {'AbCNone': 1}
+
+
+def _same(key: object) -> str:
+    """Convert every key to one name."""
+    return 'same'
+
+
+def test_apply_recursive_colliding_keys_beyond_the_int_digit_limit() -> None:
+    """Name colliding keys that CPython cannot write (R10).
+
+    Writing an int of more than ``sys.get_int_max_str_digits()`` digits
+    raises a ``ValueError`` of its own, which took the place of the message
+    about the keys.
+    """
+    huge: int = 10**5000
+    size: str = f'<int of {huge.bit_length()} bits>'
+    before: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        with pytest.raises(ValueError) as exc_info:
+            _apply_recursive(_same, {huge: 1, huge + 1: 2})
+
+        assert str(exc_info.value) == (
+            f"keys {size} and {size} both convert to 'same'"
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            _apply_recursive(_same, {(huge,): 1, 'b': 2})
+
+        assert str(exc_info.value) == (
+            "keys <tuple with too many digits to show> and 'b' both "
+            "convert to 'same'"
+        )
+    finally:
+        sys.set_int_max_str_digits(before)
 
 
 def test_apply_recursive_rejects_colliding_keys() -> None:
