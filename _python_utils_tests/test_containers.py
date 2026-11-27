@@ -3319,3 +3319,24 @@ def test_lazy_casted_dict_compared_with_itself_raises_cast_errors() -> None:
     with pytest.raises(ValueError):
         equal = lazy != same
     assert equal
+
+
+def test_lazy_casted_dict_pop_removes_same_object_stored_again() -> None:
+    """Take an entry that a cast removed and stored again for the same."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def restoring(value: str) -> int:
+        """Remove every entry and store the same object under key 1."""
+        values.clear()
+        values['1'] = value
+        return int(value)
+
+    values = lazy_with_cast(restoring)
+    stored: str = raw_items(values)[1]
+
+    assert values.pop('1') == 10
+    assert raw_items(values) == {}
+
+    values.update({'2': '20', '1': stored})
+    assert values.popitem() == (1, 10)
+    assert raw_items(values) == {}

@@ -36,10 +36,14 @@
   `False`, `d.get(1)` returned the raw `'10'` and now returns `None`, and
   `del d[1]` and `d.pop(1)` removed the item and now raise `KeyError`. A
   rejected key that cannot be hashed is missing as well: `[1] in d` and
-  `d.get([1])` raised `TypeError` and are now `False` and `None`. `pop` and `popitem` cast the value before they remove the
-  item, so a value cast that raises leaves the item in place. They remove
-  the entry they read: a value that the cast stores under the same key in
-  the meantime stays in the dictionary.
+  `d.get([1])` raised `TypeError` and are now `False` and `None`. `pop` and
+  `popitem` cast the value before they remove the item, so a value cast
+  that raises leaves the item in place. They remove the entry while its key
+  still holds the object they read: another object that the cast stores
+  under the same key in the meantime stays in the dictionary. The stored
+  object is what identifies the entry, so a cast that removes the key and
+  stores the same object under it again leaves an entry that is taken for
+  the one that was read, and it is removed.
   `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
   returned it. It now raises the `ValueError` of the value cast and stores
   nothing. A value that a cast stores under the missing key itself is kept
