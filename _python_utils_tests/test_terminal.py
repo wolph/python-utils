@@ -39,6 +39,10 @@ class FakeTerminal:
         tput: The output of ``tput cols`` and ``tput lines``, ``None`` when
             ``tput`` cannot be run.
         tput_calls: The commands that were run through ``subprocess.Popen``.
+        tput_hangs: How many waits of a ``tput`` process run into their
+            timeout before the process answers.
+        processes: The ``tput`` processes that were started.
+        ttys: The standard file descriptors for which ``os.isatty`` is true.
     """
 
     def __init__(self) -> None:
@@ -48,6 +52,13 @@ class FakeTerminal:
         self.controlling: tuple[int, int] | None = None
         self.tput: tuple[bytes, bytes] | None = None
         self.tput_calls: list[list[str]] = []
+        self.tput_hangs: int = 0
+        self.processes: list[FakeProcess] = []
+        self.ttys: set[int] = set()
+
+    def isatty(self, fd: int) -> bool:
+        """Stand in for ``os.isatty``."""
+        return fd in self.ttys
 
     def get_terminal_size(self, fd: int = 1) -> os.terminal_size:
         """Stand in for ``os.get_terminal_size``."""
@@ -81,27 +92,55 @@ class FakeTerminal:
         if self.tput is None:
             raise FileNotFoundError(2, 'No such file or directory', 'tput')
 
-        return FakeProcess(self.tput[command == ['tput', 'lines']])
+        process: FakeProcess = FakeProcess(
+            command, self.tput[command == ['tput', 'lines']], self.tput_hangs
+        )
+        self.processes.append(process)
+        return process
 
 
 class FakeProcess:
-    """The result of a ``tput`` call."""
+    """A ``tput`` process.
 
-    def __init__(self, output: bytes) -> None:
+    Attributes:
+        command: The command that was started.
+        output: What the command prints.
+        hangs: How many waits run into their timeout before it answers.
+        timeouts: The timeout of every wait, in order.
+        killed: Whether the process was killed.
+    """
+
+    def __init__(self, command: list[str], output: bytes, hangs: int) -> None:
         """Store the output of the command."""
+        self.command: list[str] = command
         self.output: bytes = output
+        self.hangs: int = hangs
+        self.timeouts: list[float | None] = []
+        self.killed: bool = False
 
-    def communicate(self, input: object = None) -> tuple[bytes, bytes]:
-        """Return the output and an empty standard error."""
+    def communicate(
+        self, input: object = None, timeout: float | None = None
+    ) -> tuple[bytes, bytes]:
+        """Return the output and an empty standard error, or time out."""
+        self.timeouts.append(timeout)
+        if len(self.timeouts) <= self.hangs:
+            assert timeout is not None, 'a wait without a timeout hangs'
+            raise subprocess.TimeoutExpired(self.command, timeout)
+
         return self.output, b''
+
+    def kill(self) -> None:
+        """Record that the process was killed."""
+        self.killed = True
 
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeTerminal:
     """Replace every source of a terminal size with a ``FakeTerminal``.
 
-    IPython, ``blessings`` and the Windows console are switched off, and
-    ``COLUMNS`` and ``LINES`` are unset. A test switches on what it needs.
+    IPython, ``blessings`` and the Windows console are switched off,
+    ``COLUMNS`` and ``LINES`` are unset and no standard stream is a
+    terminal. A test switches on what it needs.
     """
     fake_terminal: FakeTerminal = FakeTerminal()
     real_open: collections.abc.Callable[..., int] = os.open
@@ -142,6 +181,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeTerminal:
         os, 'get_terminal_size', fake_terminal.get_terminal_size
     )
     monkeypatch.setattr(os, 'ctermid', fake_terminal.ctermid, raising=False)
+    monkeypatch.setattr(os, 'isatty', fake_terminal.isatty)
     monkeypatch.setattr(os, 'open', fake_open)
     monkeypatch.setattr(os, 'close', fake_close)
     monkeypatch.setattr(subprocess, 'Popen', fake_terminal.popen)
@@ -203,12 +243,67 @@ def test_tput_where_the_ioctl_does_not_exist(
     """
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
     assert terminal.get_terminal_size() == (99, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
+    assert [process.timeouts for process in fake.processes] == [[1.0], [1.0]]
 
     fake.tput = None
     assert terminal.get_terminal_size() == (79, 24)
+
+
+@pytest.mark.parametrize('ttys', [(), (0,), (1,), (2,), (0, 1, 2)], ids=str)
+def test_tput_needs_a_stream_that_is_a_terminal(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    ttys: tuple[int, ...],
+) -> None:
+    """Leave ``tput`` alone when no standard stream is a terminal (R4-08).
+
+    Without a terminal ``tput`` prints the size of the terminfo entry that
+    ``TERM`` names, which a detached process would report as measured.
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = set(ttys)
+    fake.tput = (b'100\n', b'40\n')
+    if ttys:
+        assert terminal.get_terminal_size() == (99, 40)
+        assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
+    else:
+        assert terminal.get_terminal_size() == (79, 24)
+        assert fake.tput_calls == []
+
+
+def test_tput_stays_unused_where_the_ioctl_exists(fake: FakeTerminal) -> None:
+    """Keep the ioctl as the authority where the platform has it."""
+    fake.ttys = {0, 1, 2}
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.tput_calls == []
+
+
+@pytest.mark.parametrize('hangs', [1, 2])
+def test_tput_that_hangs_is_given_up(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, hangs: int
+) -> None:
+    """Wait for ``tput`` with a timeout, and count none as no answer (R4-08).
+
+    The process is killed and gets one more bounded wait to be collected.
+    With ``hangs=2`` that wait times out as well, and the size is still
+    the default. No wait is without a timeout.
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {1}
+    fake.tput = (b'100\n', b'40\n')
+    fake.tput_hangs = hangs
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.tput_calls == [['tput', 'cols']]
+    (process,) = fake.processes
+    assert process.killed
+    assert process.timeouts == [1.0, 1.0]
 
 
 @pytest.mark.parametrize(
@@ -683,6 +778,7 @@ def test_tput_needs_positive_sizes(
     """Accept the size from ``tput`` only when both are positive."""
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
     fake.tput = output
     assert terminal.get_terminal_size() == expected
 
@@ -774,5 +870,9 @@ def test_windows_console_through_get_terminal_size(
     monkeypatch.setattr(
         ctypes, 'windll', FakeConsole(None).windll, raising=False
     )
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.tput_calls == []
+
+    fake.ttys = {2}
     assert terminal.get_terminal_size() == (79, 24)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]

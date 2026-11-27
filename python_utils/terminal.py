@@ -34,6 +34,9 @@ _OptionalStrDimensions = _StrDimensions | None
 #: The size that is reported when nothing can be measured, before the last
 #: column is taken off.
 _DEFAULT: Dimensions = (80, 24)
+#: The seconds that one ``tput`` call gets to answer, and to end once it is
+#: killed. ``get_terminal_size`` is called while a progress bar starts.
+_TPUT_TIMEOUT: float = 1.0
 
 
 def _has_ioctl() -> bool:
@@ -53,6 +56,53 @@ def _has_ioctl() -> bool:
         return False
 
     return hasattr(fcntl, 'ioctl') and hasattr(termios, 'TIOCGWINSZ')
+
+
+def _has_terminal() -> bool:
+    """Return whether a standard stream of this process is a terminal.
+
+    Returns:
+        ``True`` when standard input, output or error is a terminal.
+    """
+    return any(os.isatty(descriptor) for descriptor in (0, 1, 2))
+
+
+def _tput(capability: str) -> int:
+    """Return the number that ``tput`` prints for ``capability``.
+
+    Args:
+        capability: The terminfo capability, ``cols`` or ``lines``.
+
+    Returns:
+        The value of the capability.
+
+    Raises:
+        subprocess.TimeoutExpired: When ``tput`` does not answer within
+            ``_TPUT_TIMEOUT`` seconds. The process is killed.
+        OSError: When ``tput`` cannot be started.
+        ValueError: When ``tput`` prints something else than a number.
+    """
+    import subprocess
+
+    process: subprocess.Popen[bytes] = subprocess.Popen(
+        ['tput', capability],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    output: tuple[bytes, bytes]
+    try:
+        output = process.communicate(input=None, timeout=_TPUT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        # Collect the process, with a limit as well: something that holds
+        # its pipes open could keep this wait from ever returning.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(input=None, timeout=_TPUT_TIMEOUT)
+
+        raise
+
+    return int(output[0])
 
 
 def _is_usable(size: tuple[int | None, int | None]) -> bool:
@@ -175,6 +225,11 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     number and a zero for the other is not usable, and its one number is
     not carried over to the next terminal or to the default.
 
+    On a platform without the window size ioctl, ``tput`` is asked last,
+    and only when a standard stream is a terminal: a process without one
+    gets the default. A ``tput`` that does not answer within a second
+    counts as no answer.
+
     A size counts only when its width and its height are both positive,
     whichever source it comes from. The column is taken off only when
     another one is left, so the width is never 0.
@@ -248,10 +303,12 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         if size is not None:
             return size
 
-    if not _has_ioctl():
+    if not _has_ioctl() and _has_terminal():
         # needed for window's python in cygwin's xterm! Where the ioctl
         # exists it has answered above: no terminal is attached, and `tput`
-        # would only print the size from the terminfo entry.
+        # would only print the size from the terminfo entry. It prints that
+        # for a process without a terminal on any platform, so it is only
+        # asked when a standard stream is a terminal.
         with contextlib.suppress(Exception):
             size = _measured(_get_terminal_size_tput(), requested)
             if size is not None:
@@ -304,30 +361,16 @@ def _get_terminal_size_tput() -> OptionalDimensions:  # pragma: no cover
     """Return the terminal size by shelling out to ``tput``.
 
     This is mainly needed for Windows Python running under Cygwin's xterm.
+    Each ``tput`` call is given ``_TPUT_TIMEOUT`` seconds, and a call that
+    takes longer counts as no answer.
 
     Returns:
         The ``(width, height)`` in cells, or ``None`` on any failure.
     """
     # get terminal width src: http://stackoverflow.com/questions/263890/
     try:
-        import subprocess
-
-        proc = subprocess.Popen(
-            ['tput', 'cols'],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        output = proc.communicate(input=None)
-        w = int(output[0])
-        proc = subprocess.Popen(
-            ['tput', 'lines'],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        output = proc.communicate(input=None)
-        h = int(output[0])
+        w = _tput('cols')
+        h = _tput('lines')
     except Exception:
         return None
     else:
