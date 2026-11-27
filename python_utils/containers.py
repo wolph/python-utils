@@ -1419,11 +1419,16 @@ class UniqueList(list[HT]):
         """
         Sorts the list in place and keeps the membership in sync.
 
-        The list is empty while it is sorted. A key function that adds to
-        the list in the meantime leaves a value in the membership set that
-        is not in the list afterwards, so the set is rebuilt from the list
-        when the sort ends, whether it succeeded or not. As in `_release`,
-        the set stays as it is when it cannot be rebuilt.
+        The list is empty while it is sorted, and a sort ends with the
+        items it started with: what a key function adds to the list or
+        removes from it in the meantime is discarded. The membership set
+        does see those changes, so the set of the moment the sort started
+        is put back when the sort ends, whether it succeeded or not.
+
+        The set is copied and never built again from the items. That does
+        not call `__iter__`, which a subclass can override, and it does not
+        hash the items, which can fail for an item that changed after it
+        was added.
 
         Args:
             key (Callable[[HT], typing.Any] | None, optional): Returns the
@@ -1431,12 +1436,12 @@ class UniqueList(list[HT]):
             reverse (bool, optional): Sort in descending order. Defaults to
                 False.
         """
+        members: set[HT] = self._set.copy()
         sort: typing.Any = super().sort
         try:
             sort(key=key, reverse=reverse)
         finally:
-            with contextlib.suppress(Exception):
-                self._set = set(self)
+            self._set = members
 
     def _find_duplicates(
         self,

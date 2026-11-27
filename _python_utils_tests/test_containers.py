@@ -2383,3 +2383,74 @@ def test_unique_list_slice_is_checked_before_the_values() -> None:
 
     assert values == [7, 2, 3]
     assert 9 not in values
+
+
+class VisibleUniqueList(containers.UniqueList[int]):
+    """A list that hides its negative items from iteration."""
+
+    def __iter__(self) -> collections.abc.Iterator[int]:
+        """Iterate over the items that are not negative."""
+        return (value for value in super().__iter__() if value >= 0)
+
+
+def test_unique_list_sort_with_filtered_iter() -> None:
+    """Keep the hidden items of a filtering subclass members in a sort."""
+    base: type[list[int]] = list
+    values: VisibleUniqueList = VisibleUniqueList(
+        3, -1, 2, on_duplicate='raise'
+    )
+    values.sort()
+
+    assert list(values) == [2, 3]
+    assert list(base.__iter__(values)) == [-1, 2, 3]
+    assert sorted(vars(values)['_set']) == [-1, 2, 3]
+    assert -1 in values
+    with pytest.raises(ValueError, match='Duplicate value: -1'):
+        values.append(-1)
+    assert list(base.__iter__(values)) == [-1, 2, 3]
+
+
+def test_unique_list_sort_key_that_appends_with_broken_hash() -> None:
+    """Drop what a sort key appended without hashing the items again."""
+    first: BrokenHash = BrokenHash()
+    second: BrokenHash = BrokenHash()
+    extra: BrokenHash = BrokenHash()
+    values: containers.UniqueList[BrokenHash] = containers.UniqueList(
+        first, second
+    )
+
+    def appending(value: BrokenHash) -> int:
+        """Append to the list that is being sorted."""
+        values.append(extra)
+        return id(value)
+
+    first.broken = True
+    second.broken = True
+    with pytest.raises(ValueError, match='list modified during sort'):
+        values.sort(key=appending)
+
+    members: set[BrokenHash] = vars(values)['_set']
+    assert sorted(values, key=id) == sorted([first, second], key=id)
+    assert len(members) == 2
+    assert extra not in members
+    values.append(extra)
+    assert values[-1] is extra
+
+
+def test_unique_list_sort_key_that_clears() -> None:
+    """Keep the membership of the items that a sort puts back."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+
+    def clearing(value: int) -> int:
+        """Clear the list that is being sorted."""
+        values.clear()
+        return value
+
+    values.sort(key=clearing)
+
+    assert values == [1, 2, 3]
+    assert sorted(vars(values)['_set']) == [1, 2, 3]
+    with pytest.raises(ValueError, match='Duplicate value: 1'):
+        values.append(1)
