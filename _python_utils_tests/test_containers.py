@@ -2454,3 +2454,99 @@ def test_unique_list_sort_key_that_clears() -> None:
     assert sorted(vars(values)['_set']) == [1, 2, 3]
     with pytest.raises(ValueError, match='Duplicate value: 1'):
         values.append(1)
+
+
+def lazy_with_cast(
+    cast: collections.abc.Callable[[typing.Any], typing.Any],
+) -> containers.LazyCastedDict[typing.Any, typing.Any]:
+    """Return ``lazy_numbers()`` with the given value cast."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(int, cast)
+    )
+    values.update({'1': '10', '2': '20', '3': '30'})
+    return values
+
+
+def test_lazy_casted_dict_pop_keeps_replacement_by_cast() -> None:
+    """Leave an entry alone that the value cast of ``pop`` replaced."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def replacing(value: str) -> int:
+        """Store another value under the key that is being popped."""
+        if value == '10':
+            values['1'] = '99'
+
+        return int(value)
+
+    values = lazy_with_cast(replacing)
+
+    assert values.pop('1') == 10
+    assert raw_items(values) == {1: '99', 2: '20', 3: '30'}
+    assert values.pop('1') == 99
+    assert raw_items(values) == {2: '20', 3: '30'}
+
+
+def test_lazy_casted_dict_pop_entry_removed_by_cast() -> None:
+    """Return the value when the value cast of ``pop`` removed the entry."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def removing(value: str) -> int:
+        """Remove every entry while one of them is being popped."""
+        values.clear()
+        return int(value)
+
+    values = lazy_with_cast(removing)
+
+    assert values.pop('1') == 10
+    assert raw_items(values) == {}
+    values.update({'1': '10', '2': '20'})
+    assert values.popitem() == (2, 20)
+    assert raw_items(values) == {}
+
+
+def test_lazy_casted_dict_popitem_keeps_replacement_by_cast() -> None:
+    """Leave an entry alone that the value cast of ``popitem`` replaced."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def replacing(value: str) -> int:
+        """Replace the last entry once and add one after it."""
+        if value == '30':
+            values['3'] = '99'
+        elif value == '20':
+            values['4'] = '40'
+
+        return int(value)
+
+    values = lazy_with_cast(replacing)
+
+    assert values.popitem() == (3, 30)
+    assert raw_items(values) == {1: '10', 2: '20', 3: '99'}
+    assert values.popitem() == (3, 99)
+    # The entry that was read is removed, not the one the cast added.
+    assert values.popitem() == (2, 20)
+    assert raw_items(values) == {1: '10', 4: '40'}
+
+
+@pytest.mark.parametrize(
+    'dict_type,stored',
+    [(containers.CastedDict, 70), (containers.LazyCastedDict, '70')],
+)
+def test_casted_dict_setdefault_keeps_entry_added_by_cast(
+    dict_type: CastedDictType, stored: typing.Any
+) -> None:
+    """Return the entry that the value cast stored under the missing key."""
+    values: containers.CastedDictBase[typing.Any, typing.Any]
+
+    def storing(value: typing.Any) -> int:
+        """Store a value under the key that ``setdefault`` is filling."""
+        if value == '50':
+            values['5'] = '70'
+
+        return int(value)
+
+    values = dict_type(int, storing)
+
+    assert values.setdefault('5', '50') == 70
+    assert raw_items(values) == {5: stored}
+    assert values.setdefault('5', '60') == 70
+    assert values.setdefault('6', '60') == 60
