@@ -542,6 +542,8 @@ UNUSABLE_SIZES: list[typing.Any] = [
     1.5,
     2.5,
     -2.0,
+    2.5 + 0j,
+    0j,
     float('inf'),
     -float('inf'),
     float('nan'),
@@ -551,8 +553,8 @@ UNUSABLE_SIZES: list[typing.Any] = [
     fractions.Fraction(5, 2),
 ]
 
-#: Sizes that are no number at all, or one without an order.
-WRONG_TYPE_SIZES: list[typing.Any] = ['2', b'2', None, 2 + 0j, [2]]
+#: Sizes that are no number at all, or one with an imaginary part.
+WRONG_TYPE_SIZES: list[typing.Any] = ['2', b'2', None, 2 + 1j, [2]]
 
 #: Sizes that equal an integer of at least 1, with the batches they give
 #: for the numbers 0 to 4.
@@ -561,6 +563,8 @@ USABLE_SIZES: list[tuple[typing.Any, list[list[int]]]] = [
     (2.0, [[0, 1], [2, 3], [4]]),
     (decimal.Decimal(2), [[0, 1], [2, 3], [4]]),
     (fractions.Fraction(4, 2), [[0, 1], [2, 3], [4]]),
+    # A size that does not compare with 1, but equals 2 all the same.
+    (2 + 0j, [[0, 1], [2, 3], [4]]),
     (True, [[0], [1], [2], [3], [4]]),
     (1, [[0], [1], [2], [3], [4]]),
     (5, [[0, 1, 2, 3, 4]]),
@@ -574,6 +578,7 @@ USABLE_SIZE_IDS: list[str] = [
     '2.0',
     'Decimal(2)',
     'Fraction(4, 2)',
+    '2 + 0j',
     'True',
     '1',
     '5',
@@ -668,7 +673,7 @@ async def test_abatcher_rejects_unusable_size_with_interval(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('batch_size', ['2', b'2', 2 + 0j, [2]], ids=repr)
+@pytest.mark.parametrize('batch_size', ['2', b'2', 2 + 1j, [2]], ids=repr)
 @pytest.mark.parametrize('interval', [None, 10])
 async def test_abatcher_rejects_size_of_wrong_type(
     batch_size: typing.Any, interval: int | None
