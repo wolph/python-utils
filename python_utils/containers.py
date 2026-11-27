@@ -1866,13 +1866,17 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         elif isinstance(other, tuple):
             return tuple(self) == other
         elif isinstance(other, (set, frozenset)):
+            # One pass over the deque for the items and their number. A
+            # subclass can iterate over other items than it stores, and
+            # hashing an item can change the deque.
+            listed: list[T] = list(self)
             try:
-                items: set[T] = set(self)
+                items: set[T] = set(listed)
             except TypeError:
                 # An unhashable item cannot be in a set.
                 return False
 
-            return len(items) == len(self) and items == other
+            return len(items) == len(listed) and items == other
         else:
             return super().__eq__(other)
 

@@ -2956,3 +2956,30 @@ def test_sliceable_deque_slice_index_that_changes_the_deque(
     assert index.uses == 1
     assert list(values) == [1, 2, 3, 4, 5]
     assert list(part) == [1, 2, 3, 4, 5][slice(*parts)]
+
+
+class VisibleDeque(containers.SliceableDeque[int]):
+    """A deque that hides its negative items from iteration."""
+
+    def __iter__(self) -> collections.abc.Iterator[int]:
+        """Iterate over the items that are not negative."""
+        return (value for value in super().__iter__() if value >= 0)
+
+
+@pytest.mark.parametrize('set_type', [set, frozenset])
+def test_sliceable_deque_eq_set_with_own_iter(
+    set_type: type[collections.abc.Set[int]],
+) -> None:
+    """Compare the items that the ``__iter__`` of a subclass shows."""
+    constructor: typing.Any = set_type
+    values: VisibleDeque = VisibleDeque([-1, 1, 2])
+    repeated: VisibleDeque = VisibleDeque([-1, 1, 1])
+    hidden: VisibleDeque = VisibleDeque([-1, -2])
+
+    assert (values == constructor({1, 2})) is True
+    assert (values != constructor({1, 2})) is False
+    assert (values == constructor({-1, 1, 2})) is False
+    assert (repeated == constructor({1})) is False
+    assert (hidden == constructor()) is True
+    assert values == [1, 2]
+    assert values == (1, 2)
