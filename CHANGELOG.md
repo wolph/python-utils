@@ -12,6 +12,16 @@
   first such call. Ordinary float rounding, integer floor division and
   Decimal arithmetic are unchanged.
 
+### Special values in containers
+
+- Read a stored `None` back as `None` from a `LazyCastedDict`. After
+  `d = LazyCastedDict(int, int)` and `d.setdefault('4')`, 4.2.2 raised
+  `TypeError` for `d[4]`, `d.get(4)`, `list(d.values())` and
+  `list(d.items())`, which made every other entry unreadable through
+  iteration as well. They now return `None`, because the lazy value cast
+  skips a stored `None`. This also changes `LazyCastedDict(None, str)`, which
+  returned `'None'` for a stored `None` and now returns `None`.
+
 ## 4.2.2 - 2026-11-13
 
 - Format naive datetimes outside the platform's timestamp range in

@@ -1343,3 +1343,31 @@ def test_lazy_casted_dict_get_positional_override() -> None:
     values = PositionalGet(int, int)
     values['1'] = '2'
     assert values.get(1) == 2
+
+
+def test_lazy_casted_dict_reads_none_uncast() -> None:
+    """Read a stored ``None`` back as ``None`` through every lazy read."""
+    values: containers.LazyCastedDict[int, typing.Any] = (
+        containers.LazyCastedDict(int, int)
+    )
+    values.update({'1': '10'})
+    values.setdefault('4')
+
+    assert raw_items(values) == {1: '10', 4: None}
+    assert values[4] is None
+    assert values.get(4) is None
+    assert values.get(4, 0) is None
+    assert list(values.values()) == [10, None]
+    assert list(values.items()) == [(1, 10), (4, None)]
+
+
+def test_lazy_casted_dict_none_with_str_cast() -> None:
+    """Keep ``None`` as it is for a value cast that would accept it."""
+    values: containers.LazyCastedDict[str, typing.Any] = (
+        containers.LazyCastedDict(None, str)
+    )
+    values['spam'] = None
+    values['eggs'] = 5
+
+    assert values['spam'] is None
+    assert list(values.values()) == [None, '5']

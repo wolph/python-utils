@@ -476,6 +476,16 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
     [(1, 2), ('3', '4'), ('5', '6'), ('7', '8')]
     >>> d['3']
     '4'
+
+    A stored `None` is read back as `None` and never reaches the value
+    cast, so that `setdefault(key)` leaves a value that every read accepts:
+
+    >>> d = LazyCastedDict(int, int)
+    >>> d.setdefault('1')
+    >>> d[1] is None
+    True
+    >>> list(d.values())
+    [None]
     """
 
     def __setitem__(self, key: typing.Any, value: typing.Any) -> None:
@@ -494,7 +504,7 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
     def __getitem__(self, key: typing.Any) -> VT:
         """
         Gets the item from the dictionary, casting the value if a value cast
-        callable is provided.
+        callable is provided. A stored `None` is returned as it is.
 
         Args:
             key (typing.Any): The key to get from the dictionary.
@@ -505,9 +515,24 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         if self._key_cast is not None:
             key = self._key_cast(key)
 
-        value = super().__getitem__(key)
+        value: VT = self._cast_read_value(super().__getitem__(key))
+        return value
 
-        if self._value_cast is not None:
+    def _cast_read_value(self, value: typing.Any) -> typing.Any:
+        """
+        Casts a stored value on its way out of the dictionary.
+
+        A stored `None` is returned as it is. `setdefault(key)` stores it
+        without a cast, and most value casts would raise for it.
+
+        Args:
+            value (typing.Any): The value as it is stored.
+
+        Returns:
+            typing.Any: The value, cast when a value cast is set and the
+                value is not None.
+        """
+        if value is not None and self._value_cast is not None:
             value = self._value_cast(value)
 
         return value
@@ -532,7 +557,8 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Value conversion errors propagate just as they do for indexed reads.
         A key that the key cast rejects cannot have been stored, so it is
         missing. A missing default is not converted or stored, and
-        ``__missing__`` is not called, as with ``dict.get``.
+        ``__missing__`` is not called, as with ``dict.get``. A stored ``None``
+        is returned as it is.
         """
         if self._key_cast is not None:
             try:
@@ -542,16 +568,14 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         value = super().get(key, _MISSING)
         if value is _MISSING:
             return default
-        if self._value_cast is not None:
-            value = self._value_cast(value)
-        return value
+        return self._cast_read_value(value)
 
     def items(  # type: ignore[override]
         self,
     ) -> collections.abc.Generator[tuple[KT, VT], None, None]:
         """
         Returns a generator of the dictionary's items, casting the values if a
-        value cast callable is provided.
+        value cast callable is provided. A stored `None` is not cast.
 
         Yields:
             Generator[tuple[KT, VT], None, None]: A generator of
@@ -561,12 +585,12 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             yield from super().items()
         else:
             for key, value in super().items():
-                yield key, self._value_cast(value)
+                yield key, self._cast_read_value(value)
 
     def values(self) -> collections.abc.Generator[VT, None, None]:  # type: ignore[override]
         """
         Returns a generator of the dictionary's values, casting the values if a
-        value cast callable is provided.
+        value cast callable is provided. A stored `None` is not cast.
 
         Yields:
             Generator[VT, None, None]: A generator of the dictionary's
@@ -576,7 +600,7 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             yield from super().values()
         else:
             for value in super().values():
-                yield self._value_cast(value)
+                yield self._cast_read_value(value)
 
 
 class UniqueList(list[HT]):
