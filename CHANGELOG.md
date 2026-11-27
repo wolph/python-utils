@@ -71,7 +71,10 @@
   10**400))` raised `OverflowError` after its first sleep in 4.2.2 and now
   raises the `ValueError` before the first item. A `decimal.Decimal`
   multiplier raised `TypeError` after the first sleep and is now used as
-  its float.
+  its float. Whether a multiplier is negative is decided by the number
+  itself, so `interval_multiplier=fractions.Fraction(-1, 10**400)`, whose
+  float is `-0.0`, raises the `ValueError` as well. A multiplier of zero
+  stays accepted, `-0.0` included.
 - Never sleep more than `2**31 - 1` seconds in `timeout_generator` and
   `aio_timeout_generator`. A longer sleep, an infinite one included,
   becomes a sleep until the timeout. `timeout_generator(0.5, float('inf'))`

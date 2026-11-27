@@ -179,6 +179,20 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
     )
 
 
+def _is_negative(value: typing.Any) -> bool:
+    """Tell whether a number that is not nan is below zero, by itself.
+
+    The float of a number can lose its sign: ``Fraction(-1, 10**400)`` and
+    ``Decimal('-1e-400')`` both become ``-0.0``, which is not below zero.
+    A value that compares with nothing is not negative here, and its float
+    decides.
+    """
+    try:
+        return bool(value < 0)
+    except TypeError:
+        return False
+
+
 def _backoff_arguments(
     interval: _aliases.delta_type,
     interval_multiplier: float,
@@ -204,8 +218,12 @@ def _backoff_arguments(
         )
 
     multiplier: float = _multiplier_to_float(interval_multiplier)
-    # False for nan as well, which compares false with everything.
-    if not 0 <= multiplier < _durations.INFINITY:
+    # False for nan as well, which compares false with everything. The
+    # sign is that of the number itself and is only asked for a float that
+    # passed, so a nan is never compared.
+    if not 0 <= multiplier < _durations.INFINITY or _is_negative(
+        interval_multiplier
+    ):
         raise ValueError(
             'interval_multiplier must be finite and not negative: '
             f'{_special.describe(interval_multiplier)}'
