@@ -2828,3 +2828,63 @@ def test_sliceable_deque_index_needs_an_integer(index: typing.Any) -> None:
         values[index]
 
     assert str(raised.value) == str(expected.value)
+
+
+class AlwaysEqual:
+    """An object that claims to be equal to everything."""
+
+    def __eq__(self, other: object) -> bool:
+        """Compare equal to any object."""
+        return True
+
+    def __hash__(self) -> int:
+        """Hash like the policy it pretends to be."""
+        return hash('ignore')
+
+
+class LoudPolicy(str):
+    """A string that compares equal to every other string."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        """Compare equal to any string."""
+        return isinstance(other, str)
+
+    def __hash__(self) -> int:
+        """Hash like the text."""
+        return str.__hash__(self)
+
+
+def test_unique_list_on_duplicate_needs_a_string() -> None:
+    """Refuse a policy that only claims to equal one of the literals."""
+    policy: typing.Any = AlwaysEqual()
+    with pytest.raises(ValueError, match="on_duplicate must be 'ignore'"):
+        containers.UniqueList(1, 2, on_duplicate=policy)
+
+    loud: typing.Any = LoudPolicy('bogus')
+    with pytest.raises(ValueError, match="got 'bogus'"):
+        containers.UniqueList(1, 2, on_duplicate=loud)
+
+
+@pytest.mark.parametrize('literal', ['ignore', 'raise'])
+def test_unique_list_on_duplicate_is_stored_as_the_literal(
+    literal: containers.OnDuplicate,
+) -> None:
+    """Store the plain literal for a string subclass with that text."""
+    policy: typing.Any = LoudPolicy(literal)
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, on_duplicate=policy
+    )
+
+    assert type(values.on_duplicate) is str
+    assert values.on_duplicate == literal
+    if literal == 'raise':
+        with pytest.raises(ValueError, match='Duplicate value: 1'):
+            values.append(1)
+    else:
+        values.append(1)
+        with pytest.raises(RuntimeError, match='ignore mode'):
+            values[0:1] = [7]
+
+    assert values == [1, 2]
