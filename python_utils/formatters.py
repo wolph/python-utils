@@ -71,12 +71,19 @@ def camel_to_underscore(name: str) -> str:
 
 
 def apply_recursive(
-    function: collections.abc.Callable[[str], str],
+    function: collections.abc.Callable[..., str],
     data: _aliases.OptionalScope = None,
     **kwargs: typing.Any,
 ) -> _aliases.OptionalScope:
     """
     Apply a function to all keys in a scope recursively.
+
+    Extra keyword arguments are passed on to ``function`` with every key:
+
+    >>> def prefix(key: str, prefix: str = '') -> str:
+    ...     return prefix + key
+    >>> apply_recursive(prefix, {'spam': {'eggs': 1}}, prefix='x_')
+    {'x_spam': {'x_eggs': 1}}
 
     >>> apply_recursive(camel_to_underscore, {'SpamEggsAndBacon': 'spam'})
     {'spam_eggs_and_bacon': 'spam'}
@@ -102,7 +109,7 @@ def apply_recursive(
 
     elif isinstance(data, dict):
         return {
-            function(key): apply_recursive(function, value, **kwargs)
+            function(key, **kwargs): apply_recursive(function, value, **kwargs)
             for key, value in data.items()
         }
     else:
