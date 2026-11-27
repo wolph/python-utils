@@ -21,6 +21,44 @@
   iteration as well. They now return `None`, because the lazy value cast
   skips a stored `None`. This also changes `LazyCastedDict(None, str)`, which
   returned `'None'` for a stored `None` and now returns `None`.
+- Cast in every read of a `LazyCastedDict`, as `d[key]` and `d.get(key)`
+  already did. With `d = LazyCastedDict(int, int)` holding `'1': '10'`,
+  `d.pop(1)`, `d.popitem()` and `d.setdefault('1', '99')` returned the raw
+  `'10'` in 4.2.2 and now return `10`, or `(1, 10)` for `popitem`. The key
+  of `in`, `del` and `pop` is cast like the key of an indexed read: `'1' in d`
+  was `False` and is now `True`, and `del d['1']` and `d.pop('1')` raised
+  `KeyError` and now remove the item. A key that the key cast rejects is
+  still missing, so `'spam' in d` stays `False` and `del d['spam']` stays a
+  `KeyError`. `pop` and `popitem` cast the value before they remove the
+  item, so a value cast that raises leaves the item in place.
+  `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
+  returned it. It now raises the `ValueError` of the value cast and stores
+  nothing.
+- Return a casted dict from `copy()` and `|` on a `CastedDict` and a
+  `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in
+  4.2.2, which no longer cast what was stored in it afterwards. Both now
+  return the class of `d` with the same casts and instance attributes. The
+  stored items are taken over as they are, without a second cast and without
+  calling `__init__`, `__setstate__` or an overridden `__iter__`,
+  `__getitem__` or `__setitem__`. The items of `other` go through `update`,
+  so they win and are cast once, where 4.2.2 kept them as they were:
+  `CastedDict(int, int) | {'1': '2'}` was `{'1': '2'}` and is now `{1: 2}`.
+  An `other` of the same class with the identical casts is taken over as it
+  is stored. `d | other` still needs a `dict` on the right.
+- Add the cast items of a `LazyCastedDict` to a plain `dict` on the left of
+  a union. With the dict above, `{} | d` was `{1: '10'}` and is now
+  `{1: 10}`. The result is still a plain `dict`, for a `CastedDict` as well.
+- Compare a `LazyCastedDict` by the values a read returns. With the dict
+  above, `d == {1: 10}` was `False` and is now `True`, and `d == {1: '10'}`
+  was `True` and is now `False`. `!=` is the opposite of `==`. A comparison
+  between two casted dicts compares the cast items of both, in either order.
+  For a `CastedDict` the stored values are the cast values, so its results
+  do not change. Because the comparison and the union with a plain `dict` on
+  the left read every value, a stored value that the value cast refuses
+  raises there as it does in `list(d.values())`: after `d['2'] = 'spam'`,
+  `d == {}` was `False` and `{} | d` returned the raw values, and both now
+  raise `ValueError`. `d.copy()` and `d | other` do not cast and do not
+  raise.
 - Refuse a `key_cast` or `value_cast` that is neither `None` nor callable
   when a `CastedDict` or `LazyCastedDict` is created. `CastedDict({'a': 1})`
   returned `{}` in 4.2.2, because the mapping was taken for the key cast, and

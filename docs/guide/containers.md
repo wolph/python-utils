@@ -24,6 +24,23 @@ Use the subscription syntax to keep type checkers happy:
 d: containers.CastedDict[int, int] = containers.CastedDict(int, int)
 ```
 
+`copy()` and `d | other` return a `CastedDict` with the same casts, so later
+assignments to the result are cast as well. The values that are already
+stored are not cast a second time:
+
+```python
+c = d.copy()
+c['7'] = '8'
+c                       # {3: 4, 5: 6, 7: 8}
+type(d | {'9': '10'})   # CastedDict, holding {3: 4, 5: 6, 9: 10}
+```
+
+Keys are cast when they are stored, not when they are looked up, so `d[3]`
+finds the entry above and `d['3']` raises `KeyError`. The casts come first in
+the constructor and the initial data after them, as in
+`CastedDict(int, int, {'1': '2'})`. A mapping in the place of a cast raises
+`TypeError`.
+
 ## `LazyCastedDict` — cast values only when read
 
 Same idea, but values are stored raw and cast on access. Handy when casting is
@@ -41,6 +58,22 @@ d                       # {3: '4', 5: '6'}   <- values still raw
 d[3]                    # 4                   <- cast on access
 list(d.values())        # [4, 6]
 ```
+
+Every read through the dictionary casts: indexing, `get`, `pop`, `popitem`,
+`setdefault`, `values`, `items` and `==`. The key of a lookup is cast too, for
+`in`, `del` and `pop` as for indexing:
+
+```python
+'3' in d                # True
+d == {3: 4, 5: 6}       # True
+d.pop('5')              # 6
+```
+
+A stored `None` is returned as `None` and is not passed to the value cast.
+`copy()` and `d | other` return a `LazyCastedDict` with the values still raw.
+`dict(d)` copies the storage directly and holds the raw values as well, unless
+a subclass overrides `__iter__`, in which case CPython reads every value
+through `__getitem__` and gets the cast ones.
 
 ## `UniqueList` — a list that rejects duplicates
 
