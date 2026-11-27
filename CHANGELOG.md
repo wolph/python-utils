@@ -22,14 +22,16 @@
   `tuple(5)` do. The constructor arguments are only left out of a second
   `__new__` call when they can belong to an `__init__`: the class has an
   `__init__` written in Python, and a `__new__` written in Python does not
-  bind them. A `TypeError` raised inside a `__new__` whose signature takes
-  the arguments now propagates, where 4.2.2 called that `__new__` again
-  without them. The signature is that of the `__new__` that is called: a
-  `__new__` under `functools.wraps` is not judged by the function it wraps,
-  and when its signature cannot be read the first `TypeError` propagates as
-  well. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a base
-  `__new__` without parameters under a class with its own `__init__` keep
-  their results.
+  bind them. A `TypeError` raised inside a `__new__` that took the
+  arguments now propagates, where 4.2.2 called that `__new__` again
+  without them. The two are told apart by the error itself: Python raises
+  it at the call when the arguments do not fit the parameters, so its
+  traceback has no frame below the caller, and an error from the body has
+  one. What `inspect.signature` reports is not used, so a `__new__` under
+  `functools.wraps` or with a `__signature__` of its own is judged by the
+  parameters it really has. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a
+  base `__new__` without parameters under a class with its own `__init__`
+  keep their results.
 - Give every `Logged` class a logger of its own from the first use on (S14).
   With `class A(Logged)` and `class B(A)`, `A.info('x')` before any instance
   raised `AttributeError` in 4.2.2, and after `A()` the name of `B.logger`
