@@ -20,7 +20,9 @@ converters.to_float('pi is 3.14', regexp=True)  # 3.14
 ```
 
 `regexp=True` uses a sensible built-in pattern; pass your own `str` or compiled
-`re.Pattern` for full control (the last capture group is used).
+`re.Pattern` for full control (the last capture group is used). A string in
+which the pattern finds nothing gives the `default`, even when the string as a
+whole is a number.
 
 ## Text and bytes
 

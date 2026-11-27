@@ -257,3 +257,53 @@ def test_to_int_and_to_float_own_exception_tuple() -> None:
         _to_float(10**400, default=-1, exception=(ValueError, TypeError))
 
     assert _to_int(math.inf, default=-1, exception=OverflowError) == -1
+
+
+@pytest.mark.parametrize(
+    ('input_', 'regexp'),
+    [
+        ('-5', r'[a-z]+'),
+        ('42', r'id=(\d+)'),
+        ('42', re.compile(r'id=(\d+)')),
+        (' 7 ', r'x'),
+        ('', r'\d+'),
+        ('', re.compile(r'\d+')),
+    ],
+)
+def test_to_int_regexp_without_match(
+    input_: str, regexp: re.Pattern[str] | str
+) -> None:
+    """Return the default when the regexp is not in the string (C12)."""
+    assert converters.to_int(input_, regexp=regexp, default=9) == 9
+    # Not an exception that was caught: nothing is converted at all.
+    assert converters.to_int(input_, 9, (), regexp) == 9
+
+
+@pytest.mark.parametrize(
+    ('input_', 'regexp'),
+    [
+        ('inf', True),
+        ('infinity', True),
+        (' NaN ', True),
+        ('-inf', True),
+        ('', True),
+        ('1e5', r'[a-z]{2,}'),
+        ('4.5', r'v=(\d+)'),
+        ('4.5', re.compile(r'v=(\d+)')),
+    ],
+)
+def test_to_float_regexp_without_match(
+    input_: str, regexp: re.Pattern[str] | str | typing.Literal[True]
+) -> None:
+    """Return the default when the regexp is not in the string (C12)."""
+    assert converters.to_float(input_, regexp=regexp, default=9) == 9
+    assert converters.to_float(input_, 9, (), regexp) == 9
+
+
+def test_to_int_and_to_float_regexp_bytes() -> None:
+    """Treat ``bytes`` like ``str`` when the pattern can search it (C12)."""
+    pattern: re.Pattern[bytes] = re.compile(rb'id=(\d+)')
+    assert _to_int(b'id=42', regexp=pattern, default=-1) == 42
+    assert _to_int(b'42', regexp=pattern, default=-1) == -1
+    assert _to_float(b'id=42', regexp=pattern, default=-1) == 42.0
+    assert _to_float(b'42', regexp=pattern, default=-1) == -1

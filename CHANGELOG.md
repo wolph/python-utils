@@ -51,6 +51,13 @@
   `to_int(float('inf'), default=-1)` and `to_float(10**400, default=-1)`
   raised `OverflowError` in 4.2.2 and now return `-1`. An `exception` tuple
   passed by the caller is used as given.
+- Return the default from `to_int` and `to_float` when a regexp was given
+  and it finds nothing in a `str` or `bytes` input. 4.2.2 converted the whole
+  input instead. `to_float('inf', regexp=True)` returned `inf` and
+  `to_int('-5', regexp=r'[a-z]+', default=9)` returned `-5`. They now return
+  `0` and `9`. This also changes a call that relied on the fall-through for
+  a plain number: `to_int('42', regexp=r'id=(\d+)')` returned `42` and now
+  returns the default `0`.
 
 ## 4.2.2 - 2026-11-13
 

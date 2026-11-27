@@ -63,7 +63,11 @@ def to_int(
     With ``regexp=True`` only the first run of digits is used. A sign, a
     decimal point and an exponent are not part of it, so the result can differ
     from the same call without a regexp. A regexp can only search a ``str``.
-    Any other input gives the default.
+    Any other input gives the default. So does a string in which the regexp
+    finds nothing, even when the string as a whole is a number:
+
+    >>> to_int('42', regexp=r'id=(\d+)', default=-1)
+    -1
 
     >>> to_int('abc')
     0
@@ -132,7 +136,15 @@ def to_int(
         raise TypeError(f'unknown argument for regexp parameter: {regexp!r}')
 
     try:
-        if regexp and input_ and (match := regexp.search(input_)):
+        # An empty string is searched like any other, and other empty input
+        # is converted as it is, as before.
+        if regexp and (input_ or isinstance(input_, (str, bytes))):
+            match: re.Match[str] | None = regexp.search(input_)
+            if match is None:
+                # The caller asked for the pattern, so input without it is
+                # not converted as a whole.
+                return default
+
             # A pattern without a capture group has no last group, so the
             # whole match is the value.
             groups: tuple[str | None, ...] = match.groups()
@@ -179,7 +191,11 @@ def to_float(
     decimal part that follows it. A sign, a leading decimal point and an
     exponent are not part of it, so the result can differ from the same call
     without a regexp. A regexp can only search a ``str``. Any other input
-    gives the default.
+    gives the default. So does a string in which the regexp finds nothing,
+    even when the string as a whole is a number:
+
+    >>> to_float('inf'), to_float('inf', regexp=True)
+    (inf, 0)
 
     >>> to_float('abc')
     0
@@ -246,7 +262,13 @@ def to_float(
         raise TypeError('unknown argument for regexp parameter')
 
     try:
-        if regexp and (match := regexp.search(input_)):
+        if regexp:
+            match: re.Match[str] | None = regexp.search(input_)
+            if match is None:
+                # The caller asked for the pattern, so input without it is
+                # not converted as a whole.
+                return default
+
             # A pattern without a capture group has no first group, so the
             # whole match is the value.
             input_ = match.group(1) if match.groups() else match.group(0)
