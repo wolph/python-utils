@@ -698,8 +698,10 @@ def _remap_float(
     number: _ExactReal = _exact_real(value)
     low: _ExactReal = _exact_real(old_min)
     high: _ExactReal = _exact_real(old_max)
-    out_low: _ExactReal = _exact_real(new_min)
+    # ``new_max`` is read before ``new_min``, as in 4.2.2, so that two
+    # unusable arguments raise the error that they raised there.
     out_high: _ExactReal = _exact_real(new_max)
+    out_low: _ExactReal = _exact_real(new_min)
 
     name: str
     bound: _ExactReal
@@ -876,8 +878,11 @@ def _remap_decimal(
     number: _DecimalOperand = _decimal_operand('value', value)
     low: _DecimalOperand = _decimal_operand('old_min', old_min)
     high: _DecimalOperand = _decimal_operand('old_max', old_max)
-    out_low: _DecimalOperand = _decimal_operand('new_min', new_min)
+    # ``new_max`` is read before ``new_min``, as in 4.2.2, so that two
+    # unusable arguments raise the error that they raised there, with the
+    # flags that reading the first one sets.
     out_high: _DecimalOperand = _decimal_operand('new_max', new_max)
+    out_low: _DecimalOperand = _decimal_operand('new_min', new_min)
 
     # Finiteness comes before any comparison, because comparing a signalling
     # NaN raises ``decimal.InvalidOperation``.

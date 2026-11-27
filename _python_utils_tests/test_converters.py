@@ -1356,6 +1356,36 @@ def test_messages_with_a_value_beyond_the_int_digit_limit() -> None:
     )
 
 
+def test_remap_reads_new_max_before_new_min() -> None:
+    """Keep the order in which 4.2.2 read its arguments.
+
+    With two unusable arguments the first one that is read decides about
+    the error, and on the Decimal path about the flags as well. 4.2.2 read
+    ``new_max`` before ``new_min``.
+    """
+    with pytest.raises(TypeError):
+        _remap(0.5, 0, 1, 'abc', None)
+
+    with pytest.raises(ValueError):
+        _remap(0.5, 0, 1, None, 'abc')
+
+    half: decimal.Decimal = decimal.Decimal('0.5')
+    with pytest.raises(ValueError, match=r'^new_max must be a number, got '):
+        _remap(half, 0, 1, None, 'abc')
+
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(TypeError):
+            _remap(half, 0, 1, None, 0.5)
+
+        assert context.flags[decimal.FloatOperation]
+
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(TypeError):
+            _remap(half, 0, 1, 0.5, None)
+
+        assert not context.flags[decimal.FloatOperation]
+
+
 def test_remap_nonfinite_value_keeps_errors_of_bounds() -> None:
     """Keep the 4.2.2 outcome of a nan or infinite value in every case."""
     with pytest.raises(OverflowError):
