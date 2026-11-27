@@ -8,6 +8,7 @@ into a concrete container.
 import asyncio
 import collections.abc
 import itertools
+import math
 import typing
 
 #: Numeric type (``int`` or ``float``) produced by ``acount``.
@@ -22,6 +23,119 @@ _V = typing.TypeVar('_V')
 _C = typing.TypeVar('_C', bound=collections.abc.Collection[typing.Any])
 
 
+def _is_finite(value: typing.Any) -> bool:
+    """Tell whether a counter argument is neither nan nor infinite."""
+    if isinstance(value, int):
+        # An int is always finite, and it can be too large for `isfinite`.
+        return True
+    try:
+        return math.isfinite(value)
+    except TypeError:
+        # Not a real number. It counts, or fails, the way it always did.
+        return True
+
+
+def _check_count_arguments(
+    start: typing.Any, step: typing.Any, stop: typing.Any
+) -> None:
+    """Raise ``ValueError`` for arguments that give a count without end."""
+    if not _is_finite(start):
+        raise ValueError(f'start must be finite: {start!r}')
+    if not _is_finite(step):
+        raise ValueError(f'step must be finite: {step!r}')
+    if stop is None:
+        return
+    if stop != stop:
+        raise ValueError(f'stop must not be nan: {stop!r}')
+    if not step:
+        raise ValueError(f'step must not be zero when stop is given: {step!r}')
+
+
+def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
+    """Tell whether ``value`` is at or past ``stop`` in counting direction."""
+    if stop is None:
+        return False
+    # A negative step counts down, so `stop` is the lower bound there.
+    reached: bool = value <= stop if step < 0 else value >= stop
+    return reached
+
+
+def _float_count(
+    start: float, step: float, stop: typing.Any
+) -> collections.abc.Iterator[float]:
+    """Count in floats without adding up a rounding error.
+
+    The value at ``index`` is the exact ``start + index * step``, rounded
+    to a float once. Adding ``step`` again and again rounds every time,
+    which drifts away from the exact value and stops moving altogether
+    once the step is smaller than the distance between two floats.
+    """
+    # Imported lazily, only a count with a float needs it.
+    import fractions
+
+    exact_start: fractions.Fraction = fractions.Fraction(start)
+    exact_step: fractions.Fraction = fractions.Fraction(step)
+    # The exact value only compares with a real number.
+    exact_stop: float | None = stop if isinstance(stop, (int, float)) else None
+    index: int = 0
+    while True:
+        exact: fractions.Fraction = exact_start + index * exact_step
+        if _reached(exact, step, exact_stop):
+            return
+        item: float
+        try:
+            item = float(exact)
+        except OverflowError:
+            if stop is None:
+                raise OverflowError(
+                    f'value {index} of the count from {start!r} in steps '
+                    f'of {step!r} is beyond the float range'
+                ) from None
+            return
+        # Rounding can lift a value below `stop` onto it.
+        if _reached(item, step, stop):
+            return
+        yield item
+        index += 1
+
+
+def _generic_count(
+    start: typing.Any, step: typing.Any, stop: typing.Any
+) -> collections.abc.Iterator[typing.Any]:
+    """Count in the arithmetic of the arguments, ``Decimal`` for one."""
+    index: int = 0
+    while True:
+        item: typing.Any = start + index * step
+        if _reached(item, step, stop):
+            return
+        yield item
+        index += 1
+
+
+def _int_count(
+    start: int, step: int, stop: typing.Any
+) -> collections.abc.Iterator[int]:
+    """Count in exact ints."""
+    counter: itertools.count[int] = itertools.count(start, step)
+    while True:
+        item: int = next(counter)
+        if _reached(item, step, stop):
+            return
+        yield item
+
+
+def _count(
+    start: typing.Any, step: typing.Any, stop: typing.Any
+) -> collections.abc.Iterator[typing.Any]:
+    """Yield the values of ``acount``, in the arithmetic that fits them."""
+    _check_count_arguments(start, step, stop)
+    if isinstance(start, int) and isinstance(step, int):
+        return _int_count(start, step, stop)
+    if isinstance(start, (int, float)) and isinstance(step, (int, float)):
+        return _float_count(start, step, stop)
+    return _generic_count(start, step, stop)
+
+
 async def acount(
     start: _N = 0,
     step: _N = 1,
@@ -33,27 +147,45 @@ async def acount(
     Counts from ``start`` in steps of ``step``, sleeping ``delay`` seconds
     between values, and stops once ``stop`` (when given) is reached.
 
+    With an int ``start`` and ``step`` the values are exact ints. As soon as
+    one of the two is a float, the value at ``index`` is the exact
+    ``start + index * step``, rounded to a float once. A rounding error
+    does not add up that way, so ``acount(0, 0.1, stop=1.0)`` yields ten
+    values. The exact tenth one is above ``1.0``, because the float ``0.1``
+    is slightly more than a tenth. Where the step is smaller than the
+    distance between two floats, neighbouring values round to the same
+    float and that float is yielded more than once: counting from ``1e16``
+    in steps of ``1`` starts with ``1e16`` twice. ``Decimal`` and
+    ``Fraction`` arguments count in their own arithmetic, by the same
+    formula.
+
     Args:
         start: First value to yield.
         step: Amount added between successive values.
         delay: Seconds to ``asyncio.sleep`` between yields.
         stop: Exclusive bound, ``None`` counts forever. It is an upper bound
             for a positive ``step`` and a lower bound for a negative one, the
-            way ``range`` reads it.
+            way ``range`` reads it. The count ends as soon as the exact
+            value or its rounded float reaches ``stop``, and also when a
+            value no longer fits in a float.
 
     Yields:
         The successive counter values.
+
+    Raises:
+        ValueError: If ``start`` or ``step`` is nan or infinite, if ``stop``
+            is nan, or if ``step`` is zero while ``stop`` is given, as for
+            ``range``. It is raised when the first value is requested.
+        OverflowError: If a value no longer fits in a float and there is no
+            ``stop`` to end the count.
 
     >>> async def demo():
     ...     return [i async for i in acount(stop=3)]
     >>> asyncio.run(demo())
     [0, 1, 2]
     """
-    for item in itertools.count(start, step):  # pragma: no branch
-        # A negative step counts down, so `stop` is the lower bound there.
-        if stop is not None and (item <= stop if step < 0 else item >= stop):
-            break
-
+    item: _N
+    for item in _count(start, step, stop):
         yield item
         await asyncio.sleep(delay)
 

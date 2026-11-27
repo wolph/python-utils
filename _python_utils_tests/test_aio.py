@@ -1,6 +1,8 @@
 """Tests for the async helpers in ``python_utils.aio``."""
 
 import asyncio
+import decimal
+import fractions
 
 import pytest
 
@@ -60,6 +62,268 @@ async def test_acount_stop_follows_step_direction(
     await counter.aclose()
 
     assert items == expected
+
+
+#: More items than any bounded count in this module has.
+LIMIT: int = 50
+
+#: An int that no float can hold.
+TOO_LARGE: int = 10**400
+
+
+async def count(
+    start: types.Any = 0,
+    step: types.Any = 1,
+    stop: types.Any = None,
+    limit: int = LIMIT,
+) -> types.List[types.Any]:
+    """Collect at most ``limit`` values of ``acount``.
+
+    A counter that misses its ``stop`` never ends by itself. The limit
+    turns that into a list that is too long, so a test fails on it.
+    """
+    items: types.List[types.Any] = []
+    # `acount` is annotated as a plain iterator, closing takes a generator.
+    counter: types.AsyncGenerator[types.Any, None] = types.cast(
+        types.AsyncGenerator[types.Any, None],
+        aio.acount(start=start, step=step, stop=stop),
+    )
+    try:
+        async for item in counter:
+            items.append(item)
+            if len(items) == limit:
+                break
+    finally:
+        await counter.aclose()
+
+    return items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        # The step of 1 is half the distance between two floats here, so
+        # the first two exact values round to the same float.
+        (1e16, 1, 1e16 + 4, [1e16, 1e16, 1.0000000000000002e16]),
+        (-1e16, -1, -1e16 - 4, [-1e16, -1e16, -1.0000000000000002e16]),
+        (
+            2.0**53,
+            1.0,
+            2.0**53 + 6,
+            [
+                9007199254740992.0,
+                9007199254740992.0,
+                9007199254740994.0,
+                9007199254740996.0,
+                9007199254740996.0,
+                9007199254740996.0,
+            ],
+        ),
+        # No intermediate value overflows, although `step * 2` would.
+        (-1e308, 1e308, 1.6e308, [-1e308, 0.0, 1e308]),
+        (1e308, -1e308, -1.6e308, [1e308, 0.0, -1e308]),
+        # A value beyond the float range ends the count.
+        (1e308, 1e308, float('inf'), [1e308]),
+        (-1e308, -1e308, -float('inf'), [-1e308]),
+    ],
+)
+async def test_acount_float_count_ends(
+    start: float, step: float, stop: float, expected: types.List[float]
+) -> None:
+    """End a float count at ``stop``, however the values round."""
+    items: types.List[float] = await count(start, step, stop)
+
+    assert items == expected
+    assert all(type(item) is float for item in items)
+
+
+@pytest.mark.asyncio
+async def test_acount_absorbed_step_stays_below_stop() -> None:
+    """Never yield ``stop`` itself when rounding lifts a value onto it."""
+    stop: float = 2.0**53 + 10
+    items: types.List[float] = await count(2.0**53, 1.0, stop)
+
+    assert len(items) == 10
+    assert items == sorted(items)
+    assert items[-1] == 2.0**53 + 8
+    assert all(item < stop for item in items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step',
+    [
+        (0, 0),
+        (0, 0.0),
+        (0, -0.0),
+        (1.5, 0),
+        (decimal.Decimal(0), decimal.Decimal(0)),
+        (False, False),
+    ],
+)
+async def test_acount_zero_step_with_stop(
+    start: types.Any, step: types.Any
+) -> None:
+    """Raise for a step of zero with a ``stop``, as ``range`` does."""
+    with pytest.raises(ValueError, match='step must not be zero'):
+        await count(start, step, 3, limit=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,expected',
+    [(5, 0, [5, 5, 5]), (1.5, 0.0, [1.5, 1.5, 1.5])],
+)
+async def test_acount_zero_step_without_stop(
+    start: float, step: float, expected: types.List[float]
+) -> None:
+    """Repeat the start forever without a ``stop``, as ``count`` does."""
+    assert await count(start, step, limit=3) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', [None, 3])
+@pytest.mark.parametrize(
+    'start,step,message',
+    [
+        (float('nan'), 1, 'start must be finite'),
+        (float('inf'), 1, 'start must be finite'),
+        (-float('inf'), 1, 'start must be finite'),
+        (decimal.Decimal('NaN'), 1, 'start must be finite'),
+        (decimal.Decimal('-Infinity'), 1, 'start must be finite'),
+        (0, float('nan'), 'step must be finite'),
+        (0, float('inf'), 'step must be finite'),
+        (0, -float('inf'), 'step must be finite'),
+        (0, decimal.Decimal('Infinity'), 'step must be finite'),
+    ],
+    ids=str,
+)
+async def test_acount_rejects_nan_and_infinity(
+    start: types.Any, step: types.Any, message: str, stop: types.Any
+) -> None:
+    """Raise for a start or step that never gets anywhere."""
+    with pytest.raises(ValueError, match=message):
+        await count(start, step, stop, limit=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step', [(0, 1), (0.0, 1.0), (decimal.Decimal(0), 1)]
+)
+async def test_acount_rejects_nan_stop(
+    start: types.Any, step: types.Any
+) -> None:
+    """Raise for a ``stop`` that no value ever reaches."""
+    with pytest.raises(ValueError, match='stop must not be nan'):
+        await count(start, step, float('nan'), limit=3)
+
+
+@pytest.mark.asyncio
+async def test_acount_overflow_without_stop() -> None:
+    """Raise ``OverflowError`` for a value beyond float without a stop."""
+    items: types.List[float] = []
+    item: float
+    with pytest.raises(OverflowError, match='beyond the float range'):
+        async for item in aio.acount(1e308, 1e308):
+            items.append(item)
+            # A counter that passes the float range unnoticed goes on
+            # forever, with infinity as its value.
+            assert len(items) < LIMIT
+
+    assert items == [1e308]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (2**53, 1, 2**53 + 3, [2**53, 2**53 + 1, 2**53 + 2]),
+        (TOO_LARGE, 1, TOO_LARGE + 2, [TOO_LARGE, TOO_LARGE + 1]),
+        (0, TOO_LARGE, 2 * TOO_LARGE, [0, TOO_LARGE]),
+        (0, 1, 2.5, [0, 1, 2]),
+        (0, 1, decimal.Decimal('2.5'), [0, 1, 2]),
+        (3, -1, -float('inf'), [3, 2, 1, 0, -1]),
+    ],
+    ids=['2**53', 'huge_start', 'huge_step', 'float_stop', 'decimal', 'inf'],
+)
+async def test_acount_int_count_stays_exact(
+    start: int, step: int, stop: types.Any, expected: types.List[int]
+) -> None:
+    """Count in exact ints, whatever their size and the type of ``stop``."""
+    items: types.List[int] = await count(start, step, stop, limit=5)
+
+    assert items == expected
+    assert all(type(item) is int for item in items)
+
+
+@pytest.mark.asyncio
+async def test_acount_bool_counts_as_int() -> None:
+    """Count bools as the ints they are, as ``count`` does."""
+    items: types.List[int] = await count(True, True, 3)
+
+    assert items == [1, 2]
+    assert all(type(item) is int for item in items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (0, 0.5, 2, [0.0, 0.5, 1.0, 1.5]),
+        (0.5, 1, 3, [0.5, 1.5, 2.5]),
+        (0.5, 0.5, decimal.Decimal(2), [0.5, 1.0, 1.5]),
+        (0.5, 0.5, fractions.Fraction(2), [0.5, 1.0, 1.5]),
+        (5e-324, 5e-324, 2e-323, [5e-324, 1e-323, 1.5e-323]),
+    ],
+)
+async def test_acount_float_count_yields_floats(
+    start: float, step: float, stop: types.Any, expected: types.List[float]
+) -> None:
+    """Yield floats only as soon as the start or the step is one."""
+    items: types.List[float] = await count(start, step, stop)
+
+    assert items == expected
+    assert all(type(item) is float for item in items)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (
+            decimal.Decimal('0'),
+            decimal.Decimal('0.1'),
+            decimal.Decimal('0.3'),
+            [decimal.Decimal(text) for text in ('0', '0.1', '0.2')],
+        ),
+        (
+            decimal.Decimal('0.5'),
+            1,
+            3,
+            [decimal.Decimal(text) for text in ('0.5', '1.5', '2.5')],
+        ),
+        (
+            fractions.Fraction(1, 3),
+            fractions.Fraction(1, 3),
+            1,
+            [fractions.Fraction(1, 3), fractions.Fraction(2, 3)],
+        ),
+        (1j, 1, None, [1j, 1 + 1j, 2 + 1j]),
+    ],
+    ids=['decimal', 'decimal_int_step', 'fraction', 'complex'],
+)
+async def test_acount_other_numbers_use_their_own_arithmetic(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Count ``Decimal`` and other numbers by the same formula, exactly."""
+    items: types.List[types.Any] = await count(start, step, stop, limit=3)
+
+    assert items == expected
+    assert [type(item) for item in items] == [type(start)] * len(items)
 
 
 @pytest.mark.asyncio

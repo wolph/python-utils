@@ -87,6 +87,22 @@
   [4]]` for five items and called `asyncio.wait` in a busy loop while the
   source was idle. `interval=float('nan')` gave the same batches. An
   interval of `None`, `0` or `timedelta(0)` still means no interval.
+- End every `acount` that has a `stop`. With a float `start` or `step` the
+  value at `index` is now the exact `start + index * step`, rounded to a
+  float once, where 4.2.2 added the step again and again. `acount(1e16, 1,
+  stop=1e16 + 4)` yielded `1e16` forever in 4.2.2, because adding `1` to
+  that float changes nothing, and now yields `1e16`, `1e16` and
+  `1.0000000000000002e16` and ends. A float count yields floats only, so
+  `acount(0, 0.5, stop=1)` gives `0.0` and `0.5` where 4.2.2 started with
+  the int `0`. No intermediate value overflows: `acount(-1e308, 1e308,
+  stop=1.6e308)` yields `-1e308`, `0.0` and `1e308`. A value beyond the
+  float range ends a count with a `stop` and raises `OverflowError` without
+  one, where `acount(1e308, 1e308)` yielded `inf` from the second value on.
+  A `step` of zero with a `stop` raises `ValueError`, as `range` does, and
+  so do a nan or infinite `start` or `step` and a nan `stop`:
+  `acount(0, 0, stop=3)` and `acount(float('nan'), stop=3)` never stopped
+  in 4.2.2. Int counts are unchanged, and `Decimal` or `Fraction` arguments
+  count in their own arithmetic by the same formula.
 - Reject a nan `timeout` in `timeout_generator` and `aio_timeout_generator`.
   `timeout_generator(float('nan'), 0.01)` never stopped in 4.2.2, because no
   clock value compares with nan, and now raises `ValueError` when the first
