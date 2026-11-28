@@ -1256,6 +1256,11 @@ class UniqueList(list[HT]):
     `ValueError`, when the list is created or, for a value that a subclass
     sets on the class, when the list reads it.
 
+    A `__hash__` or `__eq__` method of an item that changes the list while
+    the list is being written is not supported. That covers item assignment,
+    slice assignment, `insert`, `append` and `extend`. The list and its
+    membership can then disagree, and the list does not detect it.
+
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
     >>> l.append(4)

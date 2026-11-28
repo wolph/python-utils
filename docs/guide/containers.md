@@ -101,6 +101,11 @@ strict = containers.UniqueList(1, 2, 3, on_duplicate='raise')
 strict.append(2)        # ValueError: Duplicate value: 2
 ```
 
+An item whose `__hash__` or `__eq__` method changes the list while the list is
+being written, through item assignment, slice assignment, `insert`, `append`
+or `extend`, is not supported. The list and its internal `set` can then
+disagree, and `UniqueList` does not detect it.
+
 ## `SliceableDeque` — a deque you can slice
 
 A `collections.deque` keeps fast appends and pops at both ends but doesn't
