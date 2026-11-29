@@ -69,7 +69,10 @@
   not hash the keys again, as in 4.2.2, so a key whose `__hash__` raises by
   now is copied like any other. The exception is a subclass with an
   `__iter__` of its own: its stored items are read and stored one by one,
-  which hashes every key again and raises for such a key.
+  which hashes every key again and raises for such a key. Whether a class
+  has its own `__iter__` is read from the class namespaces, so a metaclass
+  that reports the `__iter__` of `dict` for it does not make the copy read
+  the items through `__getitem__` and cast the stored keys again.
 - Add the cast items of a `LazyCastedDict` to a plain `dict` on the left of
   a union. With the dict above, `{} | d` was `{1: '10'}` and is now
   `{1: 10}`. The result is still a plain `dict`, for a `CastedDict` as well.
@@ -137,7 +140,9 @@
   reads the deque once, forwards or in reverse for a negative step, and the
   time is linear. The results are those of `list` slicing for every start,
   stop and step, as before. A subclass that overrides `__getitem__` keeps
-  the lookup per item, so its slices hold what its own lookup returns. The
+  the lookup per item, so its slices hold what its own lookup returns,
+  also when a metaclass reports the `__getitem__` of `SliceableDeque` for
+  it. The
   parts of the slice are read before the length of the deque, so a part
   whose `__index__` method changes the deque gives the slice of the deque
   as it is after that, where 4.2.2 looked up positions of the old length
