@@ -35,6 +35,10 @@ def _is_finite(value: typing.Any) -> bool:
         # Asked without a float in between: `Decimal('1e400')` is finite
         # where its float is infinity, and a signalling nan has no float.
         return value.is_finite()
+    if isinstance(value, complex):
+        # Finite only when both parts are: `complex(inf, 0)` is infinite.
+        # The float check refuses a complex number with `TypeError`.
+        return math.isfinite(value.real) and math.isfinite(value.imag)
     try:
         return math.isfinite(value)
     except OverflowError:
@@ -345,9 +349,10 @@ async def acount(
         TypeError: If ``start`` or ``step`` is not a number, by the rule of
             ``itertools.count``. It is raised when the first value is
             requested, as the ``ValueError`` is.
-        ValueError: If ``start`` or ``step`` is nan or infinite, if ``stop``
-            is nan, or if ``step`` is zero while ``stop`` is given, as for
-            ``range``. It is raised when the first value is requested.
+        ValueError: If ``start`` or ``step`` is nan or infinite, a complex
+            one included when either part is, if ``stop`` is nan, or if
+            ``step`` is zero while ``stop`` is given, as for ``range``. It
+            is raised when the first value is requested.
         OverflowError: If a value no longer fits in a float and there is no
             ``stop`` to end the count.
 

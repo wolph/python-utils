@@ -338,6 +338,78 @@ async def test_acount_rejects_nan_and_infinity(
         await count(start, step, stop, limit=3)
 
 
+#: Complex numbers with a nan or an infinite part, real or imaginary.
+NOT_FINITE_COMPLEX: types.List[complex] = [
+    complex(float('nan'), 0),
+    complex(0, float('nan')),
+    complex(float('inf'), 0),
+    complex(0, -float('inf')),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', [None, 3])
+@pytest.mark.parametrize('value', NOT_FINITE_COMPLEX, ids=repr)
+@pytest.mark.parametrize('position', ['start', 'step'])
+async def test_acount_rejects_complex_that_is_not_finite(
+    position: str, value: complex, stop: types.Any
+) -> None:
+    """Raise for a complex start or step with a part that is not finite."""
+    # A complex number is finite only when both of its parts are. The
+    # float check refuses a complex number with `TypeError`, which counted
+    # as finite, so `complex(inf, 0)` was yielded as the first value.
+    start: types.Any = value if position == 'start' else 0
+    step: types.Any = value if position == 'step' else 1
+    with pytest.raises(ValueError, match=f'^{position} must be finite: '):
+        await count(start, step, stop, limit=3)
+
+
+class _Whole:
+    """A number that ``int()`` converts and ``float()`` does not."""
+
+    def __init__(self, value: int) -> None:
+        """Store the value."""
+        self.value: int = value
+
+    def __int__(self) -> int:
+        """Return the value, which makes this a number to ``itertools``."""
+        return self.value
+
+    def __add__(self, other: int) -> '_Whole':
+        """Add an int."""
+        return _Whole(self.value + other)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the values."""
+        return isinstance(other, _Whole) and other.value == self.value
+
+    def __hash__(self) -> int:
+        """Hash the value."""
+        return hash(self.value)
+
+
+@pytest.mark.asyncio
+async def test_acount_number_without_a_float_counts() -> None:
+    """Count a number that the float check cannot ask, as before."""
+    # `math.isfinite` raises `TypeError` for it, which is no reason to
+    # refuse what `itertools.count` takes.
+    assert await count(_Whole(1), 1, limit=3) == [
+        _Whole(1),
+        _Whole(2),
+        _Whole(3),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_acount_finite_complex_counts() -> None:
+    """Keep counting a complex start and step whose parts are finite."""
+    assert await count(1 + 1j, 0.5 - 1j, limit=3) == [
+        1 + 1j,
+        1.5 + 0j,
+        2 - 1j,
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stop', [None, 3])
 @pytest.mark.parametrize(
