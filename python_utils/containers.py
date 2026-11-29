@@ -279,25 +279,99 @@ def _resolved_slice(indices: slice) -> slice:
 #: `__getattribute__` of a metaclass cannot change the namespace, as it
 #: can for `vars(klass)`.
 _CLASS_NAMESPACE: types.GetSetDescriptorType = vars(type)['__dict__']
+#: The descriptor that gives the method resolution order of a class, for
+#: the same reason.
+_CLASS_MRO: types.GetSetDescriptorType = vars(type)['__mro__']
+
+
+def _class_chain(klass: type) -> tuple[type, ...]:
+    """
+    Returns the method resolution order of a class as `type` stores it.
+
+    Args:
+        klass (type): The class to read the order of.
+
+    Returns:
+        tuple[type, ...]: The class itself followed by its bases.
+    """
+    chain: tuple[type, ...] = _CLASS_MRO.__get__(klass, type)
+    return chain
+
+
+def _class_namespace(klass: type) -> types.MappingProxyType[str, object]:
+    """
+    Returns the namespace of a class as `type` stores it.
+
+    Args:
+        klass (type): The class to read the namespace of.
+
+    Returns:
+        types.MappingProxyType[str, object]: The names that the class
+            itself defines, without those of its bases.
+    """
+    namespace: types.MappingProxyType[str, object] = _CLASS_NAMESPACE.__get__(
+        klass, type
+    )
+    return namespace
+
+
+def _dictionary_member(klass: type) -> object:
+    """
+    Returns what the namespace of a class holds under `__dict__`.
+
+    Args:
+        klass (type): The class to look in.
+
+    Returns:
+        object: The entry, or None when the class itself defines none.
+    """
+    return _class_namespace(klass).get('__dict__')
+
+
+def _is_dictionary_storage(
+    member: object,
+) -> typing.TypeGuard[types.GetSetDescriptorType]:
+    """
+    Tells whether a `__dict__` entry is the one that stores the dictionary.
+
+    The interpreter gives a class whose instances have a dictionary a
+    descriptor of this kind for it. A property or any other object that a
+    subclass stores under the name is something else.
+
+    Args:
+        member (object): The entry that a class namespace holds.
+
+    Returns:
+        bool: True for the descriptor that stores the instance dictionary.
+    """
+    return isinstance(member, types.GetSetDescriptorType)
 
 
 def _instance_attributes(instance: object) -> dict[str, typing.Any]:
     """
     Returns the instance dictionary of an object as it is stored.
 
-    The dictionary is read with the `__getattribute__` of `object`, so the
-    `__getattribute__` of a subclass cannot hand out another mapping, as it
-    can for `vars(instance)`.
+    The dictionary is read through the descriptor that the interpreter
+    creates for it, the first one in the method resolution order of the
+    class. Attribute lookup does not run, so neither a `__getattribute__`
+    nor a `__dict__` property of a subclass, which hides that descriptor,
+    can hand out another mapping, as both can for `vars(instance)`.
 
     Args:
-        instance (object): An object with an instance dictionary.
+        instance (object): An object whose class gives its instances a
+            dictionary, as every class in this module does.
 
     Returns:
         dict[str, typing.Any]: The instance dictionary itself.
     """
-    attributes: dict[str, typing.Any] = object.__getattribute__(
-        instance, '__dict__'
+    owner: type = type(instance)
+    members: collections.abc.Iterator[object] = map(
+        _dictionary_member, _class_chain(owner)
     )
+    storage: types.GetSetDescriptorType = next(
+        filter(_is_dictionary_storage, members)
+    )
+    attributes: dict[str, typing.Any] = storage.__get__(instance, owner)
     return attributes
 
 
@@ -308,8 +382,9 @@ def _copy_attributes(source: object, target: object) -> None:
     The instance dictionary is copied shallowly, followed by every slot
     that holds a value, for each class in the method resolution order. No
     method of the class or of its metaclass runs, so neither can change
-    what is copied: the dictionaries and the class namespaces are read
-    through the descriptors of `object` and `type`.
+    what is copied: the dictionaries are read through the descriptor of
+    their class, see `_instance_attributes`, and the method resolution
+    order and the class namespaces through the descriptors of `type`.
 
     The slots are taken from the descriptors that a class with `__slots__`
     gets for them, and each one is read and written through its own
@@ -323,9 +398,9 @@ def _copy_attributes(source: object, target: object) -> None:
     """
     _instance_attributes(target).update(_instance_attributes(source))
     klass: type
-    for klass in type(source).__mro__:
-        namespace: types.MappingProxyType[str, object] = (
-            _CLASS_NAMESPACE.__get__(klass, type)
+    for klass in _class_chain(type(source)):
+        namespace: types.MappingProxyType[str, object] = _class_namespace(
+            klass
         )
         if '__slots__' not in namespace:
             continue
