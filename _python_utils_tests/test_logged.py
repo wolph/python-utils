@@ -393,8 +393,14 @@ def test_new_falls_back_for_a_keyword_that_new_does_not_take() -> None:
     assert (spam.size, spam.name) == (0, 'bacon')
 
 
-def test_new_falls_back_for_builtin_with_init() -> None:
-    """Keep the retry for a built-in base under a class with ``__init__``."""
+def test_new_keeps_the_error_of_a_builtin_for_init_arguments() -> None:
+    """Raise the error of a built-in base for arguments of ``__init__``.
+
+    ``int.__new__`` rejects a second argument in native code, the same
+    way it rejects a value, so the error cannot tell the two apart. A
+    second call without the arguments returned ``0`` in 4.2.2 and hid a
+    rejected value as well (PR4-R4-01).
+    """
 
     class Named(logger.Logged, int):
         def __init__(self, value: int = 0, name: str = 'spam') -> None:
@@ -402,8 +408,68 @@ def test_new_falls_back_for_builtin_with_init() -> None:
             self.name: str = name
 
     assert Named(5) == 5
-    named: Named = Named(5, 'eggs')
-    assert named.name == 'eggs'
+    assert Named(5).name == 'spam'
+    with pytest.raises(TypeError):
+        Named(5, 'eggs')
+
+    with pytest.raises(TypeError):
+        Named(5, name='eggs')
+
+
+@pytest.mark.parametrize(
+    ('base', 'args'),
+    [
+        (int, ([1],)),
+        (int, (None,)),
+        (int, (5, 'eggs')),
+        (float, (None,)),
+        (float, ([1],)),
+        (str, ('spam', 'eggs')),
+        (tuple, (5,)),
+        (tuple, (None,)),
+    ],
+)
+def test_new_keeps_the_error_of_a_builtin_with_init(
+    base: type, args: tuple[typing.Any, ...]
+) -> None:
+    """Raise the error of a built-in base under a Python ``__init__``.
+
+    A native allocator rejects a value at the call, as Python rejects
+    arguments that do not fit a function, so the traceback has no frame
+    below the caller. Only a ``__new__`` written in Python is called again
+    without the arguments, and ``object.__new__`` never gets them
+    (PR4-R4-01).
+    """
+
+    def accept(self: object, *args: object) -> None:
+        """Accept every argument, as the ``__init__`` of the class."""
+
+    logged: type = type(
+        'LoggedBuiltin', (logger.Logged, base), {'__init__': accept}
+    )
+    with pytest.raises(TypeError):
+        base(*args)
+
+    with pytest.raises(TypeError):
+        logged(*args)
+
+
+def test_new_keeps_the_error_of_int_with_init() -> None:
+    """Raise the ``TypeError`` of ``int`` for ``None`` and for a list.
+
+    ``Number(None)`` and ``Number([1])`` returned ``0`` (PR4-R4-01).
+    """
+
+    class Number(logger.Logged, int):
+        def __init__(self, value: object) -> None:
+            """Accept the value that ``int`` gets."""
+
+    assert Number(5) == 5
+    with pytest.raises(TypeError):
+        Number(None)
+
+    with pytest.raises(TypeError):
+        Number([1])
 
 
 class Allocated:

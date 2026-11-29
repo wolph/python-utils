@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import abc
 import collections.abc
+import functools
 import logging
 import sys
 import types
@@ -171,6 +172,28 @@ def _is_python_function(function: object) -> bool:
     return isinstance(getattr(function, '__code__', None), types.CodeType)
 
 
+def _is_python_allocator(new: collections.abc.Callable[..., object]) -> bool:
+    """Return whether calling ``new`` first runs a function written in Python.
+
+    That is a ``__new__`` defined in Python, also behind one or more
+    ``functools.partial`` objects. Python checks the arguments of such a
+    function at the call, before its body runs. A native allocator such as
+    ``int.__new__`` checks them in native code, together with their
+    values.
+
+    Args:
+        new: The ``__new__`` that is called.
+
+    Returns:
+        ``True`` when the first code that the call runs is Python code.
+    """
+    function: object = new
+    while isinstance(function, functools.partial):
+        function = typing.cast(object, function.func)
+
+    return _is_python_function(function)
+
+
 def _arguments_can_be_for_init(
     new: collections.abc.Callable[..., object],
     cls: type,
@@ -179,17 +202,19 @@ def _arguments_can_be_for_init(
     """Return whether arguments that ``new`` rejected can be for ``__init__``.
 
     They can when the class has an ``__init__`` that is written in Python,
-    and the ``TypeError`` itself tells whether ``new`` took them. Python
-    raises it at the call when the arguments do not fit the parameters,
-    before the function runs, so the traceback ends at the caller. A
-    built-in ``__new__`` that rejects its arguments leaves no frame either.
-    An error from the body of a ``__new__`` written in Python, or from
-    Python code that any ``__new__`` calls, has a frame below the caller,
-    and then ``__new__`` took the arguments. That holds for a
-    ``functools.partial`` of an allocator and for ``int.__new__`` calling
-    an ``__int__`` method as well. What ``inspect.signature`` reports is
-    not used: a ``__signature__`` or a wrapped function can advertise
-    other parameters than the function has.
+    ``new`` is a ``__new__`` written in Python, and the ``TypeError``
+    itself shows that ``new`` did not take them. Python raises it at the
+    call when the arguments do not fit the parameters, before the function
+    runs, so the traceback ends at the caller. An error from the body of
+    the ``__new__``, or from Python code that it calls, has a frame below
+    the caller, and then ``__new__`` took the arguments. A native
+    allocator such as ``int.__new__``, ``float.__new__``, ``str.__new__``
+    or ``tuple.__new__`` rejects an argument that is too many and a value
+    that it cannot convert in the same way, without a frame, so its error
+    is never taken for arguments of ``__init__``. ``object.__new__`` does
+    not get here: it never gets the arguments. What ``inspect.signature``
+    reports is not used: a ``__signature__`` or a wrapped function can
+    advertise other parameters than the function has.
 
     Args:
         new: The ``__new__`` that raised ``error`` for the arguments.
@@ -201,6 +226,9 @@ def _arguments_can_be_for_init(
         ``True`` when ``new`` may be called again without the arguments.
     """
     if not _is_python_function(type.__getattribute__(cls, '__init__')):
+        return False
+
+    if not _is_python_allocator(new):
         return False
 
     # The first entry is the frame that caught the error, which is the
@@ -221,12 +249,11 @@ def _create_instance(
     in ``__new__`` gets its value, as ``int`` and ``str`` do. A ``__new__``
     that does not take them is called without, the way it always was, but
     only when the arguments can belong to an ``__init__``: the class has an
-    ``__init__`` that is written in Python, and ``__new__`` raised its
-    ``TypeError`` at the call, before any Python code below it ran. That
-    second call repeats nothing for a ``__new__`` written in Python, and for
-    a built-in one it repeats whatever the first call did before it raised.
-    In every other case the ``TypeError`` is the answer, so ``int`` keeps
-    rejecting a list instead of returning ``0``.
+    ``__init__`` that is written in Python, the ``__new__`` is written in
+    Python, and it raised its ``TypeError`` at the call, before any of its
+    code ran, so the second call repeats nothing. In every other case the
+    ``TypeError`` is the answer, so ``int`` keeps rejecting a list instead
+    of returning ``0``, also under a class with an ``__init__`` of its own.
 
     Args:
         new: The next ``__new__`` in the method resolution order.
