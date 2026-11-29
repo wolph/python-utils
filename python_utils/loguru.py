@@ -244,19 +244,18 @@ class Logurud(logger_module.LoggerBase):
     ``extra``, and ``exception()`` with its default ``exc_info``. Every
     ``opt()`` option of a `loguru` logger from the class body counts for
     those calls, ``record``, ``lazy``, ``raw``, ``colors`` and ``depth``
-    included. The
-    log method is one frame between the caller and `loguru`, so such a
-    logger needs ``opt(depth=1)`` to name the caller in its records, as the
-    default logger has.
+    included. The log method is one frame between the caller and `loguru`,
+    so such a logger needs ``opt(depth=1)`` to name the caller in its
+    records, as the default logger has.
 
     A call that has to be translated, which is ``%`` formatting, an
     ``exc_info`` other than ``None`` or an ``extra``, goes through
-    ``opt()`` with the options of the log method itself. So
+    ``opt()`` with the options of the log method itself. It names the
+    caller, and of a logger from the class body it keeps the bound values
+    and the patchers, not the other ``opt()`` options. So
     ``exc_info=False`` leaves the traceback out also for a logger from the
     class body with ``opt(exception=True)``, which attaches it when
-    ``exc_info`` is left out. It names the caller, and of a logger from the
-    class body it keeps the bound values and the patchers, not the other
-    ``opt()`` options.
+    ``exc_info`` is left out.
 
     Attributes:
         logger (loguru.Logger): The `loguru` logger instance.
