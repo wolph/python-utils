@@ -966,6 +966,69 @@ async def test_acount_decimal_value_after_the_end_is_not_computed(
     assert raised == []
 
 
+class _Plain(decimal.Decimal):
+    """A ``Decimal`` subclass that inherits all of its arithmetic."""
+
+
+def raised_flags(context: decimal.Context) -> types.List[str]:
+    """Return the names of the signals that are flagged in ``context``."""
+    return sorted(
+        signal.__name__ for signal, flag in context.flags.items() if flag
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'kind', [decimal.Decimal, _Plain], ids=['decimal', 'subclass']
+)
+async def test_acount_decimal_subnormal_is_rounded_once(
+    kind: type[decimal.Decimal],
+) -> None:
+    """Round a value at the subnormal boundary once, in the given context."""
+    start: decimal.Decimal = kind('0.0001')
+    step: decimal.Decimal = kind('0.00004999')
+    context: decimal.Context = decimal.Context(
+        prec=3, Emin=-2, rounding=decimal.ROUND_HALF_EVEN, traps=[]
+    )
+    # What `decimal` itself makes of the first two values in this context.
+    reference: decimal.Context = context.copy()
+    reference.plus(start)
+    second: decimal.Decimal = reference.add(start, step)
+    with decimal.localcontext(context) as active:
+        # The exact second value is 0.00014999. Rounded to the three digits
+        # of the wider exponent range first, 0.000150, and then to the
+        # smallest exponent of this context, it became 0.0002.
+        items: types.List[decimal.Decimal] = await count(start, step, limit=2)
+
+        assert raised_flags(active) == raised_flags(reference)
+
+    assert second == decimal.Decimal('0.0001')
+    assert items == [start, second]
+    assert raised_flags(reference) == [
+        'Inexact',
+        'Rounded',
+        'Subnormal',
+        'Underflow',
+    ]
+
+
+@pytest.mark.asyncio
+async def test_acount_decimal_subclass_product_cancels_before_rounding() -> (
+    None
+):
+    """Round the value of a ``Decimal`` subclass once, after the sum."""
+    with decimal.localcontext(small_context(overflow_trap=True)) as active:
+        # The third value is `-999 + 2 * 501`, exactly 3. The operators of
+        # the subclass rounded the product of 1002 to 1.00E+3 first.
+        items: types.List[decimal.Decimal] = await count(
+            _Plain(-999), _Plain(501), _Plain(4)
+        )
+
+        assert raised_flags(active) == []
+
+    assert items == [-999, -498, 3]
+
+
 class _Biased(decimal.Decimal):
     """A ``Decimal`` whose sum is 100 more than it should be."""
 
