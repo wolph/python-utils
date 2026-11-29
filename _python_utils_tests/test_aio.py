@@ -1029,6 +1029,96 @@ async def test_acount_decimal_subclass_product_cancels_before_rounding() -> (
     assert items == [-999, -498, 3]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('inexact_trap', [False, True], ids=['flag', 'trap'])
+@pytest.mark.parametrize('direction', [1, -1], ids=['up', 'down'])
+async def test_acount_decimal_exact_value_reaches_stop_before_rounding(
+    direction: int, inexact_trap: bool
+) -> None:
+    """End at an exact value past ``stop`` that the context rounds back."""
+    start: decimal.Decimal = decimal.Decimal('0.999') * direction
+    step: decimal.Decimal = decimal.Decimal('0.0016') * direction
+    stop: decimal.Decimal = decimal.Decimal('1.0005') * direction
+    context: decimal.Context = decimal.Context(prec=3)
+    context.traps[decimal.Inexact] = inexact_trap
+    with decimal.localcontext(context) as active:
+        # The exact second value, 1.0006, is past the stop of 1.0005. With
+        # three digits it rounds to 1.00, which is short of it, and it was
+        # yielded, or raised `Inexact` before the stop was asked.
+        items: types.List[decimal.Decimal] = await count(start, step, stop)
+
+        assert not active.flags[decimal.Inexact]
+
+    assert items == [start]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('direction', [1, -1], ids=['up', 'down'])
+async def test_acount_decimal_beyond_the_exact_digits_compares_rounded(
+    direction: int,
+) -> None:
+    """Compare the rounded value where the exact one has too many digits."""
+    # The exact value is computed with at most `4 * prec + 100` digits, 112
+    # here. The second value, 1E+200 + 1E-200, has 401. Its rounding to
+    # three digits, 1.00E+200, is what is compared with the stop then, and
+    # it stays short of it, as it did in 4.2.2.
+    start: decimal.Decimal = decimal.Decimal('1E+200') * direction
+    step: decimal.Decimal = decimal.Decimal('1E-200') * direction
+    # 1E+200 + 5E-201, written out: the default context would round it.
+    stop: decimal.Decimal = decimal.Decimal(f'{10**401 + 5}E-201')
+    if direction < 0:
+        stop = stop.copy_negate()
+    with decimal.localcontext(decimal.Context(prec=3)) as active:
+        items: types.List[decimal.Decimal] = await count(
+            start, step, stop, limit=3
+        )
+
+        assert active.flags[decimal.Inexact]
+
+    assert items == [start, start, start]
+
+
+@pytest.mark.asyncio
+async def test_acount_decimal_start_beyond_the_exact_digits_past_stop() -> (
+    None
+):
+    """Yield nothing for a long start past ``stop`` that rounds short of it."""
+    # The start, 1 + 1E-199, has 200 digits, more than the 112 that are
+    # computed exactly with a precision of 3. Rounded, it is 1.00 and short
+    # of the stop of 1 + 5E-200. The start itself, which would be yielded,
+    # is past it.
+    start: decimal.Decimal = decimal.Decimal('1.' + '0' * 198 + '1')
+    stop: decimal.Decimal = decimal.Decimal('1.' + '0' * 199 + '5')
+    with decimal.localcontext(decimal.Context(prec=3)):
+        assert await count(start, decimal.Decimal(1), stop) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (0, 1, decimal.Decimal('Infinity'), [0, 1, 2]),
+        (0, -1, decimal.Decimal('-Infinity'), [0, -1, -2]),
+        ('0.5', '0.5', 1.5, ['0.5', '1.0']),
+        ('0.5', '0.5', fractions.Fraction(3, 2), ['0.5', '1.0']),
+        ('-0.5', '-0.5', -1.5, ['-0.5', '-1.0']),
+    ],
+    ids=['infinity', 'negative_infinity', 'float', 'fraction', 'float_down'],
+)
+async def test_acount_decimal_with_stop_of_another_kind(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Compare a ``Decimal`` value exactly with an infinite or other stop."""
+    items: types.List[decimal.Decimal] = await count(
+        decimal.Decimal(start), decimal.Decimal(step), stop, limit=3
+    )
+
+    assert items == [decimal.Decimal(item) for item in expected]
+
+
 class _Biased(decimal.Decimal):
     """A ``Decimal`` whose sum is 100 more than it should be."""
 
