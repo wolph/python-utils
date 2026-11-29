@@ -1300,6 +1300,33 @@ def test_logurud_new_keeps_the_error_of_a_builtin(
         logged(*args)
 
 
+class Unconvertible:
+    """An object whose conversion to ``int`` raises ``TypeError``."""
+
+    def __int__(self) -> int:
+        """Refuse the conversion from Python code."""
+        raise TypeError('no int for you')
+
+
+def test_logurud_new_keeps_the_error_of_a_conversion_method() -> None:
+    """Raise a ``TypeError`` from the ``__int__`` that ``int`` calls.
+
+    The class has an ``__init__``, so a ``TypeError`` of ``int.__new__``
+    could be about arguments for it. This one comes from Python code that
+    ``int.__new__`` ran, and a second call without the argument returned
+    ``0`` (PR4-R3-01).
+    """
+
+    class Number(loguru.Logurud, int):
+        def __init__(self, *args: object) -> None:
+            """Accept what ``int`` accepts."""
+
+    with pytest.raises(TypeError, match='no int for you'):
+        Number(Unconvertible())
+
+    assert Number(5) == 5
+
+
 def cls_only(cls: type[typing.Any]) -> typing.Any:
     """Advertise a ``__new__`` that takes no constructor arguments."""
     return object.__new__(cls)

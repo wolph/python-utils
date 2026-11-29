@@ -27,7 +27,12 @@
   without them. The two are told apart by the error itself: Python raises
   it at the call when the arguments do not fit the parameters, so its
   traceback has no frame below the caller, and an error from the body has
-  one. What `inspect.signature` reports is not used, so a `__new__` under
+  one. That holds for every `__new__`, also one without code of its own:
+  an allocator behind `functools.partial` that raises from its body, and
+  `int.__new__` running an `__int__` method that raises `TypeError`, now
+  propagate the error, where 4.2.2 called them again without arguments
+  and returned an instance with the default value, such as `0`. What
+  `inspect.signature` reports is not used, so a `__new__` under
   `functools.wraps` or with a `__signature__` of its own is judged by the
   parameters it really has. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a
   base `__new__` without parameters under a class with its own `__init__`

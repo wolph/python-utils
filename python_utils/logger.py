@@ -178,13 +178,16 @@ def _arguments_can_be_for_init(
 ) -> bool:
     """Return whether arguments that ``new`` rejected can be for ``__init__``.
 
-    They can when the class has an ``__init__`` that is written in Python.
-    For a ``__new__`` that is written in Python as well, the ``TypeError``
-    itself tells what happened. Python raises it at the call when the
-    arguments do not fit the parameters, before the function runs, so the
-    traceback ends at the caller. An error from the body of ``__new__``,
-    or from anything it calls, has a frame below the caller, and then
-    ``__new__`` took the arguments. What ``inspect.signature`` reports is
+    They can when the class has an ``__init__`` that is written in Python,
+    and the ``TypeError`` itself tells whether ``new`` took them. Python
+    raises it at the call when the arguments do not fit the parameters,
+    before the function runs, so the traceback ends at the caller. A
+    built-in ``__new__`` that rejects its arguments leaves no frame either.
+    An error from the body of a ``__new__`` written in Python, or from
+    Python code that any ``__new__`` calls, has a frame below the caller,
+    and then ``__new__`` took the arguments. That holds for a
+    ``functools.partial`` of an allocator and for ``int.__new__`` calling
+    an ``__int__`` method as well. What ``inspect.signature`` reports is
     not used: a ``__signature__`` or a wrapped function can advertise
     other parameters than the function has.
 
@@ -199,9 +202,6 @@ def _arguments_can_be_for_init(
     """
     if not _is_python_function(type.__getattribute__(cls, '__init__')):
         return False
-
-    if not _is_python_function(new):
-        return True
 
     # The first entry is the frame that caught the error, which is the
     # frame that called `new`.
@@ -221,12 +221,12 @@ def _create_instance(
     in ``__new__`` gets its value, as ``int`` and ``str`` do. A ``__new__``
     that does not take them is called without, the way it always was, but
     only when the arguments can belong to an ``__init__``: the class has an
-    ``__init__`` that is written in Python, and a ``__new__`` that is written
-    in Python raised its ``TypeError`` at the call, before it ran. That
-    second call repeats nothing for such a ``__new__``, and for a built-in
-    one it repeats whatever the first call did before it raised. In every
-    other case the ``TypeError`` is the answer, so ``int`` keeps rejecting a
-    list instead of returning ``0``.
+    ``__init__`` that is written in Python, and ``__new__`` raised its
+    ``TypeError`` at the call, before any Python code below it ran. That
+    second call repeats nothing for a ``__new__`` written in Python, and for
+    a built-in one it repeats whatever the first call did before it raised.
+    In every other case the ``TypeError`` is the answer, so ``int`` keeps
+    rejecting a list instead of returning ``0``.
 
     Args:
         new: The next ``__new__`` in the method resolution order.
