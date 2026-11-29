@@ -1,6 +1,7 @@
 """Tests for the formatting helpers in ``python_utils.formatters``."""
 
 import datetime
+import time
 import types
 import typing
 from zoneinfo import ZoneInfo, available_timezones
@@ -511,13 +512,11 @@ def test_apply_recursive_walks_lists_and_tuples() -> None:
     assert data['A'] == [{'BcD': 1}]
 
 
-@pytest.mark.parametrize('reached', ['dict', 'list', 'tuple'])
-def test_apply_recursive_converts_every_reference(reached: str) -> None:
-    """Convert a value that is referred to twice once per reference (R3-03).
+def test_apply_recursive_converts_every_reference_to_a_dict() -> None:
+    """Convert a dict that is referred to twice once per reference (R3-03).
 
     4.2.2 called the function for the keys of a shared dict once per
-    reference and returned independent dicts. Lists and tuples are walked
-    the same way.
+    reference and returned independent dicts.
     """
     calls: list[str] = []
 
@@ -525,29 +524,20 @@ def test_apply_recursive_converts_every_reference(reached: str) -> None:
         calls.append(key)
         return key.lower()
 
-    shared_dict: dict[str, int] = {'AbC': 1}
-    shapes: dict[str, typing.Any] = {
-        'dict': shared_dict,
-        'list': [shared_dict],
-        'tuple': (shared_dict,),
-    }
-    shared: typing.Any = shapes[reached]
+    shared: dict[str, int] = {'AbC': 1}
     result = formatters.apply_recursive(record, {'X': shared, 'Y': shared})
 
     assert calls == ['X', 'AbC', 'Y', 'AbC']
     assert result is not None
-    first: typing.Any = result['x']
-    second: typing.Any = result['y']
+    first: dict[str, int] = result['x']
+    second: dict[str, int] = result['y']
     assert first == second
     assert first is not second
-    inner_first: dict[str, int] = first if reached == 'dict' else first[0]
-    inner_second: dict[str, int] = second if reached == 'dict' else second[0]
-    assert inner_first is not inner_second
     # The children are independent: changing one leaves the other alone.
-    inner_first['abc'] = 2
-    assert inner_second == {'abc': 1}
+    first['abc'] = 2
+    assert second == {'abc': 1}
     # The input is not modified.
-    assert shared_dict == {'AbC': 1}
+    assert shared == {'AbC': 1}
 
 
 def test_apply_recursive_shared_dict_matches_4_2_2() -> None:
@@ -575,19 +565,52 @@ def test_apply_recursive_shared_dict_matches_4_2_2() -> None:
     assert first['x'] is not shared
 
 
-def test_apply_recursive_shared_sequence_is_converted_per_reference() -> None:
-    """Build a new list or tuple for every reference to it (R3-03)."""
-    shared: list[dict[str, int]] = [{'AbC': 1}]
-    data: dict[str, typing.Any] = {'X': shared, 'Y': (shared, shared)}
+@pytest.mark.parametrize('kind', [list, tuple], ids=['list', 'tuple'])
+def test_apply_recursive_shared_sequence_is_converted_once(
+    kind: type[typing.Any],
+) -> None:
+    """Convert a list or tuple that is referred to twice once (R3-03).
 
-    result = formatters.apply_recursive(formatters.camel_to_underscore, data)
+    4.2.2 returned lists and tuples unchanged, so every reference shared
+    one object. The converted one is shared the same way, and ``function``
+    sees the keys inside it once.
+    """
+    calls: list[str] = []
 
-    assert result == {'x': [{'ab_c': 1}], 'y': ([{'ab_c': 1}],) * 2}
+    def record(key: str) -> str:
+        calls.append(key)
+        return key.lower()
+
+    shared: typing.Any = kind([{'AbC': 1}])
+    result = formatters.apply_recursive(record, {'X': shared, 'Y': shared})
+
+    assert calls == ['X', 'AbC', 'Y']
     assert result is not None
-    assert result['x'] is not result['y'][0]
-    assert result['y'][0] is not result['y'][1]
-    assert result['y'][0][0] is not result['y'][1][0]
+    assert result['x'] == kind([{'abc': 1}])
+    assert result['x'] is result['y']
     assert result['x'] is not shared
+    assert shared == kind([{'AbC': 1}])
+
+
+def test_apply_recursive_list_shared_at_every_level_is_fast() -> None:
+    """Walk a list that is shared at every level once per level (R3-03).
+
+    Without sharing the result, a list that holds the next level twice
+    would cost twice as much per level: 2**40 walks for 40 levels.
+    """
+    level: list[typing.Any] = [{'AbC': 1}]
+    for _ in range(40):
+        level = [level, level]
+
+    started: float = time.perf_counter()
+    result = formatters.apply_recursive(
+        formatters.camel_to_underscore, {'Top': level}
+    )
+    assert time.perf_counter() - started < 5
+
+    assert result is not None
+    top: list[typing.Any] = result['top']
+    assert top[0] is top[1]
 
 
 def test_apply_recursive_equal_sequences_stay_separate() -> None:

@@ -111,10 +111,9 @@ def apply_recursive(
     >>> apply_recursive(camel_to_underscore, {'A': [{'BcD': 1}, ({'E': 2},)]})
     {'a': [{'bc_d': 1}, ({'e': 2},)]}
 
-    A ``dict``, ``list`` or ``tuple`` that the data refers to more than once
-    is converted once per reference, as 4.2.2 converted dicts, so
-    ``function`` sees the keys inside it every time and the result holds an
-    independent copy in every place:
+    A ``dict`` that the data refers to more than once is converted once per
+    reference, as in 4.2.2, so ``function`` sees the keys inside it every
+    time and the result holds an independent copy in every place:
 
     >>> shared = {'AbC': 1}
     >>> b = apply_recursive(camel_to_underscore, {'X': shared, 'Y': [shared]})
@@ -122,6 +121,18 @@ def apply_recursive(
     {'x': {'ab_c': 1}, 'y': [{'ab_c': 1}]}
     >>> b['x'] is b['y'][0]
     False
+
+    A ``list`` or ``tuple`` that the data refers to more than once is
+    converted once, and every reference gets the same result. 4.2.2 returned
+    these unchanged, so they were shared there as well, and converting them
+    once keeps a structure that shares a list at every level from costing
+    twice as much per level. A dict that is shared at every level costs that
+    much, as it did in 4.2.2:
+
+    >>> items = [{'AbC': 1}]
+    >>> b = apply_recursive(camel_to_underscore, {'X': items, 'Y': items})
+    >>> b['x'] is b['y']
+    True
 
     A ``dict`` or a subclass of it, such as ``collections.OrderedDict``,
     comes back as a plain ``dict``. Any other mapping type is returned as it
@@ -141,15 +152,21 @@ def apply_recursive(
         return None
 
     elif isinstance(data, dict):
-        return _apply_to_dict(function, data, kwargs)
+        return _apply_to_dict(function, data, kwargs, {})
     else:
         return data
+
+
+#: The converted lists and tuples of one call, by the ``id`` of the original,
+#: with the original itself, so that its ``id`` is not reused meanwhile.
+_Converted: typing.TypeAlias = dict[int, tuple[typing.Any, typing.Any]]
 
 
 def _apply_to_dict(
     function: collections.abc.Callable[..., str],
     data: dict[typing.Any, typing.Any],
     kwargs: dict[str, typing.Any],
+    converted_sequences: _Converted,
 ) -> _aliases.Scope:
     """Convert the keys of one dict and walk its values."""
     output: _aliases.Scope = {}
@@ -165,7 +182,9 @@ def _apply_to_dict(
             )
 
         sources[converted] = key
-        output[converted] = _apply_to_value(function, value, kwargs)
+        output[converted] = _apply_to_value(
+            function, value, kwargs, converted_sequences
+        )
 
     return output
 
@@ -174,27 +193,38 @@ def _apply_to_value(
     function: collections.abc.Callable[..., str],
     value: typing.Any,
     kwargs: dict[str, typing.Any],
+    converted_sequences: _Converted,
 ) -> typing.Any:
     """Walk one value of a scope and return it with converted keys.
 
-    Every reference is walked on its own, as 4.2.2 walked dicts, so a value
-    that the data refers to twice gives two independent results.
+    Every reference to a dict is walked on its own, as in 4.2.2, so a dict
+    that the data refers to twice gives two independent results. A list or
+    tuple is walked once per call and its result is shared.
     """
     # The type is compared without narrowing ``value``, so that it stays the
     # untyped value it is.
     kind: type[object] = typing.cast('type[object]', type(value))
     if issubclass(kind, dict):
-        return _apply_to_dict(function, value, kwargs)
+        return _apply_to_dict(function, value, kwargs, converted_sequences)
 
     # Only the exact builtin types: the constructor of a subclass, such as a
     # named tuple, is not known.
     if kind is not list and kind is not tuple:
         return value
 
+    known: tuple[typing.Any, typing.Any] | None = converted_sequences.get(
+        id(value)
+    )
+    if known is not None:
+        return known[1]
+
     items: list[typing.Any] = [
-        _apply_to_value(function, item, kwargs) for item in value
+        _apply_to_value(function, item, kwargs, converted_sequences)
+        for item in value
     ]
-    return items if kind is list else tuple(items)
+    result: typing.Any = items if kind is list else tuple(items)
+    converted_sequences[id(value)] = (value, result)
+    return result
 
 
 def timesince(
