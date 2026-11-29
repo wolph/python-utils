@@ -267,10 +267,10 @@ class _ClassLogger:
 
     It is a non-data descriptor, so a ``logger`` that is assigned in a class
     body or on a class is found first, for that class and its subclasses.
-    Without one, every class gets a logger of its own from its
-    ``_create_logger`` classmethod. That logger is cached on the class
-    itself, under a private name that is read from the namespace of the
-    class, so a subclass never gets the logger of its parent.
+    Without one, every class asks its ``_create_logger`` classmethod for its
+    logger. The answer is cached on the class itself, under a private name
+    that is read from the namespace of the class, so a subclass never reads
+    the cache of its parent.
 
     Nothing is created when a class is defined. A logger that exists at
     import time is disabled by a later ``logging.config.dictConfig``.
@@ -514,7 +514,10 @@ class Logged(LoggerBase):
 
     The logger is named after the module and the class. It is created on the
     first use of ``logger``, through the class or an instance, and every
-    subclass gets a logger with its own name. A ``logger`` that is assigned
+    subclass gets the logger of its own name. That name is the identity of
+    the logger, as logging configuration refers to it, so two classes with
+    the same module and name share one logger with its level and handlers,
+    also when one is a subclass of the other. A ``logger`` that is assigned
     in a class body or on a class is used instead, by that class and its
     subclasses.
 
@@ -544,8 +547,10 @@ class Logged(LoggerBase):
     def _create_logger(cls) -> logging.Logger:
         """Create the default logger, named after the module and the class.
 
-        ``logging.getLogger`` returns the root logger for an empty name and
-        for the name of the root logger itself. A class never gets that one:
+        ``logging.getLogger`` returns one logger per name, so classes with
+        the same module and name get the same logger. It returns the root
+        logger for an empty name and for the name of the root logger
+        itself. A class never gets that one:
         such a name becomes ``python_utils.logged.<qualname>``, with
         ``unnamed`` for a class without a usable qualified name.
 

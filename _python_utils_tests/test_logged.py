@@ -485,6 +485,43 @@ def test_subclass_gets_its_own_logger() -> None:
     assert Child().logger is Child.logger
 
 
+def test_classes_with_one_name_share_a_logger() -> None:
+    """Give two classes of one module and name the same logger (PR4-R3-06).
+
+    The name in the registry of ``logging`` is what logging configuration
+    refers to, so it stays the identity of the default logger. A subclass
+    that takes the name and module of its parent, and an unrelated class
+    of the same name, share the logger, its level and its handlers.
+    """
+
+    class Twin(logger.Logged):
+        pass
+
+    def other_twin() -> type[logger.Logged]:
+        """Define an unrelated class with the same module and name."""
+
+        class Twin(logger.Logged):
+            pass
+
+        return Twin
+
+    copy: type[logger.Logged] = type(
+        Twin.__name__, (Twin,), {'__module__': Twin.__module__}
+    )
+    unrelated: type[logger.Logged] = other_twin()
+    assert copy.logger is Twin.logger
+    assert unrelated.logger is Twin.logger
+    assert Twin.logger is logging.getLogger(f'{Twin.__module__}.Twin')
+
+    level: int = Twin.logger.level
+    try:
+        copy.logger.setLevel(logging.ERROR)
+        assert Twin.logger.level == logging.ERROR
+        assert unrelated().logger.level == logging.ERROR
+    finally:
+        Twin.logger.setLevel(level)
+
+
 def test_subclass_inherits_class_body_logger() -> None:
     """Let a subclass use the logger from the class body of its parent.
 
