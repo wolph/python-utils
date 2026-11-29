@@ -202,16 +202,24 @@
   decimal.Decimal('1E+500000'))` raised `decimal.Overflow` in 4.2.2 and now
   returns a `Decimal` equal to `1E+500000`. The same call with `1E-600000`
   returned a zero, `Decimal('0E-400026')`, and now returns
-  `Decimal('1E-600000')`. When the numbers lie close enough together in
+  `Decimal('1E-600000')`. This recovery runs when an operation overflows, or
+  when one before the quotient underflows: the conversion of a `Fraction`, a
+  range, the offset or the product. A quotient or a sum with `new_min` that
+  underflows is rounded in the context as in 4.2.2, so with `prec=3`,
+  `Emin=-2` and `ROUND_HALF_EVEN`, `remap(decimal.Decimal(1), 0, 689,
+  decimal.Decimal('0E-200'), 1)` still returns `Decimal('0.0015')`. When the
+  numbers lie close enough together in
   their exponents for the exact computation to need at most four digits per
   digit of the precision plus 100, on PyPy also no more than
   `sys.get_int_max_str_digits()`, the call is computed exactly and the
   exact result is rounded once in the context, with its own traps and
   flags, so a result that does not fit still signals `Overflow` or
-  `Underflow` and a subnormal result is rounded only once. With `prec=3`,
-  `Emin=-2` and `ROUND_HALF_EVEN`, `remap(decimal.Decimal(1), 0, 689, 0,
-  1)` returns `Decimal('0.0015')` as in 4.2.2. Numbers further apart, such
-  as the two calls above, are repeated with the widest exponent range at the
+  `Underflow` and a subnormal result is rounded only once. With the same
+  context, `remap(decimal.Decimal('0.0123'), 0, decimal.Decimal('0.0456'),
+  0, decimal.Decimal('0.0456'))` returned `Decimal('0.0132')` in 4.2.2,
+  because the product underflowed, and now returns `Decimal('0.0123')`.
+  Numbers further apart, such
+  as the `1E+500000` and `1E-600000` calls, are repeated with the widest exponent range at the
   same precision instead, rounding every operation, which can round a
   subnormal result twice. The bound keeps a crafted operand from forcing a
   computation with millions of digits. Both work while every intermediate value fits the widest range

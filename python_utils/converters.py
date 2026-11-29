@@ -864,6 +864,13 @@ def _same_bound(
     return _in_context(probe, low) == _in_context(probe, high)
 
 
+#: The terms of the 4.2.2 arithmetic of ``remap`` before the quotient: the
+#: product of the offset and the new range, the input range and ``new_min``.
+_DecimalTerms: typing.TypeAlias = tuple[
+    decimal.Decimal, decimal.Decimal, decimal.Decimal
+]
+
+
 def _remap_decimal_arithmetic(
     context: decimal.Context,
     probe: decimal.Context,
@@ -874,6 +881,27 @@ def _remap_decimal_arithmetic(
     new_max: _DecimalOperand,
 ) -> decimal.Decimal:
     """Remap with every operation rounded by ``context``, as 4.2.2 did."""
+    product, old_range, out_low = _remap_decimal_terms(
+        context, probe, value, old_min, old_max, new_min, new_max
+    )
+    return context.add(context.divide(product, old_range), out_low)
+
+
+def _remap_decimal_terms(
+    context: decimal.Context,
+    probe: decimal.Context,
+    value: _DecimalOperand,
+    old_min: _DecimalOperand,
+    old_max: _DecimalOperand,
+    new_min: _DecimalOperand,
+    new_max: _DecimalOperand,
+) -> _DecimalTerms:
+    """Compute the terms before the quotient, rounded by ``context``.
+
+    These are the operations of 4.2.2 up to the product: the conversion of
+    a Fraction, both ranges, the offset and the product. The empty-range
+    check comes after both subtractions, as in 4.2.2.
+    """
     number: decimal.Decimal = _in_context(context, value)
     low: decimal.Decimal = _in_context(context, old_min)
     high: decimal.Decimal = _in_context(context, old_max)
@@ -896,7 +924,7 @@ def _remap_decimal_arithmetic(
     product: decimal.Decimal = context.multiply(
         context.subtract(number, low), new_range
     )
-    return context.add(context.divide(product, old_range), out_low)
+    return product, old_range, out_low
 
 
 def _remap_decimal_nonfinite_value(
@@ -1072,11 +1100,20 @@ def _remap_decimal_exact(
     return caller.add(lenient.divide(product, old_range), numbers_[3])
 
 
-def _left_exponent_range(context: decimal.Context) -> bool:
-    """Tell whether an operation in ``context`` overflowed or underflowed."""
-    return bool(
-        context.flags[decimal.Overflow] or context.flags[decimal.Underflow]
-    )
+def _lost_to_the_exponent_range(
+    trial: decimal.Context, underflow_counts: bool
+) -> bool:
+    """Tell whether the 4.2.2 arithmetic in ``trial`` needs the recovery.
+
+    An ``Overflow`` anywhere does. An ``Underflow`` does only when
+    ``underflow_counts``, which means that it was raised before the
+    quotient. The quotient and the sum with ``new_min`` are rounded in the
+    caller's context by 4.2.2 as well, so their result stays.
+    """
+    if trial.flags[decimal.Overflow]:
+        return True
+
+    return underflow_counts and bool(trial.flags[decimal.Underflow])
 
 
 def _raise_flags(source: decimal.Context, target: decimal.Context) -> None:
@@ -1134,11 +1171,16 @@ def _remap_decimal(
     # so that the flags of a discarded attempt never reach the caller.
     trial: decimal.Context = caller.copy()
     trial.clear_flags()
+    # An exception before the quotient leaves this set, so an underflow
+    # there counts.
+    early_underflow: bool = True
     result: decimal.Decimal
     try:
-        result = _remap_decimal_arithmetic(
+        product, old_range, minimum = _remap_decimal_terms(
             trial, probe, number, low, high, out_low, out_high
         )
+        early_underflow = bool(trial.flags[decimal.Underflow])
+        result = trial.add(trial.divide(product, old_range), minimum)
     except ValueError:
         # Equal bounds are an empty range in any exponent range, so this is
         # the outcome of 4.2.2, with the flags of both subtractions.
@@ -1147,18 +1189,18 @@ def _remap_decimal(
     except decimal.DecimalException:
         # With ``Overflow`` untrapped an infinite intermediate can end in
         # ``InvalidOperation``, so the flags decide and not the exception.
-        if not _left_exponent_range(trial):
+        if not _lost_to_the_exponent_range(trial, early_underflow):
             _raise_flags(trial, caller)
             raise
     else:
-        if not _left_exponent_range(trial):
-            # No intermediate left the exponent range: this is the result
-            # of 4.2.2, with its flags.
+        if not _lost_to_the_exponent_range(trial, early_underflow):
+            # Nothing overflowed and nothing underflowed before the
+            # quotient: this is the result of 4.2.2, with its flags.
             _raise_flags(trial, caller)
             return result
 
-    # An intermediate overflowed or underflowed. Compute the exact result
-    # and round it once in the caller's context.
+    # An intermediate overflowed, or one before the quotient underflowed.
+    # Compute the exact result and round it once in the caller's context.
     exact: decimal.Decimal | None = _remap_decimal_exact(
         caller, wide, (number, low, high, out_low, out_high)
     )
@@ -1335,6 +1377,12 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     >>> large = decimal.Decimal('1E+500000')
     >>> remap(large, 0, large, 0, large) == large
     True
+
+    That recovery runs when an operation overflows, or when one before the
+    quotient underflows: the conversion of a Fraction, a range, the offset
+    or the product. A quotient or a sum with ``new_min`` that underflows is
+    rounded in the context, as in 4.2.2, so such a call keeps its 4.2.2
+    result, flags and exceptions.
 
     When the exact computation needs at most four digits per digit of the
     context's precision plus 100, and on PyPy no more than

@@ -80,7 +80,11 @@ converters.remap(decimal.Decimal('250.0'), 0.0, 1000.0, 0.0, 100.0)
 ```
 
 On the `Decimal` path an intermediate value may leave the exponent range of
-the current decimal context, as long as the result fits in it. When the
+the current decimal context, as long as the result fits in it. That recovery
+runs when an operation overflows, or when one before the quotient underflows:
+the conversion of a `Fraction`, a range, the offset or the product. A quotient
+or a sum with `new_min` that underflows is rounded in the context as in 4.2.2,
+so such a call keeps its 4.2.2 result, flags and exceptions. When the
 numbers lie close enough together in their exponents, so that the exact
 computation needs at most four digits per digit of the precision plus 100
 (on PyPy also no more than `sys.get_int_max_str_digits()`), such a call is

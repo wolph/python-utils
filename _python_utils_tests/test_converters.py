@@ -1735,6 +1735,11 @@ def _raised(context: decimal.Context) -> set[str]:
             {'Inexact', 'Rounded', 'Subnormal', 'Underflow'},
         ),
         (
+            (decimal.Decimal(1), 0, 689, decimal.Decimal('0E-200'), 1),
+            '0.0015',
+            {'Inexact', 'Rounded', 'Subnormal', 'Underflow'},
+        ),
+        (
             (
                 decimal.Decimal('0.0123'),
                 0,
@@ -1757,7 +1762,12 @@ def _raised(context: decimal.Context) -> set[str]:
             {'Subnormal'},
         ),
     ],
-    ids=['subnormal quotient', 'tiny product', 'subnormal result'],
+    ids=[
+        'subnormal quotient',
+        'subnormal quotient, padded zero',
+        'tiny product',
+        'subnormal result',
+    ],
 )
 def test_remap_decimal_recovery_rounds_once(
     arguments: tuple[object, ...], expected: str, flags: set[str]
@@ -1765,8 +1775,11 @@ def test_remap_decimal_recovery_rounds_once(
     """Round the exact result once in the caller's context (C5, R3-01).
 
     ``1 / 689`` is ``0.00145...``: a subnormal quotient that sets
-    ``Underflow``. Rounding it at the precision first gives the tie
-    ``0.00145``, which a second rounding takes to ``0.0014``. The product
+    ``Underflow``. The quotient is the one rounding of 4.2.2, so its result
+    stays, also when a zero with an exponent far below the others makes the
+    exact numbers too long for the exact recovery (review CVF-01). Rounding
+    it at the precision first gives the tie ``0.00145``, which a second
+    rounding takes to ``0.0014``. The product
     ``0.0123 * 0.0456`` is subnormal and inexact here, which made 4.2.2
     return ``0.0132``. The square of the subnormal ``0.001`` lies below the
     smallest subnormal of this context, so 4.2.2 returned zero.
@@ -1778,6 +1791,45 @@ def test_remap_decimal_recovery_rounds_once(
         result: decimal.Decimal = _remap(*arguments)
         assert str(result) == expected
         assert _raised(caller) == flags
+
+
+@pytest.mark.parametrize(
+    'new_max',
+    [decimal.Decimal(0), decimal.Decimal('0E-200')],
+    ids=['zero', 'padded zero'],
+)
+def test_remap_decimal_underflow_of_the_quotient_keeps_4_2_2(
+    new_max: decimal.Decimal,
+) -> None:
+    """Keep the 4.2.2 outcome of an underflow in the quotient (C5, CVF-01).
+
+    The quotient ``0.0123 / -2`` is subnormal and rounds to ``-0.0062``,
+    and adding ``new_min`` gives ``0.0061`` with ``Underflow``. Only the
+    quotient and the sum underflow, which is the arithmetic of 4.2.2
+    itself, so its value, flags and traps stay, although the exact result
+    ``0.00615`` would round to ``0.0062``.
+    """
+    flags: set[str] = {'Inexact', 'Rounded', 'Subnormal', 'Underflow'}
+    arguments: tuple[object, ...] = (
+        decimal.Decimal(0),
+        1,
+        -1,
+        decimal.Decimal('0.0123'),
+        new_max,
+    )
+    with decimal.localcontext(_small_context()) as caller:
+        caller.traps[decimal.Underflow] = False
+        assert str(_remap(*arguments)) == '0.0061'
+        assert _raised(caller) == flags
+
+        for trap in (decimal.Underflow, decimal.Inexact):
+            caller.clear_flags()
+            caller.traps[trap] = True
+            with pytest.raises(trap):
+                _remap(*arguments)
+
+            assert _raised(caller) == flags
+            caller.traps[trap] = False
 
 
 @pytest.mark.parametrize(
