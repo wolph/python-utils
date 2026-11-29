@@ -821,6 +821,72 @@ async def test_acount_decimal_keeps_rounding_signals_of_the_caller() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    'trap', [decimal.Inexact, decimal.Rounded], ids=['inexact', 'rounded']
+)
+async def test_acount_decimal_trap_flags_the_caller(
+    trap: type[decimal.DecimalException],
+) -> None:
+    """Set the flag of a signal that the caller traps, as before."""
+    # One trap at a time: the pure Python `decimal` of PyPy raises at the
+    # first trapped signal and never gets to flag the one after it.
+    context: decimal.Context = decimal.Context(prec=3)
+    context.traps[trap] = True
+    with decimal.localcontext(context) as active:
+        # The first value of the formula, 1.234, has a digit too many.
+        with pytest.raises(trap):
+            await count(decimal.Decimal('1.234'), decimal.Decimal('0.1'))
+
+        assert active.flags[trap]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('inexact_trap', [False, True], ids=['flag', 'trap'])
+async def test_acount_decimal_product_cancels_before_rounding(
+    inexact_trap: bool,
+) -> None:
+    """Round ``start + index * step`` once, after the sum cancels."""
+    context: decimal.Context = small_context(overflow_trap=True)
+    context.traps[decimal.Inexact] = inexact_trap
+    with decimal.localcontext(context) as active:
+        # The third value is `-999 + 2 * 501`, exactly 3. The product of
+        # 1002 has a digit too many, and rounded on its own to 1.00E+3 it
+        # gave 1, or raised `Inexact` before the value was there.
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal(-999), decimal.Decimal(501), decimal.Decimal(4)
+        )
+
+        raised: types.List[str] = [
+            signal.__name__ for signal, flag in active.flags.items() if flag
+        ]
+
+    assert items == [decimal.Decimal(-999), decimal.Decimal(-498), 3]
+    # Every value is exact, and the fourth one, 504, is past the stop
+    # before anything has to hold it.
+    assert raised == []
+
+
+class _Biased(decimal.Decimal):
+    """A ``Decimal`` whose sum is 100 more than it should be."""
+
+    def __add__(self, other: types.Any) -> decimal.Decimal:
+        """Add, and then add 100 on top."""
+        return decimal.Decimal.__add__(self, other) + 100
+
+
+@pytest.mark.asyncio
+async def test_acount_decimal_subclass_keeps_its_own_arithmetic() -> None:
+    """Count a ``Decimal`` subclass with its operators, as 4.2.2 did."""
+    # A fused multiply and add would skip the `__add__` of the subclass.
+    # 4.2.2 added the step again and again, which gives the same values.
+    items: types.List[decimal.Decimal] = await count(
+        _Biased(1), decimal.Decimal(1), limit=3
+    )
+
+    assert items == [1, 102, 103]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     'start,step,stop,expected',
     [
         # The product of index and step is beyond the float range at the
