@@ -334,6 +334,76 @@ def test_to_int_and_to_float_regexp_bytes() -> None:
     assert _to_float(b'42', regexp=pattern, default=-1) == -1
 
 
+@pytest.mark.parametrize(
+    ('input_', 'regexp'),
+    [
+        (b'', True),
+        (b'', r'(\d+)'),
+        (b'', re.compile(r'(\d+)')),
+        ('', re.compile(rb'(\d+)')),
+    ],
+    ids=['bytes, True', 'bytes, str', 'bytes, compiled str', 'str, bytes'],
+)
+def test_to_int_empty_input_the_regexp_cannot_search(
+    input_: str | bytes, regexp: object
+) -> None:
+    """Convert empty input that the regexp cannot search, as 4.2.2 did (R3-04).
+
+    4.2.2 did not search empty input at all, so the conversion decided, and
+    the caller's exception tuple and default with it.
+    """
+    to_int: typing.Any = converters.to_int
+    assert (
+        to_int(input_, default=9, exception=(ValueError,), regexp=regexp) == 9
+    )
+    # ``int()`` itself refuses empty input, which the tuple does not catch.
+    with pytest.raises(ValueError):
+        to_int(input_, default=9, exception=(TypeError,), regexp=regexp)
+
+
+def test_to_int_empty_input_that_is_not_text() -> None:
+    """Convert falsy input that is no text without a search, as 4.2.2 did."""
+    assert converters.to_int(None, default=9, exception=(), regexp=True) == 9
+    to_int: typing.Any = converters.to_int
+    assert to_int(0, default=9, exception=(), regexp=True) == 0
+
+
+class _NoMatch:
+    """A search object without a ``pattern``, which finds nothing."""
+
+    def search(self, input_: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ('input_', 'regexp'),
+    [
+        ('', True),
+        ('', r'(\d+)'),
+        (b'', re.compile(rb'(\d+)')),
+        ('', _NoMatch()),
+        (b'', _NoMatch()),
+    ],
+    ids=[
+        'str, True',
+        'str, str',
+        'bytes, bytes',
+        'str, search object',
+        'bytes, search object',
+    ],
+)
+def test_to_int_empty_input_the_regexp_can_search(
+    input_: str | bytes, regexp: object
+) -> None:
+    """Return the default for empty input without the pattern (C12, R3-04).
+
+    The search finds nothing, so the input is not converted and no
+    exception is involved.
+    """
+    to_int: typing.Any = converters.to_int
+    assert to_int(input_, default=9, exception=(), regexp=regexp) == 9
+
+
 def test_to_int_and_to_float_regexp_unused_group() -> None:
     """Use the whole match when the chosen group took no part (C15)."""
     assert converters.to_int('12', regexp=r'(\d+)|(a)', default=-1) == 12

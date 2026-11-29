@@ -59,7 +59,10 @@
   `to_int('-5', regexp=r'[a-z]+', default=9)` returned `-5`. They now return
   `0` and `9`. This also changes a call that relied on the fall-through for
   a plain number: `to_int('42', regexp=r'id=(\d+)')` returned `42` and now
-  returns the default `0`.
+  returns the default `0`. Empty input that the regexp cannot search, such
+  as `b''` with `regexp=True`, is still converted without a search, so
+  `to_int(b'', default=9, exception=(ValueError,), regexp=True)` returns `9`
+  as in 4.2.2.
 - Use the whole match in `to_int` and `to_float` when the chosen group of
   the regexp took no part in the match.
   `to_int('12', regexp=r'(\d+)|(a)', default=-1)` and

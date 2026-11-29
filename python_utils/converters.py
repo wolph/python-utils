@@ -35,6 +35,20 @@ _RegexpType: typing.TypeAlias = (
 )
 
 
+def _can_search(regexp: object, input_: str | bytes) -> bool:
+    """Tell whether ``regexp`` can search ``input_`` without a ``TypeError``.
+
+    A compiled pattern of ``str`` searches ``str`` and one of ``bytes``
+    searches ``bytes``. A search object without such a ``pattern`` is
+    trusted with both.
+    """
+    pattern: object = getattr(regexp, 'pattern', None)
+    if not isinstance(pattern, (str, bytes)):
+        return True
+
+    return isinstance(pattern, str) == isinstance(input_, str)
+
+
 def to_int(
     input_: str | None = None,
     default: int = 0,
@@ -69,9 +83,17 @@ def to_int(
 
     With ``regexp=True`` only the first run of digits is used. A sign, a
     decimal point and an exponent are not part of it, so the result can differ
-    from the same call without a regexp. A regexp can only search a ``str``.
-    Any other input gives the default. So does a string in which the regexp
-    finds nothing, even when the string as a whole is a number:
+    from the same call without a regexp.
+
+    ``regexp=True`` and a pattern string search ``str`` input. A compiled
+    ``bytes`` pattern, such as ``re.compile(rb'(\d+)')``, searches
+    ``bytes``. Other input cannot be searched: the search raises
+    ``TypeError``, which the default ``exception`` tuple turns into the
+    default. Empty input that the regexp cannot search, such as ``b''``
+    with ``regexp=True``, is converted without a search, as in 4.2.2, so
+    ``int()`` and the ``exception`` tuple decide. A string in which the
+    regexp finds nothing gives the default, even when the string as a whole
+    is a number:
 
     >>> to_int('42', regexp=r'id=(\d+)', default=-1)
     -1
@@ -155,8 +177,16 @@ def to_int(
 
     try:
         # An empty string is searched like any other, and other empty input
-        # is converted as it is, as before.
-        if regexp and (input_ or isinstance(input_, (str, bytes))):
+        # is converted as it is, as before. So is empty input that the
+        # pattern cannot search, such as ``b''`` with a ``str`` pattern:
+        # 4.2.2 did not search empty input, so the conversion decided.
+        if regexp and (
+            input_
+            or (
+                isinstance(input_, (str, bytes))
+                and _can_search(regexp, input_)
+            )
+        ):
             match: re.Match[str] | None = regexp.search(input_)
             if match is None:
                 # The caller asked for the pattern, so input without it is
@@ -214,8 +244,13 @@ def to_float(
     With ``regexp=True`` only the first run of digits is used, with the
     decimal part that follows it. A sign, a leading decimal point and an
     exponent are not part of it, so the result can differ from the same call
-    without a regexp. A regexp can only search a ``str``. Any other input
-    gives the default. So does a string in which the regexp finds nothing,
+    without a regexp.
+
+    ``regexp=True`` and a pattern string search ``str`` input. A compiled
+    ``bytes`` pattern, such as ``re.compile(rb'(\d+)')``, searches
+    ``bytes``. Other input cannot be searched: the search raises
+    ``TypeError``, which the default ``exception`` tuple turns into the
+    default. A string in which the regexp finds nothing gives the default,
     even when the string as a whole is a number:
 
     >>> to_float('inf'), to_float('inf', regexp=True)
