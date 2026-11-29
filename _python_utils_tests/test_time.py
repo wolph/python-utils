@@ -1908,6 +1908,71 @@ def test_format_time_timedelta_truncation_stops_at_minimum(
 
 
 @pytest.mark.parametrize(
+    'timestamp,precision,expected',
+    [
+        (
+            datetime.timedelta.max,
+            datetime.timedelta(days=7),
+            '999999994 days, 0:00:00',
+        ),
+        (
+            datetime.timedelta.max,
+            datetime.timedelta.max,
+            '999999999 days, 23:59:59.999999',
+        ),
+        (
+            datetime.timedelta.min,
+            datetime.timedelta(seconds=1),
+            '-999999999 days, 0:00:00',
+        ),
+    ],
+    ids=['max_week', 'max_max', 'min_second'],
+)
+def test_format_time_timedelta_truncation_at_the_limits(
+    timestamp: datetime.timedelta,
+    precision: datetime.timedelta,
+    expected: str,
+) -> None:
+    """Truncate the largest and the smallest timedelta that fit."""
+    assert python_utils.format_time(timestamp, precision) == expected
+
+
+class _RaisingDelta(datetime.timedelta):
+    """A timedelta whose own arithmetic raises ``OverflowError``."""
+
+    def __mod__(self, other: datetime.timedelta) -> datetime.timedelta:
+        """Fail the way an operator of a subclass can."""
+        raise OverflowError('the remainder of the subclass')
+
+    def __sub__(self, other: datetime.timedelta) -> datetime.timedelta:
+        """Fail the way an operator of a subclass can."""
+        raise OverflowError('the difference of the subclass')
+
+
+class _RaisingSubtraction(datetime.timedelta):
+    """A timedelta whose own subtraction raises ``OverflowError``."""
+
+    def __sub__(self, other: datetime.timedelta) -> datetime.timedelta:
+        """Fail the way an operator of a subclass can."""
+        raise OverflowError('the difference of the subclass')
+
+
+@pytest.mark.parametrize(
+    'kind,operation',
+    [(_RaisingDelta, 'remainder'), (_RaisingSubtraction, 'difference')],
+    ids=['mod', 'sub'],
+)
+def test_format_time_timedelta_subclass_overflow_propagates(
+    kind: type[datetime.timedelta], operation: str
+) -> None:
+    """Pass on an ``OverflowError`` of a subclass, as 4.2.2 did."""
+    # Only a truncated value below the smallest timedelta is clamped. The
+    # error of an operator of the subclass is no such value.
+    with pytest.raises(OverflowError, match=f'the {operation} of'):
+        python_utils.format_time(kind(seconds=1))
+
+
+@pytest.mark.parametrize(
     'delta',
     [
         datetime.timedelta(microseconds=1),
