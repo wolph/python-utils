@@ -1,6 +1,7 @@
 """Tests for the conversion helpers in ``python_utils.converters``."""
 
 import array
+import contextlib
 import decimal
 import math
 import numbers
@@ -1828,8 +1829,37 @@ def test_remap_decimal_underflow_of_the_quotient_keeps_4_2_2(
             with pytest.raises(trap):
                 _remap(*arguments)
 
-            assert _raised(caller) == flags
+            # The flags that come before a trapped signal differ between
+            # the decimal modules of CPython and PyPy, so the arithmetic of
+            # 4.2.2 on this interpreter is the reference.
+            assert _raised(caller) == _flags_of_4_2_2(caller, arguments)
             caller.traps[trap] = False
+
+
+def _flags_of_4_2_2(
+    context: decimal.Context, arguments: tuple[object, ...]
+) -> set[str]:
+    """Name the flags that the arithmetic of 4.2.2 sets in ``context``.
+
+    The arguments are converted with ``decimal.Decimal`` and every operation
+    runs in a copy of ``context``, in the order of 4.2.2, until the end or
+    until a trapped signal.
+    """
+    trial: decimal.Context = context.copy()
+    trial.clear_flags()
+    value, old_min, old_max, new_min, new_max = (
+        decimal.Decimal(typing.cast('decimal.Decimal | int', argument))
+        for argument in arguments
+    )
+    with contextlib.suppress(decimal.DecimalException):
+        old_range: decimal.Decimal = trial.subtract(old_max, old_min)
+        new_range: decimal.Decimal = trial.subtract(new_max, new_min)
+        product: decimal.Decimal = trial.multiply(
+            trial.subtract(value, old_min), new_range
+        )
+        trial.add(trial.divide(product, old_range), new_min)
+
+    return _raised(trial)
 
 
 @pytest.mark.parametrize(
