@@ -167,6 +167,18 @@
   still in the list, `in` returned `False` for them and `append` added them
   a second time. The stored items are read now and all of them stay
   members.
+- Read the items that an item assignment, a slice assignment or a deletion
+  on a `UniqueList` replaces or removes from the list itself, not through
+  `__getitem__`. With `l` a subclass whose `__getitem__` returns the first
+  item for any index, holding `[1, 2, 3, 4]` with `on_duplicate='raise'`,
+  `l[1] = 9` left `[1, 9, 3, 4]` in 4.2.2 with 2 still a member and 1 no
+  longer one, so `l.append(1)` added a second 1, and it now leaves 1, 3, 4
+  and 9 as members. `l[1] = 1` stored `[1, 1, 3, 4]` and now raises
+  `ValueError`. `del l[1]` left 1 out of the membership and 2 in it, and now
+  leaves 1, 3 and 4. `l[1:3] = [8, 9]` raised `TypeError` and now stores
+  `[1, 8, 9, 4]`. `del l[1:3]` deleted the items, then raised `TypeError`
+  with 2 and 3 still members, and now leaves `[1, 4]` with those two as
+  members.
 - Check the slice before the values in a slice assignment to a
   `UniqueList`. `UniqueList(1, 2, 3, on_duplicate='raise')[::0] = 5` raised
   `TypeError` for the value in 4.2.2 and now raises the `ValueError` for the

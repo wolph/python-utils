@@ -1225,6 +1225,138 @@ def test_unique_list_failed_assignment_takes_membership_back() -> None:
     assert values == [1, 2, 3]
 
 
+@pytest.mark.parametrize('mode', ['ignore', 'raise'])
+def test_unique_list_index_assignment_replaces_the_stored_item(
+    mode: containers.OnDuplicate,
+) -> None:
+    """Release the item that the list stores, not what `__getitem__` shows."""
+    # Up to 4.2.2 the item to replace was read through the `__getitem__` of
+    # the subclass, so 1 left the membership while 2 stayed in the list.
+    values: containers.UniqueList[int] = FirstItemUniqueList(
+        1, 2, on_duplicate=mode
+    )
+    values[1] = 3
+
+    assert values == [1, 3]
+    assert 1 in values
+    assert 2 not in values
+    assert 3 in values
+    values.append(2)
+    assert values == [1, 3, 2]
+    if mode == 'raise':
+        with pytest.raises(ValueError, match='Duplicate'):
+            values.append(1)
+    else:
+        values.append(1)
+
+    assert values == [1, 3, 2]
+
+
+class RefusingListMixin(list[int]):
+    """A list base after `UniqueList` that refuses every item assignment."""
+
+    @typing.overload
+    def __setitem__(self, indices: typing.SupportsIndex, values: int) -> None:
+        """Overload: an integer index."""
+
+    @typing.overload
+    def __setitem__(
+        self, indices: slice, values: collections.abc.Iterable[int]
+    ) -> None:
+        """Overload: a slice."""
+
+    def __setitem__(
+        self,
+        indices: typing.SupportsIndex | slice,
+        values: int | collections.abc.Iterable[int],
+    ) -> None:
+        """Refuse the assignment."""
+        raise OSError('refused')
+
+
+class RefusingUniqueList(containers.UniqueList[int], RefusingListMixin):
+    """A `UniqueList` whose base list refuses item assignment."""
+
+
+def test_unique_list_refused_index_assignment_takes_membership_back() -> None:
+    """Undo the membership when the base list refuses the assignment."""
+    values: containers.UniqueList[int] = RefusingUniqueList(1, 2)
+    with pytest.raises(OSError, match='refused'):
+        values[1] = 3
+
+    assert values == [1, 2]
+    assert 3 not in values
+    assert 2 in values
+    with pytest.raises(OSError, match='refused'):
+        values[1] = 2
+
+    assert 2 in values
+
+
+def test_unique_list_index_assignment_checks_the_stored_item() -> None:
+    """Refuse a duplicate even when `__getitem__` shows that very item."""
+    # The subclass shows 1 at position 1, which made assigning 1 there look
+    # like an item that replaces itself. Up to 4.2.2 it stored [1, 1].
+    values: containers.UniqueList[int] = FirstItemUniqueList(
+        1, 2, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match='Duplicate'):
+        values[1] = 1
+
+    assert values == [1, 2]
+    assert 2 in values
+
+
+def test_unique_list_slice_assignment_replaces_the_stored_items() -> None:
+    """Release the items of the slice that the list stores."""
+    values: containers.UniqueList[int] = FirstItemUniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    values[1:3] = [4, 5]
+
+    assert values == [1, 4, 5]
+    assert 2 not in values
+    assert 3 not in values
+    assert 4 in values
+    assert 5 in values
+    with pytest.raises(ValueError, match='Duplicate'):
+        values[1:2] = [1]
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(4)
+    values.append(2)
+    assert values == [1, 4, 5, 2]
+
+
+@pytest.mark.parametrize('mode', ['ignore', 'raise'])
+def test_unique_list_deletion_releases_the_stored_items(
+    mode: containers.OnDuplicate,
+) -> None:
+    """Release the deleted items that the list stores."""
+    values: containers.UniqueList[int] = FirstItemUniqueList(
+        1, 2, 3, 4, on_duplicate=mode
+    )
+    del values[1]
+    assert values == [1, 3, 4]
+    assert 1 in values
+    assert 2 not in values
+
+    del values[0:2]
+    assert values == [4]
+    assert 1 not in values
+    assert 3 not in values
+    assert 4 in values
+
+    values.append(1)
+    values.append(3)
+    if mode == 'raise':
+        with pytest.raises(ValueError, match='Duplicate'):
+            values.append(4)
+    else:
+        values.append(4)
+
+    assert values == [4, 1, 3]
+
+
 @pytest.mark.parametrize('index', [0, -1])
 @pytest.mark.parametrize('mode', ['ignore', 'raise'])
 def test_unique_list_nan_self_assignment(
