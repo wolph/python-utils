@@ -455,6 +455,11 @@ def scale_1024(
         # is as exact as an ``int`` and takes the same path.
         exact = operator.index(x)
     else:
+        # ``float()`` refuses a signalling Decimal nan with an error of its
+        # own, so a Decimal is asked first and every nan gets one message.
+        if isinstance(x, decimal.Decimal) and x.is_nan():
+            raise ValueError('cannot scale nan')
+
         # Anything else is converted to float once, as 4.1.4 did, so a
         # numeric type without ``__lt__`` keeps working.
         try:

@@ -454,12 +454,17 @@ def test_scale_1024_infinity(
         decimal.Decimal('NaN'),
         decimal.Decimal('-NaN'),
         decimal.Decimal('sNaN'),
+        decimal.Decimal('-sNaN'),
     ],
     ids=repr,
 )
 def test_scale_1024_nan(value: object) -> None:
-    """Raise one ``ValueError`` for every kind of nan (C9)."""
-    with pytest.raises(ValueError, match=r'nan|NaN'):
+    """Raise the C9 ``ValueError`` for every kind of nan (C9, R3-05).
+
+    ``float()`` refuses a signalling Decimal nan with a message of its own,
+    so a Decimal is asked whether it is a nan before the conversion.
+    """
+    with pytest.raises(ValueError, match=r'^cannot scale nan$'):
         _scale_1024(value, 9)
 
 
