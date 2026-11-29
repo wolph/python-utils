@@ -1,5 +1,6 @@
 """Tests for the container types in ``python_utils.containers``."""
 
+import abc
 import collections
 import collections.abc
 import contextlib
@@ -7,6 +8,7 @@ import copy
 import dataclasses
 import operator
 import pickle
+import types
 import typing
 import unittest.mock
 
@@ -2139,6 +2141,133 @@ def test_sliceable_deque_slice_copies_slots() -> None:
     assert part.tag == 'spam'
     assert part.maxlen == 7
     assert not hasattr(part, 'unset')
+
+
+class ReadOnlyDictMixin:
+    """Shows the instance dictionary as a read-only view."""
+
+    def __getattribute__(self, name: str) -> typing.Any:
+        """Return a read-only view for `__dict__`, else the attribute."""
+        value: typing.Any = super().__getattribute__(name)
+        if name == '__dict__':
+            return types.MappingProxyType(value)
+
+        return value
+
+
+class ReadOnlyDictCastedDict(
+    ReadOnlyDictMixin, containers.CastedDict[int, int]
+):
+    """A casted dict that shows its attributes as a read-only view."""
+
+
+class ReadOnlyDictLazyCastedDict(
+    ReadOnlyDictMixin, containers.LazyCastedDict[int, int]
+):
+    """A lazy casted dict that shows its attributes as a read-only view."""
+
+
+class ReadOnlyDictDeque(ReadOnlyDictMixin, containers.SliceableDeque[int]):
+    """A deque that shows its attributes as a read-only view."""
+
+
+def stored_attributes(instance: object) -> dict[str, typing.Any]:
+    """Return the real instance dictionary, past any `__getattribute__`."""
+    attributes: dict[str, typing.Any] = object.__getattribute__(
+        instance, '__dict__'
+    )
+    return attributes
+
+
+@pytest.mark.parametrize(
+    'kind', [ReadOnlyDictCastedDict, ReadOnlyDictLazyCastedDict]
+)
+def test_casted_dict_copy_reads_the_instance_dictionary(
+    kind: type[containers.CastedDictBase[int, int]],
+) -> None:
+    """Copy the attributes past a `__getattribute__` that hides them."""
+    # The copy read the attributes through `vars`, which asks the instance
+    # for `__dict__` and got a view here that it could not update.
+    values: containers.CastedDictBase[int, int] = kind(int, int)
+    values['1'] = '2'
+    stored_attributes(values)['label'] = 'spam'
+    expected: containers.CastedDictBase[int, int] = kind(int, int)
+    expected['1'] = '2'
+    expected[3] = 4
+
+    copied: containers.CastedDictBase[int, int] = values.copy()
+    merged: containers.CastedDictBase[int, int] = values | {3: 4}
+
+    assert type(copied) is kind
+    assert type(merged) is kind
+    assert raw_items(copied) == raw_items(values)
+    assert copied[1] == 2
+    assert raw_items(merged) == raw_items(expected)
+    assert stored_attributes(copied) == stored_attributes(values)
+    assert stored_attributes(merged)['label'] == 'spam'
+    assert stored_attributes(copied) is not stored_attributes(values)
+
+
+def test_sliceable_deque_slice_reads_the_instance_dictionary() -> None:
+    """Give a slice the attributes past a hiding `__getattribute__`."""
+    values: ReadOnlyDictDeque = ReadOnlyDictDeque(range(5))
+    stored_attributes(values)['label'] = 'spam'
+    part: containers.SliceableDeque[int] = values[1:3]
+
+    assert type(part) is ReadOnlyDictDeque
+    assert list(part) == [1, 2]
+    assert stored_attributes(part) == {'label': 'spam'}
+    assert stored_attributes(part) is not stored_attributes(values)
+
+
+def hidden_namespace_attribute(cls: type, name: str) -> typing.Any:
+    """Return an empty view for `__dict__`, else the class attribute."""
+    if name == '__dict__':
+        return types.MappingProxyType[str, typing.Any]({})
+
+    return type.__getattribute__(cls, name)
+
+
+class HiddenNamespaceMeta(abc.ABCMeta):
+    """A metaclass that shows an empty namespace for `__dict__`."""
+
+    __getattribute__ = hidden_namespace_attribute
+
+
+class HiddenSlotCastedDict(
+    containers.CastedDict[int, int], metaclass=HiddenNamespaceMeta
+):
+    """A casted dict with a slot in a namespace its metaclass hides."""
+
+    __slots__ = ('tag',)
+
+    tag: str
+
+
+class HiddenSlotDeque(
+    containers.SliceableDeque[int], metaclass=HiddenNamespaceMeta
+):
+    """A deque with a slot in a namespace its metaclass hides."""
+
+    __slots__ = ('tag',)
+
+    tag: str
+
+
+def test_copies_read_the_slots_of_a_hidden_namespace() -> None:
+    """Copy the slots past a metaclass that hides the class namespace."""
+    values: HiddenSlotCastedDict = HiddenSlotCastedDict(int, int)
+    values['1'] = '2'
+    values.tag = 'spam'
+    deque: HiddenSlotDeque = HiddenSlotDeque(range(3))
+    deque.tag = 'eggs'
+
+    assert vars(HiddenSlotCastedDict) == {}
+    assert values.copy().tag == 'spam'
+    assert (values | {}).tag == 'spam'
+    part: containers.SliceableDeque[int] = deque[1:]
+    assert isinstance(part, HiddenSlotDeque)
+    assert part.tag == 'eggs'
 
 
 class TenfoldDeque(containers.SliceableDeque[int]):

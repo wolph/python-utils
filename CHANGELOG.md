@@ -107,7 +107,11 @@
   empty deque or raised `TypeError`. Every slot that holds a value is
   copied through its own descriptor, here and in the `copy()` of a casted
   dict, which includes a slot that a subclass declares again under the same
-  name and slots that were declared with an iterator.
+  name and slots that were declared with an iterator. The instance
+  dictionary and the class namespaces are read through the descriptors of
+  `object` and `type`, so a `__getattribute__` that shows `__dict__` as a
+  read-only view, or a metaclass that hides the namespace of a class with
+  slots, does not change what is copied.
 - Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice
   up by its position, and a deque walks to a position from one of its ends,
   so `d[:]` took time quadratic in the length of the deque. A slice now
