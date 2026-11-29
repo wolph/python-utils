@@ -190,7 +190,8 @@
   items that can no longer be hashed do not change it.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
-  `del` or an assignment, the membership is built again from the list.
+  `del` or an assignment, the membership is built again from the items
+  that the list keeps, before the list is written.
   4.2.2 read the list through `__iter__` for that, so in a subclass whose
   `__iter__` skips items the skipped ones were no longer members: they were
   still in the list, `in` returned `False` for them and `append` added them
@@ -228,6 +229,21 @@
   holds `r`, `l[1:2] = [r]` on `UniqueList(a, b, on_duplicate='raise')`
   stored `[a, r]` in 4.2.2, raised and left `b` a member. It now stores
   `[a, r]` with `a` and `r` as the members.
+- Update the membership of a `UniqueList` before the list in an item
+  assignment, a deletion, `pop` and `remove`, as slice assignment, `insert`
+  and `append` do. 4.2.2 wrote the list first. With `a`, `b` and `c` three
+  items of the same hash and an `__eq__` of `a` that raises once the list
+  holds two items, `del l[1]`, `del l[1:2]`, `l.pop(1)` and `l.remove(b)` on
+  `UniqueList(a, b, c, on_duplicate='raise')` left `[a, c]` in 4.2.2 with
+  `b` still a member, so `l.append(b)` raised `ValueError`. They now leave
+  `a` and `c` as the members. `l[1] = r` with an `__eq__` of `a` that raises
+  once position 1 holds `r` left `b` a member in the same way, and now
+  leaves `a`, `r` and `c`. A list base after `UniqueList` that refuses the
+  write gets the membership back as it was. `remove` finds the item with
+  the search of `list` and deletes it by its position, so such a list base
+  sees a deletion where 4.2.2 called its `remove`. A value that is not in
+  the list is compared with the items twice, by the search and by
+  `list.remove` on a copy of the items, which raises the error of 4.2.2.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,

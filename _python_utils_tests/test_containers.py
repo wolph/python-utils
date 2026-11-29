@@ -4479,3 +4479,280 @@ def test_unique_list_slice_assignment_compares_before_the_write() -> None:
     assert replacement in values
     values.append(second)
     assert list(values) == [first, replacement, second]
+
+
+#: A removal from ``UniqueList(first, second, third)`` that takes ``second``
+#: out of the list.
+SECOND_ITEM_REMOVALS: list[
+    collections.abc.Callable[
+        [containers.UniqueList[CollidingTrap], CollidingTrap], object
+    ]
+] = [
+    lambda values, second: values.__delitem__(1),
+    lambda values, second: values.__delitem__(slice(1, 2)),
+    lambda values, second: values.pop(1),
+    lambda values, second: values.remove(second),
+]
+
+
+@pytest.mark.parametrize(
+    'remove',
+    SECOND_ITEM_REMOVALS,
+    ids=['delete index', 'delete slice', 'pop', 'remove'],
+)
+def test_unique_list_removal_compares_before_the_write(
+    remove: collections.abc.Callable[
+        [containers.UniqueList[CollidingTrap], CollidingTrap], object
+    ],
+) -> None:
+    """Take an item out of the membership before it leaves the list."""
+    # The three items share a hash, so a lookup of `second` compares it
+    # with `first`, which raises once the list holds two items. Removing
+    # `second` from the membership after the write raised there, and so
+    # did the rebuild from the list that followed. Both were suppressed and
+    # `second` stayed a member, so it could not be added again.
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    third: CollidingTrap = CollidingTrap(1)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second, third, on_duplicate='raise'
+    )
+    first.trap = lambda: len(values) == 2
+
+    remove(values, second)
+
+    first.trap = lambda: False
+    assert list(values) == [first, third]
+    assert first in values
+    assert third in values
+    assert second not in values
+    values.append(second)
+    assert list(values) == [first, third, second]
+
+
+def test_unique_list_index_assignment_compares_before_the_write() -> None:
+    """Take the replaced item out of the membership before the write."""
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    third: CollidingTrap = CollidingTrap(1)
+    replacement: CollidingTrap = CollidingTrap(2)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second, third, on_duplicate='raise'
+    )
+    first.trap = lambda: values[1] is replacement
+
+    values[1] = replacement
+
+    first.trap = lambda: False
+    assert list(values) == [first, replacement, third]
+    assert all(item in values for item in (first, replacement, third))
+    assert second not in values
+    values.append(second)
+    assert list(values) == [first, replacement, third, second]
+
+
+class RefusingRemovalMixin(list[typing.Any]):
+    """A list base after `UniqueList` that refuses to remove an item."""
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Refuse the removal."""
+        raise OSError('refused')
+
+    def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
+        """Refuse the removal."""
+        raise OSError('refused')
+
+
+class RefusingRemovalUniqueList(
+    containers.UniqueList[typing.Any], RefusingRemovalMixin
+):
+    """A `UniqueList` whose base list refuses to remove an item."""
+
+
+#: A removal from ``UniqueList(first, second, third)`` of ``second``, or of
+#: ``second`` and ``third``.
+REFUSED_REMOVALS: list[
+    collections.abc.Callable[[containers.UniqueList[typing.Any]], object]
+] = [
+    lambda values: values.__delitem__(1),
+    lambda values: values.__delitem__(slice(1, 3)),
+    lambda values: values.pop(1),
+    lambda values: values.remove(values[1]),
+]
+
+
+@pytest.mark.parametrize(
+    'remove',
+    REFUSED_REMOVALS,
+    ids=['delete index', 'delete slice', 'pop', 'remove'],
+)
+def test_unique_list_refused_removal_keeps_the_membership(
+    remove: collections.abc.Callable[
+        [containers.UniqueList[typing.Any]], object
+    ],
+) -> None:
+    """Give the membership back when the base list refuses the removal."""
+    first: Point = Point(1)
+    second: Point = Point(2)
+    third: Point = Point(3)
+    values: containers.UniqueList[typing.Any] = RefusingRemovalUniqueList(
+        first, second, third, on_duplicate='raise'
+    )
+    with pytest.raises(OSError, match='refused'):
+        remove(values)
+
+    assert list(values) == [first, second, third]
+    assert all(item in values for item in (first, second, third))
+    # The same once the item had to be found by a rebuild of the membership,
+    # because its hash changed.
+    second.x = 99
+    with pytest.raises(OSError, match='refused'):
+        remove(values)
+
+    assert list(values) == [first, second, third]
+    assert first in values
+    assert third in values
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(third)
+
+
+class Halt(BaseException):
+    """An interruption that is not an `Exception`."""
+
+
+class HaltingTrap(CollidingTrap):
+    """A colliding value that interrupts a comparison with a given value."""
+
+    def __init__(self, number: int) -> None:
+        """Start without a value to stop at."""
+        super().__init__(number)
+        self.stop: object = None
+
+    def __eq__(self, other: object) -> bool:
+        """Interrupt the comparison with the value to stop at."""
+        if other is not None and other is self.stop:
+            raise Halt
+
+        return self is other
+
+    __hash__ = CollidingTrap.__hash__
+
+
+def test_unique_list_interrupted_removal_keeps_the_membership() -> None:
+    """Give the items back when taking them out of the membership stops."""
+    # `second` is taken out of the membership and the comparison for
+    # `third` is interrupted. Nothing is written, and `second` is a member
+    # again.
+    first: HaltingTrap = HaltingTrap(1)
+    second: HaltingTrap = HaltingTrap(1)
+    third: HaltingTrap = HaltingTrap(1)
+    values: containers.UniqueList[HaltingTrap] = containers.UniqueList(
+        first, second, third, on_duplicate='raise'
+    )
+    first.stop = third
+    with pytest.raises(Halt):
+        del values[1:3]
+
+    first.stop = None
+    assert list(values) == [first, second, third]
+    assert all(item in values for item in (first, second, third))
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(second)
+
+
+class RefusingOnce:
+    """A value whose first comparison raises `ValueError`."""
+
+    def __init__(self) -> None:
+        """Start with the refusal still to come."""
+        self.refusals: int = 1
+
+    def __hash__(self) -> int:
+        """Hash by identity."""
+        return id(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Raise the first time, then compare by identity."""
+        if self.refusals:
+            self.refusals -= 1
+            raise ValueError('refused once')
+
+        return self is other
+
+
+def test_unique_list_remove_passes_on_a_comparison_error() -> None:
+    """Raise the error of a comparison and leave the list alone."""
+    # The search raises the `ValueError` of `__eq__`, which is no miss. The
+    # comparison on the copy that tells them apart succeeds, and the list
+    # and its membership stay as they were.
+    first: RefusingOnce = RefusingOnce()
+    second: RefusingOnce = RefusingOnce()
+    second.refusals = 0
+    values: containers.UniqueList[RefusingOnce] = containers.UniqueList(
+        first, second, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match='refused once'):
+        values.remove(second)
+
+    assert list(values) == [first, second]
+    assert first in values
+    assert second in values
+    values.remove(second)
+    assert list(values) == [first]
+    assert second not in values
+
+
+def test_unique_list_deletion_with_an_unusable_membership() -> None:
+    """Delete the item when the membership can be neither updated nor built."""
+    # Both hashes raise, so the item cannot be taken out of the membership
+    # and the membership cannot be built from the items that stay. The
+    # deletion still happens and the membership stays as it was, as in
+    # 4.2.2.
+    first: BrokenHash = BrokenHash()
+    second: BrokenHash = BrokenHash()
+    values: containers.UniqueList[BrokenHash] = containers.UniqueList(
+        first, second
+    )
+    first.broken = True
+    second.broken = True
+
+    del values[1]
+
+    first.broken = False
+    second.broken = False
+    assert list(values) == [first]
+    assert first in values
+    assert second in values
+
+
+class HashingOnce:
+    """A value whose `__hash__` raises after its first call."""
+
+    def __init__(self) -> None:
+        """Start with one working hash."""
+        self.hashes_left: int = 1
+
+    def __hash__(self) -> int:
+        """Hash by identity once, then raise."""
+        if self.hashes_left <= 0:
+            raise RuntimeError('hash after the first')
+
+        self.hashes_left -= 1
+        return id(self)
+
+
+def test_unique_list_index_assignment_with_a_hash_that_stops() -> None:
+    """Keep the membership when the new value cannot be added to it."""
+    # The duplicate check hashes the new value, and adding it to the
+    # membership hashes it again. The old value has left the membership by
+    # then and goes back.
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    with pytest.raises(RuntimeError, match='after the first'):
+        values[1] = HashingOnce()
+
+    assert list(values) == [1, 2, 3]
+    assert all(item in values for item in (1, 2, 3))
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(2)
