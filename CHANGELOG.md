@@ -183,11 +183,14 @@
   4.2.2 read the list through `__iter__` for that, so in a subclass whose
   `__iter__` skips items the skipped ones were no longer members: they were
   still in the list, `in` returned `False` for them and `append` added them
-  a second time. The stored items are read now and all of them stay
-  members.
+  a second time. The stored items are read now, through the `__iter__` of
+  `list` itself, and all of them stay members. That holds for a list base
+  after `UniqueList` with an `__iter__` of its own as well.
 - Read the items that an item assignment, a slice assignment or a deletion
-  on a `UniqueList` replaces or removes from the list itself, not through
-  `__getitem__`. With `l` a subclass whose `__getitem__` returns the first
+  on a `UniqueList` replaces or removes from the list itself, through the
+  `__getitem__` of `list` and not through an overridden one, whether a
+  subclass or a list base after `UniqueList` in the bases defines it. With
+  `l` a subclass whose `__getitem__` returns the first
   item for any index, holding `[1, 2, 3, 4]` with `on_duplicate='raise'`,
   `l[1] = 9` left `[1, 9, 3, 4]` in 4.2.2 with 2 still a member and 1 no
   longer one, so `l.append(1)` added a second 1, and it now leaves 1, 3, 4

@@ -1359,6 +1359,105 @@ def test_unique_list_deletion_releases_the_stored_items(
     assert values == [4, 1, 3]
 
 
+class FirstItemListMixin(list[int]):
+    """A list base after `UniqueList` that shows its first item everywhere."""
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        """Return the first item, or a slice that repeats it."""
+        first: int = super().__getitem__(0)
+        if isinstance(index, slice):
+            positions: range = range(*index.indices(super().__len__()))
+            return [first for _ in positions]
+
+        return first
+
+
+class FirstItemMixinUniqueList(containers.UniqueList[int], FirstItemListMixin):
+    """A `UniqueList` whose base list shows its first item everywhere."""
+
+
+#: A write to ``UniqueList(1, 2, 3)``, the items it stores after that and
+#: the items that left it.
+STORED_ITEM_WRITES: list[
+    tuple[
+        collections.abc.Callable[[containers.UniqueList[int]], None],
+        list[int],
+        list[int],
+    ]
+] = [
+    (lambda values: values.__setitem__(1, 6), [1, 6, 3], [2]),
+    (
+        lambda values: values.__setitem__(slice(1, 3), [6, 7]),
+        [1, 6, 7],
+        [2, 3],
+    ),
+    (lambda values: values.__delitem__(1), [1, 3], [2]),
+    (lambda values: values.__delitem__(slice(1, 2)), [1, 3], [2]),
+]
+
+
+@pytest.mark.parametrize(
+    ('write', 'stored', 'left'),
+    STORED_ITEM_WRITES,
+    ids=['index', 'slice', 'delete index', 'delete slice'],
+)
+def test_unique_list_reads_the_stored_items_past_a_list_mixin(
+    write: collections.abc.Callable[[containers.UniqueList[int]], None],
+    stored: list[int],
+    left: list[int],
+) -> None:
+    """Read the items to replace or delete from the list, not a mixin."""
+    # A list base after `UniqueList` answered the read of the items to
+    # replace or delete, so 1 left the membership while 2 stayed in the
+    # list, and appending 1 stored it twice.
+    values: containers.UniqueList[int] = FirstItemMixinUniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    write(values)
+
+    assert values == stored
+    assert all(value in values for value in stored)
+    assert not any(value in values for value in left)
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(1)
+    values.extend(left)
+    assert values == stored + left
+
+
+class HiddenListMixin(list[Point]):
+    """A list base after `UniqueList` that iterates over nothing."""
+
+    def __iter__(self) -> collections.abc.Iterator[Point]:
+        """Show no items."""
+        return iter(())
+
+
+class HiddenMixinUniqueList(containers.UniqueList[Point], HiddenListMixin):
+    """A `UniqueList` whose base list iterates over nothing."""
+
+
+def test_unique_list_rebuilds_the_membership_past_a_list_mixin() -> None:
+    """Rebuild the membership from the stored items, not a mixin."""
+    # The changed hash makes the removal from the membership fail, so the
+    # membership is built again. Through the `__iter__` of the mixin it
+    # came out empty and lost the items that stay.
+    first: Point = Point(1)
+    second: Point = Point(2)
+    third: Point = Point(3)
+    values: containers.UniqueList[Point] = HiddenMixinUniqueList(
+        first, second, third, on_duplicate='raise'
+    )
+    second.x = 99
+    del values[1]
+
+    assert values == [first, third]
+    assert first in values
+    assert third in values
+    assert second not in values
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(first)
+
+
 @pytest.mark.parametrize('index', [0, -1])
 @pytest.mark.parametrize('mode', ['ignore', 'raise'])
 def test_unique_list_nan_self_assignment(
