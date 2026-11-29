@@ -170,6 +170,26 @@ def _float_count(
         index += 1
 
 
+#: The types that `Context.fma` takes and computes the way `+` and `*` do.
+#: A subclass of `Decimal` can have arithmetic of its own, which only the
+#: operators use.
+_FUSED_TYPES: tuple[type, ...] = (int, bool, decimal.Decimal)
+
+
+def _decimal_item(
+    context: decimal.Context, start: typing.Any, step: typing.Any, index: int
+) -> typing.Any:
+    """Return ``start + index * step``, rounded once where that is possible.
+
+    A fused multiply and add rounds only the sum, so ``-999 + 2 * 501`` is
+    exactly 3, where rounding the product of 1002 to three digits first
+    gave 1.
+    """
+    if type(start) in _FUSED_TYPES and type(step) in _FUSED_TYPES:
+        return context.fma(index, step, start)
+    return start + index * step
+
+
 def _wide_decimal_item(
     start: typing.Any, step: typing.Any, index: int
 ) -> typing.Any:
@@ -187,15 +207,17 @@ def _wide_decimal_item(
     wide: decimal.Context = context.copy()
     wide.Emax = decimal.MAX_EMAX
     wide.Emin = decimal.MIN_EMIN
-    raised: list[typing.Any]
     with decimal.localcontext(wide) as active:
-        item: typing.Any = start + index * step
-        raised = [signal for signal, flag in active.flags.items() if flag]
-    # What the arithmetic signalled without a trap, a rounded value for
-    # one, is flagged for the caller as it was before.
-    for signal in raised:
-        context.flags[signal] = True
-    return item
+        try:
+            return _decimal_item(active, start, step, index)
+        finally:
+            # What the arithmetic signalled, a rounded value for one, is
+            # flagged for the caller as it was before. That includes a
+            # signal that the caller traps, which raises right here.
+            signal: typing.Any
+            for signal, flag in active.flags.items():
+                if flag:
+                    context.flags[signal] = True
 
 
 def _generic_count(
@@ -295,7 +317,8 @@ async def acount(
     and ``Fraction`` arguments without a float, count in their own
     arithmetic, by the same formula. A ``Decimal`` value is computed in
     the precision of the current context and only the value itself has to
-    fit its exponent range, not ``index * step``.
+    fit its exponent range, not ``index * step``. It is rounded once, after
+    the sum, so a product with a digit too many cancels first.
 
     The first value is ``start`` as it was passed in, as it is for
     ``itertools.count``: ``acount(1, 0.5)`` yields the int ``1`` and then

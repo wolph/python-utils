@@ -134,7 +134,14 @@
   the value itself has to fit the exponent range of the current context,
   not the product of index and step: with a precision of 3 and an `Emax` of
   2, `acount(Decimal('-900'), Decimal('900'), stop=Decimal('950'))` yields
-  `-900`, `0` and `900`, as it did in 4.2.2. The first value is `start` as
+  `-900`, `0` and `900`, as it did in 4.2.2. The value is rounded once,
+  after the sum, so in that context `acount(Decimal('-999'),
+  Decimal('501'), stop=Decimal('4'))` yields `-999`, `-498` and `3`, as
+  4.2.2 did. Only a value that is yielded or compared with `stop` is
+  computed: 4.2.2 computed one value ahead, so the same call raised
+  `Overflow` after `3`, for `1005`, a value it never yielded, and without
+  the trap flagged `Overflow`, `Inexact` and `Rounded`. The first value is
+  `start` as
   it was passed in on every path, so `acount(1, Decimal('0.5'))` starts
   with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked
   against `stop` as the value of the formula, and also as it was passed
