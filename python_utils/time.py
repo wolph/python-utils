@@ -334,13 +334,19 @@ def _check_precision(precision: datetime.timedelta) -> None:
 def _truncate_timedelta(
     delta: datetime.timedelta, precision: datetime.timedelta
 ) -> datetime.timedelta:
-    """Truncate a timedelta to ``precision``, stopping at the smallest one."""
-    try:
-        return delta - delta % precision
-    except OverflowError:
-        # The remainder is never negative, so only a value before the
-        # smallest timedelta can be out of range.
+    """Truncate a timedelta to ``precision``, stopping at the smallest one.
+
+    Only a truncated value before the smallest timedelta is replaced by
+    it. That is settled before the subtraction, so an ``OverflowError``
+    that the operators of a subclass raise is passed on.
+    """
+    remainder: datetime.timedelta = delta % precision
+    # The remainder is never negative and below a positive `precision`, so
+    # the smallest timedelta plus the remainder is always in range, where
+    # `delta - datetime.timedelta.min` overflows for a large `delta`.
+    if delta < datetime.timedelta.min + remainder:
         return datetime.timedelta.min
+    return delta - remainder
 
 
 def format_time(

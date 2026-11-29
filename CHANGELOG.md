@@ -41,7 +41,8 @@
   all for `format_time(None, 1)`, and now always raises `TypeError`.
   `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
   `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
-  timedelta.
+  timedelta. An `OverflowError` that the `%` or `-` of a `timedelta`
+  subclass raises itself is still passed on, as in 4.2.2.
 - Read an int that is too large for a float as infinity wherever a duration
   is expected. All four calls raised `OverflowError: int too large to convert
   to float` in 4.2.2 and now do what `float('inf')` does in the same place:
