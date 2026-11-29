@@ -1233,12 +1233,6 @@ class _RightAdd:
             [_Accumulating(value) for value in (1, 102, 203)],
         ),
         (
-            _FloatAccumulating(1.0),
-            1.0,
-            None,
-            [_FloatAccumulating(value) for value in (1, 102, 203, 304, 405)],
-        ),
-        (
             _IntBiased(1),
             0.5,
             None,
@@ -1268,7 +1262,6 @@ class _RightAdd:
         'decimal_step_without_product',
         'decimal_accumulating',
         'decimal_accumulating_stop',
-        'float_accumulating',
         'int_biased_float_step',
         'fraction_step_without_product',
         'complex_step_without_product',
@@ -1291,6 +1284,23 @@ async def test_acount_number_with_its_own_arithmetic_adds_up(
 
     assert items == expected
     assert [type(item) for item in items] == [type(item) for item in expected]
+
+
+@pytest.mark.asyncio
+async def test_acount_float_subclass_with_its_own_sum_counts_exactly() -> None:
+    """Keep a float subclass on the exact float count (T7, R4-03).
+
+    A float converts exactly whatever its class does with a sum, so a float
+    subclass such as ``numpy.float64`` is counted by the formula and ends
+    where adding the step to a large float changes nothing. 4.2.2 added the
+    step with the subclass's own ``__add__`` and never ended such a count.
+    """
+    start: _FloatAccumulating = _FloatAccumulating(1e16)
+    items: types.List[types.Any] = await count(start, 1, 1e16 + 4, limit=10)
+
+    assert items == [1e16, 1e16, 1.0000000000000002e16]
+    assert type(items[0]) is _FloatAccumulating
+    assert [type(item) for item in items[1:]] == [float, float]
 
 
 class _PlainFloat(float):
