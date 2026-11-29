@@ -46,9 +46,10 @@
   never when the class is defined, so a later `logging.config.dictConfig`
   still finds no logger to disable. The name stays the identity of the
   logger, because logging configuration refers to it: two classes with the
-  same module and name share one logger, its level and its handlers, as in
-  4.2.2, also when one is a subclass of the other such as
-  `type(A.__name__, (A,), {'__module__': A.__module__})`. A `logger` that
+  same module and name share one logger, its level and its handlers, also
+  when one is a subclass of the other such as
+  `type(A.__name__, (A,), {'__module__': A.__module__})`. In 4.2.2 they
+  shared it as well once both had an instance. A `logger` that
   is assigned in a class body or on a class now wins for that class and
   its subclasses before and after instantiation: with `logger = custom` in
   the body of `Parent` and `class Child(Parent)`, `Child.logger` after
