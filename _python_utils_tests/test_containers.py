@@ -3971,3 +3971,49 @@ def test_unique_list_slice_with_a_hash_that_raises(
     assert len(members) == len(stored)
     for item in items:
         assert (item in members) is (item in stored)
+
+
+class CollidingTrap:
+    """A value with a fixed hash whose comparison can be made to raise."""
+
+    def __init__(self, number: int) -> None:
+        """Store the hash and start without a trap."""
+        self.number: int = number
+        self.trap: collections.abc.Callable[[], bool] = lambda: False
+
+    def __hash__(self) -> int:
+        """Return the fixed hash."""
+        return self.number
+
+    def __eq__(self, other: object) -> bool:
+        """Raise while the trap is set, else compare by identity."""
+        if self.trap():
+            raise RuntimeError('comparison after the write')
+
+        return self is other
+
+
+def test_unique_list_slice_assignment_compares_before_the_write() -> None:
+    """Run no comparison of the membership after the list has changed."""
+    # `first` and `second` share a hash, so a lookup of `second` in the
+    # membership compares it with `first`. That comparison raises once
+    # the slice holds the replacement. Removing `second` from the
+    # membership after the write raised there and left it behind as a
+    # member.
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    replacement: CollidingTrap = CollidingTrap(2)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second, on_duplicate='raise'
+    )
+    first.trap = lambda: len(values) > 1 and values[1] is replacement
+
+    values[1:2] = [replacement]
+
+    first.trap = lambda: False
+    assert list(values) == [first, replacement]
+    assert first in values
+    assert second not in values
+    assert replacement in values
+    values.append(second)
+    assert list(values) == [first, replacement, second]

@@ -201,7 +201,12 @@
   values are no longer hashed after the list has changed: a `__hash__` that
   raised at that point left the replaced items behind as members in 4.2.2,
   so they could not be added again, and it now raises before anything
-  changes.
+  changes. The membership after the assignment is built before the list
+  is written as well, so no `__eq__` runs after it. With `a` and `b` two
+  items of the same hash and an `__eq__` of `a` that raises once position 1
+  holds `r`, `l[1:2] = [r]` on `UniqueList(a, b, on_duplicate='raise')`
+  stored `[a, r]` in 4.2.2, raised and left `b` a member. It now stores
+  `[a, r]` with `a` and `r` as the members.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,

@@ -1801,24 +1801,27 @@ class UniqueList(list[HT]):
         if duplicates:
             raise ValueError(f'Duplicate values: {duplicates}')
 
-        # Every value is hashed here, before the list changes. A
-        # `__hash__` can raise, and after the assignment that would leave
-        # the items that were replaced behind as members. The sets below
-        # are combined with the hashes they hold.
+        # Every value is hashed here, before the list changes, and the
+        # membership after the assignment is built here as well. A
+        # `__hash__` or `__eq__` can raise, and after the assignment that
+        # would leave the items that were replaced behind as members.
         added: set[HT] = set(new_values)
-        fresh: set[HT] = added.difference(self._set)
+        previous: set[HT] = self._set
+        # The membership while the list is written, with the new values
+        # in it for the same reason as in `insert`.
+        pending: set[HT] = previous.union(added)
         # Only what really leaves the list. A value that the slice reuses
         # stays a member the whole time.
-        leaving: set[HT] = replaced.difference(added)
-        # The membership first, for the same reason as in `insert`.
-        self._set.update(fresh)
+        members: set[HT] = pending.difference(replaced.difference(added))
+        self._set = pending
         try:
             super().__setitem__(indices, new_values)
         except BaseException:
-            self._set.difference_update(fresh)
+            self._set = previous
             raise
 
-        self._set.difference_update(leaving)
+        # Nothing is hashed or compared from here on.
+        self._set = members
 
     def _set_index(self, index: typing.SupportsIndex, value: HT) -> None:
         """
