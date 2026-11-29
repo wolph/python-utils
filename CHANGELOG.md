@@ -113,7 +113,10 @@
   `CastedDict(None, None, {'a': 1})`.
 - Keep the bound of a `SliceableDeque` in its slices.
   `SliceableDeque(range(10), maxlen=5)[1:4].maxlen` was `None` in 4.2.2, so a
-  slice of a bounded deque could grow without limit, and is now `5`. A slice
+  slice of a bounded deque could grow without limit, and is now `5`. The
+  bound is read through the `maxlen` descriptor of `collections.deque`, so
+  a subclass with a `maxlen` property that reports another bound still gets
+  slices with the bound the deque has. A slice
   is no longer created by calling the class with a generator. It is
   allocated and filled by `collections.deque` and gets a shallow copy of the
   instance attributes and slots, so a subclass with its own `__init__` or

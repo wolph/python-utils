@@ -2255,6 +2255,36 @@ def test_sliceable_deque_slice_keeps_maxlen(maxlen: int | None) -> None:
     assert list(values[::-1]) == kept[::-1]
 
 
+class MisreportedBoundDeque(containers.SliceableDeque[int]):
+    """A deque whose ``maxlen`` attribute reports a bound it does not have."""
+
+    @property
+    def maxlen(self) -> int | None:
+        """Report a bound of one, whatever the deque was created with."""
+        return 1
+
+
+def stored_bound(values: collections.deque[int]) -> int | None:
+    """Return the bound of a deque without its own ``maxlen``."""
+    bound: int | None = collections.deque.maxlen.__get__(values)
+    return bound
+
+
+@pytest.mark.parametrize('bounds', [slice(None), slice(None, None, -1)])
+def test_sliceable_deque_slice_reads_the_stored_bound(bounds: slice) -> None:
+    """Give a slice the bound the deque has, not the one it reports."""
+    # A slice created with the reported bound of one kept only the last
+    # item.
+    values: MisreportedBoundDeque = MisreportedBoundDeque(range(3), maxlen=5)
+    part: containers.SliceableDeque[int] = values[bounds]
+
+    assert type(part) is MisreportedBoundDeque
+    assert stored_bound(values) == stored_bound(part) == 5
+    assert stored_items(part) == [0, 1, 2][bounds]
+    part.extend(range(10, 13))
+    assert len(stored_items(part)) == 5
+
+
 def test_sliceable_deque_slice_copies_attributes() -> None:
     """Give a slice a shallow copy of the instance attributes."""
     values: containers.SliceableDeque[int] = containers.SliceableDeque(

@@ -2052,7 +2052,9 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         The deque is allocated and filled by `collections.deque` itself.
         A subclass can require other arguments in its `__new__` or
         `__init__`, so neither of them is called. The instance attributes
-        are copied instead.
+        are copied instead. The bound is read through the `maxlen`
+        descriptor of `collections.deque`, so a `maxlen` attribute that a
+        subclass defines does not change it.
 
         Args:
             items (Iterable[T]): The items of the new deque.
@@ -2063,7 +2065,8 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         base: type[collections.deque[T]] = collections.deque
         allocate: typing.Any = base.__new__
         result: typing_extensions.Self = allocate(type(self))
-        base.__init__(result, items, self.maxlen)
+        bound: int | None = base.maxlen.__get__(self)
+        base.__init__(result, items, bound)
         _copy_attributes(self, result)
         return result
 
