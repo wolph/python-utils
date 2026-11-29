@@ -57,7 +57,9 @@ A `batch_size` has to equal an integer of at least 1, so `2`, `2.0` and
 when iteration begins. With an `interval`, `None` or a size below 1 means
 that there is no size limit. A negative or nan `interval` raises
 `ValueError` as well, and calling `abatcher` without a size and without an
-interval does too.
+interval does too. An `interval` of `None`, `0` or `timedelta(0)` means
+no interval. Any other type than a `timedelta`, an int or a float raises
+`TypeError`, also an empty one such as `''` or `Decimal(0)`.
 
 There's a synchronous counterpart too:
 
