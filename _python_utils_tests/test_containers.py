@@ -1987,6 +1987,50 @@ def test_lazy_casted_dict_copy_with_own_iter() -> None:
     assert type(copied) is type(merged) is IteratingLazyCastedDict
 
 
+def inherited_lookup_attribute(cls: type, name: str) -> typing.Any:
+    """Report the ``dict`` and deque lookups as the class attributes."""
+    if name == '__iter__':
+        return vars(dict)['__iter__']
+    if name == '__getitem__':
+        return vars(containers.SliceableDeque)['__getitem__']
+
+    return type.__getattribute__(cls, name)
+
+
+class InheritedLookupMeta(abc.ABCMeta):
+    """A metaclass that reports the lookups a class overrides as inherited."""
+
+    __getattribute__ = inherited_lookup_attribute
+
+
+class DisguisedIteratingLazyCastedDict(
+    IteratingLazyCastedDict, metaclass=InheritedLookupMeta
+):
+    """A lazy casted dict whose metaclass hides its own ``__iter__``."""
+
+
+def test_lazy_casted_dict_copy_with_a_disguised_iter() -> None:
+    """Copy the stored pairs when a metaclass hides the ``__iter__``."""
+    # The `__iter__` that the class reported chose the copy of `dict`, which
+    # read the items through `__getitem__` and cast the stored key 2 to 3.
+    base: type[dict[typing.Any, typing.Any]] = dict
+    values: DisguisedIteratingLazyCastedDict = (
+        DisguisedIteratingLazyCastedDict(add_one, int)
+    )
+    values[1] = '10'
+
+    assert DisguisedIteratingLazyCastedDict.__iter__ is vars(dict)['__iter__']
+    copied: DisguisedIteratingLazyCastedDict = values.copy()
+    merged: DisguisedIteratingLazyCastedDict = values | {}
+    doubled: DisguisedIteratingLazyCastedDict = values | values
+
+    assert list(base.items(values)) == [(2, '10')]
+    assert list(base.items(copied)) == [(2, '10')]
+    assert list(base.items(merged)) == [(2, '10')]
+    assert list(base.items(doubled)) == [(2, '10')]
+    assert type(copied) is type(merged) is DisguisedIteratingLazyCastedDict
+
+
 @pytest.mark.parametrize(
     'dict_type', [containers.CastedDict, containers.LazyCastedDict]
 )
@@ -2711,6 +2755,28 @@ def test_sliceable_deque_slice_uses_overridden_index(bounds: slice) -> None:
     assert stored_items(part) == expected
     assert values.lookups == len(expected)
     assert type(part) is TenfoldDeque
+
+
+class DisguisedTenfoldDeque(TenfoldDeque, metaclass=InheritedLookupMeta):
+    """A tenfold deque whose metaclass hides its own ``__getitem__``."""
+
+
+@pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)
+def test_sliceable_deque_slice_uses_a_disguised_index(bounds: slice) -> None:
+    """Read a slice through a ``__getitem__`` that a metaclass hides."""
+    # The `__getitem__` that the class reported chose the pass over the
+    # stored items, which skipped the lookup of the class.
+    values: DisguisedTenfoldDeque = DisguisedTenfoldDeque(range(5))
+    part: containers.SliceableDeque[int] = values[bounds]
+    expected: list[int] = [value * 10 for value in list(range(5))[bounds]]
+
+    assert (
+        DisguisedTenfoldDeque.__getitem__
+        is vars(containers.SliceableDeque)['__getitem__']
+    )
+    assert stored_items(part) == expected
+    assert values.lookups == len(expected)
+    assert type(part) is DisguisedTenfoldDeque
 
 
 @pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)

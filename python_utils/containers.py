@@ -315,6 +315,31 @@ def _class_namespace(klass: type) -> types.MappingProxyType[str, object]:
     return namespace
 
 
+def _defining_class(klass: type, name: str) -> type:
+    """
+    Returns the class whose own namespace provides an attribute of a class.
+
+    The method resolution order and the namespaces are read through the
+    descriptors of `type`, so a metaclass cannot report another definition
+    than the one the interpreter uses, as it can for `getattr`.
+
+    Args:
+        klass (type): The class to look the attribute up on.
+        name (str): The name of the attribute, which a base of every class
+            this module looks at defines.
+
+    Returns:
+        type: The first class in the method resolution order of `klass`
+            whose namespace holds `name`.
+    """
+    owner: type = next(
+        filter(
+            lambda base: name in _class_namespace(base), _class_chain(klass)
+        )
+    )
+    return owner
+
+
 def _dictionary_member(klass: type) -> object:
     """
     Returns what the namespace of a class holds under `__dict__`.
@@ -437,7 +462,10 @@ def _take_stored(
     `dict.update`, which copies an entry with the hash it was stored
     under. A copy into an empty dictionary therefore does not call the
     `__hash__` of a key, and a key that can no longer be hashed is copied
-    like any other.
+    like any other. Which `__iter__` the class has is read from the
+    namespaces of its method resolution order, see `_defining_class`,
+    because a metaclass can report the one of `dict` for a class that has
+    its own.
 
     For a source with an `__iter__` of its own, `dict.update` reads
     through the `keys` and `__getitem__` of that class. Its stored items
@@ -451,7 +479,7 @@ def _take_stored(
             stored items from.
     """
     base: type[dict[typing.Any, typing.Any]] = dict
-    if type(source).__iter__ is base.__iter__:
+    if _defining_class(type(source), '__iter__') is base:
         base.update(target, source)
         return
 
@@ -2095,9 +2123,9 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         """
         positions: range = range(start, stop, step)
         lookup: collections.abc.Callable[[int], T]
-        # Read from the class on every call, without type parameters.
-        own: typing.Any = SliceableDeque
-        if type(self).__getitem__ is not own.__getitem__:
+        # Read from the namespaces on every call, so that neither a
+        # metaclass nor a lookup assigned to the class later can hide it.
+        if _defining_class(type(self), '__getitem__') is not SliceableDeque:
             lookup = self.__getitem__
             return map(lookup, positions)
 
