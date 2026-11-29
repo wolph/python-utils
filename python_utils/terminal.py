@@ -331,41 +331,103 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     )
 
 
+#: The access to ``CONOUT$``: ``GENERIC_READ | GENERIC_WRITE``.
+_CONSOLE_ACCESS: int = 0x80000000 | 0x40000000
+#: The sharing of ``CONOUT$``: ``FILE_SHARE_READ | FILE_SHARE_WRITE``.
+_CONSOLE_SHARING: int = 0x1 | 0x2
+#: ``OPEN_EXISTING``, the console exists or the open fails.
+_OPEN_EXISTING: int = 3
+#: ``INVALID_HANDLE_VALUE`` as the ``int`` that ``ctypes`` returns for it.
+_INVALID_HANDLE: int = -1
+
+
+def _console_window(kernel32: typing.Any, handle: int) -> OptionalDimensions:
+    """Return the size of the visible window of a console screen buffer.
+
+    Args:
+        kernel32: The ``kernel32`` library of ``ctypes.windll``.
+        handle: A handle that may belong to a console screen buffer.
+
+    Returns:
+        The ``(width, height)`` in cells, or ``None`` when ``handle`` is
+        not a console screen buffer.
+    """
+    import ctypes
+    import struct
+
+    csbi = ctypes.create_string_buffer(22)
+    if not kernel32.GetConsoleScreenBufferInfo(handle, csbi):
+        return None
+
+    (_, _, _, _, _, left, top, right, bottom, _, _) = struct.unpack(
+        'hhhhHhhhhhh', csbi.raw
+    )
+    # The window is given by its first and last cell, both inclusive.
+    return right - left + 1, bottom - top + 1
+
+
+def _attached_console_window(kernel32: typing.Any) -> OptionalDimensions:
+    """Return the size of the console that the process is attached to.
+
+    ``CONOUT$`` opens the active screen buffer of that console, whatever
+    the standard handles of the process point to, so it measures a console
+    of which standard output and standard error are both redirected. The
+    handle is closed again in every case.
+
+    Args:
+        kernel32: The ``kernel32`` library of ``ctypes.windll``.
+
+    Returns:
+        The ``(width, height)`` in cells, or ``None`` when the process has
+        no console.
+    """
+    handle: int = kernel32.CreateFileW(
+        'CONOUT$',
+        _CONSOLE_ACCESS,
+        _CONSOLE_SHARING,
+        None,
+        _OPEN_EXISTING,
+        0,
+        None,
+    )
+    if handle == _INVALID_HANDLE:
+        return None
+
+    try:
+        return _console_window(kernel32, handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _get_terminal_size_windows() -> OptionalDimensions:  # pragma: no cover
     """Return the terminal size on Windows via the Win32 console API.
 
     The size is that of the visible window of the console on standard
-    error, not of its scrollback buffer.
+    error, not of its scrollback buffer. When standard error is not a
+    console, the console that the process is attached to is measured
+    through ``CONOUT$``, which finds it when standard output and standard
+    error are both redirected.
 
     Returns:
-        The ``(width, height)`` in cells, or ``None`` if it cannot be read.
+        The ``(width, height)`` in cells, or ``None`` if it cannot be read,
+        which is any failure, also of the console calls themselves.
     """
-    res = None
     try:
         import ctypes
 
+        kernel32 = ctypes.windll.kernel32
         # stdin handle is -10
         # stdout handle is -11
         # stderr handle is -12
-
-        h = ctypes.windll.kernel32.GetStdHandle(-12)  # type: ignore[attr-defined]
-        csbi = ctypes.create_string_buffer(22)
-        res = ctypes.windll.kernel32.GetConsoleScreenBufferInfo(h, csbi)  # type: ignore[attr-defined]
+        size: OptionalDimensions = _console_window(
+            kernel32, kernel32.GetStdHandle(-12)
+        )
+        if size is None:
+            size = _attached_console_window(kernel32)
     except Exception:
         return None
 
-    if res:
-        import struct
-
-        (_, _, _, _, _, left, top, right, bottom, _, _) = struct.unpack(
-            'hhhhHhhhhhh', csbi.raw
-        )
-        # The window is given by its first and last cell, both inclusive.
-        w = right - left + 1
-        h = bottom - top + 1
-        return w, h
-    else:
-        return None
+    return size
 
 
 def _get_terminal_size_tput() -> OptionalDimensions:  # pragma: no cover
