@@ -532,6 +532,25 @@ class Text:
         return self.text
 
 
+def has_template(
+    record: collections.abc.Mapping[str, object], template: object
+) -> bool:
+    """Return whether ``record`` has the ``template``, or has no template.
+
+    ``record['template']`` came with loguru 0.8.0. A record of an older
+    loguru has no such key, and then only the checks of the message and of
+    the forwarding count (PR4-R3-08).
+
+    Args:
+        record: The loguru record.
+        template: The template that the record should have.
+
+    Returns:
+        ``True`` when the record has that template or none at all.
+    """
+    return record.get('template', template) == template
+
+
 #: Calls that 4.2.2 handed to loguru as they were, and their template.
 TEMPLATE_CASES: tuple[tuple[object, tuple[object, ...], str], ...] = (
     ('spam', (), 'spam'),
@@ -556,17 +575,17 @@ def test_logurud_keeps_the_template_of_a_loguru_call(
     record. The filter and the patcher see the same record on the class,
     on an instance and with an ``extra``.
     """
-    patched: list[str] = []
+    patched: list[bool] = []
     taken: list[str] = []
     sink_id: int = loguru_lib.logger.add(
         lambda text: taken.append(text.record['message']),
-        filter=lambda record: record['template'] == template,
+        filter=lambda record: has_template(record, template),
         level=0,
     )
 
     class MyClass(loguru.Logurud):
         logger = loguru_lib.logger.opt(depth=1).patch(
-            lambda record: patched.append(record['template'])
+            lambda record: patched.append(has_template(record, template))
         )
 
     my_class: typing.Any = MyClass
@@ -578,8 +597,10 @@ def test_logurud_keeps_the_template_of_a_loguru_call(
     finally:
         loguru_lib.logger.remove(sink_id)
 
-    assert patched == [template] * 4
-    assert len(taken) == 4
+    assert patched == [True] * 4
+    # loguru formats a message only when it comes with arguments.
+    text: str = str(message).format(*args) if args else str(message)
+    assert taken == [text] * 4
 
 
 @pytest.mark.parametrize(
@@ -609,9 +630,8 @@ def test_logurud_template_of_a_formatted_call(
 
     my_class: typing.Any = MyClass()
     my_class.info(message, *args)
-    assert [(record['template'], record['message']) for record in records] == [
-        ('{}', expected)
-    ]
+    assert [record['message'] for record in records] == [expected]
+    assert has_template(records[0], '{}')
 
 
 def test_logurud_hands_a_message_object_on_as_it_is(
@@ -631,10 +651,50 @@ def test_logurud_hands_a_message_object_on_as_it_is(
     MyClass.info(Stateful('spam', 'eggs', 'bacon'), extra={'sausage': 1})
     direct, forwarded, translated = records
     assert forwarded['message'] == direct['message'] == translated['message']
-    assert forwarded['template'] == direct['template']
-    assert translated['template'] == direct['template']
+    assert has_template(forwarded, direct.get('template'))
+    assert has_template(translated, direct.get('template'))
     assert forwarded['function'] == direct['function']
     assert translated['function'] == direct['function']
+
+
+def without_a_template_scenario() -> None:
+    """Run the template tests on records without a ``template`` key.
+
+    That is the record of a loguru release before 0.8.0. A patcher of the
+    core runs before every other patcher, filter and sink, and takes the
+    key out of each record.
+    """
+
+    def drop_template(record: typing.Any) -> None:
+        """Take the template out, as loguru before 0.8.0 never set it."""
+        record.pop('template', None)
+
+    loguru_lib.logger.remove()
+    loguru_lib.logger.configure(patcher=drop_template)
+
+    for case in TEMPLATE_CASES:
+        test_logurud_keeps_the_template_of_a_loguru_call(*case)
+
+    collected: list[typing.Any] = []
+    loguru_lib.logger.add(
+        lambda message: collected.append(message.record), level=0
+    )
+    test_logurud_template_of_a_formatted_call(
+        collected, 'pct %s', (5,), 'pct 5'
+    )
+    collected.clear()
+    test_logurud_hands_a_message_object_on_as_it_is(collected)
+    assert all('template' not in record for record in collected)
+
+
+def test_logurud_template_checks_without_a_template() -> None:
+    """Check the template only where loguru records one (PR4-R3-08).
+
+    ``record['template']`` came with loguru 0.8.0, and the package takes
+    any loguru. On an older one the message and the forwarding are still
+    checked.
+    """
+    run_alone('without_a_template_scenario')
 
 
 def test_logurud_formats_in_every_method(records: list[typing.Any]) -> None:
