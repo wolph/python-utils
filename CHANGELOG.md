@@ -217,7 +217,12 @@
   of another type still counts as a module when `sys.modules` holds it
   under the name that is imported, as it does for a module that replaced
   itself. The same object reached through another name is an attribute and
-  raises the `ImportError`. The test `test_import_global_looks_an_attribute_up_once` used a
+  raises the `ImportError`. For a relative name, the package of the scope
+  is read once, before the import, by the rule of the import system, and
+  the import and the lookup in `sys.modules` both use that answer. Only a
+  target that is not a module is looked up there, so a scope whose
+  `__spec__.parent` answers once and then raises imports a module as it
+  did in 4.2.2. The test `test_import_global_looks_an_attribute_up_once` used a
   list as its target and now uses a module.
 
 ## 4.2.2 - 2026-11-13
