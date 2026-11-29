@@ -986,6 +986,160 @@ async def test_acount_decimal_subclass_keeps_its_own_arithmetic() -> None:
     assert items == [1, 102, 103]
 
 
+class _NoProduct(decimal.Decimal):
+    """A ``Decimal`` that adds as a ``Decimal`` does and cannot multiply."""
+
+    def __mul__(self, other: types.Any) -> types.NoReturn:
+        """Refuse to multiply."""
+        raise ArithmeticError('no product')
+
+    __rmul__ = __mul__
+
+
+class _Accumulating(decimal.Decimal):
+    """A ``Decimal`` whose sum is 100 more and of the same class."""
+
+    def __add__(self, other: types.Any) -> '_Accumulating':
+        """Add, and then add 100 on top, so the bias adds up."""
+        return _Accumulating(decimal.Decimal.__add__(self, other) + 100)
+
+
+class _FloatAccumulating(float):
+    """A float whose sum is 100 more and of the same class."""
+
+    def __add__(self, other: types.Any) -> '_FloatAccumulating':
+        """Add, and then add 100 on top, so the bias adds up."""
+        return _FloatAccumulating(float.__add__(self, other) + 100)
+
+
+class _IntBiased(int):
+    """An int whose sum is a float 100 more than it should be."""
+
+    def __add__(self, other: types.Any) -> types.Any:
+        """Add as floats, and then add 100 on top."""
+        return float(self) + other + 100
+
+
+class _FractionNoProduct(fractions.Fraction):
+    """A ``Fraction`` that cannot be multiplied by an int."""
+
+    def __rmul__(self, a: types.Any) -> types.NoReturn:
+        """Refuse to be multiplied."""
+        raise ArithmeticError('no product')
+
+
+class _ComplexNoProduct(complex):
+    """A complex number that cannot be multiplied by an int."""
+
+    def __rmul__(self, other: types.Any) -> types.NoReturn:
+        """Refuse to be multiplied."""
+        raise ArithmeticError('no product')
+
+
+class _RightAdd:
+    """A step of no numeric class that only an int can be added to."""
+
+    def __init__(self, value: int) -> None:
+        """Store the value."""
+        self.value: int = value
+
+    def __int__(self) -> int:
+        """Return the value, which makes this a number to ``itertools``."""
+        return self.value
+
+    def __radd__(self, other: int) -> int:
+        """Add the value to an int."""
+        return other + self.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (
+            decimal.Decimal(1),
+            _NoProduct('0.5'),
+            decimal.Decimal(3),
+            [
+                decimal.Decimal('1'),
+                decimal.Decimal('1.5'),
+                decimal.Decimal('2.0'),
+                decimal.Decimal('2.5'),
+            ],
+        ),
+        (
+            _Accumulating(1),
+            decimal.Decimal(1),
+            None,
+            [_Accumulating(value) for value in (1, 102, 203, 304, 405)],
+        ),
+        (
+            _Accumulating(1),
+            decimal.Decimal(1),
+            decimal.Decimal(250),
+            [_Accumulating(value) for value in (1, 102, 203)],
+        ),
+        (
+            _FloatAccumulating(1.0),
+            1.0,
+            None,
+            [_FloatAccumulating(value) for value in (1, 102, 203, 304, 405)],
+        ),
+        (
+            _IntBiased(1),
+            0.5,
+            None,
+            [_IntBiased(1), 101.5, 102.0, 102.5, 103.0],
+        ),
+        (
+            fractions.Fraction(1, 2),
+            _FractionNoProduct(1, 3),
+            2,
+            [
+                fractions.Fraction(1, 2),
+                fractions.Fraction(5, 6),
+                fractions.Fraction(7, 6),
+                fractions.Fraction(3, 2),
+                fractions.Fraction(11, 6),
+            ],
+        ),
+        (
+            1j,
+            _ComplexNoProduct(1, 0),
+            None,
+            [1j, 1 + 1j, 2 + 1j, 3 + 1j, 4 + 1j],
+        ),
+        (0, _RightAdd(2), None, [0, 2, 4, 6, 8]),
+    ],
+    ids=[
+        'decimal_step_without_product',
+        'decimal_accumulating',
+        'decimal_accumulating_stop',
+        'float_accumulating',
+        'int_biased_float_step',
+        'fraction_step_without_product',
+        'complex_step_without_product',
+        'other_step_without_product',
+    ],
+)
+async def test_acount_number_with_its_own_arithmetic_adds_up(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Count a number with arithmetic of its own by adding, as 4.2.2 did."""
+    # The formula `start + index * step` multiplies the step, and skips the
+    # `__add__` of `start` from the second value on. A number whose class
+    # defines its own sums or products, or that is of no numeric class at
+    # all, is counted by adding the step again and again, which is all that
+    # `itertools.count` ever asked of it. The values are those of 4.2.2.
+    items: types.List[types.Any] = await count(start, step, stop, limit=5)
+
+    assert items == expected
+    assert [type(item) for item in items] == [type(item) for item in expected]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'start,step,stop,expected',

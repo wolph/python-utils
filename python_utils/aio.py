@@ -264,16 +264,53 @@ def _generic_count(
         index += 1
 
 
-def _int_count(
-    start: int, step: int, stop: typing.Any
-) -> collections.abc.Iterator[int]:
-    """Count in exact ints."""
-    counter: itertools.count[int] = itertools.count(start, step)
+def _additive_count(
+    start: typing.Any, step: typing.Any, stop: typing.Any
+) -> collections.abc.Iterator[typing.Any]:
+    """Count by adding ``step`` again and again, as ``itertools.count`` does.
+
+    Ints are exact that way. A number with arithmetic of its own is counted
+    this way too, because adding the step is all that ``itertools.count``
+    ever asked of it.
+    """
+    counter: itertools.count[typing.Any] = itertools.count(start, step)
     while True:
-        item: int = next(counter)
+        item: typing.Any = next(counter)
         if _reached(item, step, stop):
             return
         yield item
+
+
+#: The methods that the formula ``start + index * step`` calls.
+_ARITHMETIC: tuple[str, ...] = ('__add__', '__radd__', '__mul__', '__rmul__')
+
+#: The number types that the formula is written for.
+_BUILTIN_NUMBERS: tuple[type, ...] = (int, float, complex, decimal.Decimal)
+
+
+def _has_builtin_arithmetic(value: object) -> bool:
+    """Tell whether a value adds and multiplies as a built-in number does.
+
+    That is a value of ``int``, ``bool``, ``float``, ``complex``,
+    ``Decimal`` or ``Fraction``, or of a subclass that inherits the sums
+    and products of that type. A subclass that defines its own, and a
+    number of any other class, can rely on its own ``__add__`` in a way
+    that the formula does not respect.
+    """
+    if type(value) in _BUILTIN_NUMBERS:
+        return True
+    # Imported lazily, only a number of another type needs it.
+    import fractions
+
+    cls: type[object] = type(value)
+    base: type
+    for base in (*_BUILTIN_NUMBERS, fractions.Fraction):
+        if isinstance(value, base):
+            return all(
+                getattr(cls, name) is getattr(base, name)
+                for name in _ARITHMETIC
+            )
+    return False
 
 
 def _count(
@@ -281,8 +318,10 @@ def _count(
 ) -> collections.abc.Iterator[typing.Any]:
     """Yield the values of ``acount``, in the arithmetic that fits them."""
     _check_count_arguments(start, step, stop)
+    if not (_has_builtin_arithmetic(start) and _has_builtin_arithmetic(step)):
+        return _additive_count(start, step, stop)
     if isinstance(start, int) and isinstance(step, int):
-        return _int_count(start, step, stop)
+        return _additive_count(start, step, stop)
     if isinstance(start, float) or isinstance(step, float):
         # Imported lazily, only a count with a float needs it.
         import fractions
@@ -326,6 +365,15 @@ async def acount(
     computed when it is needed and not one ahead, as ``itertools.count``
     computes it, so the decimal context is not signalled for the value after
     the one that ends the count.
+
+    A number whose class defines its own sums or products, a subclass of
+    ``Decimal`` or ``float`` with an ``__add__`` of its own for one, and a
+    number of any class that is not built in, is counted as
+    ``itertools.count`` counts it, by adding ``step`` again and again. The
+    formula would skip its ``__add__`` or need a product it may not have.
+    Such a count keeps the checks of its arguments and of ``stop``, but a
+    step below the spacing of its values can keep it from reaching
+    ``stop``.
 
     The first value is ``start`` as it was passed in, as it is for
     ``itertools.count``: ``acount(1, 0.5)`` yields the int ``1`` and then

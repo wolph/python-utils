@@ -159,7 +159,12 @@
   with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked
   against `stop` as the value of the formula, and also as it was passed
   in, so a `start` past `stop` yields nothing, as in 4.2.2, where its
-  float or the decimal context rounds it back.
+  float or the decimal context rounds it back. A number whose class
+  defines its own `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of
+  a class that is not built in, is counted by adding the step again and
+  again, as in 4.2.2, with the new checks of the arguments: the formula
+  skipped the `__add__` of a `Decimal` subclass and failed for a step
+  that cannot be multiplied, where 4.2.2 only added it.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
