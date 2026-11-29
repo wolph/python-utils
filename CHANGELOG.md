@@ -41,6 +41,11 @@
   unchanged, so a list that is shared at every level does not cost twice as
   much per level. A `dict` subclass still comes back as a plain `dict` and other mapping
   types are still returned unconverted, which the docstring now states.
+- Walk a chain of dicts nested in dicts in `apply_recursive` with one stack
+  frame per level on every interpreter. 4.2.2 used two per level on
+  CPython 3.10 and 3.11, so a chain of 500 dicts raised `RecursionError`
+  there and is now converted, as it already was on CPython 3.12 and later.
+  A dict that contains itself still raises `RecursionError`.
 - Cap the months of `timesince` at eleven inside a year.
   `timesince(datetime.timedelta(days=360))` returned `'12 months ago'` in
   4.2.2 and now returns `'11 months and 4 weeks ago'`. The same holds for

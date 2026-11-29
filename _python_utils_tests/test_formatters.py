@@ -1,6 +1,7 @@
 """Tests for the formatting helpers in ``python_utils.formatters``."""
 
 import datetime
+import sys
 import time
 import types
 import typing
@@ -635,6 +636,38 @@ def test_apply_recursive_cyclic_sequence_ends_in_recursion_error() -> None:
 
     scope: dict[str, typing.Any] = {}
     scope['Self'] = (scope,)
+    with pytest.raises(RecursionError):
+        formatters.apply_recursive(formatters.camel_to_underscore, scope)
+
+
+def _dict_chain(levels: int) -> dict[str, typing.Any]:
+    """Nest ``levels`` dicts in each other, one key per level."""
+    chain: dict[str, typing.Any] = {'LeafKey': 1}
+    for _ in range(levels):
+        chain = {'NextLevel': chain}
+    return chain
+
+
+def test_apply_recursive_dict_chain_uses_one_frame_per_level() -> None:
+    """Convert a chain of dicts half as deep as the recursion limit (CVF-04).
+
+    4.2.2 converted such a chain with one frame per level on CPython 3.12.
+    A walk that spends two frames per level runs out at this depth.
+    """
+    levels: int = sys.getrecursionlimit() // 2
+    result: typing.Any = formatters.apply_recursive(
+        formatters.camel_to_underscore, _dict_chain(levels)
+    )
+
+    for _ in range(levels):
+        result = result['next_level']
+    assert result == {'leaf_key': 1}
+
+
+def test_apply_recursive_dict_that_contains_itself() -> None:
+    """Keep the documented ``RecursionError`` for a dict cycle (CVF-04)."""
+    scope: dict[str, typing.Any] = {'AbC': 1}
+    scope['Self'] = scope
     with pytest.raises(RecursionError):
         formatters.apply_recursive(formatters.camel_to_underscore, scope)
 
