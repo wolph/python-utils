@@ -1,5 +1,6 @@
 """Tests for the import helpers in ``python_utils.import_``."""
 
+import builtins
 import collections.abc
 import os
 import pathlib
@@ -941,6 +942,118 @@ def test_import_global_relative_replaced_module_with_a_changing_spec(
     )
     assert isinstance(error, ImportError)
     assert scope == {'__spec__': spec}
+    assert spec.reads == 1
+
+
+#: What an import hook saw: the name, the level and the scope it got.
+HookCall: types.TypeAlias = tuple[str, int, dict[str, types.Any]]
+
+
+def watch_imports(monkeypatch: pytest.MonkeyPatch) -> list[HookCall]:
+    """Replace ``builtins.__import__`` with a hook that notes every call.
+
+    The hook reads ``globals['__name__']``, as a hook that routes imports
+    by the importing module does, and then imports as Python would.
+
+    Returns:
+        The calls of the hook, in order, with a copy of their scope.
+    """
+    calls: list[HookCall] = []
+    real: types.Callable[..., ModuleType] = builtins.__import__
+
+    def hook(
+        name: str,
+        globals: dict[str, types.Any] | None = None,
+        locals: dict[str, types.Any] | None = None,
+        fromlist: types.Sequence[str] = (),
+        level: int = 0,
+    ) -> ModuleType:
+        """Note the call with the name of the importing module."""
+        assert globals is not None
+        assert isinstance(globals['__name__'], str)
+        calls.append((name, level, dict(globals)))
+        return real(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', hook)
+    return calls
+
+
+@pytest.mark.parametrize(
+    'scope',
+    [
+        {'__name__': 'python_utils.spam', '__package__': 'python_utils'},
+        {'__name__': 'python_utils.spam', '__spec__': None},
+        {'__name__': 'python_utils', '__path__': []},
+    ],
+    ids=['package', 'name', 'path'],
+)
+def test_import_global_relative_hands_the_scope_to_an_import_hook(
+    monkeypatch: pytest.MonkeyPatch, scope: dict[str, types.Any]
+) -> None:
+    """Show an import hook the scope of a relative import (PR4-R4-04).
+
+    The relative path passed only ``{'__package__': package}`` to
+    ``__import__``, so a hook that reads ``globals['__name__']`` failed
+    where the absolute spelling of the same import worked. The hook now
+    gets a copy of the scope with the package that was resolved once, and
+    the scope of the caller only gains the imported names.
+    """
+    scope['marker'] = 'eggs'
+    original: dict[str, types.Any] = dict(scope)
+    calls: list[HookCall] = watch_imports(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+    )
+    import_.import_global(
+        'python_utils.formatters',
+        ['camel_to_underscore'],
+        ImportError,
+        {},
+        scope,
+    )
+
+    relative, absolute = [
+        call for call in calls if call[2].get('marker') == 'eggs'
+    ]
+    assert relative[:2] == ('formatters', 1)
+    assert relative[2] == {**original, '__package__': 'python_utils'}
+    assert absolute[:2] == ('python_utils', 0)
+    assert absolute[2]['__name__'] == relative[2]['__name__']
+    assert scope == {
+        **original,
+        'camel_to_underscore': formatters.camel_to_underscore,
+    }
+
+
+def test_import_global_relative_import_hook_and_a_changing_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Give an import hook the scope and still read the spec once.
+
+    The copy of the scope that the import gets holds the package that was
+    resolved, and no spec whose ``parent`` the import system would read a
+    second time to compare the two (PR4-R4-04, PR4-R3-05).
+    """
+    spec: ChangingSpec = ChangingSpec('python_utils')
+    scope: dict[str, types.Any] = {
+        '__name__': 'python_utils.spam',
+        '__spec__': spec,
+    }
+    calls: list[HookCall] = watch_imports(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+    )
+    (relative,) = [
+        call
+        for call in calls
+        if call[2].get('__name__') == 'python_utils.spam'
+    ]
+    assert relative[2] == {
+        '__name__': 'python_utils.spam',
+        '__package__': 'python_utils',
+        '__spec__': None,
+    }
+    assert scope['__spec__'] is spec
     assert spec.reads == 1
 
 

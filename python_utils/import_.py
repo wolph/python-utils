@@ -126,6 +126,35 @@ def _package(globals_: dict[str, typing.Any]) -> str:
     return name if '__path__' in globals_ else name.rpartition('.')[0]
 
 
+def _relative_scope(
+    globals_: dict[str, typing.Any], package: str
+) -> dict[str, typing.Any]:
+    """Return the scope that ``__import__`` gets for a relative import.
+
+    It is a copy of ``globals_``, so an import hook that reads
+    ``__name__`` or any other name of the importing module finds it, with
+    ``__package__`` set to the package that was resolved once. The import
+    reads the package from there, and the lookup in ``sys.modules`` uses
+    the same answer. A ``__spec__`` in the copy is ``None``: with
+    ``__package__`` set, the import system reads ``__spec__.parent`` once
+    more to compare the two, and a parent that changes or fails on that
+    read would make the import disagree with the lookup.
+
+    Args:
+        globals_: The global scope of the relative import.
+        package: The package that the import starts from.
+
+    Returns:
+        A new dict for the ``globals`` argument of ``__import__``.
+    """
+    scope: dict[str, typing.Any] = dict(globals_)
+    scope['__package__'] = package
+    if '__spec__' in scope:
+        scope['__spec__'] = None
+
+    return scope
+
+
 def _absolute_name(name_parts: list[str], level: int, package: str) -> str:
     """Return the name that ``sys.modules`` has for an imported target.
 
@@ -317,12 +346,10 @@ def import_global(  # noqa: C901
             package: str = ''
             try:
                 _check_level(level, globals_)
-                # The import reads the package from a scope that holds the
-                # one answer, which the lookup in `sys.modules` uses too.
                 scope: dict[str, typing.Any] = globals_
                 if level > 0:
                     package = _package(globals_)
-                    scope = {'__package__': package}
+                    scope = _relative_scope(globals_, package)
 
                 module = __import__(
                     name=name_parts[0] or '.',
