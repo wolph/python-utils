@@ -129,9 +129,14 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
 
 
 def _abatcher_batch_size(
-    batch_size: typing.Any, interval: _aliases.delta_type | None
+    batch_size: typing.Any, has_interval: bool
 ) -> typing.Any:
     """Check the batch size of ``abatcher``, which may have an interval.
+
+    Args:
+        batch_size: The size as it was passed in.
+        has_interval: Whether the interval, after it was checked and
+            converted, is a real one and not zero.
 
     Returns:
         The size as an int. With an interval, None stays None and a size
@@ -151,7 +156,7 @@ def _abatcher_batch_size(
         # A complex size without an imaginary part comes back as its real
         # part, which is the one that compares with 1.
         number = _check_batch_size_type(batch_size)
-    if interval:
+    if has_interval:
         if batch_size is None:
             return None
         unlimited: bool
@@ -271,7 +276,9 @@ async def abatcher(
             limit.
         interval (typing.Optional[_aliases.delta_type], optional): The time
             interval to wait before yielding a batch. Defaults to None.
-            None, 0 and timedelta(0) mean that there is no interval. A
+            None, 0 and timedelta(0) mean that there is no interval. Any
+            other type than a timedelta, an int or a float raises
+            TypeError, also a value as false as '' or Decimal(0). A
             negative or nan interval raises ValueError when iteration
             begins, before any source item is consumed. An
             infinite interval, or an int that is too large for a float such
@@ -286,7 +293,8 @@ async def abatcher(
         ValueError: If neither a batch_size nor an interval is given, or if
             the batch_size does not equal an integer of at least 1, such as
             2.5, infinity or, without an interval, a size below 1.
-        TypeError: If the batch_size is not a number.
+        TypeError: If the batch_size is not a number, or if the interval
+            is not a timedelta, an int or a float.
 
     Both are raised when iteration begins, before any source item is
     consumed.
@@ -295,14 +303,18 @@ async def abatcher(
 
     # If interval is specified, use it to determine when to yield the batch
     # Alternatively set a really long timeout to keep the code simpler
-    interval_s: float
-    if interval:
+    # Every interval that was passed in is checked, also one that is as
+    # false as zero: `''` and `[]` are no interval of zero seconds. Only
+    # the converted seconds tell whether there is an interval.
+    interval_s: float = 0.0
+    if interval is not None:
         interval_s = _interval_to_seconds(interval)
-    else:
+    has_interval: bool = interval_s != 0
+    if not has_interval:
         # Set the timeout to 10 years
         interval_s = 60 * 60 * 24 * 365 * 10.0
 
-    size: int | None = _abatcher_batch_size(batch_size, interval)
+    size: int | None = _abatcher_batch_size(batch_size, has_interval)
 
     next_yield: float = time.perf_counter() + interval_s
 
@@ -320,7 +332,7 @@ async def abatcher(
                     pending = {asyncio.ensure_future(generator.__anext__())}
 
                 timeout: float | None = _wait_timeout(
-                    interval_s, next_yield if interval and batch else None
+                    interval_s, next_yield if has_interval and batch else None
                 )
 
                 done, pending = await asyncio.wait(
@@ -348,7 +360,7 @@ async def abatcher(
             # A wait that ends without an item ran out of the deadline, so the
             # batch is due. An item that arrives at the deadline joins it.
             if (
-                interval
+                has_interval
                 and batch
                 and (not done or time.perf_counter() > next_yield)
             ):

@@ -109,6 +109,13 @@
   [4]]` for five items and called `asyncio.wait` in a busy loop while the
   source was idle. `interval=float('nan')` gave the same batches. An
   interval of `None`, `0` or `timedelta(0)` still means no interval.
+  Every other interval is checked as well, also one that is as false as
+  zero: `abatcher(source, 2, interval='')` returned `[[0, 1], [2, 3],
+  [4]]` for five items in 4.2.2, as if there was no interval, and now
+  raises the `TypeError` that `interval='a'` raised already. The same
+  holds for `[]`, `b''`, `()`, `{}`, `set()`, `Decimal(0)`,
+  `Fraction(0)` and `0j`, none of which is a type that an interval can
+  have.
 - End every `acount` that has a `stop`. With a float `start` or `step` the
   value at `index` is now the exact `start + index * step`, rounded to a
   float once, where 4.2.2 added the step again and again. `acount(1e16, 1,

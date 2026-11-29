@@ -435,6 +435,53 @@ async def test_abatcher_zero_interval_is_no_interval(
     assert batches == [[0, 1], [2, 3], [4]]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interval', [False, -0.0], ids=repr)
+async def test_abatcher_other_zero_interval_is_no_interval(
+    interval: types.delta_type,
+) -> None:
+    """Read every int or float zero as no interval, as 4.2.2 did."""
+    batches: types.List[types.List[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), 2, interval
+        )
+    ]
+
+    assert batches == [[0, 1], [2, 3], [4]]
+
+
+#: Intervals that are as false as zero, and of a type no interval has.
+FALSE_INTERVALS: list[typing.Any] = [
+    '',
+    b'',
+    [],
+    (),
+    {},
+    set(),
+    decimal.Decimal(0),
+    fractions.Fraction(0),
+    0j,
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interval', FALSE_INTERVALS, ids=repr)
+@pytest.mark.parametrize('batch_size', [2, None, 'x'])
+async def test_abatcher_rejects_false_interval_of_wrong_type(
+    interval: typing.Any, batch_size: typing.Any
+) -> None:
+    """Raise ``TypeError`` for a false interval of a wrong type."""
+    # Such an interval is as false as zero, but it was passed in, so its
+    # type is checked as that of any other interval, and before the size.
+    source = FutureIterator(5)
+    batcher = python_utils.abatcher(source, batch_size, interval)
+    with pytest.raises(TypeError, match='Unknown type'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
 def test_abatcher_collected_after_its_loop_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
