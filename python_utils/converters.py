@@ -833,8 +833,21 @@ def _in_context(
     )
 
 
+def _same_bound(
+    probe: decimal.Context, low: _DecimalOperand, high: _DecimalOperand
+) -> bool:
+    """Tell whether two bounds are the same number in the arithmetic.
+
+    A Fraction is compared as the Decimal it becomes at the precision of the
+    caller. ``probe`` has that precision, the widest exponent range and no
+    traps, and its flags are thrown away.
+    """
+    return _in_context(probe, low) == _in_context(probe, high)
+
+
 def _remap_decimal_arithmetic(
     context: decimal.Context,
+    probe: decimal.Context,
     value: _DecimalOperand,
     old_min: _DecimalOperand,
     old_max: _DecimalOperand,
@@ -850,6 +863,17 @@ def _remap_decimal_arithmetic(
 
     old_range: decimal.Decimal = context.subtract(high, low)
     new_range: decimal.Decimal = context.subtract(out_high, out_low)
+
+    # Both subtractions come first, as in 4.2.2, so that their signals and
+    # flags precede the empty range. A zero difference of two different
+    # bounds underflowed, which the flags of ``context`` record, and is no
+    # empty range.
+    if old_range == 0 and _same_bound(probe, old_min, old_max):
+        raise _empty_range('Input', old_min, old_max)
+
+    if new_range == 0 and _same_bound(probe, new_min, new_max):
+        raise _empty_range('Output', new_min, new_max)
+
     product: decimal.Decimal = context.multiply(
         context.subtract(number, low), new_range
     )
@@ -947,16 +971,9 @@ def _remap_decimal(
     wide.Emax = decimal.MAX_EMAX
     wide.Emin = decimal.MIN_EMIN
 
-    # A range is empty when its bounds are the same number in the arithmetic,
-    # so a Fraction is compared as the Decimal it becomes there. The probe
-    # has no traps and its flags are thrown away.
+    # Decides whether two bounds are one number, without traps or flags.
     probe: decimal.Context = wide.copy()
     probe.clear_traps()
-    if _in_context(probe, low) == _in_context(probe, high):
-        raise _empty_range('Input', low, high)
-
-    if _in_context(probe, out_low) == _in_context(probe, out_high):
-        raise _empty_range('Output', out_low, out_high)
 
     # The arithmetic of 4.2.2 runs first, in a copy of the caller's context,
     # so that the flags of a discarded attempt never reach the caller.
@@ -965,8 +982,13 @@ def _remap_decimal(
     result: decimal.Decimal
     try:
         result = _remap_decimal_arithmetic(
-            trial, number, low, high, out_low, out_high
+            trial, probe, number, low, high, out_low, out_high
         )
+    except ValueError:
+        # Equal bounds are an empty range in any exponent range, so this is
+        # the outcome of 4.2.2, with the flags of both subtractions.
+        _raise_flags(trial, caller)
+        raise
     except decimal.DecimalException:
         # With ``Overflow`` untrapped an infinite intermediate can end in
         # ``InvalidOperation``, so the flags decide and not the exception.
@@ -985,7 +1007,7 @@ def _remap_decimal(
     # alone.
     try:
         result = _remap_decimal_arithmetic(
-            wide, number, low, high, out_low, out_high
+            wide, probe, number, low, high, out_low, out_high
         )
     finally:
         _raise_flags(wide, caller)
