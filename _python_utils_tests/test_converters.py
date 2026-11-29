@@ -1836,6 +1836,51 @@ def test_remap_decimal_bounds_that_differ_below_the_exponent_range() -> None:
     assert converters.remap(decimal.Decimal(1), 0, 1, low, high) == low
 
 
+@pytest.mark.parametrize(
+    ('precision', 'arguments', 'message'),
+    [
+        (
+            3,
+            (decimal.Decimal(1), 0, 0, 0, decimal.Decimal('1.234')),
+            'Input range (0 to 0) is empty',
+        ),
+        (
+            28,
+            (0, 0, 0, decimal.Decimal(1), 10**400),
+            'Input range (0 to 0) is empty',
+        ),
+        (
+            3,
+            (decimal.Decimal(1), 0, decimal.Decimal('1.234'), 5, 5),
+            'Output range (5 to 5) is empty',
+        ),
+    ],
+    ids=['input, prec 3', 'input, int bound', 'output, prec 3'],
+)
+def test_remap_decimal_subtracts_both_ranges_before_the_empty_check(
+    precision: int, arguments: tuple[object, ...], message: str
+) -> None:
+    """Keep the order of 4.2.2: both subtractions, then the check (R3-02).
+
+    The other subtraction rounds, so it sets ``Inexact`` and ``Rounded``
+    before the empty range is found, and a trapped ``Inexact`` wins.
+    """
+    with decimal.localcontext(decimal.Context(prec=precision)) as context:
+        with pytest.raises(ValueError) as exc_info:
+            _remap(*arguments)
+
+        assert str(exc_info.value) == message
+        assert context.flags[decimal.Inexact]
+        assert context.flags[decimal.Rounded]
+
+        context.clear_flags()
+        context.traps[decimal.Inexact] = True
+        with pytest.raises(decimal.Inexact):
+            _remap(*arguments)
+
+        assert context.flags[decimal.Inexact]
+
+
 def test_remap_decimal_bounds_equal_as_decimals() -> None:
     """Compare a Fraction bound as the Decimal that the arithmetic uses."""
     with pytest.raises(ValueError, match=r'^Input range \(1/2 to 0.5\) is'):
@@ -1847,9 +1892,9 @@ def test_remap_decimal_bounds_equal_as_decimals() -> None:
     with pytest.raises(ValueError, match=r'^Output range \(.*\) is empty$'):
         _remap(decimal.Decimal(1), 0, 1, third, Fraction(1, 3))
 
+    # The conversion of the Fraction rounds before any range is compared,
+    # as every operation of 4.2.2 did, so a trapped ``Inexact`` wins (R3-02).
     with decimal.localcontext() as context:
         context.traps[decimal.Inexact] = True
-        with pytest.raises(
-            ValueError, match=r'^Output range \(.*\) is empty$'
-        ):
+        with pytest.raises(decimal.Inexact):
             _remap(decimal.Decimal(1), 0, 1, third, Fraction(1, 3))
