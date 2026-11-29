@@ -153,7 +153,15 @@
   `Overflow` or `Inexact` after `3`, whichever the context trapped, for
   `1005`, a value it never yielded, and without those traps left
   `Overflow`, `Inexact` and `Rounded` flagged. It now ends after `3` with
-  no flags. The first value is
+  no flags. A `Decimal` value is compared with `stop` exactly before it is
+  rounded, and then as rounded: with a precision of 3,
+  `acount(Decimal('0.999'), Decimal('0.0016'), stop=Decimal('1.0005'))`
+  yielded `0.999` and then `1.00` forever in 4.2.2, and raised `Inexact`
+  with that trap, and now yields `0.999` and ends without a signal,
+  because the exact second value, `1.0006`, is past `stop`. The exact
+  value is computed with at most `4 * prec + 100` digits, and a value
+  that needs more is compared as rounded to the precision of the context,
+  as in 4.2.2. The first value is
   `start` as
   it was passed in on every path, so `acount(1, Decimal('0.5'))` starts
   with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked

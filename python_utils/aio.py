@@ -230,6 +230,75 @@ def _wide_decimal_item(
     )
 
 
+def _decimal_digits(value: typing.Any) -> tuple[int, int] | None:
+    """Return the adjusted exponent and the exponent of a finite number.
+
+    Returns:
+        For a finite ``Decimal`` its ``adjusted()`` and its exponent. For
+        an int an upper bound of the first, from its bits, and 0. None for
+        every other value, which adds no digits to the exact value.
+    """
+    if isinstance(value, decimal.Decimal):
+        if not value.is_finite():
+            return None
+        exponent: int = typing.cast(int, value.as_tuple().exponent)
+        return value.adjusted(), exponent
+    if isinstance(value, int):
+        # log10(2) is just below 0.30103, so this is never too small.
+        return value.bit_length() * 30103 // 100000, 0
+    return None
+
+
+def _exact_digits(
+    start: typing.Any, step: typing.Any, stop: typing.Any, index: int
+) -> int:
+    """Return enough digits to hold ``start + index * step`` exactly.
+
+    The sum is below ten to the power of one more than the larger of the
+    adjusted exponents of ``start`` and ``index * step``, and none of its
+    digits lies below the lowest exponent of ``start``, ``step`` and
+    ``stop``. A float, a ``Fraction`` or a complex number next to a
+    ``Decimal`` counts as a single digit: the operators refuse it whatever
+    the precision is.
+    """
+    start_digits: tuple[int, int] = _decimal_digits(start) or (0, 0)
+    step_digits: tuple[int, int] = _decimal_digits(step) or (0, 0)
+    stop_digits: tuple[int, int] | None = _decimal_digits(stop)
+    exponents: list[int] = [start_digits[1], step_digits[1]]
+    if stop_digits is not None:
+        exponents.append(stop_digits[1])
+    top: int = max(start_digits[0], step_digits[0] + len(str(index))) + 1
+    return top - min(exponents) + 1
+
+
+def _exact_decimal_item(
+    start: typing.Any, step: typing.Any, stop: typing.Any, index: int
+) -> typing.Any:
+    """Return the exact ``start + index * step``, or None beyond the bound.
+
+    The value is computed with the digits that ``_exact_digits`` estimates,
+    but with no more than ``4 * prec + 100`` of the current context, as
+    ``remap`` bounds its exact digits. A context of its own that traps
+    ``Inexact`` proves that nothing was rounded, and a value that needs
+    more digits is None, so the rounded value is compared instead.
+    """
+    context: decimal.Context = decimal.getcontext()
+    exact: decimal.Context = decimal.Context(
+        prec=min(
+            _exact_digits(start, step, stop, index),
+            4 * context.prec + 100,
+            decimal.MAX_PREC,
+        ),
+        Emax=decimal.MAX_EMAX,
+        Emin=decimal.MIN_EMIN,
+        traps=[decimal.Inexact],
+    )
+    try:
+        return _decimal_item(exact, start, step, index)
+    except decimal.Inexact:
+        return None
+
+
 def _generic_count(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[typing.Any]:
@@ -245,13 +314,19 @@ def _generic_count(
     while True:
         item: typing.Any
         if decimals:
-            # Compared first: a value at or past `stop` ends the count,
-            # also when it does not fit the context of the caller, and
-            # without a signal there.
-            if stop is not None and _reached(
-                _wide_decimal_item(start, step, index), step, stop
-            ):
-                return
+            # Compared first, exactly: a value at or past `stop` ends the
+            # count, also when the context of the caller would round it
+            # back or has no room for it, and without a signal there.
+            # Where the exact value has too many digits, its rounding to
+            # the precision of the caller is compared.
+            if stop is not None:
+                bound: typing.Any = _exact_decimal_item(
+                    start, step, stop, index
+                )
+                if bound is None:
+                    bound = _wide_decimal_item(start, step, index)
+                if _reached(bound, step, stop):
+                    return
             # Rounded once, in the context of the caller, with its
             # exponent range, its traps and its flags. An underflow can
             # round a value onto `stop`.
@@ -403,7 +478,12 @@ async def acount(
             for a positive ``step`` and a lower bound for a negative one, the
             way ``range`` reads it. The count ends as soon as the exact
             value or its rounded float reaches ``stop``, and also when a
-            value no longer fits in a float.
+            value no longer fits in a float. A ``Decimal`` value is
+            compared exactly, and then as it is rounded in the current
+            context. The exact value is computed with at most
+            ``4 * prec + 100`` digits of that context: a value that needs
+            more is compared as rounded to its precision, which can keep a
+            step far below that precision from reaching ``stop``.
 
     Yields:
         The successive counter values.
