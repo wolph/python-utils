@@ -396,7 +396,13 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
     through `update`, which casts them and can raise, unless `other` is of
     the same class with the identical casts. `other | d` with a plain `dict`
     on the left returns a plain `dict`. `==` and `!=` compare the items as a
-    read returns them.
+    read returns them, wherever the comparison reaches this class: with the
+    casted dictionary on the left, and on the right of a `dict`, another
+    casted dictionary or a mapping that compares through `dict` or through
+    `__getitem__`. A `dict` subclass on the left that is not a parent of
+    this class, such as `collections.OrderedDict` or
+    `collections.defaultdict`, runs its own comparison first, and that
+    compares the stored values.
 
     Attributes:
         _key_cast (KT_cast[KT]): Callable to cast dictionary keys.
@@ -703,6 +709,15 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         A dictionary that casts when a value is read casts every value for
         the comparison, so the error of a value cast that refuses a stored
         value is raised here as it is by a read.
+
+        The interpreter calls this method only when the comparison reaches
+        it. For `other == d` it tries the `__eq__` of `other` first, unless
+        the class of `d` is a subclass of the class of `other`. A plain
+        `dict` on the left therefore comes here, while a `dict` subclass
+        such as `collections.OrderedDict` compares the stored values of a
+        `LazyCastedDict` itself: with `d` holding `'1': '10'` for
+        `LazyCastedDict(int, int)`, `d == OrderedDict({1: 10})` is True
+        and `OrderedDict({1: 10}) == d` is False.
 
         A dictionary that is compared with itself is read once and that
         one result is compared with itself. A cast can return a new object
