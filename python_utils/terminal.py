@@ -78,6 +78,12 @@ def _may_have_terminal() -> bool:
 def _tput(capability: str) -> int:
     """Return the number that ``tput`` prints for ``capability``.
 
+    The output goes to a temporary file, and standard input and error to
+    ``os.devnull``. No pipe is read until its end, which a descendant of
+    ``tput`` that inherits it could hold off for as long as it runs, so
+    the wait is for the process alone and its file is read after it has
+    ended.
+
     Args:
         capability: The terminfo capability, ``cols`` or ``lines``.
 
@@ -85,32 +91,37 @@ def _tput(capability: str) -> int:
         The value of the capability.
 
     Raises:
-        subprocess.TimeoutExpired: When ``tput`` does not answer within
-            ``_TPUT_TIMEOUT`` seconds. The process is killed.
+        subprocess.TimeoutExpired: When ``tput`` does not end within
+            ``_TPUT_TIMEOUT`` seconds. The process is killed and waited
+            for with the same limit.
         OSError: When ``tput`` cannot be started.
         ValueError: When ``tput`` prints something else than a number.
     """
     import subprocess
+    import tempfile
 
-    process: subprocess.Popen[bytes] = subprocess.Popen(
-        ['tput', capability],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    output: tuple[bytes, bytes]
-    try:
-        output = process.communicate(input=None, timeout=_TPUT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        # Collect the process, with a limit as well: something that holds
-        # its pipes open could keep this wait from ever returning.
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.communicate(input=None, timeout=_TPUT_TIMEOUT)
+    with tempfile.TemporaryFile() as output:
+        process: subprocess.Popen[bytes] = subprocess.Popen(
+            ['tput', capability],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            process.wait(timeout=_TPUT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            # Reap the process, with a limit as well: a process that does
+            # not end once it is killed is left behind.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=_TPUT_TIMEOUT)
 
-        raise
+            raise
 
-    return int(output[0])
+        # The process wrote through a descriptor of its own, which moved
+        # the position of the file that both share.
+        output.seek(0)
+        return int(output.read())
 
 
 def _is_usable(size: tuple[int | None, int | None]) -> bool:

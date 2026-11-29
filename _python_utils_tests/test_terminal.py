@@ -99,7 +99,10 @@ class FakeTerminal:
             raise FileNotFoundError(2, 'No such file or directory', 'tput')
 
         process: FakeProcess = FakeProcess(
-            command, self.tput[command == ['tput', 'lines']], self.tput_hangs
+            command,
+            self.tput[command == ['tput', 'lines']],
+            self.tput_hangs,
+            kwargs,
         )
         self.processes.append(process)
         return process
@@ -108,32 +111,50 @@ class FakeTerminal:
 class FakeProcess:
     """A ``tput`` process.
 
+    It has no ``communicate``: the output goes to the file that is passed
+    as ``stdout``, written through its descriptor when a wait finds the
+    process done, as a real child writes it.
+
     Attributes:
         command: The command that was started.
         output: What the command prints.
         hangs: How many waits run into their timeout before it answers.
+        options: The keyword arguments that ``subprocess.Popen`` got.
         timeouts: The timeout of every wait, in order.
         killed: Whether the process was killed.
     """
 
-    def __init__(self, command: list[str], output: bytes, hangs: int) -> None:
+    def __init__(
+        self,
+        command: list[str],
+        output: bytes,
+        hangs: int,
+        options: dict[str, object],
+    ) -> None:
         """Store the output of the command."""
         self.command: list[str] = command
         self.output: bytes = output
         self.hangs: int = hangs
+        self.options: dict[str, object] = options
         self.timeouts: list[float | None] = []
         self.killed: bool = False
 
-    def communicate(
-        self, input: object = None, timeout: float | None = None
-    ) -> tuple[bytes, bytes]:
-        """Return the output and an empty standard error, or time out."""
+    @property
+    def stdout(self) -> typing.BinaryIO:
+        """Return the file that the process writes to."""
+        return typing.cast(typing.BinaryIO, self.options['stdout'])
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Write the output and return the exit status, or time out."""
         self.timeouts.append(timeout)
         if len(self.timeouts) <= self.hangs:
             assert timeout is not None, 'a wait without a timeout hangs'
             raise subprocess.TimeoutExpired(self.command, timeout)
 
-        return self.output, b''
+        if len(self.timeouts) == 1:
+            os.write(self.stdout.fileno(), self.output)
+
+        return -9 if self.killed else 0
 
     def kill(self) -> None:
         """Record that the process was killed."""
@@ -336,6 +357,55 @@ def test_tput_that_hangs_behind_pipes_is_given_up(
     (process,) = fake.processes
     assert process.killed
     assert process.timeouts == [1.0, 1.0]
+
+
+def test_tput_answers_through_a_file(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read the answer of ``tput`` from a file that it wrote (PR4-R4-03).
+
+    ``communicate`` read pipes until their end, which a descendant of
+    ``tput`` that inherits them can hold off, so the answer of a ``tput``
+    that had exited was given up after two timeouts. The output now goes
+    to a temporary file, standard input and error to ``DEVNULL``, the
+    process is waited for once, and the file is read from its start and
+    closed.
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (99, 40)
+    assert len(fake.processes) == 2
+    for process in fake.processes:
+        assert process.options['stdin'] == subprocess.DEVNULL
+        assert process.options['stderr'] == subprocess.DEVNULL
+        assert process.stdout.closed
+        assert process.timeouts == [1.0]
+        assert not process.killed
+
+
+@pytest.mark.parametrize('hangs', [1, 2])
+def test_tput_that_hangs_is_reaped_and_its_file_closed(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, hangs: int
+) -> None:
+    """Kill a ``tput`` that does not end, wait for it, close its file.
+
+    The second wait has a timeout as well, and the size is the default
+    when it runs out too (PR4-R4-03).
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    fake.tput_hangs = hangs
+    assert terminal.get_terminal_size() == (79, 24)
+    (process,) = fake.processes
+    assert process.killed
+    assert process.timeouts == [1.0, 1.0]
+    assert process.options['stdin'] == subprocess.DEVNULL
+    assert process.options['stderr'] == subprocess.DEVNULL
+    assert process.stdout.closed
 
 
 def test_tput_stays_unused_where_the_ioctl_exists(
