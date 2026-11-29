@@ -125,7 +125,8 @@ def _float_count(
     to a float once. Adding ``step`` again and again rounds every time,
     which drifts away from the exact value and stops moving altogether
     once the step is smaller than the distance between two floats. The
-    first value is checked as that float and yielded as ``start`` itself.
+    first value is checked as that float and as ``start``, and yielded
+    as ``start`` itself.
 
     Args:
         start: The first value: an int, a float or a ``Fraction``.
@@ -157,9 +158,15 @@ def _float_count(
         # Rounding can lift a value below `stop` onto it.
         if _reached(item, step, stop):
             return
-        # The first value is `start` as it was passed in: an int stays an
-        # int and `-0.0` keeps its sign, as for `itertools.count`.
-        yield item if index else start
+        if not index:
+            # The first value is `start` as it was passed in: an int stays
+            # an int and `-0.0` keeps its sign, as for `itertools.count`.
+            # A stop that is only compared with the float can lie between
+            # that float and `start`, so `start` itself is compared too.
+            if _reached(start, step, stop):
+                return
+            item = start
+        yield item
         index += 1
 
 
@@ -295,7 +302,8 @@ async def acount(
     the float ``1.5``, a ``start`` of ``-0.0`` keeps its sign and a
     ``Decimal`` keeps its digits and its exponent. The formula gives the
     values after it. The first value is still checked against ``stop`` the
-    way the later ones are, as the value of the formula.
+    way the later ones are, as the value of the formula, and also as it
+    was passed in.
 
     Args:
         start: First value to yield, as it is.
