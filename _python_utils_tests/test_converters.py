@@ -1680,6 +1680,103 @@ def test_remap_decimal_intermediate_underflow() -> None:
         assert not context.flags[decimal.Subnormal]
 
 
+#: The flags of an exact result in its normal range: none.
+_NO_FLAGS: set[str] = set()
+
+
+def _raised(context: decimal.Context) -> set[str]:
+    """Name the flags that are set in ``context``."""
+    return {
+        signal.__name__ for signal, raised in context.flags.items() if raised
+    }
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected', 'flags'),
+    [
+        (
+            (decimal.Decimal(1), 0, 689, 0, 1),
+            '0.0015',
+            {'Inexact', 'Rounded', 'Subnormal', 'Underflow'},
+        ),
+        (
+            (
+                decimal.Decimal('0.0123'),
+                0,
+                decimal.Decimal('0.0456'),
+                0,
+                decimal.Decimal('0.0456'),
+            ),
+            '0.0123',
+            _NO_FLAGS,
+        ),
+        (
+            (
+                decimal.Decimal('0.001'),
+                0,
+                decimal.Decimal('0.001'),
+                0,
+                decimal.Decimal('0.001'),
+            ),
+            '0.001',
+            {'Subnormal'},
+        ),
+    ],
+    ids=['subnormal quotient', 'tiny product', 'subnormal result'],
+)
+def test_remap_decimal_recovery_rounds_once(
+    arguments: tuple[object, ...], expected: str, flags: set[str]
+) -> None:
+    """Round the exact result once in the caller's context (C5, R3-01).
+
+    ``1 / 689`` is ``0.00145...``: a subnormal quotient that sets
+    ``Underflow``. Rounding it at the precision first gives the tie
+    ``0.00145``, which a second rounding takes to ``0.0014``. The product
+    ``0.0123 * 0.0456`` is subnormal and inexact here, which made 4.2.2
+    return ``0.0132``. The square of the subnormal ``0.001`` lies below the
+    smallest subnormal of this context, so 4.2.2 returned zero.
+    """
+    context: decimal.Context = decimal.Context(
+        prec=3, Emin=-2, Emax=2, rounding=decimal.ROUND_HALF_EVEN
+    )
+    with decimal.localcontext(context) as caller:
+        result: decimal.Decimal = _remap(*arguments)
+        assert str(result) == expected
+        assert _raised(caller) == flags
+
+
+def test_remap_decimal_recovery_keeps_an_empty_range() -> None:
+    """Find equal bounds after the other range overflowed (C5, R3-01).
+
+    The trapped ``Overflow`` of the other range sends the call to the exact
+    recovery, which finds the empty range. Only the caller's own flags of
+    that recovery are set, so ``Overflow`` is not among them.
+    """
+    edge: decimal.Decimal = _DECIMAL_EDGE
+    with decimal.localcontext(decimal.Context()) as context:
+        with pytest.raises(
+            ValueError, match=r'^Input range \(5 to 5\) is empty$'
+        ):
+            converters.remap(decimal.Decimal(1), 5, 5, -edge, edge)
+
+        with pytest.raises(
+            ValueError, match=r'^Output range \(5 to 5\) is empty$'
+        ):
+            converters.remap(decimal.Decimal(1), -edge, edge, 5, 5)
+
+        assert _raised(context) == _NO_FLAGS
+
+        # Without the trap the empty range is found in the arithmetic of
+        # 4.2.2 itself, with the flag of the overflow.
+        context.traps[decimal.Overflow] = False
+        with pytest.raises(
+            ValueError, match=r'^Input range \(5 to 5\) is empty$'
+        ):
+            converters.remap(decimal.Decimal(1), 5, 5, -edge, edge)
+
+        assert context.flags[decimal.Overflow]
+
+
 def test_remap_decimal_final_value_is_judged_by_the_caller() -> None:
     """Signal a result that does not fit in the caller's context (C5)."""
     huge: decimal.Decimal = decimal.Decimal('1E+999999')
