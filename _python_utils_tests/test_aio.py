@@ -1293,6 +1293,47 @@ async def test_acount_number_with_its_own_arithmetic_adds_up(
     assert [type(item) for item in items] == [type(item) for item in expected]
 
 
+class _PlainFloat(float):
+    """A float subclass that inherits all of its arithmetic."""
+
+
+class _PlainFraction(fractions.Fraction):
+    """A ``Fraction`` subclass that inherits all of its arithmetic."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (
+            _PlainFloat(1e16),
+            1,
+            1e16 + 4,
+            [1e16, 1e16, 1.0000000000000002e16],
+        ),
+        (
+            1e16,
+            _PlainFraction(1),
+            1e16 + 4,
+            [1e16, 1e16, 1.0000000000000002e16],
+        ),
+        (_PlainFraction(1, 2), _PlainFraction(1, 2), 2, [0.5, 1, 1.5]),
+    ],
+    ids=['float', 'fraction_step', 'fraction'],
+)
+async def test_acount_subclass_with_inherited_arithmetic_uses_the_formula(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Count a subclass that inherits its sums and products by the formula."""
+    # Adding 1 to the float 1e16 changes nothing, so only the formula ends
+    # this count. A subclass that inherits `__add__`, `__radd__`, `__mul__`
+    # and `__rmul__` of its base counts the way its base does.
+    assert await count(start, step, stop, limit=5) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'start,step,stop,expected',

@@ -451,16 +451,16 @@ async def acount(
     onto ``stop``. A value is
     computed when it is needed and not one ahead, as ``itertools.count``
     computes it, so the decimal context is not signalled for the value after
-    the one that ends the count.
+    the one that ends the count. That holds for every count by the formula.
 
     A number whose class defines its own sums or products, a subclass of
     ``Decimal`` or ``float`` with an ``__add__`` of its own for one, and a
     number of any class that is not built in, is counted as
     ``itertools.count`` counts it, by adding ``step`` again and again. The
     formula would skip its ``__add__`` or need a product it may not have.
-    Such a count keeps the checks of its arguments and of ``stop``, but a
-    step below the spacing of its values can keep it from reaching
-    ``stop``.
+    Such a count keeps the checks of its arguments and of ``stop``, and it
+    computes one value ahead, as ``itertools.count`` does. A step below the
+    spacing of its values can keep it from reaching ``stop``.
 
     The first value is ``start`` as it was passed in, as it is for
     ``itertools.count``: ``acount(1, 0.5)`` yields the int ``1`` and then
