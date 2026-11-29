@@ -36,21 +36,22 @@
   `False`, `d.get(1)` returned the raw `'10'` and now returns `None`, and
   `del d[1]` and `d.pop(1)` removed the item and now raise `KeyError`. A
   rejected key that cannot be hashed is missing as well: `[1] in d` and
-  `d.get([1])` raised `TypeError` and are now `False` and `None`. `pop` and
-  `popitem` cast the value before they remove the item, so a value cast
-  that raises leaves the item in place. They remove the entry while its key
-  still holds the object they read: another object that the cast stores
-  under the same key in the meantime stays in the dictionary. The stored
-  object is what identifies the entry, so a cast that removes the key and
-  stores the same object under it again leaves an entry that is taken for
-  the one that was read, and it is removed. `popitem` still removes an item
-  whose key can no longer be hashed, as the `dict.popitem` of 4.2.2 did:
-  when the item is still the last one after the cast it goes through
-  `dict.popitem`, and a key whose `__hash__` raises before the call, or
-  starts to raise in the value cast, gives its item back with the cast
-  value. Such a key costs one pass over the stored items. An item that the
-  cast moved away from the end is removed by its key, which needs a working
-  `__hash__`.
+  `d.get([1])` raised `TypeError` and are now `False` and `None`. `pop`
+  casts the value before it removes the item, so a value cast that raises
+  leaves the item in place. It removes the entry while its key still holds
+  the object it read: another object that the cast stores under the same
+  key in the meantime stays in the dictionary. The stored object is what
+  identifies the entry, so a cast that removes the key and stores the same
+  object under it again leaves an entry that is taken for the one that was
+  read, and it is removed. `popitem` removes the last item with
+  `dict.popitem` first, as 4.2.2 did, so the key is not hashed and a key
+  that can no longer be hashed goes like any other. The value is cast
+  after that, and what the cast stores in the dictionary stays. A value
+  cast that raises puts the item back with `dict.__setitem__`, after any
+  entry that the cast added, and passes its error on. Putting the item
+  back hashes the key: a key whose `__hash__` raises at that point is lost,
+  and the error of its `__hash__` is raised with the error of the cast as
+  its context.
   `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
   returned it. It now raises the `ValueError` of the value cast and stores
   nothing. A value that a cast stores under the missing key itself is kept
