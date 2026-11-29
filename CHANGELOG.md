@@ -146,8 +146,9 @@
     call on the class in 4.2.2, now with the module `python_utils.loguru`
     where it was `python_utils.logger`. The translated calls (`%`
     formatting, an `exc_info` other than `None`, an `extra`) go through
-    `opt()` with the options of the log method. They name the caller, and of a class-body logger they
-    keep the bound values and the patchers, not its other `opt()` options.
+    `opt()` with the options of the log method. They name the caller, and
+    of a class-body logger they keep the bound values and the patchers, not
+    its other `opt()` options.
 - Reject a class that cannot be raised in `raise_exception` (S20).
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The
