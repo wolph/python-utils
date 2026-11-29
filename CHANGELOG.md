@@ -111,7 +111,11 @@
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
     `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`
-    attached the exception in 4.2.2 and leave it out now.
+    attached the exception in 4.2.2 and leave it out now. With
+    `logger = loguru.logger.opt(exception=True, depth=1)` in the class
+    body, `l.info('x', exc_info=False)` attached the active exception in
+    4.2.2 and leaves it out now, with or without an `extra`. Without
+    `exc_info` or with `exc_info=None` such a logger still attaches it.
   - `l.log(logging.INFO, 'x')` had the level name `'Level 20'` in 4.2.2 and
     has `'INFO'` now. The same goes for `DEBUG`, `WARNING`, `ERROR` and
     `CRITICAL`. Other numbers keep their anonymous `loguru` level, and the
@@ -125,17 +129,18 @@
     docstring states.
   - A call that needs none of these translations goes to the logger of
     the class exactly as it did in 4.2.2: a message without positional
-    arguments or a string with a `{` in it, without `exc_info` or `extra`, and
-    `l.exception('x')` with its default `exc_info`. A `loguru` logger from
+    arguments or a string with a `{` in it, with `exc_info` left out or
+    `None` and without `extra`, and `l.exception('x')` with its default
+    `exc_info`. A `loguru` logger from
     the class body keeps every `opt()` option for those calls, so with
     `logger = loguru.logger.opt(record=True, depth=1)` in the class body,
     `l.info('{record[level].name}')` logs `'INFO'`. The log method is one
     frame between the caller and `loguru`: a class-body logger without
     `opt(depth=1)` names the log method in those records, as it did for a
     call on the class in 4.2.2, now with the module `python_utils.loguru`
-    where it was `python_utils.logger`. The translated calls (`%` formatting, a
-    true `exc_info`, an `extra`) go through `opt()` with the options of
-    the log method. They name the caller, and of a class-body logger they
+    where it was `python_utils.logger`. The translated calls (`%`
+    formatting, an `exc_info` other than `None`, an `extra`) go through
+    `opt()` with the options of the log method. They name the caller, and of a class-body logger they
     keep the bound values and the patchers, not its other `opt()` options.
 - Reject a class that cannot be raised in `raise_exception` (S20).
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
