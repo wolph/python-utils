@@ -504,92 +504,49 @@ def test_apply_recursive_walks_lists_and_tuples() -> None:
     assert data['A'] == [{'BcD': 1}]
 
 
-@pytest.mark.parametrize('kind', [list, tuple])
-def test_apply_recursive_converts_a_shared_sequence_once(
-    kind: type[list[typing.Any]] | type[tuple[typing.Any, ...]],
-) -> None:
-    """Convert a sequence that is referred to twice only once (C18b, R2).
+@pytest.mark.parametrize('reached', ['dict', 'list', 'tuple'])
+def test_apply_recursive_converts_every_reference(reached: str) -> None:
+    """Convert a value that is referred to twice once per reference (R3-03).
 
-    Every level refers to the level below twice, so a walk that follows
-    every reference visits the dict at the bottom 2**30 times.
+    4.2.2 called the function for the keys of a shared dict once per
+    reference and returned independent dicts. Lists and tuples are walked
+    the same way.
     """
     calls: list[str] = []
 
     def record(key: str) -> str:
         calls.append(key)
-        assert len(calls) <= 100, 'a shared sequence was converted again'
         return key.lower()
 
-    bottom: typing.Any = kind([{'AbC': 1}])
-    level: typing.Any = bottom
-    for _ in range(30):
-        level = kind([level, level])
-
-    result = formatters.apply_recursive(record, {'Top': level})
-
-    assert calls == ['Top', 'AbC']
-    assert result is not None
-    converted: typing.Any = result['top']
-    for _ in range(30):
-        assert type(converted) is kind
-        assert len(converted) == 2
-        assert converted[0] is converted[1]
-        converted = converted[0]
-
-    assert converted == kind([{'abc': 1}])
-    # The input is not modified.
-    assert bottom == kind([{'AbC': 1}])
-
-
-@pytest.mark.parametrize('reached', ['directly', 'in a list', 'in a tuple'])
-def test_apply_recursive_converts_a_shared_dict_once(reached: str) -> None:
-    """Convert a dict that is referred to twice only once (C18b, R2).
-
-    Every level refers to the level below twice, so a walk that follows
-    every reference calls the function 2**30 times for the bottom key.
-    """
-    calls: list[str] = []
-
-    def record(key: str) -> str:
-        calls.append(key)
-        assert len(calls) <= 200, 'a shared dict was converted again'
-        return key.lower()
-
-    bottom: dict[str, typing.Any] = {'AbC': 1}
-    level: dict[str, typing.Any] = bottom
-    depth: int
-    for depth in range(30):
-        level = {f'L{depth}': level, f'R{depth}': level}
-
-    shapes: dict[str, dict[str, typing.Any]] = {
-        'directly': {'A': level, 'B': level},
-        'in a list': {'K': [level]},
-        'in a tuple': {'K': (level, level)},
+    shared_dict: dict[str, int] = {'AbC': 1}
+    shapes: dict[str, typing.Any] = {
+        'dict': shared_dict,
+        'list': [shared_dict],
+        'tuple': (shared_dict,),
     }
-    data: dict[str, typing.Any] = shapes[reached]
-    result = formatters.apply_recursive(record, data)
+    shared: typing.Any = shapes[reached]
+    result = formatters.apply_recursive(record, {'X': shared, 'Y': shared})
 
-    # Once per distinct key: the bottom key, two per level and the wrapper.
-    assert len(calls) == 1 + 2 * 30 + len(data)
-    assert len(set(calls)) == len(calls)
+    assert calls == ['X', 'AbC', 'Y', 'AbC']
     assert result is not None
-    top: typing.Any = next(iter(result.values()))
-    converted: typing.Any = top if reached == 'directly' else top[0]
-
-    for depth in reversed(range(30)):
-        assert set(converted) == {f'l{depth}', f'r{depth}'}
-        assert converted[f'l{depth}'] is converted[f'r{depth}']
-        converted = converted[f'l{depth}']
-
-    assert converted == {'abc': 1}
+    first: typing.Any = result['x']
+    second: typing.Any = result['y']
+    assert first == second
+    assert first is not second
+    inner_first: dict[str, int] = first if reached == 'dict' else first[0]
+    inner_second: dict[str, int] = second if reached == 'dict' else second[0]
+    assert inner_first is not inner_second
+    # The children are independent: changing one leaves the other alone.
+    inner_first['abc'] = 2
+    assert inner_second == {'abc': 1}
     # The input is not modified.
-    assert bottom == {'AbC': 1}
+    assert shared_dict == {'AbC': 1}
 
 
-def test_apply_recursive_shared_dict_is_one_dict_in_the_result() -> None:
-    """Refer to one new dict wherever the data referred to one (R2)."""
+def test_apply_recursive_shared_dict_matches_4_2_2() -> None:
+    """Return a new dict per reference, as 4.2.2 did (R3-03)."""
     shared: dict[str, int] = {'AbC': 1}
-    data: dict[str, typing.Any] = {'X': shared, 'Y': [shared], 'Z': {'AbC': 1}}
+    data: dict[str, typing.Any] = {'X': shared, 'Y': [shared], 'Z': shared}
 
     first = formatters.apply_recursive(formatters.camel_to_underscore, data)
     second = formatters.apply_recursive(formatters.camel_to_underscore, data)
@@ -605,27 +562,25 @@ def test_apply_recursive_shared_dict_is_one_dict_in_the_result() -> None:
     )
     assert first is not None
     assert second is not None
-    assert first['x'] is first['y'][0]
-    # An equal dict is another dict, and so is the result of another call.
+    assert first['x'] is not first['y'][0]
     assert first['x'] is not first['z']
     assert first['x'] is not second['x']
     assert first['x'] is not shared
 
 
-def test_apply_recursive_does_not_share_between_calls() -> None:
-    """Convert a sequence again in the next call (C18b, R2)."""
+def test_apply_recursive_shared_sequence_is_converted_per_reference() -> None:
+    """Build a new list or tuple for every reference to it (R3-03)."""
     shared: list[dict[str, int]] = [{'AbC': 1}]
     data: dict[str, typing.Any] = {'X': shared, 'Y': (shared, shared)}
 
-    first = formatters.apply_recursive(formatters.camel_to_underscore, data)
-    second = formatters.apply_recursive(formatters.camel_to_underscore, data)
+    result = formatters.apply_recursive(formatters.camel_to_underscore, data)
 
-    assert first == second == {'x': [{'ab_c': 1}], 'y': ([{'ab_c': 1}],) * 2}
-    assert first is not None
-    assert second is not None
-    assert first['x'] is first['y'][0] is first['y'][1]
-    assert first['x'] is not second['x']
-    assert first['x'] is not shared
+    assert result == {'x': [{'ab_c': 1}], 'y': ([{'ab_c': 1}],) * 2}
+    assert result is not None
+    assert result['x'] is not result['y'][0]
+    assert result['y'][0] is not result['y'][1]
+    assert result['y'][0][0] is not result['y'][1][0]
+    assert result['x'] is not shared
 
 
 def test_apply_recursive_equal_sequences_stay_separate() -> None:
