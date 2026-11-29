@@ -937,6 +937,35 @@ async def test_acount_decimal_product_cancels_before_rounding(
     assert raised == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'traps',
+    [[], [decimal.Inexact], [decimal.Overflow], None],
+    ids=['none', 'inexact', 'overflow', 'default'],
+)
+async def test_acount_decimal_value_after_the_end_is_not_computed(
+    traps: types.Optional[types.List[type[decimal.DecimalException]]],
+) -> None:
+    """End without a signal for the value after the one that ends the count."""
+    # `itertools.count` computed one value ahead. When it handed out 504,
+    # which ends the count, it had computed 1005, which overflows here, and
+    # 4.2.2 raised or flagged `Overflow` and `Inexact` for that value.
+    context: decimal.Context = decimal.Context(
+        prec=3, Emax=2, Emin=-2, traps=traps
+    )
+    with decimal.localcontext(context) as active:
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal(-999), decimal.Decimal(501), decimal.Decimal(4)
+        )
+
+        raised: types.List[str] = [
+            signal.__name__ for signal, flag in active.flags.items() if flag
+        ]
+
+    assert items == [decimal.Decimal(-999), decimal.Decimal(-498), 3]
+    assert raised == []
+
+
 class _Biased(decimal.Decimal):
     """A ``Decimal`` whose sum is 100 more than it should be."""
 

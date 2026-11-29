@@ -150,8 +150,10 @@
   Decimal('501'), stop=Decimal('4'))` yields `-999`, `-498` and `3`, as
   4.2.2 did. Only a value that is yielded or compared with `stop` is
   computed: 4.2.2 computed one value ahead, so the same call raised
-  `Overflow` after `3`, for `1005`, a value it never yielded, and without
-  the trap flagged `Overflow`, `Inexact` and `Rounded`. The first value is
+  `Overflow` or `Inexact` after `3`, whichever the context trapped, for
+  `1005`, a value it never yielded, and without those traps left
+  `Overflow`, `Inexact` and `Rounded` flagged. It now ends after `3` with
+  no flags. The first value is
   `start` as
   it was passed in on every path, so `acount(1, Decimal('0.5'))` starts
   with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked

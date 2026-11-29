@@ -322,7 +322,10 @@ async def acount(
     arithmetic, by the same formula. A ``Decimal`` value is computed in
     the precision of the current context and only the value itself has to
     fit its exponent range, not ``index * step``. It is rounded once, after
-    the sum, so a product with a digit too many cancels first.
+    the sum, so a product with a digit too many cancels first. A value is
+    computed when it is needed and not one ahead, as ``itertools.count``
+    computes it, so the decimal context is not signalled for the value after
+    the one that ends the count.
 
     The first value is ``start`` as it was passed in, as it is for
     ``itertools.count``: ``acount(1, 0.5)`` yields the int ``1`` and then
