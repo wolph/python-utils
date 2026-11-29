@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import types
 import typing
 from fractions import Fraction
@@ -1821,6 +1822,97 @@ def test_remap_decimal_recovery_keeps_an_empty_range() -> None:
             converters.remap(decimal.Decimal(1), 5, 5, -edge, edge)
 
         assert context.flags[decimal.Overflow]
+
+
+def _small_context(
+    rounding: str = decimal.ROUND_HALF_EVEN,
+) -> decimal.Context:
+    """Give a context whose range a difference of 1800 already leaves."""
+    return decimal.Context(prec=3, Emax=2, Emin=-2, rounding=rounding)
+
+
+def test_remap_decimal_exact_recovery_finds_an_empty_range() -> None:
+    """Find equal bounds in the exact recovery of a short call (C5, R3-02).
+
+    The other range, ``1800``, overflows the context, so the exact recovery
+    runs, and it finds the empty range itself.
+    """
+    big: decimal.Decimal = decimal.Decimal(900)
+    with decimal.localcontext(_small_context()):
+        with pytest.raises(
+            ValueError, match=r'^Input range \(5 to 5\) is empty$'
+        ):
+            converters.remap(decimal.Decimal(1), 5, 5, -big, big)
+
+        with pytest.raises(
+            ValueError, match=r'^Output range \(5 to 5\) is empty$'
+        ):
+            converters.remap(decimal.Decimal(1), -big, big, 5, 5)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'rounding', 'expected'),
+    [
+        ((-900, -900, 900, 0, 1), decimal.ROUND_HALF_EVEN, '0'),
+        ((0, -900, 900, -10, 10), decimal.ROUND_HALF_EVEN, '0'),
+        ((0, -900, 900, -10, 10), decimal.ROUND_FLOOR, '-0'),
+    ],
+    ids=['zero offset', 'cancelling sum', 'cancelling sum, floor'],
+)
+def test_remap_decimal_exact_recovery_of_a_zero(
+    arguments: tuple[int, ...], rounding: str, expected: str
+) -> None:
+    """Give a zero result of a short exact recovery its 4.2.2 sign (C5)."""
+    value, *bounds = arguments
+    with decimal.localcontext(_small_context(rounding)):
+        result: decimal.Decimal = converters.remap(
+            decimal.Decimal(value), *bounds
+        )
+
+    assert str(result) == expected
+
+
+def test_remap_decimal_exact_recovery_beyond_the_widest_range() -> None:
+    """Leave an exact product beyond ``MAX_EMAX`` to the wide pass (C5).
+
+    The numbers are short, so the exact recovery runs, but the product of
+    two of them has an exponent beyond the widest range that ``decimal``
+    has. The wide pass then overflows the same way.
+    """
+    # The zeros carry the same exponent, so the numbers stay short.
+    high: decimal.Decimal = decimal.Decimal('2E+999999999999999990')
+    value: decimal.Decimal = decimal.Decimal('1E+999999999999999990')
+    zero: decimal.Decimal = decimal.Decimal('0E+999999999999999990')
+    with (
+        decimal.localcontext(_small_context()),
+        pytest.raises(decimal.Overflow),
+    ):
+        converters.remap(value, zero, high, zero, high)
+
+
+@pytest.mark.parametrize(
+    'exponent',
+    [10**9, -(10**9)],
+    ids=['far above', 'far below'],
+)
+def test_remap_decimal_exact_recovery_is_bounded(exponent: int) -> None:
+    """Skip the exact recovery for numbers whose span is too long (C5).
+
+    The exact recovery may use four digits per digit of the precision plus
+    100. A bound a billion digits away from the other numbers would need a
+    billion digits, so the wide pass answers instead, and quickly.
+    """
+    # Built from text: a unary minus in the context would round it.
+    far: decimal.Decimal = decimal.Decimal(f'1E{exponent:+d}')
+    near: decimal.Decimal = decimal.Decimal(f'-1E{exponent:+d}')
+    started: float = time.perf_counter()
+    with decimal.localcontext(_small_context()) as context:
+        context.traps[decimal.Overflow] = False
+        context.traps[decimal.Underflow] = False
+        context.traps[decimal.InvalidOperation] = False
+        converters.remap(decimal.Decimal(1), near, far, 0, 1)
+
+    assert time.perf_counter() - started < 5
 
 
 def test_remap_decimal_final_value_is_judged_by_the_caller() -> None:
