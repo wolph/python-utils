@@ -1909,12 +1909,15 @@ def test_remap_decimal_exact_recovery_beyond_the_widest_range() -> None:
 
     The numbers are short, so the exact recovery runs, but the product of
     two of them has an exponent beyond the widest range that ``decimal``
-    has. The wide pass then overflows the same way.
+    has. The wide pass then overflows the same way. The exponent is taken
+    from ``decimal.MAX_EMAX``, so every number exists on a 32-bit build as
+    well (review CVF-06).
     """
     # The zeros carry the same exponent, so the numbers stay short.
-    high: decimal.Decimal = decimal.Decimal('2E+999999999999999990')
-    value: decimal.Decimal = decimal.Decimal('1E+999999999999999990')
-    zero: decimal.Decimal = decimal.Decimal('0E+999999999999999990')
+    exponent: int = decimal.MAX_EMAX - 10
+    high: decimal.Decimal = decimal.Decimal((0, (2,), exponent))
+    value: decimal.Decimal = decimal.Decimal((0, (1,), exponent))
+    zero: decimal.Decimal = decimal.Decimal((0, (0,), exponent))
     with (
         decimal.localcontext(_small_context()),
         pytest.raises(decimal.Overflow),
@@ -1924,15 +1927,18 @@ def test_remap_decimal_exact_recovery_beyond_the_widest_range() -> None:
 
 @pytest.mark.parametrize(
     'exponent',
-    [10**9, -(10**9)],
+    [decimal.MAX_EMAX // 2, decimal.MIN_EMIN // 2],
     ids=['far above', 'far below'],
 )
 def test_remap_decimal_exact_recovery_is_bounded(exponent: int) -> None:
     """Skip the exact recovery for numbers whose span is too long (C5).
 
     The exact recovery may use four digits per digit of the precision plus
-    100. A bound a billion digits away from the other numbers would need a
-    billion digits, so the wide pass answers instead, and quickly.
+    100. A bound half the widest exponent away from the other numbers would
+    need hundreds of millions of digits, so the wide pass answers instead,
+    and quickly. The exponents are taken from ``decimal.MAX_EMAX`` and
+    ``decimal.MIN_EMIN``, so the bounds exist on a 32-bit build as well
+    (review CVF-06).
     """
     # Built from text: a unary minus in the context would round it.
     far: decimal.Decimal = decimal.Decimal(f'1E{exponent:+d}')
