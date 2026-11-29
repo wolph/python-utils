@@ -917,10 +917,13 @@ def _remap_decimal_nonfinite_value(
     return context.add(context.divide(product, old_range), out_low)
 
 
-#: The most digits that one number of the exact recovery of ``remap`` may
-#: have. Bounds that are further apart than that in their exponents take the
+#: The exact recovery of ``remap`` may use at most this many digits per
+#: digit of the caller's precision, plus ``_EXACT_SLACK``. The work grows
+#: with the digits, so a bound that depends on the caller keeps a crafted
+#: operand from forcing millions of digits. Longer computations take the
 #: wide pass instead, which rounds every operation.
-_EXACT_DIGITS: int = 10**7
+_EXACT_PER_DIGIT: int = 4
+_EXACT_SLACK: int = 100
 
 #: Every signal of ``decimal``: the exact recovery traps them all, so that
 #: any rounding, or a number beyond the widest exponent range, ends it.
@@ -971,6 +974,23 @@ def _exact_terms(
     return old_range, new_range, product, numerator
 
 
+def _exact_digits(numbers_: tuple[decimal.Decimal, ...]) -> int:
+    """Count the digits that the exact terms of ``remap`` can need at most.
+
+    A difference or sum of the numbers has at most one digit more than the
+    span from the highest leading digit to the lowest exponent among them,
+    and a product at most the digits of both factors together.
+    """
+    top: int = max(number.adjusted() for number in numbers_)
+    # The exponent of a finite number, without the text forms of a NaN.
+    bottom: int = min(
+        number.adjusted() - len(number.as_tuple().digits) + 1
+        for number in numbers_
+    )
+    span: int = top - bottom + 2
+    return 2 * span + 1
+
+
 def _remap_decimal_exact(
     caller: decimal.Context,
     wide: decimal.Context,
@@ -981,8 +1001,9 @@ def _remap_decimal_exact(
     The offset, both ranges and both products are computed without any
     rounding, and one division in the caller's context rounds the result,
     subnormal results included. Its ideal exponent is the one of the 4.2.2
-    arithmetic. Returns ``None`` when a number needs more than
-    ``_EXACT_DIGITS`` digits or leaves the widest exponent range, and on
+    arithmetic. Returns ``None`` when the numbers could need more than
+    ``_EXACT_PER_DIGIT`` digits per digit of the caller's precision plus
+    ``_EXACT_SLACK``, when one leaves the widest exponent range, and on
     PyPy also when one exceeds ``sys.get_int_max_str_digits()``.
     """
     # A Fraction is divided out at the precision of the caller first.
@@ -995,9 +1016,14 @@ def _remap_decimal_exact(
     finally:
         _raise_flags(convert, caller)
 
+    # The digits are counted before any work is done on them.
+    digits: int = _exact_digits(numbers_)
+    if digits > _EXACT_PER_DIGIT * caller.prec + _EXACT_SLACK:
+        return None
+
     # The rounding of the caller decides the sign of an exact zero sum.
     exact: decimal.Context = decimal.Context(
-        prec=_EXACT_DIGITS,
+        prec=digits,
         rounding=caller.rounding,
         Emax=decimal.MAX_EMAX,
         Emin=decimal.MIN_EMIN,
@@ -1285,20 +1311,23 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Decimal('1.234567890123456789012345679E+34')
 
     An intermediate value may leave the exponent range of the context, as
-    long as the result fits in it. Such a call is computed exactly, and the
-    exact result is rounded once in the context, which decides about it as
-    it does for any other operation, with its own traps and flags:
+    long as the result fits in it:
 
     >>> large = decimal.Decimal('1E+500000')
     >>> remap(large, 0, large, 0, large) == large
     True
 
-    A number of that exact computation may have up to 10 million digits, and
-    on PyPy no more than ``sys.get_int_max_str_digits()``, because its
-    ``decimal`` module converts the digits to an int. Bounds whose exponents
-    lie further apart than that are repeated with the widest exponent range
-    at the precision of the context instead, rounding every operation, so a
-    subnormal result can be rounded twice there.
+    When the exact computation needs at most four digits per digit of the
+    context's precision plus 100, and on PyPy no more than
+    ``sys.get_int_max_str_digits()`` because its ``decimal`` module converts
+    the digits to an int, such a call is computed exactly and the exact
+    result is rounded once in the context, which decides about it as it does
+    for any other operation, with its own traps and flags. The bound keeps a
+    crafted operand from forcing a computation with millions of digits.
+    Numbers whose exponents lie further apart, such as the ones above, are
+    repeated with the widest exponent range at the precision of the context
+    instead, rounding every operation, so a subnormal result can be rounded
+    twice there.
 
     That works while every intermediate value fits the widest exponent range
     that ``decimal`` has, ``decimal.MAX_EMAX`` and ``decimal.MIN_EMIN``. An
