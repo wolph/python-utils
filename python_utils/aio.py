@@ -219,9 +219,15 @@ def _generic_count(
             item = start + index * step
         if _reached(item, step, stop):
             return
-        # The first value is `start` as it was passed in, and not the sum
-        # that has the type of `step` or the digits of the context.
-        yield item if index else start
+        if not index:
+            # The first value is `start` as it was passed in, and not the
+            # sum that has the type of `step` or the digits of the context.
+            # The context can round `start` back across `stop`, so `start`
+            # itself is compared as well.
+            if _reached(start, step, stop):
+                return
+            item = start
+        yield item
         index += 1
 
 
