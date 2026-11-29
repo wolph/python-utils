@@ -21,7 +21,7 @@ d                       # {3: 4, 5: 6}
 Use the subscription syntax to keep type checkers happy:
 
 ```python
-d: containers.CastedDict[int, int] = containers.CastedDict(int, int)
+typed: containers.CastedDict[int, int] = containers.CastedDict(int, int)
 ```
 
 `copy()` and `d | other` return a `CastedDict` with the same casts, so later
