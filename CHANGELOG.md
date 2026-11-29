@@ -35,12 +35,17 @@
   Only values whose type is exactly `list` or `tuple` are walked, and they
   come back as a new `list` or `tuple`. Subclasses of them, such as named
   tuples, are left untouched. A `dict` that the data refers to more than
-  once is converted once per reference, as in 4.2.2, so every place in the
-  result holds an independent copy. A `list` or `tuple` that the data refers
-  to more than once is converted once and shared, as 4.2.2 shared it
-  unchanged, so a list that is shared at every level does not cost twice as
-  much per level. A `dict` subclass still comes back as a plain `dict` and other mapping
-  types are still returned unconverted, which the docstring now states.
+  once through dicts alone is converted once per reference, as in 4.2.2, so
+  every place in the result holds an independent copy. Everything that the
+  data reaches through a `list` or `tuple`, the lists and tuples themselves
+  and every dict inside them, is converted once per call: every reference
+  through a list or tuple gets the same result and the function sees its
+  keys once. 4.2.2 returned these unchanged, so they were shared there as
+  well, and the walk stays linear in the objects that 4.2.2 did not walk,
+  so data that shares a list or a dict at every level below a list does not
+  cost twice as much per level. A `dict` subclass still comes back as a
+  plain `dict` and other mapping types are still returned unconverted,
+  which the docstring now states.
 - Walk a chain of dicts nested in dicts in `apply_recursive` with one stack
   frame per level on every interpreter. 4.2.2 used two per level on
   CPython 3.10 and 3.11, so a chain of 500 dicts raised `RecursionError`
