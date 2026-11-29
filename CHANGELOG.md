@@ -107,13 +107,13 @@
     `bind(**extra)`. Code that read `record['extra']['extra']` needs to
     read `record['extra']`. An empty `extra` adds nothing, where 4.2.2
     added `{'extra': {}}`. The test `test_logurud_keeps_explicit_extra`
-    pinned the nested form and changes with it. The one key that `bind`
-    cannot take, `'_Logger__self'`, the name of its own first parameter
-    after name mangling, is added to the record by a patcher of the call
-    instead, so `l.info('x', extra={'_Logger__self': 1})` logs with that
-    key where `bind` would raise `TypeError`. The patchers of a class-body
-    logger run before that patcher and do not see this key, but they see
-    every other key of `extra`.
+    pinned the nested form and changes with it. Because the values are
+    bound, a patcher of the core or of a class-body logger sees every one
+    of them and can redact it. The one key that `bind` cannot take,
+    `'_Logger__self'`, the name of its own first parameter after name
+    mangling, is rejected: `l.info('x', extra={'_Logger__self': 1})` gave
+    the record the extra `{'extra': {'_Logger__self': 1}}` in 4.2.2 and
+    raises `TypeError` naming the key now, before anything is logged.
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
     `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`
