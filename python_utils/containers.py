@@ -1304,50 +1304,20 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         self._remove_read(lookup, stored)
         return value
 
-    def _last_stored(self) -> tuple[typing.Any, typing.Any]:
-        """
-        Returns the last stored key and value of a dictionary with items.
-
-        The key comes from the `__reversed__` of `dict`, which does not hash
-        it. The
-        value is looked up under that key, and a lookup that fails, because
-        the `__hash__` of the key raises by now for example, is replaced by
-        one pass over the stored items, which does not hash the keys
-        either. A reversed view of the items or the values would avoid the
-        lookup on CPython, but PyPy hashes the keys for those.
-
-        Returns:
-            tuple[typing.Any, typing.Any]: The last key and its stored
-                value.
-        """
-        key: typing.Any = next(super().__reversed__())
-        stored: typing.Any = _MISSING
-        with contextlib.suppress(Exception):
-            stored = super().__getitem__(key)
-
-        if stored is _MISSING:
-            last: tuple[typing.Any, typing.Any] = collections.deque(
-                super().items(), maxlen=1
-            )[0]
-            return last
-
-        return key, stored
-
     def popitem(self) -> tuple[KT, VT]:
         """
         Removes the last item and returns it with its cast value.
 
-        The value is cast before the item is removed. A value cast that
-        raises leaves the item in the dictionary, and so does a value cast
-        that stores another object under the key. A value cast that removes
-        the key and stores the same object again does not: that entry is
-        taken for the one that was read and is removed.
+        The item is removed by `dict.popitem` first, as in 4.2.2, which
+        does not hash the key, and its value is cast after that. The value
+        cast therefore runs while the item is out of the dictionary, and
+        what the cast stores in the dictionary stays.
 
-        When the item is still the last one after the cast, with the same
-        key and value objects, it is removed by `dict.popitem`, as in
-        4.2.2. A key whose `__hash__` raises, before the call or from the
-        value cast on, is then removed like any other. An item that the
-        cast moved away from the end is removed by its key.
+        A value cast that raises puts the item back with `dict.__setitem__`
+        and passes its error on. The item is then the last one again, after
+        any entry that the cast added. Putting it back hashes the key, so a
+        key whose `__hash__` raises at that point is lost, and the error of
+        the `__hash__` is raised with the error of the cast as its context.
 
         Returns:
             tuple[KT, VT]: The key and the cast value of the last item.
@@ -1355,23 +1325,16 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Raises:
             KeyError: If the dictionary is empty.
         """
-        if not len(self):
-            # The error of `dict` itself.
-            return super().popitem()
-
+        base: type[dict[typing.Any, typing.Any]] = dict
         key: KT
         stored: typing.Any
-        key, stored = self._last_stored()
-        value: VT = self._cast_read_value(stored)
-        if len(self):
-            last_key: typing.Any
-            last_stored: typing.Any
-            last_key, last_stored = self._last_stored()
-            if last_key is key and last_stored is stored:
-                super().popitem()
-                return key, value
+        key, stored = base.popitem(self)
+        try:
+            value: VT = self._cast_read_value(stored)
+        except BaseException:
+            base.__setitem__(self, key, stored)
+            raise
 
-        self._remove_read(key, stored)
         return key, value
 
     @typing.overload

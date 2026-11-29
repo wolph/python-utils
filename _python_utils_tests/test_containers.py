@@ -1718,7 +1718,7 @@ def test_lazy_casted_dict_popitem_casts() -> None:
 
 
 def test_lazy_casted_dict_popitem_keeps_item_when_cast_fails() -> None:
-    """Leave the last item in place when its value cast raises."""
+    """Put the last item back when its value cast raises."""
     values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
     values['4'] = 'bad'
     with pytest.raises(ValueError):
@@ -1783,6 +1783,96 @@ def test_lazy_casted_dict_popitem_with_hash_broken_by_cast() -> None:
     assert item[1] == 10
     assert key.broken
     assert raw_items(values) == {'first': '1'}
+
+
+class ArmedHash:
+    """A key whose next ``__hash__`` stores an entry once it is armed."""
+
+    def __init__(self) -> None:
+        """Start out with a plain hash."""
+        self.target: dict[typing.Any, typing.Any] | None = None
+
+    def __hash__(self) -> int:
+        """Store an entry in the armed dict, once, then hash as before."""
+        target: dict[typing.Any, typing.Any] | None = self.target
+        if target is not None:
+            self.target = None
+            dict[typing.Any, typing.Any].__setitem__(target, 'armed', '99')
+
+        return id(self)
+
+
+def test_lazy_casted_dict_popitem_with_a_hash_armed_by_cast() -> None:
+    """Remove the item that was returned when the cast arms its hash."""
+    # A peek at the last item after the cast hashed the key, and the hash
+    # stored a new last entry. `dict.popitem` then removed that entry while
+    # the method returned the key that stayed.
+    key: ArmedHash = ArmedHash()
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def arming(value: str) -> int:
+        """Arm the hash of the key and cast the value."""
+        key.target = values
+        return int(value)
+
+    values = containers.LazyCastedDict(None, arming)
+    values['first'] = '1'
+    values[key] = '10'
+
+    item: tuple[typing.Any, int] = values.popitem()
+    key.target = None
+
+    assert item[0] is key
+    assert item[1] == 10
+    assert list(dict[typing.Any, typing.Any].items(values)) == [('first', '1')]
+
+
+def test_lazy_casted_dict_popitem_puts_the_item_back_last() -> None:
+    """Put the item back after the entries that a failing cast stored."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def storing(value: str) -> int:
+        """Store an entry while the last item is out, then refuse it."""
+        if value == 'bad':
+            values['5'] = '50'
+
+        return int(value)
+
+    values = lazy_with_cast(storing)
+    values['4'] = 'bad'
+    with pytest.raises(ValueError):
+        values.popitem()
+
+    assert list(dict[typing.Any, typing.Any].items(values)) == [
+        (1, '10'),
+        (2, '20'),
+        (3, '30'),
+        (5, '50'),
+        (4, 'bad'),
+    ]
+
+
+def test_lazy_casted_dict_popitem_cannot_put_a_broken_key_back() -> None:
+    """Raise the hash error when the item cannot be put back."""
+    # Putting the item back stores it under its key, which hashes the key.
+    # A key whose hash raises by then cannot be stored again.
+    key: BrokenHash = BrokenHash()
+
+    def refusing(value: str) -> int:
+        """Break the hash of the key and refuse the value."""
+        key.broken = True
+        raise ArithmeticError(value)
+
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, refusing)
+    )
+    values['first'] = None
+    values[key] = '10'
+    with pytest.raises(ValueError, match='broken hash') as raised:
+        values.popitem()
+
+    assert isinstance(raised.value.__context__, ArithmeticError)
+    assert raw_items(values) == {'first': None}
 
 
 def test_lazy_casted_dict_setdefault_returns_cast_value() -> None:
@@ -4059,9 +4149,11 @@ def test_lazy_casted_dict_pop_removes_same_object_stored_again() -> None:
     assert values.pop('1') == 10
     assert raw_items(values) == {}
 
+    # `popitem` removes the item before the cast, so the entry that the
+    # cast stores again is a new one and stays (CONT-R4-01).
     values.update({'2': '20', '1': stored})
     assert values.popitem() == (1, 10)
-    assert raw_items(values) == {}
+    assert raw_items(values) == {1: stored}
 
 
 class SteppingIndex:
