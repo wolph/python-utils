@@ -435,6 +435,46 @@ def test_logurud_without_a_sink() -> None:
     run_alone('no_sink_scenario')
 
 
+def sink_filter_scenario() -> None:
+    """Log to one sink that takes every level and whose filter takes none."""
+    filtered: list[str] = []
+
+    def reject(record: typing.Any) -> bool:
+        """Note the formatted message and reject the record."""
+        filtered.append(record['message'])
+        return False
+
+    loguru_lib.logger.remove()
+    loguru_lib.logger.add(lambda message: None, level=0, filter=reject)
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: loguru.Logurud = MyClass()
+    with pytest.raises(TypeError):
+        my_class.debug('%d', 'bad')
+
+    with pytest.raises(RuntimeError, match='converted to a string'):
+        my_class.debug('%s', Explosive())
+
+    message: Stateful = Stateful('spam %s')
+    my_class.debug(message, 'eggs')
+    assert message.conversions == 1
+    assert filtered == ['spam eggs']
+
+
+def test_logurud_formats_a_call_that_a_sink_filter_rejects() -> None:
+    """Format a record before a sink filter sees it (PR4-R3-07).
+
+    loguru checks the level and the disabled modules before it builds the
+    record, and runs the filters of its sinks after the message has been
+    formatted. A call that only a filter rejects is converted and
+    formatted, and a ``%`` mismatch raises, as for a record that a sink
+    takes.
+    """
+    run_alone('sink_filter_scenario')
+
+
 def failing_scenario() -> None:
     """Fail, to show that a failure in a scenario reaches the test."""
     raise AssertionError('the scenario ran')

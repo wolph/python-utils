@@ -78,7 +78,12 @@
     the log method formats itself is converted with `str()` once, and
     formatted, only when `loguru` emits the record: with
     every sink at `INFO`, `l.debug('%s', value)` does not call
-    `value.__str__`, and `l.debug('spam', 5)` raises nothing. The text
+    `value.__str__`, and `l.debug('spam', 5)` raises nothing. That holds
+    for a call that `loguru` rejects before it builds the record: below
+    the level of every sink, from a disabled module or without a sink. The
+    `filter` of a sink runs after the message has been formatted, so with
+    one sink at `DEBUG` whose filter rejects every record,
+    `l.debug('%d', 'bad')` still raises the `TypeError` of `%`. The text
     reaches `loguru` as the one lazy argument of the message `'{}'`, so
     `record['template']` is `'{}'` for `l.info('pct %s', 5)`, where 4.2.2
     had `'pct %s'`. A sink filter or patcher that reads the template sees
