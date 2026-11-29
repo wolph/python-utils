@@ -86,6 +86,65 @@ def _render(text: str, args: tuple[object, ...]) -> str:
     return text % operand
 
 
+def _bind_parameters(target: loguru.Logger) -> frozenset[str]:
+    """Return the names of the named parameters of ``target.bind``.
+
+    ``bind`` takes the values to bind as ``**kwargs``, next to a parameter
+    for the logger itself, which is ``_Logger__self`` after name mangling.
+    A key of that name cannot reach ``bind`` as a keyword argument.
+
+    Args:
+        target: The `loguru` logger.
+
+    Returns:
+        The names that ``bind(**values)`` cannot take as keys. Empty when
+        ``bind`` is not a Python function.
+    """
+    code: object = getattr(type(target).bind, '__code__', None)
+    if not isinstance(code, types.CodeType):
+        return frozenset()
+
+    count: int = code.co_argcount + code.co_kwonlyargcount
+    return frozenset(code.co_varnames[:count])
+
+
+def _bind_extra(
+    target: loguru.Logger, extra: collections.abc.Mapping[str, object]
+) -> loguru.Logger:
+    """Return ``target`` with the keys of ``extra`` in its records.
+
+    Every key is bound with ``bind``, which puts it into the record before
+    any patcher runs, except a key that has the name of a parameter of
+    ``bind`` itself. Such a key is added by a patcher of this call, which
+    runs after the patchers that ``target`` already has.
+
+    Args:
+        target: The `loguru` logger.
+        extra: The values for the ``extra`` of the record.
+
+    Returns:
+        A logger for this one call.
+    """
+    reserved: frozenset[str] = _bind_parameters(target)
+    bound: dict[str, object] = {}
+    patched: dict[str, object] = {}
+    for key, value in extra.items():
+        if key in reserved:
+            patched[key] = value
+        else:
+            bound[key] = value
+
+    target = target.bind(**bound)
+    if not patched:
+        return target
+
+    def add_extra(record: loguru.Record) -> None:
+        """Add the keys that ``bind`` cannot take to the record."""
+        record['extra'].update(patched)
+
+    return target.patch(add_extra)
+
+
 def _is_forwarded(
     msg: object,
     args: tuple[object, ...],
@@ -160,7 +219,12 @@ class Logurud(logger_module.LoggerBase):
       has been formatted, so a call that only a sink filter rejects is
       converted and formatted all the same, and raises what the formatting
       raises.
-    - ``extra`` is bound to the record with ``bind(**extra)``.
+    - ``extra`` is bound to the record with ``bind(**extra)``. A key with
+      the name of a parameter of ``bind`` itself, which is
+      ``_Logger__self``, cannot be passed that way. It is added by a
+      patcher of the call, so it reaches the sinks, their filters and
+      formats, but not the patchers of a logger from the class body, which
+      run first.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
       level of the same name, so ``log(logging.INFO, ...)`` is an ``INFO``
@@ -246,7 +310,7 @@ class Logurud(logger_module.LoggerBase):
         """
         target: loguru.Logger = cls.logger
         if extra:
-            target = target.bind(**extra)
+            target = _bind_extra(target, extra)
 
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):

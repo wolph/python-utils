@@ -10,6 +10,7 @@ import logging
 import os
 import subprocess
 import sys
+import types
 import typing
 
 import loguru as loguru_lib
@@ -195,6 +196,78 @@ def test_logurud_extra_adds_to_bound_values(records: list[typing.Any]) -> None:
 
     MyClass().info('bacon', extra={'eggs': 1})
     assert dict(records[0]['extra']) == {'spam': 'spam', 'eggs': 1}
+
+
+#: The named parameters of ``loguru.Logger.bind``, which ``bind(**extra)``
+#: cannot take as keys.
+BIND_CODE: types.CodeType = type(loguru_lib.logger).bind.__code__
+BIND_PARAMETERS: tuple[str, ...] = BIND_CODE.co_varnames[
+    : BIND_CODE.co_argcount + BIND_CODE.co_kwonlyargcount
+]
+
+
+@pytest.mark.parametrize(
+    'key',
+    dict.fromkeys(
+        ['__self', '_Logger__self', 'self', 'kwargs', *BIND_PARAMETERS]
+    ),
+)
+def test_logurud_extra_takes_the_parameter_names_of_bind(
+    records: list[typing.Any], key: str
+) -> None:
+    """Put every string key of ``extra`` into the record (PR4-R3-02).
+
+    ``bind`` has a parameter of its own besides ``**kwargs``, which is
+    ``_Logger__self`` after name mangling, so ``bind(**extra)`` raised
+    ``TypeError`` for that key before anything was logged. Such a key is
+    added by a patcher of the call, which runs after the patchers of a
+    logger from the class body: they see the bound values, not that key.
+    Every other key is bound and they see it too. A later call without
+    the key does not have it.
+    """
+    patched: list[dict[str, object]] = []
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    class Body(loguru.Logurud):
+        logger = (
+            loguru_lib.logger.opt(depth=1)
+            .bind(spam='eggs')
+            .patch(lambda record: patched.append(dict(record['extra'])))
+        )
+
+    MyClass().info('x', extra={key: 1})
+    MyClass.info('%s', 'x', extra={key: 2})
+    MyClass.log(logging.WARNING, 'x', extra={key: 3})
+    MyClass().exception('x', extra={key: 4})
+    Body().info('x', extra={key: 5, 'bacon': 6})
+    Body.exception('x', extra={key: 7})
+    MyClass().info('x')
+    Body().info('x')
+
+    assert [dict(record['extra']) for record in records] == [
+        {key: 1},
+        {key: 2},
+        {key: 3},
+        {key: 4},
+        {'spam': 'eggs', key: 5, 'bacon': 6},
+        {'spam': 'eggs', key: 7},
+        {},
+        {'spam': 'eggs'},
+    ]
+    if key in BIND_PARAMETERS:
+        assert patched == [
+            {'spam': 'eggs', 'bacon': 6},
+            {'spam': 'eggs'},
+            {'spam': 'eggs'},
+        ]
+    else:
+        assert patched == [
+            {'spam': 'eggs', key: 5, 'bacon': 6},
+            {'spam': 'eggs', key: 7},
+            {'spam': 'eggs'},
+        ]
 
 
 @pytest.mark.parametrize(
@@ -601,6 +674,29 @@ def test_logurud_keeps_the_template_of_a_loguru_call(
     # loguru formats a message only when it comes with arguments.
     text: str = str(message).format(*args) if args else str(message)
     assert taken == [text] * 4
+
+
+def test_logurud_extra_with_a_bind_that_has_no_code(
+    records: list[typing.Any],
+) -> None:
+    """Bind every key when ``bind`` is not a Python function (PR4-R3-02).
+
+    A logger from the class body only has to provide the methods that the
+    log methods call. When its ``bind`` has no code object, no parameter
+    name is known, and every key goes to ``bind``.
+    """
+    real: loguru_lib.Logger = loguru_lib.logger.opt(depth=1)
+
+    class Partial:
+        """A logger whose ``bind`` is a ``functools.partial``."""
+
+        bind = functools.partial(type(real).bind, real)
+
+    class MyClass(loguru.Logurud):
+        logger = typing.cast('loguru_lib.Logger', Partial())
+
+    MyClass.info('x', extra={'spam': 1})
+    assert [dict(record['extra']) for record in records] == [{'spam': 1}]
 
 
 @pytest.mark.parametrize(
