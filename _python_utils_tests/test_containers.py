@@ -2423,6 +2423,96 @@ def test_sliceable_deque_slice_reads_the_instance_dictionary() -> None:
     assert stored_attributes(part) is not stored_attributes(values)
 
 
+def shadowing_subclass(base: type, owner: type) -> type:
+    """Return a subclass with a ``__dict__`` property that shows a view."""
+    storage: typing.Any = vars(owner)['__dict__']
+
+    def read_only(self: object) -> types.MappingProxyType[str, typing.Any]:
+        """Wrap the real instance dictionary in a read-only view."""
+        return types.MappingProxyType(storage.__get__(self))
+
+    namespace: dict[str, object] = {
+        '__dict__': property(read_only),
+        '__doc__': 'A subclass whose `__dict__` property shows a view.',
+    }
+    return type(f'Shadowed{base.__name__}', (base,), namespace)
+
+
+def owned_attributes(instance: object, owner: type) -> dict[str, typing.Any]:
+    """Return the instance dictionary through the descriptor of `owner`."""
+    attributes: dict[str, typing.Any] = vars(owner)['__dict__'].__get__(
+        instance
+    )
+    return attributes
+
+
+ShadowedDictCastedDict: type[containers.CastedDict[int, int]] = typing.cast(
+    'type[containers.CastedDict[int, int]]',
+    shadowing_subclass(containers.CastedDict, containers.CastedDictBase),
+)
+ShadowedDictLazyCastedDict: type[containers.LazyCastedDict[int, int]] = (
+    typing.cast(
+        'type[containers.LazyCastedDict[int, int]]',
+        shadowing_subclass(
+            containers.LazyCastedDict, containers.CastedDictBase
+        ),
+    )
+)
+ShadowedDictDeque: type[containers.SliceableDeque[int]] = typing.cast(
+    'type[containers.SliceableDeque[int]]',
+    shadowing_subclass(containers.SliceableDeque, containers.SliceableDeque),
+)
+
+
+@pytest.mark.parametrize(
+    'kind', [ShadowedDictCastedDict, ShadowedDictLazyCastedDict]
+)
+def test_casted_dict_copy_reads_past_a_shadowing_dictionary(
+    kind: type[containers.CastedDictBase[int, int]],
+) -> None:
+    """Copy the attributes past a ``__dict__`` property of a subclass."""
+    # `object.__getattribute__` still finds the property, and the copy and
+    # the union raised `AttributeError` when they updated the view.
+    values: containers.CastedDictBase[int, int] = kind(int, int)
+    values['1'] = '2'
+    owned_attributes(values, containers.CastedDictBase)['label'] = 'spam'
+
+    copied: containers.CastedDictBase[int, int] = values.copy()
+    merged: containers.CastedDictBase[int, int] = values | {3: 4}
+
+    assert type(copied) is type(merged) is kind
+    assert raw_items(copied) == raw_items(values)
+    assert copied[1] == merged[1] == 2
+    assert merged[3] == 4
+    for result in (copied, merged):
+        attributes: dict[str, typing.Any] = owned_attributes(
+            result, containers.CastedDictBase
+        )
+        assert attributes == owned_attributes(
+            values, containers.CastedDictBase
+        )
+        assert attributes['label'] == 'spam'
+        assert attributes is not owned_attributes(
+            values, containers.CastedDictBase
+        )
+
+
+def test_sliceable_deque_slice_reads_past_a_shadowing_dictionary() -> None:
+    """Give a slice the attributes past a ``__dict__`` property."""
+    values: containers.SliceableDeque[int] = ShadowedDictDeque(range(5))
+    owned_attributes(values, containers.SliceableDeque)['label'] = 'spam'
+    part: containers.SliceableDeque[int] = values[1:3]
+
+    assert type(part) is ShadowedDictDeque
+    assert stored_items(part) == [1, 2]
+    assert owned_attributes(part, containers.SliceableDeque) == {
+        'label': 'spam'
+    }
+    assert owned_attributes(
+        part, containers.SliceableDeque
+    ) is not owned_attributes(values, containers.SliceableDeque)
+
+
 def hidden_namespace_attribute(cls: type, name: str) -> typing.Any:
     """Return an empty view for `__dict__`, else the class attribute."""
     if name == '__dict__':
@@ -2470,6 +2560,60 @@ def test_copies_read_the_slots_of_a_hidden_namespace() -> None:
     assert (values | {}).tag == 'spam'
     part: containers.SliceableDeque[int] = deque[1:]
     assert isinstance(part, HiddenSlotDeque)
+    assert part.tag == 'eggs'
+
+
+def short_chain_attribute(cls: type, name: str) -> typing.Any:
+    """Return a chain without the bases for `__mro__`, else the attribute."""
+    if name == '__mro__':
+        return (cls, object)
+
+    return type.__getattribute__(cls, name)
+
+
+class ShortChainMeta(abc.ABCMeta):
+    """A metaclass that leaves the bases out of `__mro__`."""
+
+    __getattribute__ = short_chain_attribute
+
+
+class TaggedCastedDict(containers.CastedDict[int, int]):
+    """A casted dict with a slot."""
+
+    __slots__ = ('tag',)
+
+    tag: str
+
+
+class ShortChainCastedDict(TaggedCastedDict, metaclass=ShortChainMeta):
+    """A casted dict whose metaclass hides the class with the slot."""
+
+
+class TaggedDeque(containers.SliceableDeque[int]):
+    """A deque with a slot."""
+
+    __slots__ = ('tag',)
+
+    tag: str
+
+
+class ShortChainDeque(TaggedDeque, metaclass=ShortChainMeta):
+    """A deque whose metaclass hides the class with the slot."""
+
+
+def test_copies_read_the_slots_past_a_hidden_chain() -> None:
+    """Copy the slots past a metaclass that shortens `__mro__`."""
+    values: ShortChainCastedDict = ShortChainCastedDict(int, int)
+    values['1'] = '2'
+    values.tag = 'spam'
+    deque: ShortChainDeque = ShortChainDeque(range(3))
+    deque.tag = 'eggs'
+
+    assert ShortChainCastedDict.__mro__ == (ShortChainCastedDict, object)
+    assert values.copy().tag == 'spam'
+    assert (values | {}).tag == 'spam'
+    part: containers.SliceableDeque[int] = deque[1:]
+    assert isinstance(part, ShortChainDeque)
     assert part.tag == 'eggs'
 
 
