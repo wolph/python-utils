@@ -206,24 +206,16 @@ BIND_PARAMETERS: tuple[str, ...] = BIND_CODE.co_varnames[
 ]
 
 
-@pytest.mark.parametrize(
-    'key',
-    dict.fromkeys(
-        ['__self', '_Logger__self', 'self', 'kwargs', *BIND_PARAMETERS]
-    ),
-)
-def test_logurud_extra_takes_the_parameter_names_of_bind(
+@pytest.mark.parametrize('key', ['__self', 'self', 'kwargs'])
+def test_logurud_extra_binds_keys_like_the_parameters_of_bind(
     records: list[typing.Any], key: str
 ) -> None:
-    """Put every string key of ``extra`` into the record (PR4-R3-02).
+    """Bind a key that only looks like a parameter of ``bind``.
 
-    ``bind`` has a parameter of its own besides ``**kwargs``, which is
-    ``_Logger__self`` after name mangling, so ``bind(**extra)`` raised
-    ``TypeError`` for that key before anything was logged. Such a key is
-    added by a patcher of the call, which runs after the patchers of a
-    logger from the class body: they see the bound values, not that key.
-    Every other key is bound and they see it too. A later call without
-    the key does not have it.
+    The first parameter of ``bind`` is ``_Logger__self`` after name
+    mangling, so these keys are ordinary keyword arguments. They are bound
+    like every other key, and the patchers of a logger from the class body
+    see them. A later call without the key does not have it.
     """
     patched: list[dict[str, object]] = []
 
@@ -239,35 +231,111 @@ def test_logurud_extra_takes_the_parameter_names_of_bind(
 
     MyClass().info('x', extra={key: 1})
     MyClass.info('%s', 'x', extra={key: 2})
-    MyClass.log(logging.WARNING, 'x', extra={key: 3})
-    MyClass().exception('x', extra={key: 4})
-    Body().info('x', extra={key: 5, 'bacon': 6})
-    Body.exception('x', extra={key: 7})
+    Body().info('x', extra={key: 3, 'bacon': 4})
+    Body.exception('x', extra={key: 5})
     MyClass().info('x')
-    Body().info('x')
 
     assert [dict(record['extra']) for record in records] == [
         {key: 1},
         {key: 2},
-        {key: 3},
-        {key: 4},
-        {'spam': 'eggs', key: 5, 'bacon': 6},
-        {'spam': 'eggs', key: 7},
+        {'spam': 'eggs', key: 3, 'bacon': 4},
+        {'spam': 'eggs', key: 5},
         {},
-        {'spam': 'eggs'},
     ]
-    if key in BIND_PARAMETERS:
-        assert patched == [
-            {'spam': 'eggs', 'bacon': 6},
-            {'spam': 'eggs'},
-            {'spam': 'eggs'},
-        ]
-    else:
-        assert patched == [
-            {'spam': 'eggs', key: 5, 'bacon': 6},
-            {'spam': 'eggs', key: 7},
-            {'spam': 'eggs'},
-        ]
+    assert patched == [
+        {'spam': 'eggs', key: 3, 'bacon': 4},
+        {'spam': 'eggs', key: 5},
+    ]
+
+
+@pytest.mark.parametrize('key', BIND_PARAMETERS)
+def test_logurud_extra_rejects_the_parameter_names_of_bind(
+    records: list[typing.Any], key: str
+) -> None:
+    """Reject an ``extra`` key that ``bind`` cannot take (PR4-R4-02).
+
+    ``bind(**extra)`` cannot take the name of a parameter of ``bind``
+    itself, ``_Logger__self``, and no public loguru API puts a value into
+    the record before the patchers of the core and of a logger from the
+    class body run. Such a key would pass a patcher that redacts the extra
+    values, so it raises ``TypeError`` naming the key, in every method and
+    call shape, before anything is logged.
+    """
+    patched: list[dict[str, object]] = []
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    class Body(loguru.Logurud):
+        logger = (
+            loguru_lib.logger.opt(depth=1)
+            .bind(spam='eggs')
+            .patch(lambda record: patched.append(dict(record['extra'])))
+        )
+
+    calls: list[collections.abc.Callable[[], None]] = [
+        lambda: MyClass().info('x', extra={key: 1}),
+        lambda: MyClass.info('%s', 'x', extra={key: 2}),
+        lambda: MyClass.debug('{', extra={key: 3, 'bacon': 4}),
+        lambda: MyClass.log(logging.WARNING, 'x', extra={key: 5}),
+        lambda: MyClass().exception('x', extra={key: 6}),
+        lambda: Body().info('x', extra={key: 7, 'bacon': 8}),
+        lambda: Body.exception('x', extra={key: 9}),
+    ]
+    for call in calls:
+        with pytest.raises(TypeError, match=f'extra key {key!r} '):
+            call()
+
+    assert records == []
+    assert patched == []
+
+
+def redactor_scenario() -> None:
+    """Log extra values through patchers that clear or redact all of them.
+
+    The patcher of the core, set with ``configure``, cannot be removed
+    again, so this runs in a process of its own.
+    """
+    seen: list[dict[str, object]] = []
+    loguru_lib.logger.remove()
+    loguru_lib.logger.add(
+        lambda message: seen.append(dict(message.record['extra'])),
+        level=0,
+    )
+    reserved: str = BIND_PARAMETERS[0]
+
+    def redact(record: typing.Any) -> None:
+        """Replace every extra value of the record."""
+        for name in record['extra']:
+            record['extra'][name] = 'redacted'
+
+    class Assigned(loguru.Logurud):
+        logger = loguru_lib.logger.opt(depth=1).patch(redact)
+
+    class Plain(loguru.Logurud):
+        pass
+
+    Assigned.info('x', extra={'a': 1})
+    with pytest.raises(TypeError, match=f'extra key {reserved!r} '):
+        Assigned.info('x', extra={reserved: 1})
+
+    loguru_lib.logger.configure(patcher=lambda record: record['extra'].clear())
+    Plain.info('x', extra={'a': 1})
+    Plain.info('%s', 'x', extra={'a': 1})
+    with pytest.raises(TypeError, match=f'extra key {reserved!r} '):
+        Plain.info('x', extra={reserved: 1})
+
+    assert seen == [{'a': 'redacted'}, {}, {}]
+
+
+def test_logurud_extra_passes_through_redacting_patchers() -> None:
+    """Let a redacting patcher see every value of ``extra`` (PR4-R4-02).
+
+    The values are bound, so a patcher of the core and a patcher of a
+    logger from the class body run over them. No caller value reaches the
+    sink past them.
+    """
+    run_alone('redactor_scenario')
 
 
 @pytest.mark.parametrize(
