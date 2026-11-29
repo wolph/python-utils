@@ -174,24 +174,44 @@ def _float_count(
         index += 1
 
 
-#: The types that `Context.fma` takes and computes the way `+` and `*` do.
-#: A subclass of `Decimal` can have arithmetic of its own, which only the
-#: operators use.
-_FUSED_TYPES: tuple[type, ...] = (int, bool, decimal.Decimal)
+def _wide_context(context: decimal.Context) -> decimal.Context:
+    """Return a context of its own, with the widest exponents and no traps.
+
+    It has the precision and the rounding of ``context``. What is computed
+    in it signals nothing in ``context``.
+    """
+    return decimal.Context(
+        prec=context.prec,
+        rounding=context.rounding,
+        Emax=decimal.MAX_EMAX,
+        Emin=decimal.MIN_EMIN,
+        traps=[],
+    )
 
 
 def _decimal_item(
     context: decimal.Context, start: typing.Any, step: typing.Any, index: int
 ) -> typing.Any:
-    """Return ``start + index * step``, rounded once where that is possible.
+    """Return ``start + index * step``, rounded once in ``context``.
 
     A fused multiply and add rounds only the sum, so ``-999 + 2 * 501`` is
     exactly 3, where rounding the product of 1002 to three digits first
-    gave 1.
+    gave 1. The product is not rounded at all, so it does not have to fit
+    the exponent range either. A float, a ``Fraction`` or a complex number
+    next to a ``Decimal`` goes to the operators, which refuse it in the sum
+    as they always did. The product before that sum is computed in a
+    context of its own, so it signals nothing: ``itertools.count`` never
+    computed it.
     """
-    if type(start) in _FUSED_TYPES and type(step) in _FUSED_TYPES:
+    # The types that `Context.fma` takes and computes the way `+` and `*`
+    # do. A subclass of one of them gets here only when it inherits its
+    # sums and products, so it is computed the same way.
+    if isinstance(start, (int, decimal.Decimal)) and isinstance(
+        step, (int, decimal.Decimal)
+    ):
         return context.fma(index, step, start)
-    return start + index * step
+    with decimal.localcontext(_wide_context(context)):
+        return start + index * step
 
 
 def _wide_decimal_item(
@@ -199,29 +219,15 @@ def _wide_decimal_item(
 ) -> typing.Any:
     """Return ``start + index * step`` in the widest exponent range.
 
-    The product can lie beyond the exponent range of the context where the
-    value itself does not: ``-900 + 2 * 900`` with a largest number of 999.
-    The value is therefore computed with the precision and the rounding of
-    the caller, in the widest exponent range that ``decimal`` has. The
-    caller of this function brings it into the context as the last step,
-    so an overflow or an underflow is that of the value, never that of the
-    product.
+    The value is computed with the precision and the rounding of the
+    caller, in the widest exponent range that ``decimal`` has, in a context
+    of its own without traps. A value that the context of the caller has no
+    room for can then be compared with ``stop`` without signalling there:
+    ``-900 + 3 * 900`` with a largest number of 999.
     """
-    context: decimal.Context = decimal.getcontext()
-    wide: decimal.Context = context.copy()
-    wide.Emax = decimal.MAX_EMAX
-    wide.Emin = decimal.MIN_EMIN
-    with decimal.localcontext(wide) as active:
-        try:
-            return _decimal_item(active, start, step, index)
-        finally:
-            # What the arithmetic signalled, a rounded value for one, is
-            # flagged for the caller as it was before. That includes a
-            # signal that the caller traps, which raises right here.
-            signal: typing.Any
-            for signal, flag in active.flags.items():
-                if flag:
-                    context.flags[signal] = True
+    return _decimal_item(
+        _wide_context(decimal.getcontext()), start, step, index
+    )
 
 
 def _generic_count(
@@ -239,15 +245,17 @@ def _generic_count(
     while True:
         item: typing.Any
         if decimals:
-            item = _wide_decimal_item(start, step, index)
             # Compared first: a value at or past `stop` ends the count,
-            # also when it does not fit the context of the caller.
-            if _reached(item, step, stop):
+            # also when it does not fit the context of the caller, and
+            # without a signal there.
+            if stop is not None and _reached(
+                _wide_decimal_item(start, step, index), step, stop
+            ):
                 return
-            # The unary plus applies the context of the caller, with its
+            # Rounded once, in the context of the caller, with its
             # exponent range, its traps and its flags. An underflow can
             # round a value onto `stop`.
-            item = +item
+            item = _decimal_item(decimal.getcontext(), start, step, index)
         else:
             item = start + index * step
         if _reached(item, step, stop):
@@ -361,7 +369,11 @@ async def acount(
     arithmetic, by the same formula. A ``Decimal`` value is computed in
     the precision of the current context and only the value itself has to
     fit its exponent range, not ``index * step``. It is rounded once, after
-    the sum, so a product with a digit too many cancels first. A value is
+    the sum and in that context, so a product with a digit too many cancels
+    first and a value at the smallest exponent is not rounded twice. A
+    value at or past ``stop`` ends the count before that rounding, so the
+    context signals nothing for it unless the rounding alone brings it
+    onto ``stop``. A value is
     computed when it is needed and not one ahead, as ``itertools.count``
     computes it, so the decimal context is not signalled for the value after
     the one that ends the count.
