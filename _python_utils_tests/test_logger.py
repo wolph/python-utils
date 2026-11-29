@@ -338,6 +338,171 @@ def test_logurud_extra_passes_through_redacting_patchers() -> None:
     run_alone('redactor_scenario')
 
 
+#: The arguments of every ``_log_kwargs`` call of an overriding class.
+KwargsCall: typing.TypeAlias = tuple[
+    object, bool, int, collections.abc.Mapping[str, object] | None
+]
+
+
+def tenant() -> str:
+    """A keyword value that a lazy loguru call would call."""
+    return 'called'
+
+
+class Tenant(loguru.Logurud):
+    """A class that sends a keyword of its own to loguru, as in 4.2.2."""
+
+    calls: typing.ClassVar[list[KwargsCall]] = []
+
+    @classmethod
+    def _log_kwargs(
+        cls,
+        exc_info: typing.Any,
+        stack_info: bool,
+        stacklevel: int,
+        extra: collections.abc.Mapping[str, object] | None,
+    ) -> dict[str, typing.Any]:
+        """Note the arguments and return the keyword of the tenant."""
+        cls.calls.append((exc_info, stack_info, stacklevel, extra))
+        return {'tenant': 'a', 'source': tenant}
+
+
+class TenantOnTop(loguru.Logurud):
+    """A class that adds its keyword to the one of its parent."""
+
+    @classmethod
+    def _log_kwargs(
+        cls,
+        exc_info: typing.Any,
+        stack_info: bool,
+        stacklevel: int,
+        extra: collections.abc.Mapping[str, object] | None,
+    ) -> dict[str, typing.Any]:
+        """Return the keywords of the parent and the tenant."""
+        keywords: dict[str, typing.Any] = super()._log_kwargs(
+            exc_info, stack_info, stacklevel, extra
+        )
+        return {**keywords, 'tenant': 'a'}
+
+
+#: The extra that the keywords of ``Tenant`` give a record.
+TENANT: dict[str, object] = {'tenant': 'a', 'source': tenant}
+
+
+def test_logurud_passes_the_keywords_of_an_override(
+    records: list[typing.Any],
+) -> None:
+    """Hand the keywords of a ``_log_kwargs`` override on (PR4-R4-05).
+
+    In 4.2.2 every log method passed what ``_log_kwargs`` returned to
+    loguru, which adds keyword arguments to the extra of the record. An
+    override is called once per call with the arguments of 4.2.2, and
+    its keywords reach loguru for an ordinary call and for a translated
+    one. The caller's ``exc_info`` and ``extra`` are still translated, and
+    a callable keyword value is not called on the lazy ``%`` path.
+    """
+    Tenant.calls.clear()
+    Tenant().info('ready')
+    Tenant.debug('ready')
+    Tenant.warning('{} ready', 1)
+    Tenant.error('ready')
+    Tenant.critical('ready')
+    Tenant.log(logging.INFO, 'ready')
+    try:
+        int('eggs')
+    except ValueError:
+        Tenant.exception('ready')
+        Tenant.info('pct %s', 5, exc_info=True)
+
+    Tenant.info('x', extra={'b': 1}, stack_info=True, stacklevel=3)
+    Tenant.log(logging.WARNING, '%s', Text('spam'))
+    Tenant.exception('x', exc_info=False)
+
+    assert [
+        (record['message'], dict(record['extra'])) for record in records
+    ] == [
+        ('ready', TENANT),
+        ('ready', TENANT),
+        ('1 ready', TENANT),
+        ('ready', TENANT),
+        ('ready', TENANT),
+        ('ready', TENANT),
+        ('ready', TENANT),
+        ('pct 5', TENANT),
+        ('x', {'b': 1, **TENANT}),
+        ('spam', TENANT),
+        ('x', TENANT),
+    ]
+    assert [record['level'].name for record in records] == [
+        'INFO',
+        'DEBUG',
+        'WARNING',
+        'ERROR',
+        'CRITICAL',
+        'INFO',
+        'ERROR',
+        'INFO',
+        'INFO',
+        'WARNING',
+        'ERROR',
+    ]
+    assert [bool(record['exception']) for record in records] == [
+        *[False] * 6,
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+    exception_frames: int = int(sys.version_info < (3, 11))
+    assert Tenant.calls == [
+        (None, False, 1, None),
+        (None, False, 1, None),
+        (None, False, 1, None),
+        (None, False, 1, None),
+        (None, False, 1, None),
+        (None, False, 1, None),
+        (True, False, 1 + exception_frames, None),
+        (True, False, 1, None),
+        (None, True, 3, {'b': 1}),
+        (None, False, 1, None),
+        (False, False, 1 + exception_frames, None),
+    ]
+
+
+def test_logurud_keywords_on_top_of_the_parent(
+    records: list[typing.Any],
+) -> None:
+    """Give an override that extends its parent only its own keywords.
+
+    In 4.2.2 the ``_log_kwargs`` of ``Logurud`` returned no keyword
+    without an ``extra``, so an override that adds to it sent only the
+    tenant to loguru. That parent returns no keyword at all now, because
+    the caller's ``extra`` is bound flat (PR4-R4-05).
+    """
+    TenantOnTop().info('ready')
+    TenantOnTop.info('pct %s', 5, extra={'b': 1})
+    assert [
+        (record['message'], dict(record['extra'])) for record in records
+    ] == [('ready', {'tenant': 'a'}), ('pct 5', {'b': 1, 'tenant': 'a'})]
+
+
+def test_logurud_keywords_of_an_override_format_the_message(
+    records: list[typing.Any],
+) -> None:
+    """Let loguru format a brace message with override keywords, as 4.2.2.
+
+    loguru runs ``str.format`` over a message that comes with keyword
+    arguments, so an unbalanced brace raises its error, and a field that
+    names a keyword is filled in.
+    """
+    with pytest.raises(ValueError):
+        Tenant.info('{')
+
+    Tenant.info('for {tenant}')
+    assert [record['message'] for record in records] == ['for a']
+
+
 @pytest.mark.parametrize(
     'message', ['{', 'brace {x} extra', 'payload {"spam": 1}', '100%']
 )
