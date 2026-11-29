@@ -1,13 +1,13 @@
 """Tests for the formatting helpers in ``python_utils.formatters``."""
 
 import datetime
-import sys
 import types
 import typing
 from zoneinfo import ZoneInfo, available_timezones
 
 import pytest
 
+from _python_utils_tests import int_digits
 from python_utils import formatters
 
 #: Untyped handles for calls with arguments outside the annotations.
@@ -424,34 +424,41 @@ def _same(key: object) -> str:
     return 'same'
 
 
-def test_apply_recursive_colliding_keys_beyond_the_int_digit_limit() -> None:
-    """Name colliding keys that CPython cannot write (R10).
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+def test_apply_recursive_colliding_keys_beyond_the_int_digit_limit(
+    limit: int,
+) -> None:
+    """Name colliding keys that CPython cannot write (R10, R3-06).
 
     Writing an int of more than ``sys.get_int_max_str_digits()`` digits
     raises a ``ValueError`` of its own, which took the place of the message
-    about the keys.
+    about the keys. Without the limit, as on CPython before 3.10.7, the keys
+    are written in full.
     """
     huge: int = 10**5000
-    size: str = f'<int of {huge.bit_length()} bits>'
-    before: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(4300)
-    try:
+    with int_digits.int_digit_limit(limit) as limited:
+        first: str
+        second: str
+        listed: str
+        if limited:
+            first = second = f'<int of {huge.bit_length()} bits>'
+            listed = '<tuple with too many digits to show>'
+        else:
+            first, second, listed = repr(huge), repr(huge + 1), f'({huge},)'
+
         with pytest.raises(ValueError) as exc_info:
             _apply_recursive(_same, {huge: 1, huge + 1: 2})
 
         assert str(exc_info.value) == (
-            f"keys {size} and {size} both convert to 'same'"
+            f"keys {first} and {second} both convert to 'same'"
         )
 
         with pytest.raises(ValueError) as exc_info:
             _apply_recursive(_same, {(huge,): 1, 'b': 2})
 
         assert str(exc_info.value) == (
-            "keys <tuple with too many digits to show> and 'b' both "
-            "convert to 'same'"
+            f"keys {listed} and 'b' both convert to 'same'"
         )
-    finally:
-        sys.set_int_max_str_digits(before)
 
 
 def test_apply_recursive_rejects_colliding_keys() -> None:

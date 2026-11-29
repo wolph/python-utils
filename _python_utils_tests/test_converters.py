@@ -14,6 +14,7 @@ from fractions import Fraction
 
 import pytest
 
+from _python_utils_tests import int_digits
 from python_utils import converters
 
 #: Untyped handles for calls with arguments outside the annotations.
@@ -1211,15 +1212,50 @@ _HUGE: str = f'<int of {(10**5000).bit_length()} bits>'
 _HUGE_FRACTION: str = '<Fraction with too many digits to show>'
 
 
-@pytest.fixture
-def int_digit_limit() -> typing.Iterator[None]:
-    """Run a test with the default int string limit of CPython."""
-    before: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(4300)
-    try:
-        yield
-    finally:
-        sys.set_int_max_str_digits(before)
+@pytest.fixture(params=int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+def int_digit_limit(request: pytest.FixtureRequest) -> typing.Iterator[bool]:
+    """Run a test with the default int string limit of CPython and without.
+
+    Yields whether the limit is in force. An interpreter without the setting
+    (CPython before 3.10.7) has no limit, so there both runs are without.
+    """
+    limit: int = request.param
+    with int_digits.int_digit_limit(limit) as limited:
+        yield limited
+
+
+def test_int_digit_limit_without_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run the block unchanged where ``sys`` has no setting (R3-06)."""
+    int_digits.without_the_setting(monkeypatch)
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited is False
+
+    assert not hasattr(sys, 'set_int_max_str_digits')
+
+
+def test_int_digit_limit_restores_the_setting() -> None:
+    """Report the limit and put the setting back afterwards (R3-06)."""
+    getter: typing.Callable[[], int] | None = getattr(
+        sys, 'get_int_max_str_digits', None
+    )
+    if getter is None:
+        # An interpreter without the setting: the other test covers it.
+        with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+            assert limited is False
+        return
+
+    before: int = getter()
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited is True
+        assert getter() == int_digits.DEFAULT_LIMIT
+
+    with int_digits.int_digit_limit(0) as limited:
+        assert limited is False
+        assert getter() == 0
+
+    assert getter() == before
 
 
 #: Stand-ins for numbers that pytest could not write in a test id either.
@@ -1241,7 +1277,13 @@ def _huge_arguments(arguments: tuple[object, ...]) -> list[object]:
     ]
 
 
-@pytest.mark.usefixtures('int_digit_limit')
+def _written_range(message: str, values: list[object]) -> str:
+    """Write the message about an empty range with both bounds in full."""
+    side: str = message.split(' ', 1)[0]
+    bounds: list[object] = values[1:3] if side == 'Input' else values[3:5]
+    return f'{side} range ({bounds[0]} to {bounds[1]}) is empty'
+
+
 @pytest.mark.parametrize(
     ('arguments', 'message'),
     [
@@ -1264,23 +1306,26 @@ def _huge_arguments(arguments: tuple[object, ...]) -> list[object]:
     ],
 )
 def test_remap_empty_range_of_bounds_beyond_the_int_digit_limit(
-    arguments: tuple[object, ...], message: str
+    arguments: tuple[object, ...], message: str, int_digit_limit: bool
 ) -> None:
     """Report an empty range whose bounds CPython cannot write (R10).
 
     Writing such an int raises a ``ValueError`` of its own, which took the
-    place of the message about the range.
+    place of the message about the range. Without the limit the bounds are
+    written in full (R3-06).
     """
+    values: list[object] = _huge_arguments(arguments)
     expected: str = (
         message.replace('H', _HUGE).replace('F', _HUGE_FRACTION) + ' empty'
+        if int_digit_limit
+        else _written_range(message, values)
     )
     with pytest.raises(ValueError) as exc_info:
-        _remap(*_huge_arguments(arguments))
+        _remap(*values)
 
     assert str(exc_info.value) == expected
 
 
-@pytest.mark.usefixtures('int_digit_limit')
 @pytest.mark.parametrize(
     ('arguments', 'message'),
     [
@@ -1297,19 +1342,23 @@ def test_remap_empty_range_of_bounds_beyond_the_int_digit_limit(
     ],
 )
 def test_remap_decimal_empty_range_of_bounds_beyond_the_int_digit_limit(
-    arguments: tuple[object, ...], message: str
+    arguments: tuple[object, ...], message: str, int_digit_limit: bool
 ) -> None:
     """Report an empty Decimal range whose bounds cannot be written (R10).
 
     The ``decimal`` module of CPython reads an int of any size. The one of
     PyPy writes the int as text first, so there ``decimal.Decimal(10**5000)``
     itself raises the ``ValueError`` about the limit, in 4.2.2 as well, and
-    no range is ever compared.
+    no range is ever compared. Without the limit the bounds are written in
+    full (R3-06).
     """
+    values: list[object] = _huge_arguments(arguments)
     # A Decimal writes its digits itself, without a limit.
     expected: str = (
         message.replace('F', _HUGE_FRACTION).replace('D', '1' + '0' * 5000)
         + ' empty'
+        if int_digit_limit
+        else _written_range(message, values)
     )
     readable: bool = True
     try:
@@ -1318,7 +1367,7 @@ def test_remap_decimal_empty_range_of_bounds_beyond_the_int_digit_limit(
         readable = False
 
     with pytest.raises(ValueError) as exc_info:
-        _remap(*_huge_arguments(arguments))
+        _remap(*values)
 
     if readable:
         assert str(exc_info.value) == expected
@@ -1328,37 +1377,38 @@ def test_remap_decimal_empty_range_of_bounds_beyond_the_int_digit_limit(
 
 def test_remap_empty_range_writes_every_int_it_can() -> None:
     """Keep the bounds in the message while CPython can write them (R10)."""
-    before: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(0)
-    try:
+    with int_digits.int_digit_limit(0):
         with pytest.raises(ValueError) as exc_info:
             _remap(1.0, 10**5000, 10**5000, 0.0, 1.0)
 
         assert str(exc_info.value) == (
             f'Input range ({10**5000} to {10**5000}) is empty'
         )
-    finally:
-        sys.set_int_max_str_digits(before)
 
 
-@pytest.mark.usefixtures('int_digit_limit')
-def test_messages_with_a_value_beyond_the_int_digit_limit() -> None:
-    """Name the wrong argument when CPython cannot write it (R10)."""
+def test_messages_with_a_value_beyond_the_int_digit_limit(
+    int_digit_limit: bool,
+) -> None:
+    """Name the wrong argument when CPython cannot write it (R10, R3-06)."""
+    huge: str = _HUGE if int_digit_limit else str(10**5000)
+    listed: str = (
+        '<list with too many digits to show>'
+        if int_digit_limit
+        else f'[{10**5000}]'
+    )
     to_int: typing.Any = converters.to_int
     with pytest.raises(TypeError) as exc_info:
         to_int('abc', regexp=10**5000)
 
     assert str(exc_info.value) == (
-        f'unknown argument for regexp parameter: {_HUGE}'
+        f'unknown argument for regexp parameter: {huge}'
     )
 
     scale: typing.Any = converters.scale_1024
     with pytest.raises(TypeError) as exc_info:
         scale([10**5000], 3)
 
-    assert str(exc_info.value) == (
-        'x must be a number, got <list with too many digits to show>'
-    )
+    assert str(exc_info.value) == f'x must be a number, got {listed}'
 
 
 def test_remap_reads_new_max_before_new_min() -> None:
