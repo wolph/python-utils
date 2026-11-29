@@ -969,6 +969,33 @@ async def test_acount_start_at_or_past_stop_yields_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop',
+    [
+        (
+            decimal.Decimal('1.234'),
+            decimal.Decimal('0.1'),
+            decimal.Decimal('1.232'),
+        ),
+        (
+            decimal.Decimal('1.226'),
+            decimal.Decimal('-0.1'),
+            decimal.Decimal('1.228'),
+        ),
+    ],
+    ids=['up', 'down'],
+)
+async def test_acount_decimal_start_past_stop_before_rounding(
+    start: decimal.Decimal, step: decimal.Decimal, stop: decimal.Decimal
+) -> None:
+    """Yield nothing for a start past ``stop`` that the context rounds back."""
+    # With a precision of 3 the formula gives 1.23, which is short of the
+    # stop, while the start that would be yielded is past it.
+    with decimal.localcontext(decimal.Context(prec=3)):
+        assert await count(start, step, stop) == []
+
+
+@pytest.mark.asyncio
 async def test_acount_first_decimal_is_checked_in_the_context() -> None:
     """Signal a start that the context has to round, as for later values."""
     context: decimal.Context = decimal.Context(prec=3)
