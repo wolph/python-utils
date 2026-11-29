@@ -117,7 +117,8 @@
   holds for `[]`, `b''`, `()`, `{}`, `set()`, `Decimal(0)`,
   `Fraction(0)` and `0j`, none of which is a type that an interval can
   have.
-- End every `acount` that has a `stop`. With a float `start` or `step` the
+- End every `acount` of built-in numbers that has a `stop`. With a float
+  `start` or `step` the
   value at `index` is now the exact `start + index * step`, rounded to a
   float once, where 4.2.2 added the step again and again. `acount(1e16, 1,
   stop=1e16 + 4)` yielded `1e16` forever in 4.2.2, because adding `1` to
@@ -169,10 +170,11 @@
   in, so a `start` past `stop` yields nothing, as in 4.2.2, where its
   float or the decimal context rounds it back. A number whose class
   defines its own `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of
-  a class that is not built in, is counted by adding the step again and
-  again, as in 4.2.2, with the new checks of the arguments: the formula
-  skipped the `__add__` of a `Decimal` subclass and failed for a step
-  that cannot be multiplied, where 4.2.2 only added it.
+  a class that is not built in, is still counted by adding the step again
+  and again, as in 4.2.2, with the new checks of the arguments. Such a
+  count can still miss its `stop`, as in 4.2.2: a `float` subclass with an
+  `__add__` of its own that counts from `1e16` in steps of `1` towards a
+  `stop` of `1e16 + 4` yields `1e16` forever.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
