@@ -136,7 +136,10 @@
   A `step` of zero with a `stop` raises `ValueError`, as `range` does, and
   so do a nan or infinite `start` or `step` and a nan `stop`:
   `acount(0, 0, stop=3)` and `acount(float('nan'), stop=3)` never stopped
-  in 4.2.2. Int counts are unchanged. `Decimal` arguments, and `Fraction`
+  in 4.2.2. A complex `start` or `step` is finite only when both of its
+  parts are: `acount(complex(float('inf'), 0), 1)` yielded `(inf+0j)`
+  forever in 4.2.2 and now raises `ValueError`, while a finite complex count
+  is unchanged. Int counts are unchanged. `Decimal` arguments, and `Fraction`
   arguments without a float, count in their own arithmetic by the same
   formula. For a `Decimal` only
   the value itself has to fit the exponent range of the current context,
