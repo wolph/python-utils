@@ -935,6 +935,73 @@ async def test_abatcher_zero_size_with_interval_yields_empty_batch() -> None:
         await batcher.aclose()
 
 
+class IdleIterator:
+    """An async iterator whose next item never arrives."""
+
+    def __aiter__(self) -> 'IdleIterator':
+        """Return the iterator itself."""
+        return self
+
+    def __anext__(self) -> 'asyncio.Future[int]':
+        """Return a future that nothing ever finishes."""
+        return asyncio.get_running_loop().create_future()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'batch_size', [0j, complex(-0.0, -0.0), complex(-0.0, 0.0)], ids=repr
+)
+async def test_abatcher_complex_zero_size_with_interval_yields_empty_batch(
+    batch_size: typing.Any,
+) -> None:
+    """Yield an empty batch for an idle interval with a size of ``0j``."""
+    # An empty batch has a length of 0, which equals `0j` as it equals 0.
+    batcher = python_utils.abatcher(IdleIterator(), batch_size, 0.01)
+    try:
+        assert await asyncio.wait_for(batcher.__anext__(), 5) == []
+    finally:
+        await batcher.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'batch_size',
+    [complex(-1, 0), complex(0.5, 0), complex(float('-inf'), 0)],
+    ids=repr,
+)
+async def test_abatcher_complex_size_below_one_with_interval_has_no_limit(
+    batch_size: typing.Any,
+) -> None:
+    """Read a complex size below 1 with an interval as no size limit."""
+    source = FutureIterator(5)
+    batches: types.List[types.List[int]] = [
+        batch async for batch in python_utils.abatcher(source, batch_size, 10)
+    ]
+
+    assert batches == [[0, 1, 2, 3, 4]]
+
+
+class _IndexOnly:
+    """A number for `int()` that neither compares nor equals one."""
+
+    def __index__(self) -> int:
+        """Convert to 2."""
+        return 2
+
+
+@pytest.mark.asyncio
+async def test_abatcher_unordered_size_with_interval_is_checked() -> None:
+    """Check a size that cannot be compared with 1 as any other size."""
+    # Such a size is never below 1. It never equals a batch length either.
+    source = FutureIterator(5)
+    size: typing.Any = _IndexOnly()
+    batcher = python_utils.abatcher(source, size, 10)
+    with pytest.raises(ValueError, match='batch_size must be an integer'):
+        await batcher.__anext__()
+
+    assert source.current == 0
+
+
 def test_batcher() -> None:
     """Split an iterable into fixed-size batches."""
     batch = []

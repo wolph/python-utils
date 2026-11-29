@@ -144,10 +144,13 @@ def _abatcher_batch_size(
         ValueError: If the size does not equal an integer of at least 1,
             or if there is neither a size nor an interval.
     """
+    number: typing.Any = batch_size
     if batch_size is not None:
         # The type of a size that was passed in is checked before anything
         # reads it as a missing one: `''` and `[]` are as false as None.
-        _check_batch_size_type(batch_size)
+        # A complex size without an imaginary part comes back as its real
+        # part, which is the one that compares with 1.
+        number = _check_batch_size_type(batch_size)
     if interval:
         if batch_size is None:
             return None
@@ -157,10 +160,12 @@ def _abatcher_batch_size(
             # `decimal.InvalidOperation` in the default context. The size
             # is compared and not converted: below 1 it is never used as
             # a number of items.
-            unlimited = not _special.is_nan(batch_size) and batch_size < 1
+            unlimited = not _special.is_nan(number) and number < 1
         except TypeError:
             unlimited = False
         if unlimited:
+            # Returned as it was passed in: an empty batch has the length
+            # 0, which equals a size of `0j` as it equals 0.
             return batch_size
     elif not batch_size:
         # Not an `assert`: `python -O` drops those, and the call then ran
