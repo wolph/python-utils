@@ -33,7 +33,9 @@ converters.to_float('12', regexp=r'(a)?\d+')            # 12.0
 ```
 
 A string in which the pattern finds nothing gives the `default`, even when the
-string as a whole is a number.
+string as a whole is a number. That holds for `str` and `bytes`. Other input
+that a `bytes` pattern can search, such as a `bytearray`, is converted as a
+whole when the pattern is not in it, as in 4.2.2.
 
 ## Text and bytes
 
