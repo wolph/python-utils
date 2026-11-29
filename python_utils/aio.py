@@ -118,13 +118,14 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
 
 def _float_count(
     start: typing.Any, step: typing.Any, stop: typing.Any
-) -> collections.abc.Iterator[float]:
+) -> collections.abc.Iterator[typing.Any]:
     """Count in floats without adding up a rounding error.
 
     The value at ``index`` is the exact ``start + index * step``, rounded
     to a float once. Adding ``step`` again and again rounds every time,
     which drifts away from the exact value and stops moving altogether
-    once the step is smaller than the distance between two floats.
+    once the step is smaller than the distance between two floats. The
+    first value is checked as that float and yielded as ``start`` itself.
 
     Args:
         start: The first value: an int, a float or a ``Fraction``.
@@ -156,7 +157,9 @@ def _float_count(
         # Rounding can lift a value below `stop` onto it.
         if _reached(item, step, stop):
             return
-        yield item
+        # The first value is `start` as it was passed in: an int stays an
+        # int and `-0.0` keeps its sign, as for `itertools.count`.
+        yield item if index else start
         index += 1
 
 
@@ -191,7 +194,11 @@ def _wide_decimal_item(
 def _generic_count(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[typing.Any]:
-    """Count in the arithmetic of the arguments, ``Decimal`` for one."""
+    """Count in the arithmetic of the arguments, ``Decimal`` for one.
+
+    The first value is computed and checked like every other one, with the
+    signals of the decimal context, and yielded as ``start`` itself.
+    """
     decimals: bool = isinstance(start, decimal.Decimal) or isinstance(
         step, decimal.Decimal
     )
@@ -212,7 +219,9 @@ def _generic_count(
             item = start + index * step
         if _reached(item, step, stop):
             return
-        yield item
+        # The first value is `start` as it was passed in, and not the sum
+        # that has the type of `step` or the digits of the context.
+        yield item if index else start
         index += 1
 
 
@@ -275,8 +284,15 @@ async def acount(
     the precision of the current context and only the value itself has to
     fit its exponent range, not ``index * step``.
 
+    The first value is ``start`` as it was passed in, as it is for
+    ``itertools.count``: ``acount(1, 0.5)`` yields the int ``1`` and then
+    the float ``1.5``, a ``start`` of ``-0.0`` keeps its sign and a
+    ``Decimal`` keeps its digits and its exponent. The formula gives the
+    values after it. The first value is still checked against ``stop`` the
+    way the later ones are, as the value of the formula.
+
     Args:
-        start: First value to yield.
+        start: First value to yield, as it is.
         step: Amount added between successive values.
         delay: Seconds to ``asyncio.sleep`` between yields.
         stop: Exclusive bound, ``None`` counts forever. It is an upper bound

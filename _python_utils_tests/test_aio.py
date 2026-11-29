@@ -424,9 +424,11 @@ async def test_acount_finite_numbers_beyond_float_keep_counting(
     items: types.List[types.Any] = await count(start, step, stop, limit=3)
 
     assert items == [start + index * step for index in range(length)]
+    # The first value is `start` itself, an int next to two of the steps.
+    assert type(items[0]) is type(start)
     assert all(
         isinstance(item, (decimal.Decimal, fractions.Fraction))
-        for item in items
+        for item in items[1:]
     )
 
 
@@ -545,11 +547,13 @@ async def test_acount_bool_counts_as_int() -> None:
 async def test_acount_float_count_yields_floats(
     start: float, step: float, stop: types.Any, expected: types.List[float]
 ) -> None:
-    """Yield floats only as soon as the start or the step is one."""
+    """Yield floats after the start as soon as the start or the step is one."""
     items: types.List[float] = await count(start, step, stop)
 
     assert items == expected
-    assert all(type(item) is float for item in items)
+    # The first value is `start` itself, an int in the first case.
+    assert type(items[0]) is type(start)
+    assert all(type(item) is float for item in items[1:])
 
 
 @pytest.mark.asyncio
@@ -792,7 +796,8 @@ async def test_acount_decimal_value_that_underflows_onto_stop() -> None:
 
         assert active.flags[decimal.Underflow]
 
-    assert items == [decimal.Decimal('0.0001')]
+    # The start comes back as it was passed in, with both of its digits.
+    assert [repr(item) for item in items] == ["Decimal('0.00011')"]
 
 
 @pytest.mark.asyncio
@@ -867,7 +872,9 @@ async def test_acount_float_with_fraction_counts_exactly(
     items: types.List[types.Any] = await count(start, step, stop, limit=4)
 
     assert items == expected
-    assert all(isinstance(item, float) for item in items)
+    # The first value is `start` itself, a `Fraction` in two of the cases.
+    assert type(items[0]) is type(start)
+    assert all(isinstance(item, float) for item in items[1:])
 
 
 @pytest.mark.asyncio
@@ -882,38 +889,97 @@ async def test_acount_float_with_other_number_keeps_its_arithmetic() -> None:
         await count(0.5, decimal.Decimal(1), limit=3)
 
 
+#: A ``Decimal`` with more digits than the 28 of the default context.
+LONG: decimal.Decimal = decimal.Decimal('1.' + '1' * 40)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'start,step,first',
+    'start,step,second',
     [
-        (1, decimal.Decimal('0.5'), "Decimal('1.0')"),
-        (1, fractions.Fraction(1, 2), 'Fraction(1, 1)'),
-        (decimal.Decimal('900'), decimal.Decimal('0.5'), "Decimal('900.0')"),
-        (decimal.Decimal('-0'), 1, "Decimal('0')"),
-        (-0.0, 1, '0.0'),
-        (-0.0, 0.5, '0.0'),
-        (
-            decimal.Decimal('1.' + '1' * 40),
-            1,
-            "Decimal('1.111111111111111111111111111')",
-        ),
+        (1, 0.5, '1.5'),
+        (1, decimal.Decimal('0.5'), "Decimal('1.5')"),
+        (1, fractions.Fraction(1, 2), 'Fraction(3, 2)'),
+        (fractions.Fraction(1, 2), 0.25, '0.75'),
+        (decimal.Decimal('900'), decimal.Decimal('0.5'), "Decimal('900.5')"),
+        (decimal.Decimal('-0'), 1, "Decimal('1')"),
+        (decimal.Decimal('-0'), decimal.Decimal('1'), "Decimal('1')"),
+        (-0.0, 1, '1.0'),
+        (-0.0, 0.5, '0.5'),
+        (-0.0, fractions.Fraction(1, 2), '0.5'),
+        (LONG, 1, "Decimal('2.111111111111111111111111111')"),
+        (1.5, 1j, '(1.5+1j)'),
     ],
     ids=[
+        'int_with_float',
         'int_with_decimal',
         'int_with_fraction',
+        'fraction_with_float',
         'decimal_exponent',
         'decimal_negative_zero',
+        'decimal_negative_zero_decimal_step',
         'negative_zero',
         'negative_zero_float_step',
+        'negative_zero_fraction_step',
+        'decimal_precision',
+        'float_with_complex',
+    ],
+)
+async def test_acount_first_value_is_start_as_it_was_passed_in(
+    start: types.Any, step: types.Any, second: str
+) -> None:
+    """Yield ``start`` itself first, and ``start + index * step`` after it."""
+    # The first value keeps the type, the exponent, the digits and the sign
+    # of zero of `start`, as it does for `itertools.count`. Only the values
+    # after it have those of the sum.
+    items: types.List[types.Any] = await count(start, step, limit=2)
+
+    assert type(items[0]) is type(start)
+    assert [repr(item) for item in items] == [repr(start), second]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop',
+    [
+        (1, 0.5, 1),
+        (1, 0.5, 0.5),
+        (1, decimal.Decimal('0.5'), 1),
+        (fractions.Fraction(1, 2), 0.25, 0.5),
+        (-0.0, 1, 0),
+        (decimal.Decimal('-0'), 1, 0),
+        # The context rounds this start down to the stop.
+        (LONG, 1, decimal.Decimal('1.111111111111111111111111111')),
+    ],
+    ids=[
+        'int_with_float',
+        'int_with_float_past',
+        'int_with_decimal',
+        'fraction_with_float',
+        'negative_zero',
+        'decimal_negative_zero',
         'decimal_precision',
     ],
 )
-async def test_acount_first_value_comes_out_of_the_formula(
-    start: types.Any, step: types.Any, first: str
+async def test_acount_start_at_or_past_stop_yields_nothing(
+    start: types.Any, step: types.Any, stop: types.Any
 ) -> None:
-    """Yield ``start + 0 * step`` first, and not ``start`` as it was given."""
-    # The first value has the type, the exponent and the sign of zero of
-    # the sum, like every value after it.
-    items: types.List[types.Any] = await count(start, step, limit=1)
+    """Check the first value against ``stop`` as before it is yielded."""
+    assert await count(start, step, stop) == []
 
-    assert [repr(item) for item in items] == [first]
+
+@pytest.mark.asyncio
+async def test_acount_first_decimal_is_checked_in_the_context() -> None:
+    """Signal a start that the context has to round, as for later values."""
+    context: decimal.Context = decimal.Context(prec=3)
+    with decimal.localcontext(context) as active:
+        items: types.List[decimal.Decimal] = await count(LONG, 1, limit=1)
+
+        assert active.flags[decimal.Inexact]
+        assert active.flags[decimal.Rounded]
+
+    assert items == [LONG]
+
+    context.traps[decimal.Inexact] = True
+    with decimal.localcontext(context), pytest.raises(decimal.Inexact):
+        await count(LONG, 1, limit=1)

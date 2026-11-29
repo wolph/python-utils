@@ -114,14 +114,15 @@
   float once, where 4.2.2 added the step again and again. `acount(1e16, 1,
   stop=1e16 + 4)` yielded `1e16` forever in 4.2.2, because adding `1` to
   that float changes nothing, and now yields `1e16`, `1e16` and
-  `1.0000000000000002e16` and ends. A float count yields floats only, so
-  `acount(0, 0.5, stop=1)` gives `0.0` and `0.5` where 4.2.2 started with
-  the int `0`. No intermediate value overflows: `acount(-1e308, 1e308,
+  `1.0000000000000002e16` and ends. The first value is `start` as it was
+  passed in, as in 4.2.2 and `itertools.count`, and the values after it are
+  floats, so `acount(0, 0.5, stop=1)` gives the int `0` and then `0.5`. No
+  intermediate value overflows: `acount(-1e308, 1e308,
   stop=1.6e308)` yields `-1e308`, `0.0` and `1e308`. A `Fraction` next to a
   float is part of the same float count, so `acount(-1e308,
   Fraction.from_float(1e308), stop=1.6e308)` yields the same three values
-  and `acount(Fraction(1, 2), 0.25, stop=1)` starts with the float `0.5`
-  where 4.2.2 started with `Fraction(1, 2)`. A value beyond the
+  and `acount(Fraction(1, 2), 0.25, stop=1)` yields `Fraction(1, 2)` and
+  then the float `0.75`. A value beyond the
   float range ends a count with a `stop` and raises `OverflowError` without
   one, where `acount(1e308, 1e308)` yielded `inf` from the second value on.
   A `step` of zero with a `stop` raises `ValueError`, as `range` does, and
@@ -133,13 +134,10 @@
   the value itself has to fit the exponent range of the current context,
   not the product of index and step: with a precision of 3 and an `Emax` of
   2, `acount(Decimal('-900'), Decimal('900'), stop=Decimal('950'))` yields
-  `-900`, `0` and `900`, as it did in 4.2.2. The first value comes out of
-  the formula as well, where 4.2.2 yielded `start` as it was passed in:
-  `acount(1, Decimal('0.5'))` starts with `Decimal('1.0')` and not with
-  the int `1`, `acount(1, Fraction(1, 2))` with `Fraction(1, 1)`,
-  `acount(Decimal('900'), Decimal('0.5'))` with `Decimal('900.0')`, and a
-  `start` of `-0.0` is yielded as `0.0`. A `Decimal` start with more digits
-  than the context keeps is rounded like every later value.
+  `-900`, `0` and `900`, as it did in 4.2.2. The first value is `start` as
+  it was passed in on every path, so `acount(1, Decimal('0.5'))` starts
+  with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked
+  against `stop` as the value of the formula.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
