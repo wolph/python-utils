@@ -1540,6 +1540,51 @@ def test_logurud_new_keeps_the_error_of_a_builtin(
         logged(*args)
 
 
+@pytest.mark.parametrize(
+    ('base', 'args'),
+    [
+        (int, ([1],)),
+        (int, (None,)),
+        (float, (None,)),
+        (str, ('spam', 'eggs')),
+        (tuple, (5,)),
+    ],
+)
+def test_logurud_new_keeps_the_error_of_a_builtin_with_init(
+    base: type, args: tuple[object, ...]
+) -> None:
+    """Raise the error of a built-in base under a Python ``__init__``.
+
+    A native allocator rejects a value at the call, so no frame tells it
+    from arguments that only ``__init__`` takes, and a second call without
+    the arguments returned the default value (PR4-R4-01).
+    """
+
+    def accept(self: object, *args: object) -> None:
+        """Accept every argument, as the ``__init__`` of the class."""
+
+    logged: type = type(
+        'LoggedBuiltin', (loguru.Logurud, base), {'__init__': accept}
+    )
+    with pytest.raises(TypeError):
+        logged(*args)
+
+
+def test_logurud_new_keeps_the_error_of_int_with_init() -> None:
+    """Raise the ``TypeError`` of ``int`` for ``None`` and for a list."""
+
+    class Number(loguru.Logurud, int):
+        def __init__(self, value: object) -> None:
+            """Accept the value that ``int`` gets."""
+
+    assert Number(5) == 5
+    with pytest.raises(TypeError):
+        Number(None)
+
+    with pytest.raises(TypeError):
+        Number([1])
+
+
 class Unconvertible:
     """An object whose conversion to ``int`` raises ``TypeError``."""
 

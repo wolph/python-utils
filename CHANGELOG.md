@@ -19,24 +19,33 @@
   a value that the type rejects (S1). With `class NI(Logged, int)` and
   `class NT(Logged, tuple)`, `NI([1])` and `NI(None)` returned `0` in 4.2.2
   and `NT(5)` returned `()`. They now raise `TypeError`, as `int([1])` and
-  `tuple(5)` do. The constructor arguments are only left out of a second
-  `__new__` call when they can belong to an `__init__`: the class has an
-  `__init__` written in Python, and a `__new__` written in Python does not
-  bind them. A `TypeError` raised inside a `__new__` that took the
-  arguments now propagates, where 4.2.2 called that `__new__` again
-  without them. The two are told apart by the error itself: Python raises
-  it at the call when the arguments do not fit the parameters, so its
-  traceback has no frame below the caller, and an error from the body has
-  one. That holds for every `__new__`, also one without code of its own:
-  an allocator behind `functools.partial` that raises from its body, and
+  `tuple(5)` do. The same holds under a class with an `__init__` of its
+  own: with `__init__(self, value)` in the body of `NI`, `NI(None)` and
+  `NI([1])` returned `0` in 4.2.2 and raise `TypeError` now. A native
+  allocator such as `int.__new__`, `float.__new__`, `str.__new__` or
+  `tuple.__new__` rejects a value and an argument that is too many in the
+  same way, so arguments that only `__init__` takes now raise its
+  `TypeError` as well: with `__init__(self, value=0, name='spam')` in the
+  body of `NI`, `NI(5, 'eggs')` returned `0` with the name `'eggs'` in
+  4.2.2 and raises `TypeError` now. The constructor arguments are only
+  left out of a second `__new__` call when they can belong to an
+  `__init__`: the class has an `__init__` written in Python, the
+  `__new__` is written in Python, also behind `functools.partial`, and it
+  does not bind them. `object.__new__` never gets them, as before. A
+  `TypeError` raised inside a `__new__` that took the arguments now
+  propagates, where 4.2.2 called that `__new__` again without them. The
+  two are told apart by the error itself: Python raises it at the call
+  when the arguments do not fit the parameters, so its traceback has no
+  frame below the caller, and an error from the body has one. An
+  allocator behind `functools.partial` that raises from its body, and
   `int.__new__` running an `__int__` method that raises `TypeError`, now
   propagate the error, where 4.2.2 called them again without arguments
   and returned an instance with the default value, such as `0`. What
   `inspect.signature` reports is not used, so a `__new__` under
   `functools.wraps` or with a `__signature__` of its own is judged by the
   parameters it really has. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a
-  base `__new__` without parameters under a class with its own `__init__`
-  keep their results.
+  base `__new__` written in Python without parameters under a class with
+  its own `__init__` keep their results.
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
