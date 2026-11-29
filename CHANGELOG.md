@@ -211,8 +211,14 @@
   Windows branch of `get_terminal_size` computed `right - left` and
   `bottom - top` from window coordinates that are both inclusive, so a
   window of 80 by 25 came out as `(79, 24)`. It now computes
-  `right - left + 1` and `bottom - top + 1`. This branch is tested with a
-  stubbed console buffer and was not run on Windows.
+  `right - left + 1` and `bottom - top + 1`. When standard error is not a
+  console either, the branch now opens `CONOUT$`, the screen buffer of the
+  console that the process is attached to, measures its window and closes
+  the handle again. `prog > out.txt 2> err.txt` in a console of 120 by 30
+  gave `(79, 24)` in 4.2.2, since a Windows installation has no `tput` to
+  ask, and gives `(119, 30)` now. A process without a console still gets
+  the default. This branch is tested with a stubbed console buffer and was
+  not run on Windows.
 - Raise `ImportError` in `import_global` for a dotted name that does not
   end at a module (S17). `import_global('collections.OrderedDict')` copied
   12 method names of the class, such as `clear` and `copy`, into the global

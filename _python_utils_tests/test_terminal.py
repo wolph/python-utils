@@ -912,43 +912,101 @@ def test_tput_needs_positive_sizes(
     assert terminal.get_terminal_size() == expected
 
 
+#: The handle that the stub of ``GetStdHandle`` returns for standard error.
+STDERR_HANDLE: int = 7
+#: The handle that the stub of ``CreateFileW`` returns for ``CONOUT$``.
+CONOUT_HANDLE: int = 8
+#: The arguments of ``CreateFileW`` after the path: read and write access,
+#: shared reading and writing, no security attributes, an existing file, no
+#: flags and no template.
+CONOUT_ARGUMENTS: tuple[object, ...] = (
+    0x80000000 | 0x40000000,
+    0x1 | 0x2,
+    None,
+    3,
+    0,
+    None,
+)
+
+
 class FakeConsole:
     """A Windows console with a fixed screen buffer.
 
     Attributes:
-        window: The ``(left, top, right, bottom)`` of the visible window,
-            all inclusive, or ``None`` when the handle is not a console.
+        window: The ``(left, top, right, bottom)`` of the visible window on
+            standard error, all inclusive, or ``None`` when standard error
+            is not a console.
+        console: The window of the console that the process is attached
+            to, which ``CONOUT$`` opens, or ``None`` when there is no
+            console and the open fails.
         handles: The standard handles that were asked for.
-        windll: A ``ctypes.windll`` whose ``kernel32`` has the two console
+        opened: The paths and arguments of every ``CreateFileW`` call.
+        closed: The handles that were closed.
+        broken: Whether ``GetConsoleScreenBufferInfo`` raises for
+            ``CONOUT$``, as a failing foreign call can.
+        windll: A ``ctypes.windll`` whose ``kernel32`` has the console
             calls that the Windows branch uses.
     """
 
-    def __init__(self, window: tuple[int, int, int, int] | None) -> None:
-        """Store the window that the console reports."""
+    def __init__(
+        self,
+        window: tuple[int, int, int, int] | None,
+        console: tuple[int, int, int, int] | None = None,
+    ) -> None:
+        """Store the windows that the console reports."""
         self.window: tuple[int, int, int, int] | None = window
+        self.console: tuple[int, int, int, int] | None = console
         self.handles: list[int] = []
+        self.opened: list[tuple[object, ...]] = []
+        self.closed: list[int] = []
+        self.broken: bool = False
         self.windll: types.SimpleNamespace = types.SimpleNamespace(
             kernel32=types.SimpleNamespace(
                 GetStdHandle=self.get_std_handle,
                 GetConsoleScreenBufferInfo=self.get_screen_buffer_info,
+                CreateFileW=self.create_file,
+                CloseHandle=self.close_handle,
             )
         )
 
     def get_std_handle(self, number: int) -> int:
         """Return a handle for the standard stream ``number``."""
         self.handles.append(number)
-        return 7
+        return STDERR_HANDLE
+
+    def create_file(self, path: str, *args: object) -> int:
+        """Open ``CONOUT$``, or fail with ``INVALID_HANDLE_VALUE``."""
+        self.opened.append((path, *args))
+        if path != 'CONOUT$' or self.console is None:
+            return -1
+
+        return CONOUT_HANDLE
+
+    def close_handle(self, handle: int) -> int:
+        """Close ``handle``."""
+        self.closed.append(handle)
+        return 1
 
     def get_screen_buffer_info(self, handle: int, buffer: typing.Any) -> int:
         """Fill ``buffer`` with a ``CONSOLE_SCREEN_BUFFER_INFO``."""
-        assert handle == 7
-        if self.window is None:
+        window: tuple[int, int, int, int] | None
+        if handle == STDERR_HANDLE:
+            window = self.window
+        else:
+            assert handle == CONOUT_HANDLE
+            assert handle not in self.closed
+            if self.broken:
+                raise OSError('the console call failed')
+
+            window = self.console
+
+        if window is None:
             return 0
 
         # A buffer of 200 by 9001 cells, the cursor, the attributes, the
         # visible window and the largest possible window.
         buffer.raw = struct.pack(
-            'hhhhHhhhhhh', 200, 9001, 0, 0, 7, *self.window, 200, 60
+            'hhhhHhhhhhh', 200, 9001, 0, 0, 7, *window, 200, 60
         )
         return 1
 
@@ -981,6 +1039,7 @@ def test_windows_console_window_is_inclusive(
     probe: typing.Any = vars(terminal)['_get_terminal_size_windows']
     assert probe() == expected
     assert console.handles == [-12]
+    assert console.closed == []
 
 
 def test_windows_console_through_get_terminal_size(
@@ -1005,3 +1064,59 @@ def test_windows_console_through_get_terminal_size(
     fake.ttys = {2}
     assert terminal.get_terminal_size() == (79, 24)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
+
+
+@pytest.mark.parametrize(
+    ('console', 'broken', 'expected', 'closed'),
+    [
+        ((0, 0, 99, 39), False, (100, 40), [CONOUT_HANDLE]),
+        ((5, 0, 5, 0), False, (1, 1), [CONOUT_HANDLE]),
+        (None, False, None, []),
+        ((0, 0, 99, 39), True, None, [CONOUT_HANDLE]),
+    ],
+    ids=['console', 'one cell', 'no console', 'failing call'],
+)
+def test_windows_console_of_redirected_outputs(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    console: tuple[int, int, int, int] | None,
+    broken: bool,
+    expected: tuple[int, int] | None,
+    closed: list[int],
+) -> None:
+    """Measure the attached console through ``CONOUT$`` (PR4-R3-04).
+
+    With standard output and standard error redirected, the handle of
+    standard error is no console. ``CONOUT$`` opens the screen buffer of the
+    console that the process is attached to, whatever its standard handles
+    are, and fails when there is no console. The handle is closed after the
+    measurement, also when it fails. The console is a stub here: this is
+    not verified on Windows.
+    """
+    stub: FakeConsole = FakeConsole(None, console)
+    stub.broken = broken
+    monkeypatch.setattr(ctypes, 'windll', stub.windll, raising=False)
+    probe: typing.Any = vars(terminal)['_get_terminal_size_windows']
+    assert probe() == expected
+    assert stub.handles == [-12]
+    assert stub.opened == [('CONOUT$', *CONOUT_ARGUMENTS)]
+    assert stub.closed == closed
+
+
+def test_windows_console_of_redirected_outputs_in_get_terminal_size(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report the attached console when both outputs are redirected.
+
+    ``prog > out.txt 2> err.txt`` in a console of 120 by 30 gave the
+    default in 4.2.2, and a Windows installation has no ``tput`` to ask
+    (PR4-R3-04).
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
+    stub: FakeConsole = FakeConsole(None, (0, 0, 119, 29))
+    monkeypatch.setattr(ctypes, 'windll', stub.windll, raising=False)
+    assert terminal.get_terminal_size() == (119, 30)
+    assert fake.tput_calls == []
+    assert stub.closed == [CONOUT_HANDLE]
