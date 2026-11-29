@@ -152,10 +152,14 @@ class Logurud(logger_module.LoggerBase):
     - A message that the log method formats itself, which is a ``%``
       message or a message object with positional arguments, is converted
       with ``str()`` once, and formatted, when `loguru` emits the record.
-      The ``template`` of such a record is ``'{}'``. A call that no sink
-      takes, or that comes from a module that `loguru` has disabled,
-      converts nothing and so raises nothing, as a filtered `logging` call
-      does.
+      The ``template`` of such a record is ``'{}'``. A call that `loguru`
+      rejects before it builds the record converts nothing and so raises
+      nothing, as a filtered `logging` call does. That is a call below the
+      level of every sink, from a module that `loguru` has disabled, or
+      without any sink. The ``filter`` of a sink runs after the message
+      has been formatted, so a call that only a sink filter rejects is
+      converted and formatted all the same, and raises what the formatting
+      raises.
     - ``extra`` is bound to the record with ``bind(**extra)``.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
