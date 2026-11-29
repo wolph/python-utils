@@ -77,6 +77,13 @@
   above, `d == {1: 10}` was `False` and is now `True`, and `d == {1: '10'}`
   was `True` and is now `False`. `!=` is the opposite of `==`. A comparison
   between two casted dicts compares the cast items of both, in either order.
+  That holds wherever the comparison reaches the casted dict: with `d` on
+  the left, and on the right of a plain `dict` or a `collections.UserDict`.
+  A `dict` subclass on the left that is not a parent of the casted dict,
+  such as `collections.OrderedDict` or `collections.defaultdict`, runs its
+  own comparison first, which compares the stored values as in 4.2.2:
+  `OrderedDict({1: 10}) == d` stays `False` while `d == OrderedDict({1: 10})`
+  is `True`.
   A dict that is compared with itself is read once, so `d == d` stays `True`
   for `d = LazyCastedDict(None, float)` holding `'x': 'nan'`, where two
   reads give two NaN values that are not equal to each other.

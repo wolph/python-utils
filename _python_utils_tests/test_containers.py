@@ -2000,6 +2000,37 @@ def test_lazy_casted_dict_eq_compares_cast_items() -> None:
         assert (different != lazy) is True
 
 
+class PlainDictSubclass(dict[typing.Any, typing.Any]):
+    """A ``dict`` subclass that keeps the comparison of ``dict``."""
+
+
+@pytest.mark.parametrize(
+    'other_type',
+    [collections.OrderedDict, collections.defaultdict, PlainDictSubclass],
+)
+def test_lazy_casted_dict_eq_with_a_dict_subclass_on_the_left(
+    other_type: type[dict[typing.Any, typing.Any]],
+) -> None:
+    """Pin the comparison that a ``dict`` subclass on the left starts."""
+    # The interpreter tries the `__eq__` of the left operand first, unless
+    # the right one is of a subclass of its class. A `dict` subclass that is
+    # no parent of `LazyCastedDict` therefore compares the stored values.
+    lazy: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
+    cast: dict[typing.Any, typing.Any] = other_type()
+    raw: dict[typing.Any, typing.Any] = other_type()
+    cast.update({1: 10, 2: 20, 3: 30})
+    raw.update({1: '10', 2: '20', 3: '30'})
+
+    assert (lazy == cast) is True
+    assert (lazy != cast) is False
+    assert (cast == lazy) is False
+    assert (cast != lazy) is True
+    assert (lazy == raw) is False
+    assert (lazy != raw) is True
+    assert (raw == lazy) is True
+    assert (raw != lazy) is False
+
+
 def test_lazy_casted_dict_eq_raises_cast_errors() -> None:
     """Raise the error of the value cast when the items are compared."""
     lazy: containers.LazyCastedDict[int, typing.Any] = (
