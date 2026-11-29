@@ -406,6 +406,86 @@ def test_new_falls_back_for_builtin_with_init() -> None:
     assert named.name == 'eggs'
 
 
+class Allocated:
+    """An instance that ``allocate`` creates.
+
+    Attributes:
+        size: The length of the value that the instance was created with.
+    """
+
+    size: int
+
+
+def allocate(cls: type[Allocated], value: typing.Any = ()) -> Allocated:
+    """Create an instance that stores the length of ``value``."""
+    instance: Allocated = object.__new__(cls)
+    instance.size = len(value)
+    return instance
+
+
+class PartialAllocated(Allocated):
+    """A base class whose ``__new__`` is a ``functools.partial``.
+
+    A partial has no code object of its own, the function that it calls
+    has.
+    """
+
+
+# Set after the class body, because mypy does not take a partial there.
+type.__setattr__(
+    PartialAllocated, '__new__', staticmethod(functools.partial(allocate))
+)
+
+
+def test_new_keeps_the_error_from_a_partial_allocator() -> None:
+    """Raise a ``TypeError`` from inside an allocator behind a partial.
+
+    The partial took the value and ``allocate`` raised from its body, which
+    leaves a frame in the traceback. A second call without the value
+    returned an instance of size 0 (PR4-R3-01). An argument that the
+    allocator does not take is still left for ``__init__``.
+    """
+
+    class Spam(logger.Logged, PartialAllocated):
+        def __init__(self, value: typing.Any = (), name: str = '') -> None:
+            """Accept the value and a name that only this method takes."""
+            self.name: str = name
+
+    assert Spam('eggs').size == 4
+    with pytest.raises(TypeError, match='len'):
+        Spam(5)
+
+    spam: Spam = Spam('eggs', 'bacon')
+    assert (spam.size, spam.name) == (0, 'bacon')
+
+
+class Unconvertible:
+    """An object whose conversion to ``int`` raises ``TypeError``."""
+
+    def __int__(self) -> int:
+        """Refuse the conversion from Python code."""
+        raise TypeError('no int for you')
+
+
+def test_new_keeps_the_error_of_a_conversion_method() -> None:
+    """Raise a ``TypeError`` from the ``__int__`` that ``int`` calls.
+
+    ``int.__new__`` took the argument and called a method written in
+    Python, which raised. A second call without the argument returned
+    ``0`` (PR4-R3-01).
+    """
+
+    class Number(logger.Logged, int):
+        def __init__(self, *args: object) -> None:
+            """Accept what ``int`` accepts."""
+
+    with pytest.raises(TypeError, match='no int for you'):
+        int(Unconvertible())
+
+    with pytest.raises(TypeError, match='no int for you'):
+        Number(Unconvertible())
+
+
 def test_logger_is_created_at_first_use() -> None:
     """Create the logger of a class when it is first used.
 
