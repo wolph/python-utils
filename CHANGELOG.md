@@ -187,13 +187,19 @@
   decimal.Decimal('1E+500000'))` raised `decimal.Overflow` in 4.2.2 and now
   returns a `Decimal` equal to `1E+500000`. The same call with `1E-600000`
   returned a zero, `Decimal('0E-400026')`, and now returns
-  `Decimal('1E-600000')`. Such a call is repeated with the widest exponent
-  range at the same precision, and the context then judges the result with
-  its own traps and flags, so a result that does not fit still signals
-  `Overflow` or `Underflow`. The repeat works while every intermediate
-  value fits the widest range itself, `decimal.MAX_EMAX` and
-  `decimal.MIN_EMIN`. An intermediate value beyond it signals as it did in
-  4.2.2: with `Emax` at `decimal.MAX_EMAX // 2 + 1` the same call for the
+  `Decimal('1E-600000')`. Such a call is computed exactly and the exact
+  result is rounded once in the context, with its own traps and flags, so a
+  result that does not fit still signals `Overflow` or `Underflow` and a
+  subnormal result is rounded only once. With `prec=3`, `Emin=-2` and
+  `ROUND_HALF_EVEN`, `remap(decimal.Decimal(1), 0, 689, 0, 1)` returns
+  `Decimal('0.0015')` as in 4.2.2. A number of the exact computation may
+  have up to 10 million digits, on PyPy no more than
+  `sys.get_int_max_str_digits()`, so bounds whose exponents lie further apart
+  than that are instead repeated with the widest exponent range at the same
+  precision, rounding every operation, which can round a subnormal result
+  twice. Both work while every intermediate value fits the widest range
+  itself, `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. An intermediate value
+  beyond it signals as it did in 4.2.2: with `Emax` at `decimal.MAX_EMAX // 2 + 1` the same call for the
   largest power of ten of that context still raises `decimal.Overflow`, or
   returns `Decimal('Infinity')` with the flag when the trap is off. Calls
   without such an intermediate value keep their result, exponent, flags and

@@ -80,9 +80,15 @@ converters.remap(decimal.Decimal('250.0'), 0.0, 1000.0, 0.0, 100.0)
 ```
 
 On the `Decimal` path an intermediate value may leave the exponent range of
-the current decimal context, as long as the result fits in it. That works
-while every intermediate value fits the widest exponent range that `decimal`
-has, `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. An intermediate value beyond
+the current decimal context, as long as the result fits in it. Such a call is
+computed exactly and the result is rounded once in the current context. A
+number of that exact computation may have up to 10 million digits, on PyPy
+no more than `sys.get_int_max_str_digits()`: bounds
+whose exponents lie further apart are computed in the widest exponent range
+at the precision of the context instead, rounding every operation, which can
+round a subnormal result twice. That works while every intermediate value
+fits the widest exponent range that `decimal` has, `decimal.MAX_EMAX` and
+`decimal.MIN_EMIN`. An intermediate value beyond
 it signals `decimal.Overflow` or `decimal.Underflow` in the current context,
 even when the result itself would fit.
 

@@ -917,6 +917,79 @@ def _remap_decimal_nonfinite_value(
     return context.add(context.divide(product, old_range), out_low)
 
 
+#: The most digits that one number of the exact recovery of ``remap`` may
+#: have. Bounds that are further apart than that in their exponents take the
+#: wide pass instead, which rounds every operation.
+_EXACT_DIGITS: int = 10**7
+
+#: Every signal of ``decimal``: the exact recovery traps them all, so that
+#: any rounding, or a number beyond the widest exponent range, ends it.
+_ALL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
+    decimal.Clamped,
+    decimal.DivisionByZero,
+    decimal.FloatOperation,
+    decimal.Inexact,
+    decimal.InvalidOperation,
+    decimal.Overflow,
+    decimal.Rounded,
+    decimal.Subnormal,
+    decimal.Underflow,
+)
+
+
+def _remap_decimal_exact(
+    caller: decimal.Context,
+    wide: decimal.Context,
+    operands: tuple[_DecimalOperand, ...],
+) -> decimal.Decimal | None:
+    """Remap exactly and round once in ``caller``, if the numbers allow it.
+
+    The offset, both ranges and both products are computed without any
+    rounding, and one division in the caller's context rounds the result,
+    subnormal results included. Its ideal exponent is the one of the 4.2.2
+    arithmetic. Returns ``None`` when a number needs more than
+    ``_EXACT_DIGITS`` digits or leaves the widest exponent range, and on
+    PyPy also when one exceeds ``sys.get_int_max_str_digits()``.
+    """
+    # A Fraction is divided out at the precision of the caller first.
+    convert: decimal.Context = wide.copy()
+    convert.clear_flags()
+    try:
+        value, low, high, out_low, out_high = (
+            _in_context(convert, operand) for operand in operands
+        )
+    finally:
+        _raise_flags(convert, caller)
+
+    exact: decimal.Context = decimal.Context(
+        prec=_EXACT_DIGITS,
+        Emax=decimal.MAX_EMAX,
+        Emin=decimal.MIN_EMIN,
+        traps=list(_ALL_SIGNALS),
+    )
+    try:
+        old_range: decimal.Decimal = exact.subtract(high, low)
+        new_range: decimal.Decimal = exact.subtract(out_high, out_low)
+        numerator: decimal.Decimal = exact.add(
+            exact.multiply(exact.subtract(value, low), new_range),
+            exact.multiply(out_low, old_range),
+        )
+    except (decimal.DecimalException, ValueError):
+        # ``ValueError``: the decimal module of PyPy keeps the digits as
+        # text and converts them to an int, which the int string limit of
+        # the interpreter refuses for a long number.
+        return None
+
+    # An exact difference is zero only for equal bounds.
+    if old_range == 0:
+        raise _empty_range('Input', operands[1], operands[2])
+
+    if new_range == 0:
+        raise _empty_range('Output', operands[3], operands[4])
+
+    return caller.divide(numerator, old_range)
+
+
 def _left_exponent_range(context: decimal.Context) -> bool:
     """Tell whether an operation in ``context`` overflowed or underflowed."""
     return bool(
@@ -1002,9 +1075,17 @@ def _remap_decimal(
             _raise_flags(trial, caller)
             return result
 
-    # An intermediate overflowed or underflowed. Repeat the arithmetic in
-    # the wide context, and let the caller's context judge the final value
-    # alone.
+    # An intermediate overflowed or underflowed. Compute the exact result
+    # and round it once in the caller's context.
+    exact: decimal.Decimal | None = _remap_decimal_exact(
+        caller, wide, (number, low, high, out_low, out_high)
+    )
+    if exact is not None:
+        return exact
+
+    # The exact numbers are too long or leave the widest exponent range.
+    # Repeat the arithmetic in the wide context, and let the caller's
+    # context judge the final value alone.
     try:
         result = _remap_decimal_arithmetic(
             wide, probe, number, low, high, out_low, out_high
@@ -1167,12 +1248,20 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Decimal('1.234567890123456789012345679E+34')
 
     An intermediate value may leave the exponent range of the context, as
-    long as the result fits in it. The context decides about the result as
+    long as the result fits in it. Such a call is computed exactly, and the
+    exact result is rounded once in the context, which decides about it as
     it does for any other operation, with its own traps and flags:
 
     >>> large = decimal.Decimal('1E+500000')
     >>> remap(large, 0, large, 0, large) == large
     True
+
+    A number of that exact computation may have up to 10 million digits, and
+    on PyPy no more than ``sys.get_int_max_str_digits()``, because its
+    ``decimal`` module converts the digits to an int. Bounds whose exponents
+    lie further apart than that are repeated with the widest exponent range
+    at the precision of the context instead, rounding every operation, so a
+    subnormal result can be rounded twice there.
 
     That works while every intermediate value fits the widest exponent range
     that ``decimal`` has, ``decimal.MAX_EMAX`` and ``decimal.MIN_EMIN``. An
