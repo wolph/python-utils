@@ -210,8 +210,14 @@
   Cygwin or mintty terminal, whose standard streams can be pipes. A
   process on such a platform with neither a terminal nor `TERM` gets
   `(79, 24)` without a `tput` call. Each `tput` call gets one second to
-  answer. After that it is killed and counts as no answer, where
-  4.2.2 waited for it without a limit. The window size of a redirected
+  answer. After that it is killed, waited for with the same limit, and
+  counts as no answer, where 4.2.2 waited for it without a limit. Its
+  output goes to a temporary file that is read once it has ended, and
+  standard input and error to `os.devnull`, where 4.2.2 read pipes until
+  their end: a `tput` that leaves a process behind with those pipes open,
+  such as `sleep 5 &` in a wrapper script, kept 4.2.2 waiting for that
+  process, and the answer of `tput` now counts as soon as `tput` itself
+  has ended. The window size of a redirected
   terminal is read as the unsigned numbers it consists of, so a terminal
   of 40,000 columns by 50 rows on standard error gives `(39999, 50)`.
 - Never return a width or height of zero or less from `get_terminal_size`
