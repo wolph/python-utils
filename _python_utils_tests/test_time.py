@@ -982,6 +982,45 @@ async def test_aio_generator_timeout_detector_infinite_timeout_cancels() -> (
         await consumer
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [None, TOO_LONG], ids=['none', 'infinite'])
+async def test_aio_generator_timeout_detector_total_timeout_between_items(
+    fake_clock: clock.FakeClock, timeout: types.Optional[types.delta_type]
+) -> None:
+    """Leave a read that never returns to a finite per-item ``timeout``."""
+    started: asyncio.Event = asyncio.Event()
+
+    async def silent() -> types.AsyncGenerator[int, None]:
+        """Wait for an event that never comes, before the first item."""
+        started.set()
+        await asyncio.Event().wait()
+        yield 0
+
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(
+            silent(), timeout=timeout, total_timeout=1
+        )
+    )
+    consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
+    await started.wait()
+    # The total timeout has passed while the first read is still waiting.
+    # It is checked before the next read, which never comes.
+    fake_clock.sleep(5)
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+    assert not consumer.done()
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+
+    # A finite `timeout` is what ends such a read.
+    with pytest.raises(asyncio.TimeoutError):
+        await python_utils.aio_generator_timeout_detector(
+            silent(), timeout=0.01, total_timeout=1
+        ).__anext__()
+
+
 #: Every way to say that there is no timeout.
 NO_TIMEOUTS: types.List[types.Any] = [
     None,

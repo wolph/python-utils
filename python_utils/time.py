@@ -663,7 +663,7 @@ async def aio_generator_timeout_detector(
     The `timeout` is the time a single element may take. The `total_timeout`
     is the time all elements together may take. It is checked between
     elements, so it does not end the wait for an element that does not
-    arrive. Use `timeout` for that.
+    arrive. Only a finite `timeout` does that.
 
     For both, `None`, `0` and `timedelta(0)` mean that there is no such
     timeout, and nan raises `ValueError` when the first element is
@@ -756,7 +756,8 @@ def aio_generator_timeout_detector_decorator(
             ``on_timeout`` fires. ``None`` or ``0`` disables the per-item
             check.
         total_timeout: Overall timeout across the whole generator. It is
-            checked between items. ``None`` or ``0`` disables it.
+            checked between items, so a read that never returns needs a
+            finite ``timeout``. ``None`` or ``0`` disables it.
         on_timeout: Callback invoked on a timeout; defaults to re-raising.
         **on_timeout_kwargs: Extra keyword arguments passed to ``on_timeout``.
 

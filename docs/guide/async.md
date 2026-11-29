@@ -104,7 +104,8 @@ longer sleep is requested in consecutive pieces.
 
 Wrap an async generator so that, if it goes quiet for longer than `timeout`
 seconds (or exceeds `total_timeout` overall), you find out instead of hanging
-forever. By default the underlying `asyncio.TimeoutError` is re-raised; pass an
+forever. The `total_timeout` is checked between items, so it does not end a
+read that never returns: only a finite `timeout` does that. By default the underlying `asyncio.TimeoutError` is re-raised; pass an
 `on_timeout` callback to handle it your own way.
 For both timeouts `None` and `0` mean that there is no such timeout, and nan
 raises `ValueError`. Without a `timeout`, and with an infinite one, the
