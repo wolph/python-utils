@@ -2,7 +2,6 @@
 
 import datetime
 import sys
-import time
 import types
 import typing
 from zoneinfo import ZoneInfo, available_timezones
@@ -593,8 +592,29 @@ def test_apply_recursive_shared_sequence_is_converted_once(
     assert shared == kind([{'AbC': 1}])
 
 
-def test_apply_recursive_list_shared_at_every_level_is_fast() -> None:
-    """Walk a list that is shared at every level once per level (R3-03).
+class _CallLimitError(Exception):
+    """Raised by a callback that was called more often than allowed."""
+
+
+def _bounded(limit: int) -> typing.Callable[[str], str]:
+    """Return ``camel_to_underscore`` that refuses call ``limit + 1``.
+
+    A walk that is no longer linear then fails at once instead of running
+    for hours.
+    """
+    calls: list[str] = []
+
+    def convert(key: str) -> str:
+        calls.append(key)
+        if len(calls) > limit:
+            raise _CallLimitError(f'more than {limit} calls')
+        return formatters.camel_to_underscore(key)
+
+    return convert
+
+
+def test_apply_recursive_list_shared_at_every_level_is_linear() -> None:
+    """Walk a list that is shared at every level once per level (B19).
 
     Without sharing the result, a list that holds the next level twice
     would cost twice as much per level: 2**40 walks for 40 levels.
@@ -603,15 +623,59 @@ def test_apply_recursive_list_shared_at_every_level_is_fast() -> None:
     for _ in range(40):
         level = [level, level]
 
-    started: float = time.perf_counter()
-    result = formatters.apply_recursive(
-        formatters.camel_to_underscore, {'Top': level}
-    )
-    assert time.perf_counter() - started < 5
+    result = formatters.apply_recursive(_bounded(10_000), {'Top': level})
 
     assert result is not None
     top: list[typing.Any] = result['top']
     assert top[0] is top[1]
+
+
+def test_apply_recursive_dicts_shared_under_a_list_are_linear() -> None:
+    """Convert every dict below a list once per call (B19, CVF-02).
+
+    Each level of the data holds the next level twice, so a walk per
+    reference would call the function more than 2**30 times. Below a list
+    every dict is converted once, about 60 calls for 31 dicts.
+    """
+    leaf: dict[str, typing.Any] = {'Value': 1}
+    for _ in range(30):
+        leaf = {'Left': leaf, 'Right': leaf}
+
+    result = formatters.apply_recursive(_bounded(10_000), {'Top': [leaf]})
+
+    assert result is not None
+    level: dict[str, typing.Any] = result['top'][0]
+    for _ in range(30):
+        assert level['left'] is level['right']
+        level = level['left']
+    assert level == {'value': 1}
+
+
+def test_apply_recursive_dict_shared_through_lists_is_converted_once() -> None:
+    """Share one result for a dict reached through two lists (B19, CVF-03).
+
+    The function sees the keys of the shared dict once, and both lists
+    hold the same converted dict. A reference through dicts alone still
+    gets its own copy, as in 4.2.2.
+    """
+    calls: list[str] = []
+
+    def record(key: str) -> str:
+        calls.append(key)
+        return key.lower()
+
+    shared: dict[str, typing.Any] = {'AbC': {'DeF': 1}}
+    result = formatters.apply_recursive(
+        record, {'X': [shared], 'Y': (shared,), 'Z': shared}
+    )
+
+    assert calls == ['X', 'AbC', 'DeF', 'Y', 'Z', 'AbC', 'DeF']
+    assert result is not None
+    assert result['x'][0] is result['y'][0]
+    assert result['x'][0]['abc'] is result['y'][0]['abc']
+    assert result['z'] == result['x'][0] == {'abc': {'def': 1}}
+    assert result['z'] is not result['x'][0]
+    assert shared == {'AbC': {'DeF': 1}}
 
 
 def test_apply_recursive_equal_sequences_stay_separate() -> None:

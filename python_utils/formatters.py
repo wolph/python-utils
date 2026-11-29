@@ -111,24 +111,34 @@ def apply_recursive(
     >>> apply_recursive(camel_to_underscore, {'A': [{'BcD': 1}, ({'E': 2},)]})
     {'a': [{'bc_d': 1}, ({'e': 2},)]}
 
-    A ``dict`` that the data refers to more than once is converted once per
-    reference, as in 4.2.2, so ``function`` sees the keys inside it every
-    time and the result holds an independent copy in every place:
+    A ``dict`` that the data refers to more than once through dicts alone is
+    converted once per reference, as in 4.2.2, so ``function`` sees the keys
+    inside it every time and the result holds an independent copy in every
+    place. Data that shares a dict at every level through dicts alone costs
+    twice as much per level, as it did in 4.2.2:
 
     >>> shared = {'AbC': 1}
-    >>> b = apply_recursive(camel_to_underscore, {'X': shared, 'Y': [shared]})
+    >>> b = apply_recursive(camel_to_underscore, {'X': shared, 'Z': shared})
     >>> b
-    {'x': {'ab_c': 1}, 'y': [{'ab_c': 1}]}
-    >>> b['x'] is b['y'][0]
+    {'x': {'ab_c': 1}, 'z': {'ab_c': 1}}
+    >>> b['x'] is b['z']
     False
 
-    A ``list`` or ``tuple`` that the data refers to more than once is
-    converted once, and every reference gets the same result. 4.2.2 returned
-    these unchanged, so they were shared there as well, and converting them
-    once keeps a structure that shares a list at every level from costing
-    twice as much per level. A dict that is shared at every level costs that
-    much, as it did in 4.2.2:
+    Everything that the data reaches through a ``list`` or ``tuple``, the
+    lists and tuples themselves and every dict inside them, is converted
+    once per call. Every reference to it through a list or tuple gets the
+    same result, and ``function`` sees the keys inside it once. 4.2.2
+    returned these unchanged, so they were shared there as well, and
+    converting them once keeps the walk linear in the objects that 4.2.2
+    did not walk. A reference through dicts alone still gets its own copy:
 
+    >>> b = apply_recursive(
+    ...     camel_to_underscore, {'X': [shared], 'Y': (shared,), 'Z': shared}
+    ... )
+    >>> b
+    {'x': [{'ab_c': 1}], 'y': ({'ab_c': 1},), 'z': {'ab_c': 1}}
+    >>> b['x'][0] is b['y'][0], b['x'][0] is b['z']
+    (True, False)
     >>> items = [{'AbC': 1}]
     >>> b = apply_recursive(camel_to_underscore, {'X': items, 'Y': items})
     >>> b['x'] is b['y']
@@ -152,13 +162,14 @@ def apply_recursive(
         return None
 
     elif isinstance(data, dict):
-        return _apply_to_dict(function, data, kwargs, {})
+        return _apply_to_dict(function, data, kwargs, {}, False)
     else:
         return data
 
 
-#: The converted lists and tuples of one call, by the ``id`` of the original,
-#: with the original itself, so that its ``id`` is not reused meanwhile.
+#: The converted values of one call that are shared by every reference, by
+#: the ``id`` of the original, with the original itself, so that its ``id``
+#: is not reused meanwhile.
 _Converted: typing.TypeAlias = dict[int, tuple[typing.Any, typing.Any]]
 
 
@@ -166,76 +177,97 @@ def _apply_to_dict(
     function: collections.abc.Callable[..., str],
     data: dict[typing.Any, typing.Any],
     kwargs: dict[str, typing.Any],
-    converted_sequences: _Converted,
+    converted: _Converted,
+    shared: bool,
 ) -> _aliases.Scope:
-    """Convert the keys of one dict and walk its values."""
+    """Convert the keys of one dict and walk its values.
+
+    ``shared`` tells that the dict was reached through a list or tuple. Its
+    result is then kept in ``converted`` and every later reference through
+    a list or tuple gets the same one. A dict reached through dicts alone is
+    walked once per reference, as in 4.2.2.
+    """
+    if shared:
+        known: tuple[typing.Any, typing.Any] | None = converted.get(id(data))
+        if known is not None:
+            result: _aliases.Scope = known[1]
+            return result
+
     output: _aliases.Scope = {}
     #: The original key behind every converted key, to name a collision.
     sources: dict[str, typing.Any] = {}
     for key, value in data.items():
-        converted: str = function(key, **kwargs)
-        if converted in output:
+        name: str = function(key, **kwargs)
+        if name in output:
             raise ValueError(
-                f'keys {_messages.shown(sources[converted], repr)} and '
+                f'keys {_messages.shown(sources[name], repr)} and '
                 f'{_messages.shown(key, repr)} both convert to '
-                f'{_messages.shown(converted, repr)}'
+                f'{_messages.shown(name, repr)}'
             )
 
-        sources[converted] = key
+        sources[name] = key
         # A dict value is walked from here and any other value that is no
         # list or tuple is kept, without a frame in between, so a chain of
         # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
         kind: type[object] = typing.cast('type[object]', type(value))
         if issubclass(kind, dict):
-            output[converted] = _apply_to_dict(
-                function, value, kwargs, converted_sequences
+            output[name] = _apply_to_dict(
+                function, value, kwargs, converted, shared
             )
         elif kind is list or kind is tuple:
-            output[converted] = _apply_to_value(
-                function, value, kwargs, converted_sequences
+            output[name] = _apply_to_sequence(
+                function, value, kwargs, converted
             )
         else:
-            output[converted] = value
+            output[name] = value
 
+    # Kept only once the walk is complete, so a dict that contains itself
+    # still ends in ``RecursionError``.
+    if shared:
+        converted[id(data)] = (data, output)
     return output
 
 
-def _apply_to_value(
+def _apply_to_sequence(
     function: collections.abc.Callable[..., str],
-    value: typing.Any,
+    sequence: list[typing.Any] | tuple[typing.Any, ...],
     kwargs: dict[str, typing.Any],
-    converted_sequences: _Converted,
-) -> typing.Any:
-    """Walk one value of a scope and return it with converted keys.
+    converted: _Converted,
+) -> list[typing.Any] | tuple[typing.Any, ...]:
+    """Convert the dicts inside a ``list`` or ``tuple``, once per call.
 
-    Every reference to a dict is walked on its own, as in 4.2.2, so a dict
-    that the data refers to twice gives two independent results. A list or
-    tuple is walked once per call and its result is shared.
+    Everything reached through a list or tuple is converted once and its
+    result is shared by every reference, so the walk is linear in the
+    objects that 4.2.2 did not walk at all.
     """
-    # The type is compared without narrowing ``value``, so that it stays the
-    # untyped value it is.
-    kind: type[object] = typing.cast('type[object]', type(value))
-    if issubclass(kind, dict):
-        return _apply_to_dict(function, value, kwargs, converted_sequences)
-
-    # Only the exact builtin types: the constructor of a subclass, such as a
-    # named tuple, is not known.
-    if kind is not list and kind is not tuple:
-        return value
-
-    known: tuple[typing.Any, typing.Any] | None = converted_sequences.get(
-        id(value)
-    )
+    known: tuple[typing.Any, typing.Any] | None = converted.get(id(sequence))
     if known is not None:
-        return known[1]
+        result: list[typing.Any] | tuple[typing.Any, ...] = known[1]
+        return result
 
-    items: list[typing.Any] = [
-        _apply_to_value(function, item, kwargs, converted_sequences)
-        for item in value
-    ]
-    result: typing.Any = items if kind is list else tuple(items)
-    converted_sequences[id(value)] = (value, result)
-    return result
+    items: list[typing.Any] = []
+    for item in sequence:
+        # The type is compared without narrowing ``item``, so that it stays
+        # the untyped value it is.
+        kind: type[object] = typing.cast('type[object]', type(item))
+        if issubclass(kind, dict):
+            items.append(
+                _apply_to_dict(function, item, kwargs, converted, True)
+            )
+        # Only the exact builtin types: the constructor of a subclass, such
+        # as a named tuple, is not known.
+        elif kind is list or kind is tuple:
+            items.append(_apply_to_sequence(function, item, kwargs, converted))
+        else:
+            items.append(item)
+
+    output: list[typing.Any] | tuple[typing.Any, ...] = (
+        items if type(sequence) is list else tuple(items)
+    )
+    # Kept only once the walk is complete, so a list that contains itself
+    # still ends in ``RecursionError``.
+    converted[id(sequence)] = (sequence, output)
+    return output
 
 
 def timesince(
