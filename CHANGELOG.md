@@ -43,7 +43,14 @@
   under the same key in the meantime stays in the dictionary. The stored
   object is what identifies the entry, so a cast that removes the key and
   stores the same object under it again leaves an entry that is taken for
-  the one that was read, and it is removed.
+  the one that was read, and it is removed. `popitem` still removes an item
+  whose key can no longer be hashed, as the `dict.popitem` of 4.2.2 did:
+  when the item is still the last one after the cast it goes through
+  `dict.popitem`, and a key whose `__hash__` raises before the call, or
+  starts to raise in the value cast, gives its item back with the cast
+  value. Such a key costs one pass over the stored items. An item that the
+  cast moved away from the end is removed by its key, which needs a working
+  `__hash__`.
   `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
   returned it. It now raises the `ValueError` of the value cast and stores
   nothing. A value that a cast stores under the missing key itself is kept

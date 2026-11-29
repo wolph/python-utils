@@ -1643,6 +1643,49 @@ def test_lazy_casted_dict_popitem_empty() -> None:
     assert raised.value.args == expected.value.args
 
 
+def test_lazy_casted_dict_popitem_with_broken_hash() -> None:
+    """Remove the last item when its key can no longer be hashed."""
+    # `dict.popitem` of 4.2.2 removed such an entry. The first version of
+    # the cast `popitem` looked the key up again and raised the error of
+    # its `__hash__`.
+    key: BrokenHash = BrokenHash()
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, int)
+    )
+    values['first'] = '1'
+    values[key] = '10'
+    key.broken = True
+
+    item: tuple[typing.Any, int] = values.popitem()
+
+    assert item[0] is key
+    assert item[1] == 10
+    assert raw_items(values) == {'first': '1'}
+
+
+def test_lazy_casted_dict_popitem_with_hash_broken_by_cast() -> None:
+    """Remove the last item when the value cast breaks the hash of its key."""
+    key: BrokenHash = BrokenHash()
+
+    def breaking(value: str) -> int:
+        """Break the hash of the key and cast the value."""
+        key.broken = True
+        return int(value)
+
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, breaking)
+    )
+    values['first'] = '1'
+    values[key] = '10'
+
+    item: tuple[typing.Any, int] = values.popitem()
+
+    assert item[0] is key
+    assert item[1] == 10
+    assert key.broken
+    assert raw_items(values) == {'first': '1'}
+
+
 def test_lazy_casted_dict_setdefault_returns_cast_value() -> None:
     """Return what indexing returns, for a found and for a new key."""
     values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
