@@ -157,7 +157,10 @@ def _is_forwarded(
     message without positional arguments, or a string with a ``{`` in it,
     and no ``exc_info`` or ``extra`` to attach. Version 4.2.2 handed these
     calls to the logger of the class as they were, and they still go that
-    way.
+    way. Only an ``exc_info`` of ``None``, the default, counts as no
+    ``exc_info``. An explicit ``False`` asks for no traceback, which the
+    logger of the class may attach by its own options, so it is
+    translated.
 
     Args:
         msg: The message of the log call.
@@ -168,7 +171,7 @@ def _is_forwarded(
     Returns:
         ``True`` when the call needs no translation.
     """
-    if exc_info or extra:
+    if exc_info is not None or extra:
         return False
 
     return _is_loguru_message(msg, args)
@@ -237,17 +240,21 @@ class Logurud(logger_module.LoggerBase):
 
     A call that `loguru` understands as it is, goes to the logger of the
     class untouched: a message without positional arguments or a string
-    with a ``{`` in it, without ``exc_info`` or ``extra``, and
-    ``exception()`` with its default ``exc_info``. Every ``opt()`` option
-    of a `loguru` logger from the class body counts for those calls,
-    ``record``, ``lazy``, ``raw``, ``colors`` and ``depth`` included. The
+    with a ``{`` in it, with an ``exc_info`` of ``None`` and without
+    ``extra``, and ``exception()`` with its default ``exc_info``. Every
+    ``opt()`` option of a `loguru` logger from the class body counts for
+    those calls, ``record``, ``lazy``, ``raw``, ``colors`` and ``depth``
+    included. The
     log method is one frame between the caller and `loguru`, so such a
     logger needs ``opt(depth=1)`` to name the caller in its records, as the
     default logger has.
 
-    A call that has to be translated, which is ``%`` formatting, a true
-    ``exc_info`` or an ``extra``, goes through ``opt()`` with the options
-    of the log method itself. It names the caller, and of a logger from the
+    A call that has to be translated, which is ``%`` formatting, an
+    ``exc_info`` other than ``None`` or an ``extra``, goes through
+    ``opt()`` with the options of the log method itself. So
+    ``exc_info=False`` leaves the traceback out also for a logger from the
+    class body with ``opt(exception=True)``, which attaches it when
+    ``exc_info`` is left out. It names the caller, and of a logger from the
     class body it keeps the bound values and the patchers, not the other
     ``opt()`` options.
 

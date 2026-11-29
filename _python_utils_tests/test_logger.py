@@ -893,7 +893,7 @@ def test_logurud_keeps_the_options_of_a_class_body_logger(
     my_class.log(logging.WARNING, template)
     my_class.log(25, template)
     my_class.info(template, stack_info=True, stacklevel=3, extra={})
-    my_class.info(template, exc_info=False, extra=None)
+    my_class.info(template, exc_info=None, extra=None)
     assert [record['message'] for record in records] == [
         'INFO',
         'INFO spam',
@@ -1067,6 +1067,50 @@ def test_logurud_attaches_exc_info(records: list[typing.Any]) -> None:
         None,
     ]
     assert records[1]['exception'].value is error
+
+
+def test_logurud_suppresses_the_exception_of_a_class_body_logger(
+    records: list[typing.Any],
+) -> None:
+    """Leave the traceback out for an explicit false ``exc_info`` (PR4-R3-03).
+
+    A logger from the class body with ``opt(exception=True)`` attaches the
+    active exception to its records. Without an ``exc_info`` the call goes
+    to that logger as it is and keeps the option. ``exc_info=False`` asks
+    for no traceback, with or without an ``extra``.
+    """
+
+    class MyClass(loguru.Logurud):
+        logger = loguru_lib.logger.opt(exception=True, depth=1)
+
+    try:
+        int('eggs')
+    except ValueError:
+        MyClass.info('omitted')
+        MyClass.info('none', exc_info=None)
+        MyClass.info('false', exc_info=False)
+        MyClass().info('false with extra', exc_info=False, extra={'a': 1})
+        MyClass.warning('false', exc_info=False)
+        MyClass.log(logging.ERROR, 'false', exc_info=False)
+        MyClass().debug('{} false', 'spam', exc_info=False)
+        MyClass.exception('false', exc_info=False)
+
+    assert [
+        (record['message'], record['exception'] and record['exception'].type)
+        for record in records
+    ] == [
+        ('omitted', ValueError),
+        ('none', ValueError),
+        ('false', None),
+        ('false with extra', None),
+        ('false', None),
+        ('false', None),
+        ('spam false', None),
+        ('false', None),
+    ]
+    assert {record['function'] for record in records} == {
+        'test_logurud_suppresses_the_exception_of_a_class_body_logger'
+    }
 
 
 @pytest.mark.parametrize(
