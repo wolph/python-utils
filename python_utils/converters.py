@@ -937,6 +937,40 @@ _ALL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
 )
 
 
+#: The exact terms of the recovery of ``remap``: both ranges, the product of
+#: the offset and the new range, and the numerator of the result.
+_ExactTerms: typing.TypeAlias = tuple[
+    decimal.Decimal, decimal.Decimal, decimal.Decimal, decimal.Decimal
+]
+
+
+def _exact_terms(
+    exact: decimal.Context, numbers_: tuple[decimal.Decimal, ...]
+) -> _ExactTerms | None:
+    """Compute the terms of ``remap`` without rounding, if they fit.
+
+    ``exact`` traps every signal, so ``None`` means that a term needs more
+    digits than it has or leaves the widest exponent range.
+    """
+    value, low, high, out_low, out_high = numbers_
+    try:
+        old_range: decimal.Decimal = exact.subtract(high, low)
+        new_range: decimal.Decimal = exact.subtract(out_high, out_low)
+        product: decimal.Decimal = exact.multiply(
+            exact.subtract(value, low), new_range
+        )
+        numerator: decimal.Decimal = exact.add(
+            product, exact.multiply(out_low, old_range)
+        )
+    except (decimal.DecimalException, ValueError):
+        # ``ValueError``: the decimal module of PyPy keeps the digits as
+        # text and converts them to an int, which the int string limit of
+        # the interpreter refuses for a long number.
+        return None
+
+    return old_range, new_range, product, numerator
+
+
 def _remap_decimal_exact(
     caller: decimal.Context,
     wide: decimal.Context,
@@ -955,31 +989,25 @@ def _remap_decimal_exact(
     convert: decimal.Context = wide.copy()
     convert.clear_flags()
     try:
-        value, low, high, out_low, out_high = (
+        numbers_: tuple[decimal.Decimal, ...] = tuple(
             _in_context(convert, operand) for operand in operands
         )
     finally:
         _raise_flags(convert, caller)
 
+    # The rounding of the caller decides the sign of an exact zero sum.
     exact: decimal.Context = decimal.Context(
         prec=_EXACT_DIGITS,
+        rounding=caller.rounding,
         Emax=decimal.MAX_EMAX,
         Emin=decimal.MIN_EMIN,
         traps=list(_ALL_SIGNALS),
     )
-    try:
-        old_range: decimal.Decimal = exact.subtract(high, low)
-        new_range: decimal.Decimal = exact.subtract(out_high, out_low)
-        numerator: decimal.Decimal = exact.add(
-            exact.multiply(exact.subtract(value, low), new_range),
-            exact.multiply(out_low, old_range),
-        )
-    except (decimal.DecimalException, ValueError):
-        # ``ValueError``: the decimal module of PyPy keeps the digits as
-        # text and converts them to an int, which the int string limit of
-        # the interpreter refuses for a long number.
+    terms: _ExactTerms | None = _exact_terms(exact, numbers_)
+    if terms is None:
         return None
 
+    old_range, new_range, product, numerator = terms
     # An exact difference is zero only for equal bounds.
     if old_range == 0:
         raise _empty_range('Input', operands[1], operands[2])
@@ -987,7 +1015,16 @@ def _remap_decimal_exact(
     if new_range == 0:
         raise _empty_range('Output', operands[3], operands[4])
 
-    return caller.divide(numerator, old_range)
+    if not numerator.is_zero():
+        return caller.divide(numerator, old_range)
+
+    # A zero result: 4.2.2 adds ``new_min`` to the quotient, which decides
+    # the sign and the exponent of the zero. The quotient is exact, either
+    # zero or ``-new_min``, so the sum is the only operation that the caller
+    # judges. Without traps an exponent beyond the range is only clamped.
+    lenient: decimal.Context = exact.copy()
+    lenient.clear_traps()
+    return caller.add(lenient.divide(product, old_range), numbers_[3])
 
 
 def _left_exponent_range(context: decimal.Context) -> bool:
