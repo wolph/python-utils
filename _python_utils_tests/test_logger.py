@@ -687,13 +687,20 @@ def test_logurud_extra_with_a_bind_that_has_no_code(
     """
     real: loguru_lib.Logger = loguru_lib.logger.opt(depth=1)
 
-    class Partial:
-        """A logger whose ``bind`` is a ``functools.partial``."""
+    class Binder:
+        """A callable object that binds values on ``real``."""
 
-        bind = functools.partial(type(real).bind, real)
+        def __call__(self, **values: object) -> 'loguru_lib.Logger':
+            """Return ``real`` with ``values`` bound."""
+            return real.bind(**values)
+
+    class Wrapper:
+        """A logger whose ``bind`` is an object, not a function."""
+
+        bind = Binder()
 
     class MyClass(loguru.Logurud):
-        logger = typing.cast('loguru_lib.Logger', Partial())
+        logger = typing.cast('loguru_lib.Logger', Wrapper())
 
     MyClass.info('x', extra={'spam': 1})
     assert [dict(record['extra']) for record in records] == [{'spam': 1}]
