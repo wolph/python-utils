@@ -138,7 +138,7 @@ def apply_recursive(
     comes back as a plain ``dict``. Any other mapping type is returned as it
     is, with its keys unconverted. The walk is recursive, so a dict or a list
     that contains itself, or one nested deeper than the recursion limit, ends
-    in ``RecursionError``.
+    in ``RecursionError``. A dict inside a dict costs one frame per level.
 
     Two keys of one dict that convert to the same name raise ``ValueError``,
     because one of the two values would be lost:
@@ -182,9 +182,20 @@ def _apply_to_dict(
             )
 
         sources[converted] = key
-        output[converted] = _apply_to_value(
-            function, value, kwargs, converted_sequences
-        )
+        # A dict value is walked from here and any other value that is no
+        # list or tuple is kept, without a frame in between, so a chain of
+        # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
+        kind: type[object] = typing.cast('type[object]', type(value))
+        if issubclass(kind, dict):
+            output[converted] = _apply_to_dict(
+                function, value, kwargs, converted_sequences
+            )
+        elif kind is list or kind is tuple:
+            output[converted] = _apply_to_value(
+                function, value, kwargs, converted_sequences
+            )
+        else:
+            output[converted] = value
 
     return output
 
