@@ -8,7 +8,7 @@ from types import ModuleType
 
 import pytest
 
-from python_utils import import_, types
+from python_utils import formatters, import_, types
 
 #: Top-level name of the package that the ``nested_module`` fixture creates.
 NESTED_PACKAGE: str = 'python_utils_spam'
@@ -870,3 +870,127 @@ def test_import_global_target_that_is_none(
         )
 
     assert scope == {}
+
+
+class ChangingSpec:
+    """A module spec whose parent is another answer on every read.
+
+    Attributes:
+        parents: The answers, in order. A read after the last one raises.
+        reads: How many times ``parent`` was read.
+    """
+
+    def __init__(self, *parents: str) -> None:
+        """Store the answers to hand out."""
+        self.parents: tuple[str, ...] = parents
+        self.reads: int = 0
+
+    @property
+    def parent(self) -> str:
+        """Return the next answer."""
+        self.reads += 1
+        if self.reads > len(self.parents):
+            raise RuntimeError('the parent was read again')
+
+        return self.parents[self.reads - 1]
+
+
+@pytest.mark.parametrize('package', [None, 'python_utils'])
+def test_import_global_reads_the_package_of_a_scope_once(
+    package: str | None,
+) -> None:
+    """Resolve a relative name against one read of the scope (PR4-R3-05).
+
+    The package that a relative import starts from was read again after
+    the module had been imported, for the name in ``sys.modules``. A
+    ``__spec__.parent`` that answers once and then raises failed a
+    successful import of a real module, for which that name is not needed.
+    """
+    spec: ChangingSpec = ChangingSpec('python_utils')
+    scope: dict[str, types.Any] = {
+        '__name__': 'python_utils.spam',
+        '__package__': package,
+        '__spec__': spec,
+    }
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+    )
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+    assert spec.reads == 1
+
+
+def test_import_global_relative_replaced_module_with_a_changing_spec(
+    replaced: Replacement,
+) -> None:
+    """Look a replaced module up under the package of the import (PR4-R3-05).
+
+    A second read of a changing ``__spec__.parent`` named another package
+    for ``sys.modules`` than the import had used, and the replaced module
+    counted as an attribute.
+    """
+    spec: ChangingSpec = ChangingSpec('python_utils_replaced_fixture', 'eggs')
+    scope: dict[str, types.Any] = {'__spec__': spec}
+    import_.import_global('.nested', ['spam'], ImportError, {}, scope)
+    assert scope == {'__spec__': spec, 'spam': 'spam'}
+    assert spec.reads == 1
+
+    spec = ChangingSpec('python_utils_replaced_fixture', 'eggs')
+    scope = {'__spec__': spec}
+    error: object = import_.import_global(
+        '.nested.alias', ['spam'], ImportError, {}, scope
+    )
+    assert isinstance(error, ImportError)
+    assert scope == {'__spec__': spec}
+    assert spec.reads == 1
+
+
+class OddSpec:
+    """A module spec whose parent is not a string."""
+
+    parent: int = 5
+
+
+@pytest.mark.parametrize(
+    'globals_',
+    [
+        {'__package__': 5},
+        {'__spec__': OddSpec()},
+        {'__name__': 5, '__path__': []},
+    ],
+    ids=['package', 'spec', 'name'],
+)
+def test_import_global_package_that_is_not_a_string(
+    globals_: dict[str, types.Any],
+) -> None:
+    """Raise the error of ``__import__`` for a package that is no string.
+
+    The package is read before the import (PR4-R3-05), with the checks
+    that the import system makes on it.
+    """
+    with pytest.raises(TypeError):
+        __import__('formatters', dict(globals_), {}, ['spam'], 1)
+
+    with pytest.raises(TypeError):
+        import_.import_global(
+            '.formatters', ['spam'], ImportError, {}, dict(globals_)
+        )
+
+
+def test_import_global_package_that_differs_from_the_spec() -> None:
+    """Warn as Python does when ``__package__`` and the spec disagree.
+
+    ``__package__`` wins, and ``__spec__.parent`` is read once for the
+    comparison (PR4-R3-05).
+    """
+    spec: ChangingSpec = ChangingSpec('eggs')
+    scope: dict[str, types.Any] = {
+        '__package__': 'python_utils',
+        '__spec__': spec,
+    }
+    with pytest.warns(ImportWarning):
+        import_.import_global(
+            '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+        )
+
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+    assert spec.reads == 1

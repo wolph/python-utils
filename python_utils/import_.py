@@ -71,38 +71,69 @@ def _get_attribute(module: typing.Any, attr: str, name: str) -> typing.Any:
 def _package(globals_: dict[str, typing.Any]) -> str:
     """Return the package that a relative import in ``globals_`` starts from.
 
-    This is the rule of the import system: ``__package__`` when it is set,
-    then the parent of ``__spec__``, and otherwise ``__name__``, which
-    names the package itself when the scope has a ``__path__``.
+    This is the rule of the import system, with the reads that it makes:
+    ``__package__`` when it is set, then the parent of ``__spec__``, and
+    otherwise ``__name__``, which names the package itself when the scope
+    has a ``__path__``. With ``__package__`` and ``__spec__`` both set, the
+    parent of the spec is read to compare the two, and a difference gives
+    the ``ImportWarning`` of Python. The package is read once, before the
+    import, and both the import and the lookup in ``sys.modules`` use the
+    result, so a ``__spec__.parent`` that changes or fails on a second
+    read cannot make them disagree.
 
     Args:
-        globals_: The global scope of a relative import that succeeded.
+        globals_: The global scope of the relative import.
 
     Returns:
-        The dotted name of the package.
+        The dotted name of the package. It is empty for a scope at the top
+        level, which the import rejects.
+
+    Raises:
+        TypeError: When the name that is found is not a string.
     """
-    package: str | None = globals_.get('__package__')
+    import warnings
+
+    package: object = globals_.get('__package__')
+    spec: typing.Any = globals_.get('__spec__')
     if package is not None:
+        if not isinstance(package, str):
+            raise TypeError('package must be a string')
+
+        if spec is not None and package != spec.parent:
+            warnings.warn(
+                '__package__ != __spec__.parent', ImportWarning, stacklevel=3
+            )
+
         return package
 
-    spec: typing.Any = globals_.get('__spec__')
     if spec is not None:
-        return typing.cast(str, spec.parent)
+        parent: object = spec.parent
+        if not isinstance(parent, str):
+            raise TypeError('__spec__.parent must be a string')
 
-    name: str = globals_['__name__']
+        return parent
+
+    warnings.warn(
+        "can't resolve package from __spec__ or __package__, falling back on "
+        '__name__ and __path__',
+        ImportWarning,
+        stacklevel=3,
+    )
+    name: object = globals_['__name__']
+    if not isinstance(name, str):
+        raise TypeError('__name__ must be a string')
+
     return name if '__path__' in globals_ else name.rpartition('.')[0]
 
 
-def _absolute_name(
-    name_parts: list[str], level: int, globals_: dict[str, typing.Any]
-) -> str:
+def _absolute_name(name_parts: list[str], level: int, package: str) -> str:
     """Return the name that ``sys.modules`` has for an imported target.
 
     Args:
         name_parts: The parts of the dotted name, without leading dots.
         level: The number of parent packages to go up, 0 or lower for an
             absolute import.
-        globals_: The global scope that a relative import starts from.
+        package: The package that a relative import started from.
 
     Returns:
         The absolute dotted name of the target.
@@ -112,28 +143,24 @@ def _absolute_name(
         return name
 
     # One level is the package itself, every further one drops a part.
-    base: str = _package(globals_).rsplit('.', level - 1)[0]
+    base: str = package.rsplit('.', level - 1)[0]
     return f'{base}.{name}'
 
 
-def _is_module(candidate: object, name: str) -> bool:
-    """Return whether ``candidate`` is something to import names from.
+def _is_registered(candidate: object, name: str) -> bool:
+    """Return whether ``sys.modules`` holds ``candidate`` as ``name``.
 
-    That is a module, or any other object that the import system holds as
-    the module of this name: a module may replace itself in
-    ``sys.modules`` with an object of another type. The same object under
-    another name is an ordinary attribute.
+    A module may replace itself in ``sys.modules`` with an object of
+    another type, which is then the module of that name. The same object
+    under another name is an ordinary attribute.
 
     Args:
-        candidate: The object that a dotted name led to.
+        candidate: The object that a dotted name led to, not a module.
         name: The absolute dotted name that led to it.
 
     Returns:
-        ``True`` for a module, ``False`` for any other attribute.
+        ``True`` for the object of a module that replaced itself.
     """
-    if isinstance(candidate, types.ModuleType):
-        return True
-
     # A `None` in `sys.modules` blocks an import, it is not a module.
     return candidate is not None and sys.modules.get(name) is candidate
 
@@ -287,11 +314,19 @@ def import_global(  # noqa: C901
                     f'{type(effective_level).__name__}: {effective_level!r}'
                 )
 
+            package: str = ''
             try:
                 _check_level(level, globals_)
+                # The import reads the package from a scope that holds the
+                # one answer, which the lookup in `sys.modules` uses too.
+                scope: dict[str, typing.Any] = globals_
+                if level > 0:
+                    package = _package(globals_)
+                    scope = {'__package__': package}
+
                 module = __import__(
                     name=name_parts[0] or '.',
-                    globals=globals_,
+                    globals=scope,
                     locals=locals_,
                     fromlist=name_parts[1:],
                     level=max(level, 0),
@@ -314,8 +349,8 @@ def import_global(  # noqa: C901
             # A dotted name can end at a class, a function or a constant.
             # Importing "everything" from one of those would copy its
             # methods into the scope, or nothing at all.
-            if not _is_module(
-                module, _absolute_name(name_parts, level, globals_)
+            if not isinstance(module, types.ModuleType) and not _is_registered(
+                module, _absolute_name(name_parts, level, package)
             ):
                 raise ImportError(f'{name} is not a module')
 
