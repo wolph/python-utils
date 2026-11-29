@@ -1715,9 +1715,11 @@ class UniqueList(list[HT]):
         # select the same positions.
         indices = _resolved_slice(indices)
         # The values next, because producing them can change the list. The
-        # items to replace are read after that.
+        # items to replace are read after that, from the list itself and not
+        # through `__getitem__`, which a subclass can override to show other
+        # items than the ones the assignment replaces.
         new_values: list[HT] = list(values)
-        old_values: list[HT] = self[indices]
+        old_values: list[HT] = super().__getitem__(indices)
         replaced: set[HT] = set(old_values)
         duplicates: set[HT] = self._find_duplicates(
             new_values, replaced=replaced
@@ -1757,9 +1759,10 @@ class UniqueList(list[HT]):
                 `on_duplicate` is set to 'raise'.
         """
         # Read once, so that the lookup and the assignment below use the
-        # same position.
+        # same position. The item is read from the list itself, as in
+        # `_set_slice`.
         index = _resolved_index(index)
-        old_value: HT = self[index]
+        old_value: HT = super().__getitem__(index)
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
             if self._duplicate_policy() == 'raise':
@@ -1794,14 +1797,15 @@ class UniqueList(list[HT]):
                 to delete the item(s) at.
         """
         # The index or the parts of the slice are read once, so that the
-        # lookup and the deletion below select the same items.
+        # lookup and the deletion below select the same items. The items
+        # are read from the list itself, as in `_set_slice`.
         removed: list[HT]
         if isinstance(index, slice):
             index = _resolved_slice(index)
-            removed = self[index]
+            removed = super().__getitem__(index)
         else:
             index = _resolved_index(index)
-            removed = [self[index]]
+            removed = [super().__getitem__(index)]
 
         # The list first, then the membership, like every other mutator.
         super().__delitem__(index)
