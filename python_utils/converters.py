@@ -49,6 +49,15 @@ def _can_search(regexp: object, input_: str | bytes) -> bool:
     return isinstance(pattern, str) == isinstance(input_, str)
 
 
+def _is_text(input_: object) -> bool:
+    """Tell whether ``input_`` is ``str`` or ``bytes``.
+
+    The converters annotate their input as ``str``, but other types reach
+    them, so the test takes a plain ``object``.
+    """
+    return isinstance(input_, (str, bytes))
+
+
 def to_int(
     input_: str | None = None,
     default: int = 0,
@@ -87,13 +96,15 @@ def to_int(
 
     ``regexp=True`` and a pattern string search ``str`` input. A compiled
     ``bytes`` pattern, such as ``re.compile(rb'(\d+)')``, searches
-    ``bytes``. Other input cannot be searched: the search raises
-    ``TypeError``, which the default ``exception`` tuple turns into the
-    default. Empty input that the regexp cannot search, such as ``b''``
-    with ``regexp=True``, is converted without a search, as in 4.2.2, so
-    ``int()`` and the ``exception`` tuple decide. A string in which the
-    regexp finds nothing gives the default, even when the string as a whole
-    is a number:
+    ``bytes``, and also ``bytearray`` and ``memoryview``. Other input cannot
+    be searched: the search raises ``TypeError``, which the default
+    ``exception`` tuple turns into the default. Empty input that the regexp
+    cannot search, such as ``b''`` with ``regexp=True``, is converted
+    without a search, as in 4.2.2, so ``int()`` and the ``exception`` tuple
+    decide. A ``str`` or ``bytes`` in which the regexp finds nothing gives
+    the default, even when the string as a whole is a number. Other input
+    without a match, such as a ``bytearray``, is converted as a whole, as in
+    4.2.2:
 
     >>> to_int('42', regexp=r'id=(\d+)', default=-1)
     -1
@@ -189,16 +200,19 @@ def to_int(
         ):
             match: re.Match[str] | None = regexp.search(input_)
             if match is None:
-                # The caller asked for the pattern, so input without it is
-                # not converted as a whole.
-                return default
-
-            # A pattern without a capture group has no last group, so the
-            # whole match is the value. The same goes for a last group that
-            # took no part in the match, which is ``None``.
-            groups: tuple[str | None, ...] = match.groups()
-            last: str | None = groups[-1] if groups else None
-            input_ = match.group(0) if last is None else last
+                # The caller asked for the pattern, so text without it is
+                # not converted as a whole. Other input that the pattern
+                # can search, such as a ``bytearray``, is converted as it
+                # is, as in 4.2.2.
+                if _is_text(input_):
+                    return default
+            else:
+                # A pattern without a capture group has no last group, so
+                # the whole match is the value. The same goes for a last
+                # group that took no part in the match, which is ``None``.
+                groups: tuple[str | None, ...] = match.groups()
+                last: str | None = groups[-1] if groups else None
+                input_ = match.group(0) if last is None else last
 
         if input_ is None:
             return default
@@ -248,10 +262,12 @@ def to_float(
 
     ``regexp=True`` and a pattern string search ``str`` input. A compiled
     ``bytes`` pattern, such as ``re.compile(rb'(\d+)')``, searches
-    ``bytes``. Other input cannot be searched: the search raises
-    ``TypeError``, which the default ``exception`` tuple turns into the
-    default. A string in which the regexp finds nothing gives the default,
-    even when the string as a whole is a number:
+    ``bytes``, and also ``bytearray`` and ``memoryview``. Other input cannot
+    be searched: the search raises ``TypeError``, which the default
+    ``exception`` tuple turns into the default. A ``str`` or ``bytes`` in
+    which the regexp finds nothing gives the default, even when the string
+    as a whole is a number. Other input without a match, such as a
+    ``bytearray``, is converted as a whole, as in 4.2.2:
 
     >>> to_float('inf'), to_float('inf', regexp=True)
     (inf, 0)
@@ -324,15 +340,18 @@ def to_float(
         if regexp:
             match: re.Match[str] | None = regexp.search(input_)
             if match is None:
-                # The caller asked for the pattern, so input without it is
-                # not converted as a whole.
-                return default
-
-            # A pattern without a capture group has no first group, so the
-            # whole match is the value. The same goes for a first group that
-            # took no part in the match, which is ``None``.
-            first: str | None = match.group(1) if match.groups() else None
-            input_ = match.group(0) if first is None else first
+                # The caller asked for the pattern, so text without it is
+                # not converted as a whole. Other input that the pattern
+                # can search, such as a ``bytearray``, is converted as it
+                # is, as in 4.2.2.
+                if _is_text(input_):
+                    return default
+            else:
+                # A pattern without a capture group has no first group, so
+                # the whole match is the value. The same goes for a first
+                # group that took no part in the match, which is ``None``.
+                first: str | None = match.group(1) if match.groups() else None
+                input_ = match.group(0) if first is None else first
         return float(input_)
     except exception:
         return default

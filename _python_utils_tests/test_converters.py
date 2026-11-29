@@ -335,6 +335,38 @@ def test_to_int_and_to_float_regexp_bytes() -> None:
     assert _to_float(b'42', regexp=pattern, default=-1) == -1
 
 
+def _byte_array(data: bytes) -> 'array.array[int]':
+    """Hold ``data`` in an ``array.array`` of signed bytes."""
+    return array.array('b', data)
+
+
+@pytest.mark.parametrize(
+    'make',
+    [bytearray, memoryview, _byte_array],
+    ids=['bytearray', 'memoryview', 'array'],
+)
+def test_to_int_and_to_float_regexp_other_buffers(
+    make: typing.Callable[[bytes], object],
+) -> None:
+    """Convert other searchable input without a match, as 4.2.2 did.
+
+    The default for input without the pattern is for ``str`` and ``bytes``
+    only (C12, review CVF-05). Other input that a ``bytes`` pattern can
+    search falls through to the conversion when the pattern is not in it.
+    """
+    pattern: re.Pattern[bytes] = re.compile(rb'id=(\d+)')
+    assert _to_int(make(b'42'), default=-1, regexp=pattern) == 42
+    assert _to_int(make(b'42'), -1, (), pattern) == 42
+    assert _to_float(make(b'4.5'), default=-1, regexp=pattern) == 4.5
+    assert _to_float(make(b'4.5'), -1, (), pattern) == 4.5
+    # A match still supplies the value.
+    assert _to_int(make(b'id=7'), default=-1, regexp=pattern) == 7
+    assert _to_float(make(b'id=7'), default=-1, regexp=pattern) == 7.0
+    # Empty input is converted as well, so ``float()`` refuses it.
+    with pytest.raises(ValueError):
+        _to_float(make(b''), -1, (), pattern)
+
+
 @pytest.mark.parametrize(
     ('input_', 'regexp'),
     [

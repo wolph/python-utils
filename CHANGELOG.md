@@ -64,7 +64,10 @@
   returns the default `0`. Empty input that the regexp cannot search, such
   as `b''` with `regexp=True`, is still converted without a search, so
   `to_int(b'', default=9, exception=(ValueError,), regexp=True)` returns `9`
-  as in 4.2.2.
+  as in 4.2.2. Other input that a `bytes` pattern can search, such as a
+  `bytearray` or `memoryview`, is still converted as a whole when the
+  pattern is not in it: `to_int(bytearray(b'42'), default=-1,
+  regexp=re.compile(rb'id=(\d+)'))` returns `42` as in 4.2.2.
 - Use the whole match in `to_int` and `to_float` when the chosen group of
   the regexp took no part in the match.
   `to_int('12', regexp=r'(\d+)|(a)', default=-1)` and
