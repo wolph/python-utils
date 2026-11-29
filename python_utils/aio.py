@@ -376,11 +376,16 @@ def _has_builtin_arithmetic(value: object) -> bool:
 
     That is a value of ``int``, ``bool``, ``float``, ``complex``,
     ``Decimal`` or ``Fraction``, or of a subclass that inherits the sums
-    and products of that type. A subclass that defines its own, and a
-    number of any other class, can rely on its own ``__add__`` in a way
-    that the formula does not respect.
+    and products of that type, and any ``float`` subclass. Another subclass
+    that defines its own, and a number of any other class, can rely on its
+    own ``__add__`` in a way that the formula does not respect.
     """
     if type(value) in _BUILTIN_NUMBERS:
+        return True
+    # A float converts exactly whatever arithmetic its class defines, so a
+    # float subclass such as `numpy.float64` keeps the exact float count,
+    # which ends where adding the step to a large float changes nothing.
+    if isinstance(value, float):
         return True
     # Imported lazily, only a number of another type needs it.
     import fractions

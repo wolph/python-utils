@@ -168,13 +168,16 @@
   with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked
   against `stop` as the value of the formula, and also as it was passed
   in, so a `start` past `stop` yields nothing, as in 4.2.2, where its
-  float or the decimal context rounds it back. A number whose class
-  defines its own `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of
-  a class that is not built in, is still counted by adding the step again
-  and again, as in 4.2.2, with the new checks of the arguments. Such a
-  count can still miss its `stop`, as in 4.2.2: a `float` subclass with an
-  `__add__` of its own that counts from `1e16` in steps of `1` towards a
-  `stop` of `1e16 + 4` yields `1e16` forever.
+  float or the decimal context rounds it back. A `float` subclass, such as
+  `numpy.float64`, is part of the exact float count whatever arithmetic it
+  defines, because a float converts exactly: one that counts from `1e16` in
+  steps of `1` towards a `stop` of `1e16 + 4` with an `__add__` of its own
+  yielded `1e16` forever in 4.2.2 and now ends, and its values after the
+  first are plain floats. Another number whose class defines its own
+  `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of a class that
+  is not built in, such as `numpy.float32`, is still counted by adding the
+  step again and again, as in 4.2.2, with the new checks of the arguments,
+  so such a count can still miss its `stop`.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
