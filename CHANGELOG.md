@@ -149,6 +149,17 @@
     `opt()` with the options of the log method. They name the caller, and
     of a class-body logger they keep the bound values and the patchers, not
     its other `opt()` options.
+  - A subclass that overrides `_log_kwargs` still sends its keywords to
+    `loguru` with every call, as in 4.2.2, ordinary and translated calls
+    alike, and `loguru` adds them to the extra of the record. With an
+    override that returns `{'tenant': 'a'}`, `l.info('pct %s', 5)` logged
+    `'pct %s'` with the extra `{'tenant': 'a'}` in 4.2.2 and logs `'pct 5'`
+    with that extra now, and `l.info('x', extra={'b': 1})` gave the extra
+    `{'tenant': 'a'}` and gives `{'b': 1, 'tenant': 'a'}` now, because the
+    `exc_info` and `extra` of the caller are translated as above. The
+    `_log_kwargs` of `Logurud` itself returned `{'extra': extra}` for an
+    `extra` in 4.2.2 and returns `{}` now, so an override that adds to
+    the keywords of its parent no longer nests the `extra` of the caller.
 - Reject a class that cannot be raised in `raise_exception` (S20).
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The
