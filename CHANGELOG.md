@@ -34,10 +34,12 @@
   `{'a': [{'BcD': 1}]}` in 4.2.2 and now returns `{'a': [{'bc_d': 1}]}`.
   Only values whose type is exactly `list` or `tuple` are walked, and they
   come back as a new `list` or `tuple`. Subclasses of them, such as named
-  tuples, are left untouched. A `dict`, `list` or `tuple` that the data
-  refers to more than once is converted once per reference, as 4.2.2 did
-  for dicts, so every place in the result holds an independent copy. A
-  `dict` subclass still comes back as a plain `dict` and other mapping
+  tuples, are left untouched. A `dict` that the data refers to more than
+  once is converted once per reference, as in 4.2.2, so every place in the
+  result holds an independent copy. A `list` or `tuple` that the data refers
+  to more than once is converted once and shared, as 4.2.2 shared it
+  unchanged, so a list that is shared at every level does not cost twice as
+  much per level. A `dict` subclass still comes back as a plain `dict` and other mapping
   types are still returned unconverted, which the docstring now states.
 - Cap the months of `timesince` at eleven inside a year.
   `timesince(datetime.timedelta(days=360))` returned `'12 months ago'` in
