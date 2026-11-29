@@ -569,7 +569,7 @@ def test_apply_recursive_shared_dict_matches_4_2_2() -> None:
 def test_apply_recursive_shared_sequence_is_converted_once(
     kind: type[typing.Any],
 ) -> None:
-    """Convert a list or tuple that is referred to twice once (R3-03).
+    """Convert a list or tuple that is referred to twice once (B19, CVF-03).
 
     4.2.2 returned lists and tuples unchanged, so every reference shared
     one object. The converted one is shared the same way, and ``function``
