@@ -137,7 +137,9 @@
   `-900`, `0` and `900`, as it did in 4.2.2. The first value is `start` as
   it was passed in on every path, so `acount(1, Decimal('0.5'))` starts
   with the int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked
-  against `stop` as the value of the formula.
+  against `stop` as the value of the formula, and also as it was passed
+  in, so a `start` past `stop` yields nothing, as in 4.2.2, where its
+  float or the decimal context rounds it back.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values

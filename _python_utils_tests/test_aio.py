@@ -995,6 +995,61 @@ async def test_acount_decimal_start_past_stop_before_rounding(
         assert await count(start, step, stop) == []
 
 
+class _Bound:
+    """An ordered stop that is no int, float, ``Fraction`` or ``Decimal``.
+
+    A float count compares a value of the formula exactly only with a stop
+    of those four types. This one is compared with the rounded float.
+    """
+
+    def __init__(self, value: fractions.Fraction) -> None:
+        """Store the exact bound."""
+        self.value: fractions.Fraction = value
+
+    def __repr__(self) -> str:
+        """Show the exact bound."""
+        return f'_Bound({self.value})'
+
+    def __le__(self, other: types.Any) -> bool:
+        """Compare the exact bound."""
+        result: bool = self.value <= other
+        return result
+
+    def __ge__(self, other: types.Any) -> bool:
+        """Compare the exact bound."""
+        result: bool = self.value >= other
+        return result
+
+
+#: An int that the float of is one below: 2**53 + 1 rounds to 2**53.
+ROUNDS_DOWN: int = 2**53 + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop',
+    [
+        (ROUNDS_DOWN, 0.5, fractions.Fraction(2 * ROUNDS_DOWN - 1, 2)),
+        (-ROUNDS_DOWN, -0.5, fractions.Fraction(1 - 2 * ROUNDS_DOWN, 2)),
+        (
+            fractions.Fraction(1, 3),
+            0.1,
+            fractions.Fraction(1, 3) - fractions.Fraction(1, 10**30),
+        ),
+    ],
+    ids=['int_up', 'int_down', 'fraction_up'],
+)
+async def test_acount_float_start_past_other_stop_before_rounding(
+    start: types.Any, step: float, stop: fractions.Fraction
+) -> None:
+    """Yield nothing for a start past a stop that its float falls short of."""
+    # The float of the start is short of the stop, the start itself, which
+    # would be yielded, is past it. As a `Fraction` the stop is compared
+    # exactly, behind `_Bound` only the float is.
+    assert await count(start, step, stop) == []
+    assert await count(start, step, _Bound(stop)) == []
+
+
 @pytest.mark.asyncio
 async def test_acount_first_decimal_is_checked_in_the_context() -> None:
     """Signal a start that the context has to round, as for later values."""
