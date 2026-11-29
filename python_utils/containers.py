@@ -1486,8 +1486,9 @@ class UniqueList(list[HT]):
         The set is rebuilt from the list when the value cannot be removed
         from it. That happens when the value changed its hash after it was
         added, and when its `__hash__` or `__eq__` raises. The rebuild
-        reads the items that the list stores and not `__iter__`, which a
-        subclass can override to show other items.
+        reads the items that the list stores through the `__iter__` of
+        `list` itself, which neither a subclass nor a list base after this
+        class can override to show other items.
 
         The value has left the list by now, so nothing here may raise. When
         the rebuild fails as well the set stays as it is.
@@ -1495,11 +1496,12 @@ class UniqueList(list[HT]):
         Args:
             value (HT): The value that was removed from the list.
         """
+        base: type[list[HT]] = list
         try:
             self._set.remove(value)
         except Exception:  # noqa: BLE001
             with contextlib.suppress(Exception):
-                self._set = set(super().__iter__())
+                self._set = set(base.__iter__(self))
 
     def insert(self, index: typing.SupportsIndex, value: HT) -> None:
         """
@@ -1804,11 +1806,13 @@ class UniqueList(list[HT]):
         # select the same positions.
         indices = _resolved_slice(indices)
         # The values next, because producing them can change the list. The
-        # items to replace are read after that, from the list itself and not
-        # through `__getitem__`, which a subclass can override to show other
-        # items than the ones the assignment replaces.
+        # items to replace are read after that, through the `__getitem__` of
+        # `list` itself. A subclass, or a list base after this class, can
+        # override it to show other items than the ones the assignment
+        # replaces.
         new_values: list[HT] = list(values)
-        old_values: list[HT] = super().__getitem__(indices)
+        lookup: typing.Any = vars(list)['__getitem__']
+        old_values: list[HT] = lookup(self, indices)
         replaced: set[HT] = set(old_values)
         duplicates: set[HT] = self._find_duplicates(
             new_values, replaced=replaced
@@ -1854,7 +1858,8 @@ class UniqueList(list[HT]):
         # same position. The item is read from the list itself, as in
         # `_set_slice`.
         index = _resolved_index(index)
-        old_value: HT = super().__getitem__(index)
+        lookup: typing.Any = vars(list)['__getitem__']
+        old_value: HT = lookup(self, index)
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
             if self._duplicate_policy() == 'raise':
@@ -1891,13 +1896,14 @@ class UniqueList(list[HT]):
         # The index or the parts of the slice are read once, so that the
         # lookup and the deletion below select the same items. The items
         # are read from the list itself, as in `_set_slice`.
+        lookup: typing.Any = vars(list)['__getitem__']
         removed: list[HT]
         if isinstance(index, slice):
             index = _resolved_slice(index)
-            removed = super().__getitem__(index)
+            removed = lookup(self, index)
         else:
             index = _resolved_index(index)
-            removed = [super().__getitem__(index)]
+            removed = [lookup(self, index)]
 
         # The list first, then the membership, like every other mutator.
         super().__delitem__(index)
