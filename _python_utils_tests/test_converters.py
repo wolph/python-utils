@@ -1082,6 +1082,8 @@ def test_remap_decimal_nonfinite_value_keeps_its_result() -> None:
 
 
 _DECIMAL_EDGE: decimal.Decimal = decimal.Decimal('9E+999999')
+#: The largest power of ten of the default context.
+_DECIMAL_TENTH: decimal.Decimal = decimal.Decimal('1E+999999')
 _DECIMAL_BELOW_ETINY: tuple[decimal.Decimal, decimal.Decimal] = (
     decimal.Decimal('1E-2000000'),
     decimal.Decimal('2E-2000000'),
@@ -1743,6 +1745,50 @@ def test_remap_decimal_recovery_rounds_once(
         result: decimal.Decimal = _remap(*arguments)
         assert str(result) == expected
         assert _raised(caller) == flags
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'rounding', 'expected'),
+    [
+        (
+            (_DECIMAL_TENTH, _DECIMAL_TENTH, -_DECIMAL_EDGE, 0, 1),
+            decimal.ROUND_HALF_EVEN,
+            '0',
+        ),
+        (
+            (_DECIMAL_TENTH, _DECIMAL_TENTH, -_DECIMAL_EDGE, 0, 1),
+            decimal.ROUND_FLOOR,
+            '0',
+        ),
+        (
+            (_DECIMAL_TENTH, 0, 2 * _DECIMAL_TENTH, -10, 10),
+            decimal.ROUND_HALF_EVEN,
+            '0',
+        ),
+        (
+            (_DECIMAL_TENTH, 0, 2 * _DECIMAL_TENTH, -10, 10),
+            decimal.ROUND_FLOOR,
+            '-0',
+        ),
+    ],
+    ids=[
+        'zero offset',
+        'zero offset, floor',
+        'cancelling sum',
+        'cancelling sum, floor',
+    ],
+)
+def test_remap_decimal_recovery_keeps_the_sign_of_a_zero(
+    arguments: tuple[object, ...], rounding: str, expected: str
+) -> None:
+    """Give a zero result the sign of the 4.2.2 arithmetic (C5, R3-01).
+
+    4.2.2 divides and then adds ``new_min``, so a zero quotient takes the
+    sign of the sum with ``new_min``. A zero offset over a negative input
+    range is ``-0`` before that addition and ``0`` after it.
+    """
+    with decimal.localcontext(decimal.Context(rounding=rounding)):
+        assert str(_remap(*arguments)) == expected
 
 
 def test_remap_decimal_recovery_keeps_an_empty_range() -> None:
