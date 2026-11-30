@@ -753,6 +753,53 @@ async def test_abatcher_accepts_size_that_equals_an_integer(
     assert batches == expected
 
 
+class _FloatWithIntOfOne(float):
+    """A float whose own ``__int__`` says that it is one."""
+
+    def __int__(self) -> int:
+        """Return one, whatever the value is."""
+        return 1
+
+
+class _IntWithIntOfOne(int):
+    """An int whose own ``__int__`` and ``__index__`` say that it is one."""
+
+    def __int__(self) -> int:
+        """Return one, whatever the value is."""
+        return 1
+
+    def __index__(self) -> int:
+        """Return one, whatever the value is."""
+        return 1
+
+
+#: Sizes of two whose own conversion to an int says one.
+LYING_SIZES: list[typing.Any] = [_FloatWithIntOfOne(2.0), _IntWithIntOfOne(2)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', LYING_SIZES, ids=['float', 'int'])
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_batchers_read_the_stored_value_of_a_size(
+    batch_size: typing.Any, interval: int | None
+) -> None:
+    """Batch by the value a size stores, as the length checks of 4.2.2 did.
+
+    ``int()`` asks a subclass for its own ``__int__``, which says something
+    else here.
+    """
+    expected: list[list[int]] = [[0, 1], [2, 3], [4]]
+    batches: list[list[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), batch_size, interval
+        )
+    ]
+
+    assert batches == expected
+    assert list(python_utils.batcher(range(5), batch_size)) == expected
+
+
 #: An int with more digits than the interpreter converts to text by default.
 UNPRINTABLE: int = 10**5000
 
