@@ -518,16 +518,26 @@ def scale_1024(
         if isinstance(x, decimal.Decimal) and x.is_nan():
             raise ValueError('cannot scale nan')
 
+        # A number that only knows ``__index__`` has no comparison, so it
+        # becomes the int that it stands for first. The type check above
+        # guarantees ``__index__`` where ``__float__`` is missing.
+        number: _aliases.Number = (
+            x
+            if hasattr(kind, '__float__')
+            else operator.index(typing.cast(typing.SupportsIndex, x))
+        )
+
         # Anything else is converted to float once, as 4.1.4 did, so a
         # numeric type without ``__lt__`` keeps working.
         try:
-            exact = float(x)
+            exact = float(number)
         except OverflowError:
             # A number that is too large for a float, such as
             # ``Fraction(10**400)``, counts as infinity with its own sign.
             # It is not zero, so ``<=`` tells the sign, which is the one
-            # comparison that 4.2.2 asked of a number.
-            exact = -math.inf if x <= 0 else math.inf
+            # comparison that 4.2.2 asked of a number, and the int of an
+            # index-only number has it as well.
+            exact = -math.inf if number <= 0 else math.inf
 
         if math.isnan(exact):
             raise ValueError('cannot scale nan')

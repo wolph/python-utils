@@ -93,7 +93,10 @@
   `(1.0, 6)` in 4.2.2 and now returns `(1024.0, 5)`, as the equal `int` does.
 - Give `scale_1024` one outcome for infinity, nan and numbers that round to
   zero. A number that is not a `numbers.Integral` is converted to `float`
-  once, and a number too large for a float counts as infinity.
+  once, and a number too large for a float counts as infinity. A number with
+  `__index__` but without `__float__` is read as the int that `__index__`
+  returns, which also gives the sign of one beyond the float range. Such a
+  number without comparisons raised `TypeError` in 4.2.2 and now scales.
   `scale_1024(float('inf'), 9)` raised `OverflowError` in 4.2.2 and now
   returns `(inf, 8)`, the largest prefix. `scale_1024(float('nan'), 9)`
   raised a `ValueError` about integers and now raises
