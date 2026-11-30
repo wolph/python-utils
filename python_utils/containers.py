@@ -1699,25 +1699,22 @@ class UniqueList(list[HT]):
         The items are those that the list stores, read through the
         `__iter__` of `list` itself, with `write` applied to that copy.
         This runs before the list is written, and the set it returns is
-        installed after the write. When the build fails the membership
-        stays as it is.
+        installed after the write. When the build raises, the error is
+        passed on and the list is not written: a membership that has to be
+        built again from items whose `__hash__` raises cannot be kept in
+        step with the list.
 
         Args:
             write (Callable[[list[HT]], None]): Applies the write to a plain
                 list.
 
         Returns:
-            set[HT]: The new membership set, or the current one when the
-                build fails.
+            set[HT]: The new membership set.
         """
-        members: set[HT] = self._set
         base: type[list[HT]] = list
-        with contextlib.suppress(Exception):
-            items: list[HT] = list(base.__iter__(self))
-            write(items)
-            members = set(items)
-
-        return members
+        items: list[HT] = list(base.__iter__(self))
+        write(items)
+        return set(items)
 
     def _remove_at(
         self,
@@ -1733,7 +1730,8 @@ class UniqueList(list[HT]):
         with its stored hash. When that raises, the item goes back to its
         position in the list and the error is raised, see `_settle`. An
         item that cannot be found in the membership is removed by building
-        it again, see `_rebuilt`.
+        it again, see `_rebuilt`, which raises when the items cannot be
+        hashed.
 
         Args:
             position (int): The position of the item, not negative.
@@ -2000,7 +1998,11 @@ class UniqueList(list[HT]):
         in its own `sort`, however. When the list holds other objects
         after the sort than before it, the set is built from the items
         that the list stores, read through the `__iter__` of `list`
-        itself. When that build fails as well, the set of the start stays.
+        itself, and installed once it is complete. When that build raises,
+        its error is passed on, the list stays sorted and the membership is
+        the set of the moment the sort started. It then disagrees with the
+        list, which an item whose hash breaks in the list causes and which
+        is not supported.
 
         `reverse` is read before the membership is copied, because reading
         it can run code as well: the `__bool__` or `__index__` method of
@@ -2028,13 +2030,11 @@ class UniqueList(list[HT]):
             sort(key=key, reverse=descending)
         finally:
             after: list[HT] = list(base.__iter__(self))
+            self._set = members
             if collections.Counter(map(id, after)) != collections.Counter(
                 map(id, before)
             ):
-                with contextlib.suppress(Exception):
-                    members = set(after)
-
-            self._set = members
+                self._set = set(after)
 
     def _find_duplicates(
         self,
@@ -2303,7 +2303,8 @@ class UniqueList(list[HT]):
         This runs before the list is written. The items are hashed once,
         see `_leaving`, and the new set is the membership without them,
         made with their stored hashes. When they cannot be taken out, the
-        set is built from the items the list will hold, see `_rebuilt`.
+        set is built from the items the list will hold, see `_rebuilt`,
+        and the error of that build is raised.
 
         Args:
             removed (list[HT]): The items that the write removes.
