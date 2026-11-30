@@ -322,18 +322,29 @@ class _PipeReader:
             Whether the thread read up to the token, or the end of the
             pipe, within ``_TPUT_TIMEOUT``.
         """
-        if self.thread.is_alive():
-            os.write(writer, self.token)
-            self.thread.join(timeout=_TPUT_TIMEOUT)
+        try:
+            if self.thread.is_alive():
+                os.write(writer, self.token)
+                self.thread.join(timeout=_TPUT_TIMEOUT)
+        finally:
+            handed_over: bool = self.release()
 
+        return not handed_over and self.done and not self.failed
+
+    def release(self) -> bool:
+        """Close the read end, or hand it to a thread that may still read.
+
+        Returns:
+            Whether the thread got the read end, which it closes once its
+            read returns.
+        """
         with self.lock:
             if self.thread.is_alive() and not self.done:
-                # The thread closes the read end once its read returns.
                 self.abandoned = True
-                return False
+                return True
 
         os.close(self.descriptor)
-        return self.done and not self.failed
+        return False
 
 
 def _capture(command: list[str]) -> bytes:

@@ -914,6 +914,51 @@ def test_tput_whose_reading_fails_to_end(
     assert_pipes_closed(fake)
 
 
+@pytest.mark.parametrize('failing', ['join', 'write'])
+def test_tput_whose_reader_fails_to_finish(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Close the read end when ending the reading fails (PR4-R7-02).
+
+    The reader wrote its token and waited for its thread before it closed
+    the read end or handed it to the thread, so an error in either step
+    left the read end open for good. The thread closes it now, once the
+    pipe ends.
+    """
+    import threading
+    import time
+
+    answers: tuple[bytes, bytes] = (b'100\n', b'40\n')
+    real_write: collections.abc.Callable[[int, bytes], int] = os.write
+
+    def join(self: object, timeout: float | None = None) -> None:
+        raise RuntimeError('interrupted')
+
+    def write(descriptor: int, data: bytes) -> int:
+        if data in answers:
+            return real_write(descriptor, data)
+
+        raise OSError(32, 'Broken pipe')
+
+    if failing == 'join':
+        monkeypatch.setattr(threading.Thread, 'join', join)
+    else:
+        monkeypatch.setattr(os, 'write', write)
+
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = answers
+    assert terminal.get_terminal_size() == (79, 24)
+    deadline: float = time.monotonic() + REAL_TIMEOUT
+    while not all(
+        descriptor in fake.closed for pair in fake.pipes for descriptor in pair
+    ):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+    assert_pipes_closed(fake)
+
+
 def test_tput_whose_output_does_not_end(
     fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
