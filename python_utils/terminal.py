@@ -37,6 +37,9 @@ _DEFAULT: Dimensions = (80, 24)
 #: The seconds that one ``tput`` call gets to answer, and to end once it is
 #: killed. ``get_terminal_size`` is called while a progress bar starts.
 _TPUT_TIMEOUT: float = 1.0
+#: The most bytes of ``tput`` output that are read. A terminal dimension
+#: with its line end fits many times over, and longer output is no answer.
+_TPUT_OUTPUT_LIMIT: int = 64
 
 
 def _has_ioctl() -> bool:
@@ -82,7 +85,8 @@ def _tput(capability: str) -> int:
     ``os.devnull``. No pipe is read until its end, which a descendant of
     ``tput`` that inherits it could hold off for as long as it runs, so
     the wait is for the process alone and its file is read after it has
-    ended.
+    ended. The output counts only when ``tput`` ends with status 0, and
+    at most ``_TPUT_OUTPUT_LIMIT`` bytes of it are read.
 
     Args:
         capability: The terminfo capability, ``cols`` or ``lines``.
@@ -94,8 +98,11 @@ def _tput(capability: str) -> int:
         subprocess.TimeoutExpired: When ``tput`` does not end within
             ``_TPUT_TIMEOUT`` seconds. The process is killed and waited
             for with the same limit.
+        subprocess.CalledProcessError: When ``tput`` ends with another
+            status than 0.
         OSError: When ``tput`` cannot be started.
-        ValueError: When ``tput`` prints something else than a number.
+        ValueError: When ``tput`` prints something else than a number, or
+            more than ``_TPUT_OUTPUT_LIMIT`` bytes.
     """
     import subprocess
     import tempfile
@@ -108,7 +115,7 @@ def _tput(capability: str) -> int:
             stderr=subprocess.DEVNULL,
         )
         try:
-            process.wait(timeout=_TPUT_TIMEOUT)
+            status: int = process.wait(timeout=_TPUT_TIMEOUT)
         except subprocess.TimeoutExpired:
             process.kill()
             # Reap the process, with a limit as well: a process that does
@@ -118,10 +125,20 @@ def _tput(capability: str) -> int:
 
             raise
 
+        if status != 0:
+            raise subprocess.CalledProcessError(status, ['tput', capability])
+
         # The process wrote through a descriptor of its own, which moved
-        # the position of the file that both share.
+        # the position of the file that both share. One byte more than the
+        # limit is read to tell output of the limit from longer output.
         output.seek(0)
-        return int(output.read())
+        answer: bytes = output.read(_TPUT_OUTPUT_LIMIT + 1)
+        if len(answer) > _TPUT_OUTPUT_LIMIT:
+            raise ValueError(
+                f'tput printed more than {_TPUT_OUTPUT_LIMIT} bytes'
+            )
+
+        return int(answer)
 
 
 def _is_usable(size: tuple[int | None, int | None]) -> bool:

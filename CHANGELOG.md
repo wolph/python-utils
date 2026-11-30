@@ -217,7 +217,12 @@
   their end: a `tput` that leaves a process behind with those pipes open,
   such as `sleep 5 &` in a wrapper script, kept 4.2.2 waiting for that
   process, and the answer of `tput` now counts as soon as `tput` itself
-  has ended. The window size of a redirected
+  has ended. The answer counts only when `tput` ends with status 0 and
+  prints at most 64 bytes, of which no more are read: a wrapper that
+  printed `132` and exited with status 1 gave `(132, 132)` from the
+  `tput` lookup in 4.2.2, and so did one that printed `132` followed by a
+  million spaces, after reading all of them. Both now count as no answer.
+  The window size of a redirected
   terminal is read as the unsigned numbers it consists of, so a terminal
   of 40,000 columns by 50 rows on standard error gives `(39999, 50)`.
 - Never return a width or height of zero or less from `get_terminal_size`
