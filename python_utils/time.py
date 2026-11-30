@@ -328,7 +328,9 @@ def _check_precision(precision: datetime.timedelta) -> None:
             f'{_special.describe(precision)}'
         )
     if precision <= datetime.timedelta(0):
-        raise ValueError(f'precision must be positive, not {precision!r}')
+        raise ValueError(
+            f'precision must be positive, not {_special.describe(precision)}'
+        )
 
 
 def _truncate_timedelta(

@@ -442,6 +442,24 @@ async def test_acount_rejects_start_and_step_that_are_no_number(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('position', ['start', 'step'])
+async def test_acount_rejects_list_beyond_the_recursion_limit(
+    position: str,
+) -> None:
+    """Raise the ``TypeError`` of a list whose ``repr`` raises."""
+    # A million levels are beyond the recursion limit and the stack of
+    # every supported interpreter, so `repr` raises `RecursionError`.
+    nested: types.List[types.Any] = []
+    for _ in range(10**6):
+        nested = [nested]
+    arguments: types.Dict[str, types.Any] = {'start': 0, 'step': 1}
+    arguments[position] = nested
+
+    with pytest.raises(TypeError, match=f'{position} must be a number'):
+        await count(arguments['start'], arguments['step'])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'start,step', [(0, 1), (0.0, 1.0), (decimal.Decimal(0), 1)]
 )
