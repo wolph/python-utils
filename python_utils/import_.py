@@ -131,11 +131,13 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
 
         return parent, parent
 
+    # The warning of the import system, from the frame of `import_global`,
+    # which called `__import__` and got this warning from it in 4.2.2.
     warnings.warn(
         "can't resolve package from __spec__ or __package__, falling back on "
         '__name__ and __path__',
         ImportWarning,
-        stacklevel=3,
+        stacklevel=2,
     )
     name: object = globals_['__name__']
     if not isinstance(name, str):

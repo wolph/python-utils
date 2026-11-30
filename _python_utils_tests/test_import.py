@@ -1421,6 +1421,42 @@ def test_import_global_spec_that_differs_under_warnings_as_errors() -> None:
     assert spec.reads == 1
 
 
+@pytest.mark.parametrize(
+    'scope',
+    [
+        {'__name__': 'python_utils.spam'},
+        {'__name__': 'python_utils', '__path__': []},
+        {'__name__': 'python_utils.spam', '__package__': None},
+    ],
+    ids=['name', 'path', 'no package'],
+)
+def test_import_global_scope_without_package_warns_as_python_does(
+    scope: dict[str, types.Any],
+) -> None:
+    """Warn from ``import_global`` itself, as the import system did.
+
+    Without ``__package__`` and ``__spec__`` the package comes from
+    ``__name__`` with the ``ImportWarning`` of the import system, which
+    4.2.2 got from its ``__import__`` call in ``import_global``. The
+    warning of ``import_global`` named the frame of its caller instead,
+    so a filter for the module ``python_utils.import_`` missed it
+    (PR4-R6-03).
+    """
+    import warnings
+
+    expected: list[tuple[type[Warning], str]] = native_warnings(scope)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        import_.import_global(
+            '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+        )
+
+    assert [
+        (warning.category, str(warning.message)) for warning in caught
+    ] == expected
+    assert [warning.filename for warning in caught] == [import_.__file__]
+
+
 class OddSpec:
     """A module spec whose parent is not a string."""
 
