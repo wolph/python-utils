@@ -94,7 +94,11 @@ computed exactly and the result is rounded once in the current context.
 Numbers further apart are computed in the widest exponent range at the
 precision of the context instead, rounding every operation, which can round
 a subnormal result twice. The bound keeps a crafted operand from forcing a
-computation with millions of digits. That works while every intermediate value
+computation with millions of digits. The roundings of that wide computation
+before the quotient, and the conversion of a `Fraction` for the exact
+computation, set the flags of the context but raise none of its traps, so a
+trapped `decimal.Inexact` raises for the quotient, the sum with `new_min` or
+the final value only. That works while every intermediate value
 of the 4.2.2 arithmetic fits the widest exponent range that `decimal` has,
 `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. An intermediate value beyond
 it signals `decimal.Overflow` or `decimal.Underflow` in the current context,
