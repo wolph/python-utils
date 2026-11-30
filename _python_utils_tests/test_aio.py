@@ -1434,6 +1434,107 @@ async def test_acount_float_count_reads_the_ratio_of_the_base_class(
     assert type(items[0]) is type(start)
 
 
+class _FloatSayingInfinity(float):
+    """A float whose own ``__float__`` says that it is infinite."""
+
+    def __float__(self) -> float:
+        """Return infinity, whatever the value is."""
+        return float('inf')
+
+
+class _FloatSayingNan(float):
+    """A float whose own ``__float__`` says that it is nan."""
+
+    def __float__(self) -> float:
+        """Return nan, whatever the value is."""
+        return float('nan')
+
+
+class _FloatSayingOne(float):
+    """A float whose own ``__float__`` says that it is one."""
+
+    def __float__(self) -> float:
+        """Return one, whatever the value is."""
+        return 1.0
+
+
+class _IntSayingInfinity(int):
+    """An int whose own ``__float__`` says that it is infinite."""
+
+    def __float__(self) -> float:
+        """Return infinity, whatever the value is."""
+        return float('inf')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (_FloatSayingInfinity(0.0), 1.0, 2.0, [0.0, 1.0]),
+        (_FloatSayingNan(0.0), 1.0, 2.0, [0.0, 1.0]),
+        (0.0, _FloatSayingInfinity(1.0), 2.0, [0.0, 1.0]),
+        (0.0, _FloatSayingNan(1.0), 2.0, [0.0, 1.0]),
+        (0.0, _IntSayingInfinity(1), 2.0, [0.0, 1.0]),
+        (0.0, 1.0, _FloatSayingInfinity(2.0), [0.0, 1.0]),
+        (0.0, 1.0, _FloatSayingNan(2.0), [0.0, 1.0]),
+        (0.0, 1.0, _FloatSayingOne(float('inf')), [0.0, 1.0, 2.0, 3.0]),
+    ],
+    ids=[
+        'start_says_inf',
+        'start_says_nan',
+        'step_says_inf',
+        'step_says_nan',
+        'int_step_says_inf',
+        'stop_says_inf',
+        'stop_says_nan',
+        'infinite_stop_says_one',
+    ],
+)
+async def test_acount_float_count_reads_the_stored_value(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Check and count a subclass by its stored value, not its float.
+
+    The sums of 4.2.2 read the value that a float or an int stores. The
+    ``__float__`` of a subclass, which ``math.isfinite`` and ``math.isnan``
+    call on PyPy, has no say in the checks either.
+    """
+    items: types.List[types.Any] = await count(start, step, stop, limit=4)
+
+    assert items == expected
+    # The first value is `start` as it was passed in.
+    assert items[0] is start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,message',
+    [
+        (_FloatSayingOne(float('inf')), 1.0, 2.0, 'start must be finite'),
+        (_FloatSayingOne(float('nan')), 1.0, 2.0, 'start must be finite'),
+        (0.0, _FloatSayingOne(float('inf')), 2.0, 'step must be finite'),
+        (0.0, _FloatSayingOne(float('nan')), 2.0, 'step must be finite'),
+        (0.0, 1.0, _FloatSayingOne(float('nan')), 'stop must not be nan'),
+    ],
+    ids=[
+        'infinite_start',
+        'nan_start',
+        'infinite_step',
+        'nan_step',
+        'nan_stop',
+    ],
+)
+async def test_acount_rejects_stored_value_whatever_its_float_says(
+    start: types.Any, step: types.Any, stop: types.Any, message: str
+) -> None:
+    """Refuse a subclass that stores nan or infinity and says it is one."""
+    with pytest.raises(ValueError, match=message):
+        await first_value(start, step, stop)
+
+
 class _TruthyZero(float):
     """A float zero that is true by its own ``__bool__``."""
 

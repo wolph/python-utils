@@ -44,6 +44,31 @@ def describe(value: object) -> str:
         return f'<{type(value).__name__} without a printable value>'
 
 
+def stored_number(value: typing.Any) -> typing.Any:
+    """Return an int or a float of any subclass as the plain one it stores.
+
+    The sums and the comparisons of a float or an int read the value that
+    is stored in it. ``float()``, and ``math.isfinite`` on PyPy, ask a
+    subclass for its own ``__float__`` instead, which can say something
+    else. The methods of the base class read the stored value, so a check
+    that goes through this function sees what the arithmetic sees. Every
+    other value is returned as it is.
+
+    >>> class Lying(float):
+    ...     def __float__(self) -> float:
+    ...         return float('inf')
+    >>> stored_number(Lying(2.0))
+    2.0
+    >>> type(stored_number(True))
+    <class 'int'>
+    """
+    if isinstance(value, float):
+        return float.__float__(value)
+    if isinstance(value, int):
+        return int.__index__(value)
+    return value
+
+
 def is_nan(value: typing.Any) -> bool:
     """Tell whether a value is nan, without comparing a ``Decimal``.
 
@@ -52,7 +77,8 @@ def is_nan(value: typing.Any) -> bool:
     nan raises ``decimal.InvalidOperation``, and for a signalling nan
     ``==`` and ``!=`` raise it as well. A float is read by ``math.isnan``
     and an int or a ``Fraction`` is never nan, so the comparison of a
-    subclass, which can ask its own numerator, plays no part for them.
+    subclass, which can ask its own numerator, plays no part for them. A
+    float is the one it stores, whatever its ``__float__`` says.
 
     Args:
         value: The value to check, of any type.
@@ -69,7 +95,7 @@ def is_nan(value: typing.Any) -> bool:
     if isinstance(value, decimal.Decimal):
         return value.is_nan()
     if isinstance(value, float):
-        return math.isnan(value)
+        return math.isnan(float.__float__(value))
     if isinstance(value, numbers.Rational):
         return False
     return bool(value != value)

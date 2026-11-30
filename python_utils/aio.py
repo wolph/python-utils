@@ -27,7 +27,12 @@ _C = typing.TypeVar('_C', bound=collections.abc.Collection[typing.Any])
 
 
 def _is_finite(value: typing.Any) -> bool:
-    """Tell whether a counter argument is neither nan nor infinite."""
+    """Tell whether a counter argument is neither nan nor infinite.
+
+    An int or a float is judged by the value it stores, which is the one
+    that the count adds up, whatever the ``__float__`` of a subclass says.
+    """
+    value = _special.stored_number(value)
     if isinstance(value, int):
         # An int is always finite, and it can be too large for `isfinite`.
         return True
@@ -86,7 +91,7 @@ def _check_count_arguments(
         return
     if _special.is_nan(stop):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
-    if not _plain_number(step):
+    if not _special.stored_number(step):
         _refuse_zero_step(step)
 
 
@@ -95,20 +100,6 @@ def _refuse_zero_step(step: typing.Any) -> typing.NoReturn:
     raise ValueError(
         f'step must not be zero when stop is given: {_special.describe(step)}'
     )
-
-
-def _plain_number(value: typing.Any) -> typing.Any:
-    """Return an int or a float of any subclass as a plain int or float.
-
-    The conversion of the base class reads the stored value, so a subclass
-    whose ``__bool__`` or ordering says otherwise has no say in the checks
-    that use it. Every other value is returned as it is.
-    """
-    if isinstance(value, float):
-        return float.__float__(value)
-    if isinstance(value, int):
-        return int.__index__(value)
-    return value
 
 
 def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
@@ -161,7 +152,7 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
 
     if isinstance(stop, (fractions.Fraction, decimal.Decimal)):
         return stop
-    if isinstance(stop, float) and not math.isfinite(stop):
+    if isinstance(stop, float) and not math.isfinite(float.__float__(stop)):
         # Infinity has no ratio, and a plain one compares with a Fraction.
         return float.__float__(stop)
     if isinstance(stop, (int, float)):
