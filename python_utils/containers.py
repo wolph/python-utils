@@ -1766,10 +1766,13 @@ class UniqueList(list[HT]):
         """
         Removes a value from the list.
 
-        The first item that equals the value is found by the search of
-        `list`. It leaves the membership first and the list after that, see
-        `_withdraw`. A value that is not in the list raises the error of
-        `list.remove`, after a second search on a plain copy of the items.
+        The stored items are searched once, in order, as `list.remove`
+        does: an item that is the value itself matches without a
+        comparison, and otherwise `item == value` decides, with the item on
+        the left. The error of a comparison is passed on as it is. The item
+        that matches leaves the membership first and the list after that,
+        see `_withdraw`. A value that is not in the list raises the error
+        of `list.remove`, without another comparison.
 
         Args:
             value (HT): The value to remove.
@@ -1777,29 +1780,37 @@ class UniqueList(list[HT]):
         Raises:
             ValueError: If the value is not in the list.
         """
-        # The search of the list itself. The item that it finds leaves the
-        # membership first and the list after that, by its position, see
-        # `_withdraw`.
-        search: typing.Any = vars(list)['index']
-        try:
-            position: int = search(self, value)
-        except ValueError:
-            # A value that is not there, or an `__eq__` that raised. A plain
-            # copy of the items raises the error that `list.remove` raises
-            # for either. The list itself is neither searched nor written
-            # again.
-            base: type[list[HT]] = list
-            list(base.__iter__(self)).remove(value)
-            raise
+        base: type[list[HT]] = list
+        found: tuple[int, HT] | None = next(
+            (
+                (position, item)
+                for position, item in enumerate(base.__iter__(self))
+                if item is value or item == value
+            ),
+            None,
+        )
+        if found is None:
+            # An empty list raises the error of a miss and compares nothing.
+            # Its `remove` always raises here, which the type says.
+            empty: list[HT] = []
+            missing: collections.abc.Callable[[HT], typing.NoReturn] = (
+                typing.cast(
+                    'collections.abc.Callable[[HT], typing.NoReturn]',
+                    empty.remove,
+                )
+            )
+            missing(value)
 
-        lookup: typing.Any = vars(list)['__getitem__']
+        position: int
+        item: HT
+        position, item = found
 
         def write(items: list[HT]) -> None:
             """Remove the item from a plain list."""
             del items[position]
 
         undo: collections.abc.Callable[[], None] = self._withdraw(
-            [lookup(self, position)], write
+            [item], write
         )
         try:
             super().__delitem__(position)
