@@ -873,6 +873,84 @@ def test_import_global_target_that_is_none(
     assert scope == {}
 
 
+@pytest.fixture
+def pretender(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Register ``python_utils_pretender_fixture.sub`` and return it.
+
+    Its ``fake`` is a ``Mock`` with the module type as its spec, so
+    ``isinstance`` takes it for a module, and ``sys.modules`` does not hold
+    it. Its ``real`` is an unregistered instance of a subclass of the module
+    type.
+    """
+    from unittest import mock
+
+    class Lazy(ModuleType):
+        """A subclass of the module type, as a lazy loader makes."""
+
+    package: ModuleType = ModuleType('python_utils_pretender_fixture')
+    package.__dict__['__path__'] = []
+    module: ModuleType = ModuleType(f'{package.__name__}.sub')
+    package.__dict__['sub'] = module
+    module.__dict__['fake'] = mock.Mock(spec=ModuleType)
+    real: Lazy = Lazy(f'{module.__name__}.real')
+    real.__dict__['spam'] = 'spam'
+    module.__dict__['real'] = real
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ('name', 'globals_'),
+    [
+        ('python_utils_pretender_fixture.sub.fake', {'__name__': __name__}),
+        ('.sub.fake', {'__package__': 'python_utils_pretender_fixture'}),
+    ],
+)
+def test_import_global_object_that_reports_the_module_class(
+    pretender: ModuleType, name: str, globals_: dict[str, types.Any]
+) -> None:
+    """Raise ``ImportError`` for an object that only claims to be a module.
+
+    ``isinstance`` honours the ``__class__`` that an object reports, so a
+    ``Mock`` with the module type as its spec passed the check and its
+    public methods, ``assert_called`` among them, were copied into the
+    scope. The type of the object decides (S17, review PR4-R5-02).
+    """
+    scope: dict[str, types.Any] = dict(globals_)
+    with pytest.raises(ImportError, match=f'{name} is not a module'):
+        import_.import_global(name, locals_={}, globals_=scope)
+
+    assert scope == globals_
+
+    error: types.Any = import_.import_global(
+        name, exceptions=ImportError, locals_={}, globals_=scope
+    )
+    assert type(error) is ImportError
+    assert scope == globals_
+
+    real_name: str = name.replace('fake', 'real')
+    import_.import_global(real_name, locals_={}, globals_=scope)
+    assert scope == {**globals_, 'spam': 'spam'}
+
+
+def test_import_global_registered_object_that_reports_the_module_class(
+    pretender: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep importing from the object that ``sys.modules`` holds by name.
+
+    The ``Mock`` is a module to the import system once it is registered
+    under the name that is imported, like any other replacement.
+    """
+    name: str = f'{pretender.__name__}.fake'
+    fake: types.Any = pretender.__dict__['fake']
+    fake.spam = 'spam'
+    monkeypatch.setitem(sys.modules, name, fake)
+    scope: dict[str, types.Any] = {}
+    import_.import_global(name, ['spam'], locals_={}, globals_=scope)
+    assert scope == {'spam': 'spam'}
+
+
 class ChangingSpec:
     """A module spec whose parent is another answer on every read.
 
