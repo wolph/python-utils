@@ -280,7 +280,15 @@
   same `ImportError`. An object of another type still counts as a module when `sys.modules` holds it
   under the name that is imported, as it does for a module that replaced
   itself. The same object reached through another name is an attribute and
-  raises the `ImportError`. For a relative name, the package of the scope
+  raises the `ImportError`. The same rules decide whether a step of a
+  dotted name can lead to a submodule: `import_global('pkg.fake.nope')`
+  with `fake` such a `Mock` raised the `AttributeError` of the `Mock`,
+  which has no `__name__`, past `exceptions=ImportError` in 4.2.2, and
+  raises `ImportError` now. A submodule of an object that `sys.modules`
+  holds under the name that led to it is imported under that name, so
+  `import_global('pkg.fake.child')` imports `pkg.fake.child` once
+  `sys.modules` holds such a `Mock` as `pkg.fake`, where 4.2.2 raised the
+  same `AttributeError`. For a relative name, the package of the scope
   is read once, before the import, by the rule of the import system, and
   the import and the lookup in `sys.modules` both use that answer. Only a
   target that is not a module is looked up there, so a scope whose

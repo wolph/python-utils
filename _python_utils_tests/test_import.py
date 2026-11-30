@@ -4,6 +4,7 @@ import builtins
 import collections.abc
 import os
 import pathlib
+import re
 import sys
 import typing
 from types import ModuleType
@@ -950,6 +951,80 @@ def test_import_global_registered_object_that_reports_the_module_class(
     scope: dict[str, types.Any] = {}
     import_.import_global(name, ['spam'], locals_={}, globals_=scope)
     assert scope == {'spam': 'spam'}
+
+
+@pytest.mark.parametrize(
+    ('name', 'globals_'),
+    [
+        (
+            'python_utils_pretender_fixture.sub.fake.nope',
+            {'__name__': __name__},
+        ),
+        ('.sub.fake.nope', {'__package__': 'python_utils_pretender_fixture'}),
+    ],
+)
+def test_import_global_missing_descendant_of_a_module_pretender(
+    pretender: ModuleType, name: str, globals_: dict[str, types.Any]
+) -> None:
+    """Raise ``ImportError`` below an object that claims to be a module.
+
+    The step to a submodule took the ``Mock`` for a module through
+    ``isinstance`` and read its ``__name__``, which the ``Mock`` does not
+    have, so its ``AttributeError`` escaped ``exceptions=ImportError``.
+    The type decides there as well (S17, review PR4-R6-04).
+    """
+    scope: dict[str, types.Any] = dict(globals_)
+    missing: str = re.escape(name.lstrip('.'))
+    with pytest.raises(ImportError, match=f'No module named {missing}$'):
+        import_.import_global(name, locals_={}, globals_=scope)
+
+    error: types.Any = import_.import_global(
+        name, exceptions=ImportError, locals_={}, globals_=scope
+    )
+    assert type(error) is ImportError
+    assert scope == globals_
+
+
+@pytest.mark.parametrize(
+    ('name', 'globals_'),
+    [
+        ('python_utils_pretender_fixture.sub.fake', {'__name__': __name__}),
+        ('.sub.fake', {'__package__': 'python_utils_pretender_fixture'}),
+    ],
+)
+def test_import_global_missing_descendant_of_a_registered_replacement(
+    pretender: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    globals_: dict[str, types.Any],
+) -> None:
+    """Look submodules of a registered replacement up by the name used.
+
+    The ``Mock`` that ``sys.modules`` holds under the imported name is a
+    module to the import system, and its submodules are found under that
+    name, not under a ``__name__`` that the ``Mock`` does not have. A
+    missing one raises the requested ``ImportError`` (S17, review
+    PR4-R6-04).
+    """
+    absolute: str = f'{pretender.__name__}.fake'
+    monkeypatch.setitem(sys.modules, absolute, pretender.__dict__['fake'])
+    child: ModuleType = ModuleType(f'{absolute}.child')
+    child.__dict__['spam'] = 'spam'
+    monkeypatch.setitem(sys.modules, child.__name__, child)
+    scope: dict[str, types.Any] = dict(globals_)
+    import_.import_global(f'{name}.child', locals_={}, globals_=scope)
+    assert scope == {**globals_, 'spam': 'spam'}
+
+    scope = dict(globals_)
+    missing: str = re.escape(f'{name}.nope'.lstrip('.'))
+    with pytest.raises(ImportError, match=f'No module named {missing}$'):
+        import_.import_global(f'{name}.nope', locals_={}, globals_=scope)
+
+    error: types.Any = import_.import_global(
+        f'{name}.nope', exceptions=ImportError, locals_={}, globals_=scope
+    )
+    assert type(error) is ImportError
+    assert scope == globals_
 
 
 class ChangingSpec:
