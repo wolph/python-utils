@@ -186,9 +186,20 @@
   context traps it, as in 4.2.2. The first value is `start` as it was
   passed in on every path, so `acount(1, Decimal('0.5'))` starts with the
   int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked against
-  `stop` as the value of the formula, and also as it was passed
-  in, so a `start` past `stop` yields nothing, as in 4.2.2, where its
-  float or the decimal context rounds it back. A `float` subclass, such as
+  `stop` as it was passed in, so a `start` past `stop` yields nothing, as
+  in 4.2.2, where its float or the decimal context rounds it back. In a
+  count without a `Decimal` it is checked as the value of the formula as
+  well. In a count with a `Decimal` it is not rounded in the decimal
+  context at all: with a precision of 3 and an `Emax` of 2,
+  `acount(Decimal('1000'), Decimal('-1'))` yields `1000`, `999` and `998`,
+  as in 4.2.2, where rounding `1000` to three digits overflows, and with a
+  precision of 3 and rounding up, `acount(Decimal('1.2341'),
+  Decimal('0.1'), stop=Decimal('1.235'))` yields `1.2341`, as in 4.2.2,
+  although it rounds to `1.24`. The value after `start` is computed when
+  it is needed, so where 4.2.2 raised a trapped `Inexact` or `Overflow`
+  for it at the first request, before `start` was handed out, the count
+  now yields `start` first, and a value after it that is past `stop`
+  signals nothing at all. A `float` subclass, such as
   `numpy.float64`, is part of the exact float count whatever arithmetic it
   defines, because a float converts exactly: one that counts from `1e16` in
   steps of `1` towards a `stop` of `1e16 + 4` with an `__add__` of its own
