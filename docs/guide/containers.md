@@ -110,11 +110,12 @@ strict.append(2)        # ValueError: Duplicate value: 2
 ```
 
 Every write hashes the items it adds or removes before it changes the list.
-Item assignment, the deletion of one item, `insert`, `pop` and `remove`
-write the list first and change the internal `set` after it, with the hashes
-stored before. When that change raises, which only an `__eq__` called for
-two items of the same hash can do, the write of the list is taken back by
-position, without hashing or comparing anything, and the error is raised.
+Item assignment, the deletion of one item, `insert`, `append`, `extend`,
+`pop` and `remove` write the list first and change the internal `set` after
+it, one item at a time, with the hashes stored before. When that change
+raises, which only an `__eq__` called for two items of the same hash can do,
+the write of the list is taken back by position, without hashing or
+comparing anything, and the error is raised.
 Slice assignment and the deletion of a slice build the new `set` before the
 list is written. An item whose `__hash__` or `__eq__` method changes the
 list while one of them writes it, or answers otherwise during the write than

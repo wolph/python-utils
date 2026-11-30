@@ -1521,15 +1521,16 @@ class UniqueList(list[HT]):
     sets on the class, when the list reads it.
 
     Every item that a write adds or removes is hashed before the list is
-    written. Item assignment, the deletion of one item, `insert`, `pop`
-    and `remove` write the list first and change the membership after it,
-    with the hashes stored before, see `_remove_at`. When that change
-    raises, which only an `__eq__` that a set calls for two items of the
-    same hash can do, the write of the list is taken back by position and
-    the error is raised, see `_settle`. Taking it back hashes and compares
-    nothing. Slice assignment and the deletion of a slice build the new
-    membership before the list is written and install it after. A
-    `__hash__` or `__eq__` method of an item that changes the list while
+    written. Item assignment, the deletion of one item, `insert`,
+    `append`, `pop` and `remove` write the list first and change the
+    membership after it, with the hashes stored before, see `_remove_at`.
+    When that change raises, which only an `__eq__` that a set calls for
+    two items of the same hash can do, the write of the list is taken
+    back by position and the error is raised, see `_settle`. Taking it
+    back hashes and compares nothing. `extend` and `+=` append one value
+    after the other. Slice assignment and the deletion of a slice build
+    the new membership before the list is written and install it after.
+    A `__hash__` or `__eq__` method of an item that changes the list while
     one of them writes it, or that answers otherwise during the write than
     it did before it, is not supported. The list and its membership can
     then disagree, and the list does not detect it.
@@ -1818,8 +1819,19 @@ class UniqueList(list[HT]):
             else:
                 return
 
-        self._set.add(value)
+        # As in `insert`: the value is hashed once before the list is
+        # written and enters the membership after it, see `_settle`.
+        # Written out, because `append` is the most frequent write.
+        added: set[HT] = {value}
+        members: set[HT] = self._set
+        base: type[list[HT]] = list
+        position: int = base.__len__(self)
         super().append(value)
+        try:
+            members.update(added)
+        except BaseException:
+            base.__delitem__(self, position)
+            raise
 
     def extend(self, values: collections.abc.Iterable[HT]) -> None:
         """

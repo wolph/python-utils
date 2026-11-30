@@ -244,8 +244,9 @@
   `[a, r]` with `a` and `r` as the members.
 - Keep the list and the membership of a `UniqueList` in step when a write
   fails or a comparison raises. Every item that an item assignment, a
-  deletion, `insert`, `pop` or `remove` adds or removes is hashed once
-  before the list is written, in a set of its own. A write of one item
+  deletion, `insert`, `append`, `pop` or `remove` adds or removes is hashed
+  once before the list is written, in a set of its own. `extend` and `+=`
+  go through `append`. A write of one item
   changes the list first and the membership after it, with the hashes that
   set stored, so no `__hash__` runs after the list changed. When that
   change raises, which an `__eq__` that the set calls for two items of the
@@ -265,7 +266,10 @@
   as it was. `insert` added the value to the membership before the list in
   4.2.2 and took it out again by hashing it, which could raise, replace the
   error of the write and leave the value a member that `in` found and a
-  retry refused. An item assignment takes the old item out of the
+  retry refused. `append` added the value to the membership before the
+  list as well and did not take it out when the list refused it, so a
+  list base that refuses `l.append(v)`, `l.extend([v])` or `l += [v]` left
+  `v` a member that was not in the list. An item assignment takes the old item out of the
   membership before the new one enters it. When the new one cannot enter,
   because an `__eq__` answers otherwise than in the check for a duplicate,
   the old item is back in the list and no longer a member, which is not
