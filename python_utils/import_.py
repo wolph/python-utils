@@ -20,6 +20,7 @@ import types
 import typing
 
 from python_utils import _aliases
+from python_utils._shown import shown
 
 
 class DummyError(Exception):
@@ -280,7 +281,9 @@ def _check_level_limit(level: int) -> None:
             raises ``OverflowError``.
     """
     if level > _MAX_LEVEL:
-        raise ValueError(f'level must be at most {_MAX_LEVEL}, got {level}')
+        raise ValueError(
+            f'level must be at most {_MAX_LEVEL}, got {shown(level)}'
+        )
 
 
 def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
@@ -360,7 +363,7 @@ def import_global(  # noqa: C901
     if not isinstance(candidate, str):
         raise TypeError(
             f'name must be a str, got {type(candidate).__name__}: '
-            f'{candidate!r}'
+            f'{shown(candidate, repr)}'
         )
 
     frame = None
@@ -411,7 +414,8 @@ def import_global(  # noqa: C901
             if not isinstance(effective_level, int):
                 raise TypeError(
                     'level must be an int, got '
-                    f'{type(effective_level).__name__}: {effective_level!r}'
+                    f'{type(effective_level).__name__}: '
+                    f'{shown(effective_level, repr)}'
                 )
 
             package: str = ''
