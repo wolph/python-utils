@@ -4265,24 +4265,46 @@ def test_casted_dict_eq_reads_stored_items_of_a_subclass() -> None:
 def test_casted_dict_eq_with_a_key_that_can_no_longer_be_hashed(
     make: collections.abc.Callable[[], containers.CastedDict[typing.Any, int]],
 ) -> None:
-    """Compare the stored entries by their stored hashes, as in 4.2.2."""
+    """Compare the stored entries as two plain dicts compare, as in 4.2.2."""
     # The comparison copied the eager dict first, which hashed every key
-    # again for a class with its own `__iter__` and raised.
+    # again for a class with its own `__iter__` and raised. CPython finds
+    # the entries of a dict by their stored hashes and compares them. PyPy
+    # hashes the keys again and raises for two plain dicts as well.
     key: BrokenHash = BrokenHash()
     values: containers.CastedDict[typing.Any, int] = make()
     values[key] = 1
     plain: dict[typing.Any, int] = {key: 1}
+    reference: dict[typing.Any, int] = {key: 1}
     other: dict[typing.Any, int] = {key: 2}
     key.broken = True
 
-    assert (values == plain) is True
-    assert (plain == values) is True
-    assert (values != plain) is False
-    assert (plain != values) is False
-    assert (values == other) is False
-    assert (other == values) is False
+    def outcome(compare: collections.abc.Callable[[], bool]) -> object:
+        """Return the result of a comparison, or the error it raised."""
+        try:
+            return compare()
+        except ValueError as error:
+            return error.args
+
+    assert outcome(lambda: reference == plain) in (True, ('broken hash',))
+    assert outcome(lambda: values == plain) == outcome(
+        lambda: reference == plain
+    )
+    assert outcome(lambda: plain == values) == outcome(
+        lambda: plain == reference
+    )
+    assert outcome(lambda: values != plain) == outcome(
+        lambda: reference != plain
+    )
+    assert outcome(lambda: values == other) == outcome(
+        lambda: reference == other
+    )
+    assert outcome(lambda: other == values) == outcome(
+        lambda: other == reference
+    )
     same: typing.Any = values
-    assert (values == same) is True
+    assert outcome(lambda: values == same) == outcome(
+        lambda: reference == reference
+    )
 
 
 def test_casted_dict_eq_with_a_mapping_that_is_no_dict() -> None:
@@ -5034,15 +5056,16 @@ def test_unique_list_remove_compares_like_a_list() -> None:
     assert list(values) == []
 
     # A miss compares every item once and raises the error of the list.
+    absent: Named = Named('z')
     values.append(first)
     plain = [first]
     calls.clear()
     with pytest.raises(ValueError) as native:
-        plain.remove(Named('z'))
+        plain.remove(absent)
     expected = calls.copy()
     calls.clear()
     with pytest.raises(ValueError) as missing:
-        values.remove(Named('z'))
+        values.remove(absent)
 
     assert calls == expected == [('a', 'z')]
     assert missing.value.args == native.value.args

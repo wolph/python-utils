@@ -94,9 +94,10 @@
   For a `CastedDict` the stored values are the cast values, so its results
   do not change. `==` and `!=` compare it through the comparison of `dict`
   itself, as in 4.2.2, which reads the storage and not an `__iter__` or
-  `__getitem__` of a subclass, and finds every stored key by the hash it
-  was stored with, so a key whose `__hash__` raises by now compares like
-  any other. A union with a plain `dict` on the left reads the items from
+  `__getitem__` of a subclass. On CPython that comparison finds every
+  stored key by the hash it was stored with, so a key whose `__hash__`
+  raises by now compares like any other, as it does between two plain
+  dicts. A union with a plain `dict` on the left reads the items from
   the storage as well, where 4.2.2 went through the `__getitem__` of a
   subclass that overrides `__iter__`: with a `CastedDict` subclass whose
   `__getitem__` returns ten times the stored value and that stores `1: 2`,
