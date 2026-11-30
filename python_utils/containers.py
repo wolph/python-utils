@@ -2189,20 +2189,14 @@ class UniqueList(list[HT]):
         # `__hash__` or `__eq__` can raise, and after the assignment that
         # would leave the items that were replaced behind as members.
         added: set[HT] = set(new_values)
-        previous: set[HT] = self._set
-        # The membership while the list is written, with the new values
-        # in it for the same reason as in `insert`.
-        pending: set[HT] = previous.union(added)
         # Only what really leaves the list. A value that the slice reuses
         # stays a member the whole time.
-        members: set[HT] = pending.difference(replaced.difference(added))
-        self._set = pending
-        try:
-            super().__setitem__(indices, new_values)
-        except BaseException:
-            self._set = previous
-            raise
-
+        members: set[HT] = self._set.union(added).difference(
+            replaced.difference(added)
+        )
+        # The new set is installed once the list holds the values, as for a
+        # write of a single item.
+        super().__setitem__(indices, new_values)
         # Nothing is hashed or compared from here on.
         self._set = members
 
