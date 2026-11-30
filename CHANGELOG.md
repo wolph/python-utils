@@ -271,6 +271,11 @@
   and now raises and leaves `[a, b, c]`. The deletion of a slice builds the
   membership without its items before the list is written and installs it
   after, so `del l[1:2]` leaves `[a, c]` with `a` and `c` as the members.
+  Slice assignment installs its new membership after the write as well,
+  so a list base after `UniqueList` that reads the membership while it
+  writes sees the membership of before the assignment, for a slice as for
+  a single item. 4.2.2 counted the new values of a slice as members before
+  the list held them.
   A list base after `UniqueList` that refuses a write leaves the membership
   as it was. `insert` added the value to the membership before the list in
   4.2.2 and took it out again by hashing it, which could raise, replace the
