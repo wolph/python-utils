@@ -173,7 +173,12 @@
     arguments whose text has a `{` in it: `l.info(Text('{tenant} {}'), 1)`,
     with a `Text` whose `str()` is that text, raised `loguru`'s
     `ValueError` in 4.2.2, as every message object with arguments did, and
-    logs `'a 1'` now, as the string `'{tenant} {}'` does.
+    logs `'a 1'` now, as the string `'{tenant} {}'` does. A translated
+    call goes to the `loguru` method of its own level, `error` for
+    `l.exception`, as every call of these methods did in 4.2.2, and only
+    `l.log` goes to the generic `log` of `loguru`. So a keyword named like
+    the level parameter of that generic method, `_Logger__level`, reaches
+    the extra of `l.info('x', exc_info=False)` as it did in 4.2.2.
 - Reject a class that cannot be raised in `raise_exception` (S20).
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The
