@@ -6,6 +6,7 @@ are settled here, in one place, for ``python_utils.time`` and
 ``python_utils.generators``.
 """
 
+import operator
 import typing
 
 from python_utils import _aliases, _special
@@ -19,7 +20,10 @@ def saturating_float(value: typing.Any) -> float:
 
     A finite number that is too large for a float, such as the int
     ``10**400`` or ``Fraction(10**400)``, becomes infinity with the sign of
-    the number instead of raising ``OverflowError``.
+    the number instead of raising ``OverflowError``. A value whose type has
+    an ``__index__`` and no ``__float__`` is converted through its index,
+    as ``float()`` does, and the sign is that of the index, because such a
+    value need not compare with zero.
 
     Args:
         value: Anything that ``float()`` takes.
@@ -37,6 +41,10 @@ def saturating_float(value: typing.Any) -> float:
     # An int or a float of a subclass counts by the value it stores, as it
     # does in the sums of 4.2.2, not by what its own `__float__` says.
     number: typing.Any = _special.stored_number(value)
+    if not hasattr(type(number), '__float__') and hasattr(
+        type(number), '__index__'
+    ):
+        number = _special.stored_number(operator.index(number))
     try:
         return float(number)
     except OverflowError:
