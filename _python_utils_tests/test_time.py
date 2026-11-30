@@ -2193,6 +2193,50 @@ def test_format_time_rejects_precision_beyond_the_digit_limit(
         python_utils.format_time(1, types.cast(types.Any, sign * UNPRINTABLE))
 
 
+def nested_beyond_the_recursion_limit() -> types.List[types.Any]:
+    """Return a list nested so deep that its ``repr`` raises.
+
+    A million levels are beyond the recursion limit and the stack of every
+    supported interpreter, which raise ``RecursionError`` for its ``repr``.
+    """
+    nested: types.List[types.Any] = []
+    for _ in range(10**6):
+        nested = [nested]
+    return nested
+
+
+def test_timedelta_to_seconds_rejects_list_beyond_the_recursion_limit() -> (
+    None
+):
+    """Raise ``TypeError`` for a list whose ``repr`` raises."""
+    with pytest.raises(TypeError, match='delta must be a timedelta'):
+        python_utils.timedelta_to_seconds(
+            types.cast(types.Any, nested_beyond_the_recursion_limit())
+        )
+
+
+def test_format_time_rejects_precision_beyond_the_recursion_limit() -> None:
+    """Raise ``TypeError`` for a precision whose ``repr`` raises."""
+    with pytest.raises(TypeError, match='precision must be a timedelta'):
+        python_utils.format_time(
+            1, types.cast(types.Any, nested_beyond_the_recursion_limit())
+        )
+
+
+class UnprintableTimedelta(datetime.timedelta):
+    """A timedelta whose ``repr`` raises, as a deep recursion does."""
+
+    def __repr__(self) -> str:
+        """Raise the error of a ``repr`` that recursed too deep."""
+        raise RecursionError('maximum recursion depth exceeded')
+
+
+def test_format_time_rejects_nonpositive_precision_without_repr() -> None:
+    """Raise the ``ValueError`` of a precision whose ``repr`` raises."""
+    with pytest.raises(ValueError, match='precision must be positive'):
+        python_utils.format_time(1, UnprintableTimedelta(seconds=-1))
+
+
 @pytest.mark.parametrize(
     'interval,expected',
     [(1, 1), (1.5, 1.5), (True, True), (datetime.timedelta(seconds=2), 2)],

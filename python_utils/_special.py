@@ -15,8 +15,11 @@ def describe(value: object) -> str:
 
     An int with more digits than ``sys.get_int_max_str_digits()`` allows
     cannot be converted to text: its ``repr`` raises ``ValueError``, also
-    inside a container such as a ``Fraction``. Such a value is described by
-    its type, so the error that reports it is the one that is raised.
+    inside a container such as a ``Fraction``. A list nested deeper than
+    the recursion limit raises ``RecursionError``, and a ``__repr__`` of
+    its own can raise anything. A value whose ``repr`` raises an
+    ``Exception`` is described by its type, so the error that reports it
+    is the one that is raised.
 
     Args:
         value: The value an error message is about.
@@ -35,7 +38,7 @@ def describe(value: object) -> str:
     """
     try:
         return repr(value)
-    except ValueError:
+    except Exception:
         return f'<{type(value).__name__} without a printable value>'
 
 
