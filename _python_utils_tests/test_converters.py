@@ -1690,6 +1690,65 @@ def test_messages_with_a_value_beyond_the_int_digit_limit(
     assert str(exc_info.value) == f'x must be a number, got {listed}'
 
 
+def _too_deep_to_show() -> list[object]:
+    """Return a list nested too deeply for ``repr`` (CVF-R7-02).
+
+    CPython 3.12 and later and PyPy write a list nested one level beyond
+    the recursion limit, so the depth is far beyond it, where ``repr``
+    raises ``RecursionError`` on every interpreter of the matrix.
+    """
+    nested: list[object] = []
+    for _ in range(100_000):
+        nested = [nested]
+
+    return nested
+
+
+class _Unshowable:
+    """A value whose ``repr`` raises an error that is no ``ValueError``."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError('no text for this value')
+
+
+_CANNOT_SHOW: dict[str, typing.Callable[[], object]] = {
+    'too deep': _too_deep_to_show,
+    'repr raises': _Unshowable,
+}
+
+
+@pytest.mark.parametrize(
+    'make', list(_CANNOT_SHOW.values()), ids=list(_CANNOT_SHOW)
+)
+def test_messages_with_a_value_that_cannot_be_shown(
+    make: typing.Callable[[], object],
+) -> None:
+    """Raise the intended error when a value has no text (CVF-R7-02).
+
+    Writing the value for the message raised an error of its own, such as
+    ``RecursionError``, which took the place of the error being reported.
+    """
+    value: object = make()
+    shown: str = f'<{type(value).__name__} that cannot be shown>'
+    scale: typing.Any = converters.scale_1024
+    to_int: typing.Any = converters.to_int
+    calls: list[tuple[typing.Callable[[], object], str]] = [
+        (lambda: scale(value, 3), 'x must be a number, got '),
+        (lambda: scale(2**30, value), 'n_prefixes must be an integer, got '),
+        (
+            lambda: to_int('abc', regexp=value),
+            'unknown argument for regexp parameter: ',
+        ),
+    ]
+    call: typing.Callable[[], object]
+    prefix: str
+    for call, prefix in calls:
+        with pytest.raises(TypeError) as exc_info:
+            call()
+
+        assert str(exc_info.value) == f'{prefix}{shown}'
+
+
 def test_remap_reads_new_max_before_new_min() -> None:
     """Keep the order in which 4.2.2 read its arguments.
 
