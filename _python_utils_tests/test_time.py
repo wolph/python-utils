@@ -1203,14 +1203,25 @@ async def test_aio_generator_timeout_detector_rejects_nan(
     message: str,
 ) -> None:
     """Raise for a nan timeout when the first element is requested."""
+    taken: types.List[int] = []
+
+    async def recording_items() -> types.AsyncGenerator[int, None]:
+        """Yield 0, 1 and 2 and record each one as it is handed out."""
+        i: int
+        for i in range(3):
+            taken.append(i)
+            yield i
+
     detector: types.AsyncGenerator[int, None] = (
         python_utils.aio_generator_timeout_detector(
-            three_items(), timeout=timeout, total_timeout=total_timeout
+            recording_items(), timeout=timeout, total_timeout=total_timeout
         )
     )
 
     with pytest.raises(ValueError, match=f'^{message}$'):
         await detector.__anext__()
+
+    assert taken == []
 
 
 @pytest.mark.asyncio

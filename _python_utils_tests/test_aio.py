@@ -102,6 +102,25 @@ async def count(
     return items
 
 
+async def first_value(
+    start: types.Any = 0, step: types.Any = 1, stop: types.Any = None
+) -> types.Any:
+    """Request the first value of ``acount``, once.
+
+    The arguments are checked on that request, so an error for them comes
+    from this one call and not from a later value.
+    """
+    # `acount` is annotated as a plain iterator, closing takes a generator.
+    counter: types.AsyncGenerator[types.Any, None] = types.cast(
+        types.AsyncGenerator[types.Any, None],
+        aio.acount(start=start, step=step, stop=stop),
+    )
+    try:
+        return await counter.__anext__()
+    finally:
+        await counter.aclose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'start,step,stop,expected',
@@ -298,7 +317,7 @@ async def test_acount_zero_step_with_stop(
 ) -> None:
     """Raise for a step of zero with a ``stop``, as ``range`` does."""
     with pytest.raises(ValueError, match='step must not be zero'):
-        await count(start, step, 3, limit=3)
+        await first_value(start, step, 3)
 
 
 @pytest.mark.asyncio
@@ -335,7 +354,7 @@ async def test_acount_rejects_nan_and_infinity(
 ) -> None:
     """Raise for a start or step that never gets anywhere."""
     with pytest.raises(ValueError, match=message):
-        await count(start, step, stop, limit=3)
+        await first_value(start, step, stop)
 
 
 #: Complex numbers with a nan or an infinite part, real or imaginary.
@@ -361,7 +380,7 @@ async def test_acount_rejects_complex_that_is_not_finite(
     start: types.Any = value if position == 'start' else 0
     step: types.Any = value if position == 'step' else 1
     with pytest.raises(ValueError, match=f'^{position} must be finite: '):
-        await count(start, step, stop, limit=3)
+        await first_value(start, step, stop)
 
 
 class _Whole:
@@ -434,7 +453,7 @@ async def test_acount_rejects_start_and_step_that_are_no_number(
     """Raise ``TypeError`` before the first value, as ``count`` does."""
     # Without the check `'a' + index * 'b'` counts 'a', 'ab', 'abb' and on.
     with pytest.raises(TypeError, match=message):
-        await count(start, step, stop, limit=3)
+        await first_value(start, step, stop)
 
     # The arguments that `itertools.count` takes are the ones that count.
     with pytest.raises(TypeError):
@@ -456,7 +475,7 @@ async def test_acount_rejects_list_beyond_the_recursion_limit(
     arguments[position] = nested
 
     with pytest.raises(TypeError, match=f'{position} must be a number'):
-        await count(arguments['start'], arguments['step'])
+        await first_value(arguments['start'], arguments['step'])
 
 
 @pytest.mark.asyncio
@@ -468,7 +487,7 @@ async def test_acount_rejects_nan_stop(
 ) -> None:
     """Raise for a ``stop`` that no value ever reaches."""
     with pytest.raises(ValueError, match='stop must not be nan'):
-        await count(start, step, float('nan'), limit=3)
+        await first_value(start, step, float('nan'))
 
 
 @pytest.mark.asyncio
@@ -538,7 +557,7 @@ async def test_acount_rejects_signalling_nan(
 ) -> None:
     """Raise the ``ValueError`` of the argument for a signalling nan."""
     with pytest.raises(ValueError, match=message):
-        await count(start, step, stop, limit=3)
+        await first_value(start, step, stop)
 
 
 @pytest.mark.asyncio
@@ -553,7 +572,7 @@ async def test_acount_rejects_decimal_nan_stop(
     # Comparing a signalling nan raises `decimal.InvalidOperation` in the
     # default context, even with `==`.
     with pytest.raises(ValueError, match='stop must not be nan'):
-        await count(start, step, decimal.Decimal(stop), limit=3)
+        await first_value(start, step, decimal.Decimal(stop))
 
 
 @pytest.mark.asyncio
