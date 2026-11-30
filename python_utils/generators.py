@@ -85,6 +85,22 @@ def _decimal_to_size(number: decimal.Decimal) -> int | None:
     return decimal.Decimal.__int__(number)
 
 
+def _number_to_int(number: typing.Any) -> int:
+    """Convert a checked size with ``int()``, a ``Fraction`` by its value.
+
+    ``int()`` asks a subclass of ``Fraction`` for its own ``__int__``, or
+    ``__trunc__`` on Python 3.10, which can say something else than the
+    value that the length checks of 4.2.2 compared with.
+    ``Fraction.__trunc__`` reads the stored numerator and denominator on
+    every supported version.
+    """
+    import fractions
+
+    if isinstance(number, fractions.Fraction):
+        return fractions.Fraction.__trunc__(number)
+    return int(number)
+
+
 def _batch_size_to_int(batch_size: typing.Any) -> int | None:
     """Return the int of at least 1 that a batch size equals, if any.
 
@@ -105,7 +121,7 @@ def _batch_size_to_int(batch_size: typing.Any) -> int | None:
         return _decimal_to_size(number)
     size: int
     try:
-        size = int(number)
+        size = _number_to_int(number)
     except TypeError:
         raise _wrong_batch_size_type(batch_size) from None
     except (ValueError, OverflowError):
