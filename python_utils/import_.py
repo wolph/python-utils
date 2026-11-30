@@ -87,25 +87,27 @@ def _get_attribute(
         raise ImportError(f'No module named {name}') from error
 
 
-def _package(globals_: dict[str, typing.Any]) -> str:
+def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
     """Return the package that a relative import in ``globals_`` starts from.
 
     This is the rule of the import system, with the reads that it makes:
     ``__package__`` when it is set, then the parent of ``__spec__``, and
     otherwise ``__name__``, which names the package itself when the scope
     has a ``__path__``. With ``__package__`` and ``__spec__`` both set, the
-    parent of the spec is read to compare the two, and a difference gives
-    the ``ImportWarning`` of Python. The package is read once, before the
-    import, and both the import and the lookup in ``sys.modules`` use the
-    result, so a ``__spec__.parent`` that changes or fails on a second
-    read cannot make them disagree.
+    parent of the spec is read as well, which the import system compares
+    with ``__package__``. The package is read once, before the import, and
+    both the import and the lookup in ``sys.modules`` use the result, so a
+    ``__spec__.parent`` that changes or fails on a second read cannot make
+    them disagree.
 
     Args:
         globals_: The global scope of the relative import.
 
     Returns:
-        The dotted name of the package. It is empty for a scope at the top
-        level, which the import rejects.
+        The dotted name of the package, which is empty for a scope at the
+        top level, which the import rejects. Next to it the parent of
+        ``__spec__`` as it was read, and the package when the spec was not
+        read.
 
     Raises:
         TypeError: When the name that is found is not a string.
@@ -118,19 +120,16 @@ def _package(globals_: dict[str, typing.Any]) -> str:
         if not isinstance(package, str):
             raise TypeError('package must be a string')
 
-        if spec is not None and package != spec.parent:
-            warnings.warn(
-                '__package__ != __spec__.parent', ImportWarning, stacklevel=3
-            )
-
-        return package
+        # The import system compares the two and warns, with the category
+        # and the message of the running interpreter.
+        return package, package if spec is None else spec.parent
 
     if spec is not None:
         parent: object = spec.parent
         if not isinstance(parent, str):
             raise TypeError('__spec__.parent must be a string')
 
-        return parent
+        return parent, parent
 
     warnings.warn(
         "can't resolve package from __spec__ or __package__, falling back on "
@@ -142,37 +141,40 @@ def _package(globals_: dict[str, typing.Any]) -> str:
     if not isinstance(name, str):
         raise TypeError('__name__ must be a string')
 
-    return name if '__path__' in globals_ else name.rpartition('.')[0]
+    package = name if '__path__' in globals_ else name.rpartition('.')[0]
+    return package, package
 
 
 class _SpecView:
     """The module spec of a relative import, as ``__import__`` gets it.
 
-    ``parent`` is the package that was resolved once, and every other
-    attribute, such as ``origin``, ``loader`` and ``name``, is read from the
-    spec of the caller. With ``__package__`` set, the import system reads
-    ``__spec__.parent`` once more to compare the two, and a parent that
-    changed or failed on that read would make the import disagree with
-    the lookup in ``sys.modules``. The view is not the spec itself, so an
-    identity, ``isinstance`` or equality check against the real spec does
-    not hold for it.
+    ``parent`` is the parent of the spec as it was read once, and every
+    other attribute, such as ``origin``, ``loader`` and ``name``, is read
+    from the spec of the caller. With ``__package__`` set, the import
+    system reads ``__spec__.parent`` once more to compare the two, and a
+    parent that changed or failed on that read would make the import
+    disagree with the lookup in ``sys.modules``. The import system still
+    finds a difference that was there, and warns about it as it does for
+    the scope itself. The view is not the spec itself, so an identity,
+    ``isinstance`` or equality check against the real spec does not hold
+    for it.
     """
 
     __slots__ = ('__parent', '__spec')
 
-    def __init__(self, spec: object, parent: str) -> None:
-        """Wrap ``spec`` with ``parent`` as its package.
+    def __init__(self, spec: object, parent: object) -> None:
+        """Wrap ``spec`` with ``parent`` as its parent.
 
         Args:
             spec: The ``__spec__`` of the importing scope, not ``None``.
-            parent: The package that was resolved once.
+            parent: The parent of the spec as it was read once.
         """
         self.__spec: object = spec
-        self.__parent: str = parent
+        self.__parent: object = parent
 
     @property
-    def parent(self) -> str:
-        """Return the package that was resolved once."""
+    def parent(self) -> object:
+        """Return the parent of the spec as it was read once."""
         return self.__parent
 
     def __getattr__(self, name: str) -> typing.Any:
@@ -193,7 +195,7 @@ class _SpecView:
 
 
 def _relative_scope(
-    globals_: dict[str, typing.Any], package: str
+    globals_: dict[str, typing.Any], package: str, parent: object
 ) -> dict[str, typing.Any]:
     """Return the scope that ``__import__`` gets for a relative import.
 
@@ -202,12 +204,13 @@ def _relative_scope(
     ``__package__`` set to the package that was resolved once. The import
     reads the package from there, and the lookup in ``sys.modules`` uses
     the same answer. A ``__spec__`` other than ``None`` is a ``_SpecView``
-    in the copy, whose ``parent`` is that package as well and whose other
-    attributes are those of the spec.
+    in the copy, whose ``parent`` is the one that was read once and whose
+    other attributes are those of the spec.
 
     Args:
         globals_: The global scope of the relative import.
         package: The package that the import starts from.
+        parent: The parent of ``__spec__`` as it was read once.
 
     Returns:
         A new dict for the ``globals`` argument of ``__import__``.
@@ -216,7 +219,7 @@ def _relative_scope(
     scope['__package__'] = package
     spec: object = scope.get('__spec__')
     if spec is not None:
-        scope['__spec__'] = _SpecView(spec, package)
+        scope['__spec__'] = _SpecView(spec, parent)
 
     return scope
 
@@ -414,8 +417,8 @@ def import_global(  # noqa: C901
                 _check_level(level, globals_)
                 scope: dict[str, typing.Any] = globals_
                 if level > 0:
-                    package = _package(globals_)
-                    scope = _relative_scope(globals_, package)
+                    package, parent = _package(globals_)
+                    scope = _relative_scope(globals_, package, parent)
 
                 module = __import__(
                     name=name_parts[0] or '.',
