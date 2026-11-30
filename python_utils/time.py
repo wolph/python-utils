@@ -300,6 +300,22 @@ def _sleep_requests(
         yield min(remaining, _MAX_REQUEST)
 
 
+#: A timedelta of zero, the bound of the checks of the truncation.
+_NO_TIME: datetime.timedelta = datetime.timedelta(0)
+
+
+def _plain_timedelta(value: datetime.timedelta) -> datetime.timedelta:
+    """Return a timedelta of any subclass as a plain ``timedelta``.
+
+    The sum of the base class reads the days, seconds and microseconds that
+    the value stores and returns a plain ``timedelta``. No operator,
+    ordering or attribute of a subclass takes part, so the range checks of
+    the truncation compare these plain values and ask nothing of the
+    subclass that 4.2.2 did not ask.
+    """
+    return datetime.timedelta.__add__(value, _NO_TIME)
+
+
 def _truncate_wall_clock(
     timestamp: datetime.datetime, precision: datetime.timedelta
 ) -> datetime.datetime:
@@ -309,11 +325,15 @@ def _truncate_wall_clock(
     the result is exact for every datetime, in every local zone and on
     every platform. A result before the first datetime becomes that first
     datetime. The ``fold`` of the input is put back on both, because it
-    selects the offset of an aware datetime in a repeated hour.
+    selects the offset of an aware datetime in a repeated hour. Whether
+    the result is before the first datetime is settled with the operators
+    of the base classes, on plain values.
     """
     wall_clock: datetime.datetime = timestamp.replace(tzinfo=None)
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
-    if remainder > wall_clock - datetime.datetime.min:
+    if isinstance(remainder, datetime.timedelta) and _plain_timedelta(
+        remainder
+    ) > datetime.datetime.__sub__(wall_clock, datetime.datetime.min):
         return datetime.datetime.min.replace(
             tzinfo=timestamp.tzinfo, fold=timestamp.fold
         )
@@ -327,7 +347,8 @@ def _check_precision(precision: datetime.timedelta) -> None:
             f'precision must be a timedelta, not {type(precision)}: '
             f'{_special.describe(precision)}'
         )
-    if precision <= datetime.timedelta(0):
+    # Compared as a plain value: the ordering of a subclass has no say.
+    if _plain_timedelta(precision) <= _NO_TIME:
         raise ValueError(
             f'precision must be positive, not {_special.describe(precision)}'
         )
@@ -340,14 +361,24 @@ def _truncate_timedelta(
 
     Only a truncated value before the smallest timedelta is replaced by
     it. That is settled before the subtraction, so an ``OverflowError``
-    that the operators of a subclass raise is passed on.
+    that the operators of a subclass raise is passed on. It is settled on
+    plain values, so ``%`` and ``-`` are all that a subclass is asked for,
+    as in 4.2.2.
     """
     remainder: datetime.timedelta = delta % precision
-    # The remainder is never negative and below a positive `precision`, so
-    # the smallest timedelta plus the remainder is always in range, where
-    # `delta - datetime.timedelta.min` overflows for a large `delta`.
-    if delta < datetime.timedelta.min + remainder:
-        return datetime.timedelta.min
+    # Only a timedelta above zero can take `delta` below the smallest one.
+    # A `%` of a subclass can give anything, which is subtracted as it is.
+    if isinstance(remainder, datetime.timedelta):
+        plain_remainder: datetime.timedelta = _plain_timedelta(remainder)
+        # The remainder is above zero, so the smallest timedelta plus the
+        # remainder is always in range, where `delta -
+        # datetime.timedelta.min` overflows for a large `delta`.
+        if (
+            plain_remainder > _NO_TIME
+            and _plain_timedelta(delta)
+            < datetime.timedelta.min + plain_remainder
+        ):
+            return datetime.timedelta.min
     return delta - remainder
 
 
