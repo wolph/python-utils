@@ -126,6 +126,53 @@ def _package(globals_: dict[str, typing.Any]) -> str:
     return name if '__path__' in globals_ else name.rpartition('.')[0]
 
 
+class _SpecView:
+    """The module spec of a relative import, as ``__import__`` gets it.
+
+    ``parent`` is the package that was resolved once, and every other
+    attribute, such as ``origin``, ``loader`` and ``name``, is read from the
+    spec of the caller. With ``__package__`` set, the import system reads
+    ``__spec__.parent`` once more to compare the two, and a parent that
+    changed or failed on that read would make the import disagree with
+    the lookup in ``sys.modules``. The view is not the spec itself, so an
+    identity, ``isinstance`` or equality check against the real spec does
+    not hold for it.
+    """
+
+    __slots__ = ('__parent', '__spec')
+
+    def __init__(self, spec: object, parent: str) -> None:
+        """Wrap ``spec`` with ``parent`` as its package.
+
+        Args:
+            spec: The ``__spec__`` of the importing scope, not ``None``.
+            parent: The package that was resolved once.
+        """
+        self.__spec: object = spec
+        self.__parent: str = parent
+
+    @property
+    def parent(self) -> str:
+        """Return the package that was resolved once."""
+        return self.__parent
+
+    def __getattr__(self, name: str) -> typing.Any:
+        """Return the attribute ``name`` of the spec of the caller.
+
+        Args:
+            name: The name of an attribute that the view does not have.
+
+        Returns:
+            The attribute of the spec.
+
+        Raises:
+            AttributeError: When the spec has no such attribute.
+        """
+        # Read directly, so a view without its slots cannot recurse here.
+        spec: object = object.__getattribute__(self, '_SpecView__spec')
+        return getattr(spec, name)
+
+
 def _relative_scope(
     globals_: dict[str, typing.Any], package: str
 ) -> dict[str, typing.Any]:
@@ -135,10 +182,9 @@ def _relative_scope(
     ``__name__`` or any other name of the importing module finds it, with
     ``__package__`` set to the package that was resolved once. The import
     reads the package from there, and the lookup in ``sys.modules`` uses
-    the same answer. A ``__spec__`` in the copy is ``None``: with
-    ``__package__`` set, the import system reads ``__spec__.parent`` once
-    more to compare the two, and a parent that changes or fails on that
-    read would make the import disagree with the lookup.
+    the same answer. A ``__spec__`` other than ``None`` is a ``_SpecView``
+    in the copy, whose ``parent`` is that package as well and whose other
+    attributes are those of the spec.
 
     Args:
         globals_: The global scope of the relative import.
@@ -149,8 +195,9 @@ def _relative_scope(
     """
     scope: dict[str, typing.Any] = dict(globals_)
     scope['__package__'] = package
-    if '__spec__' in scope:
-        scope['__spec__'] = None
+    spec: object = scope.get('__spec__')
+    if spec is not None:
+        scope['__spec__'] = _SpecView(spec, package)
 
     return scope
 

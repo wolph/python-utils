@@ -5,6 +5,7 @@ import collections.abc
 import os
 import pathlib
 import sys
+import typing
 from types import ModuleType
 
 import pytest
@@ -1109,8 +1110,9 @@ def test_import_global_relative_import_hook_and_a_changing_spec(
     """Give an import hook the scope and still read the spec once.
 
     The copy of the scope that the import gets holds the package that was
-    resolved, and no spec whose ``parent`` the import system would read a
-    second time to compare the two (PR4-R4-04, PR4-R3-05).
+    resolved, and a view of the spec whose ``parent`` is that package, so
+    the import system does not read the parent of the spec a second time
+    to compare the two (PR4-R4-04, PR4-R3-05, PR4-R5-01).
     """
     spec: ChangingSpec = ChangingSpec('python_utils')
     scope: dict[str, types.Any] = {
@@ -1126,12 +1128,159 @@ def test_import_global_relative_import_hook_and_a_changing_spec(
         for call in calls
         if call[2].get('__name__') == 'python_utils.spam'
     ]
-    assert relative[2] == {
-        '__name__': 'python_utils.spam',
-        '__package__': 'python_utils',
-        '__spec__': None,
-    }
+    seen: dict[str, types.Any] = relative[2]
+    assert seen.keys() == {'__name__', '__package__', '__spec__'}
+    assert seen['__package__'] == 'python_utils'
+    assert seen['__spec__'].parent == 'python_utils'
     assert scope['__spec__'] is spec
+    assert spec.reads == 1
+
+
+class LocatedSpec(ChangingSpec):
+    """A changing spec with the metadata that a real spec carries.
+
+    Attributes:
+        name: The name of the module.
+        origin: Where the module was loaded from.
+        loader: The loader of the module.
+    """
+
+    name: str = 'python_utils.spam'
+    origin: str = '/eggs/python_utils/spam.py'
+    loader: object = object()
+
+
+#: What a hook saw of the spec: the level, its origin, loader, name, parent.
+SpecCall: types.TypeAlias = tuple[int, object, object, object, object]
+
+
+def watch_specs(monkeypatch: pytest.MonkeyPatch) -> list[SpecCall]:
+    """Replace ``builtins.__import__`` with a hook that reads the spec.
+
+    The hook reads ``origin``, ``loader``, ``name`` and ``parent`` of
+    ``globals['__spec__']``, as a hook that routes or authorises imports
+    by where the importing module comes from does, for every import from
+    ``python_utils.spam``.
+
+    Returns:
+        What the hook saw, per import, in order.
+    """
+    calls: list[SpecCall] = []
+    real: types.Callable[..., ModuleType] = builtins.__import__
+
+    def hook(
+        name: str,
+        globals: dict[str, types.Any] | None = None,
+        locals: dict[str, types.Any] | None = None,
+        fromlist: types.Sequence[str] = (),
+        level: int = 0,
+    ) -> ModuleType:
+        """Note what the spec of the importing module says."""
+        if globals is not None and globals.get('__name__') == (
+            'python_utils.spam'
+        ):
+            spec: types.Any = globals['__spec__']
+            calls.append(
+                (level, spec.origin, spec.loader, spec.name, spec.parent)
+            )
+
+        return real(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', hook)
+    return calls
+
+
+def test_import_global_relative_import_hook_reads_the_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Show an import hook the spec of the importing module (PR4-R5-01).
+
+    The copy of the scope for a relative import had ``None`` as its
+    ``__spec__``, so a hook that reads ``globals['__spec__'].origin`` failed
+    where the absolute spelling of the same import worked. The hook now
+    sees what the spec of the caller says.
+    """
+    import importlib.machinery
+
+    loader: object = object()
+    spec: importlib.machinery.ModuleSpec = importlib.machinery.ModuleSpec(
+        'python_utils.spam', typing.cast(types.Any, loader), origin='/spam.py'
+    )
+    scope: dict[str, types.Any] = {
+        '__name__': 'python_utils.spam',
+        '__spec__': spec,
+    }
+    calls: list[SpecCall] = watch_specs(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+    )
+    import_.import_global(
+        'python_utils.formatters',
+        ['camel_to_underscore'],
+        ImportError,
+        {},
+        scope,
+    )
+    relative, absolute = calls
+    assert relative == (
+        1,
+        '/spam.py',
+        loader,
+        'python_utils.spam',
+        'python_utils',
+    )
+    assert absolute == (0, *relative[1:])
+    assert scope['__spec__'] is spec
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+
+
+@pytest.mark.parametrize('package', [None, 'python_utils'])
+def test_import_global_relative_import_hook_reads_a_changing_spec(
+    monkeypatch: pytest.MonkeyPatch, package: str | None
+) -> None:
+    """Show a hook the spec and still read its parent once (PR4-R5-01).
+
+    The parent that the hook and the import system see is the package that
+    was resolved once, and every other attribute is that of the spec.
+    """
+    spec: LocatedSpec = LocatedSpec('python_utils')
+    scope: dict[str, types.Any] = {
+        '__name__': 'python_utils.spam',
+        '__package__': package,
+        '__spec__': spec,
+    }
+    calls: list[SpecCall] = watch_specs(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+    )
+    assert calls == [
+        (1, spec.origin, spec.loader, spec.name, 'python_utils'),
+    ]
+    assert spec.reads == 1
+    assert scope['__spec__'] is spec
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+
+
+def test_import_global_spec_that_differs_warns_once() -> None:
+    """Warn once when ``__package__`` and the spec disagree.
+
+    The import system compares the parent of the spec that it gets with
+    ``__package__`` as well, and finds the package that was resolved.
+    """
+    import warnings
+
+    spec: LocatedSpec = LocatedSpec('eggs')
+    scope: dict[str, types.Any] = {
+        '__package__': 'python_utils',
+        '__spec__': spec,
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        import_.import_global(
+            '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+        )
+
+    assert [type(warning.message) for warning in caught] == [ImportWarning]
     assert spec.reads == 1
 
 
