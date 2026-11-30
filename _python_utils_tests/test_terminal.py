@@ -52,6 +52,8 @@ class FakeTerminal:
             timeout before the process answers.
         tput_status: The exit status of a ``tput`` process that answers.
         processes: The ``tput`` processes that were started.
+        pipes: The ``(read, write)`` descriptors of every ``os.pipe``.
+        closed: The descriptors that were closed through ``os.close``.
         ttys: The standard file descriptors for which ``os.isatty`` is true.
     """
 
@@ -66,6 +68,8 @@ class FakeTerminal:
         self.tput_hangs: int = 0
         self.tput_status: int = 0
         self.processes: list[FakeProcess] = []
+        self.pipes: list[tuple[int, int]] = []
+        self.closed: list[int] = []
         self.ttys: set[int] = set()
 
     def isatty(self, fd: int) -> bool:
@@ -126,9 +130,9 @@ class FakeTerminal:
 class FakeProcess:
     """A ``tput`` process.
 
-    It has no ``communicate``: the output goes to the file that is passed
-    as ``stdout``, written through its descriptor when a wait finds the
-    process done, as a real child writes it.
+    It has no ``communicate``: the output goes to the write end of the
+    pipe that is passed as ``stdout``, written when a wait finds the
+    process done, as a real child writes it before it ends.
 
     Attributes:
         command: The command that was started.
@@ -158,9 +162,9 @@ class FakeProcess:
         self.killed: bool = False
 
     @property
-    def stdout(self) -> typing.BinaryIO:
-        """Return the file that the process writes to."""
-        return typing.cast(typing.BinaryIO, self.options['stdout'])
+    def stdout(self) -> int:
+        """Return the descriptor that the process writes to."""
+        return typing.cast(int, self.options['stdout'])
 
     def wait(self, timeout: float | None = None) -> int:
         """Write the output and return the exit status, or time out."""
@@ -170,7 +174,7 @@ class FakeProcess:
             raise subprocess.TimeoutExpired(self.command, timeout)
 
         if len(self.timeouts) == 1:
-            os.write(self.stdout.fileno(), self.output)
+            os.write(self.stdout, self.output)
 
         return -9 if self.killed else self.status
 
@@ -216,6 +220,7 @@ def fake(
     )
     real_open: collections.abc.Callable[..., int] = os.open
     real_close: collections.abc.Callable[[int], None] = os.close
+    real_pipe: collections.abc.Callable[[], tuple[int, int]] = os.pipe
 
     def fake_open(
         path: typing.Any, *args: typing.Any, **kwargs: typing.Any
@@ -235,7 +240,14 @@ def fake(
         if fd == CONTROLLING_FD:
             del fake_terminal.descriptors[CONTROLLING_FD]
         else:
+            fake_terminal.closed.append(fd)
             real_close(fd)
+
+    def fake_pipe() -> tuple[int, int]:
+        """Create a real pipe and record its descriptors."""
+        pair: tuple[int, int] = real_pipe()
+        fake_terminal.pipes.append(pair)
+        return pair
 
     fcntl: types.ModuleType = types.ModuleType('fcntl')
     fcntl.__dict__['ioctl'] = fake_terminal.ioctl
@@ -257,9 +269,18 @@ def fake(
     monkeypatch.setattr(os, 'isatty', fake_terminal.isatty)
     monkeypatch.setattr(os, 'open', fake_open)
     monkeypatch.setattr(os, 'close', fake_close)
+    monkeypatch.setattr(os, 'pipe', fake_pipe)
     monkeypatch.setattr(subprocess, 'Popen', fake_terminal.popen)
     monkeypatch.delattr(ctypes, 'windll', raising=False)
     return fake_terminal
+
+
+def assert_pipes_closed(fake: FakeTerminal) -> None:
+    """Check that both ends of every pipe were closed once."""
+    assert fake.pipes
+    assert sorted(fake.closed) == sorted(
+        descriptor for pair in fake.pipes for descriptor in pair
+    )
 
 
 def test_terminal_on_stdout(fake: FakeTerminal) -> None:
@@ -404,17 +425,18 @@ def test_tput_that_hangs_behind_pipes_is_given_up(
     assert process.timeouts == [1.0, 1.0]
 
 
-def test_tput_answers_through_a_file(
+def test_tput_answers_through_a_pipe(
     fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Read the answer of ``tput`` from a file that it wrote (PR4-R4-03).
+    """Read the answer of ``tput`` from a pipe that is never awaited.
 
     ``communicate`` read pipes until their end, which a descendant of
     ``tput`` that inherits them can hold off, so the answer of a ``tput``
-    that had exited was given up after two timeouts. The output now goes
-    to a temporary file, standard input and error to ``DEVNULL``, the
-    process is waited for once, and the file is read from its start and
-    closed.
+    that had exited was given up after two timeouts (PR4-R4-03). The
+    output goes to a pipe that a thread reads up to a byte that the
+    parent writes once ``tput`` has ended, never to a file (PR4-R6-02).
+    Standard input and error go to ``DEVNULL``, the process is waited for
+    once, and both ends of the pipe are closed.
     """
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
@@ -422,12 +444,13 @@ def test_tput_answers_through_a_file(
     fake.tput = (b'100\n', b'40\n')
     assert terminal.get_terminal_size() == (99, 40)
     assert len(fake.processes) == 2
-    for process in fake.processes:
+    for process, (_, writer) in zip(fake.processes, fake.pipes, strict=True):
         assert process.options['stdin'] == subprocess.DEVNULL
         assert process.options['stderr'] == subprocess.DEVNULL
-        assert process.stdout.closed
+        assert process.stdout == writer
         assert process.timeouts == [1.0]
         assert not process.killed
+    assert_pipes_closed(fake)
 
 
 def without_ioctl(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -544,7 +567,7 @@ def test_tput_directories_that_are_searched(
 ) -> None:
     r"""Search only absolute directories for ``tput`` (PR4-R6-01).
 
-    On Windows a path needs a drive or a share as well as a root: ``\\bin``
+    On Windows a path needs a drive or a share as well as a root: ``\bin``
     is on the drive of the working directory, and Python 3.13 stopped
     calling it absolute.
     """
@@ -571,54 +594,15 @@ def test_tput_names_that_are_searched(
     assert executable_names('tput', windows, pathext) == names
 
 
-class RecordingFile:
-    """A temporary file that records how much every read asks for.
-
-    Attributes:
-        file: The real temporary file.
-        reads: The size argument of every read, in order.
-    """
-
-    def __init__(self, file: typing.BinaryIO) -> None:
-        """Wrap a real temporary file."""
-        self.file: typing.BinaryIO = file
-        self.reads: list[int] = []
-
-    def __enter__(self) -> 'RecordingFile':
-        """Return the file itself."""
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        """Close the real file."""
-        self.file.close()
-
-    @property
-    def closed(self) -> bool:
-        """Return whether the real file is closed."""
-        return self.file.closed
-
-    def fileno(self) -> int:
-        """Return the descriptor of the real file."""
-        return self.file.fileno()
-
-    def seek(self, offset: int) -> int:
-        """Move the position of the real file."""
-        return self.file.seek(offset)
-
-    def read(self, size: int = -1) -> bytes:
-        """Record the size and read from the real file."""
-        self.reads.append(size)
-        return self.file.read(size)
-
-
 @pytest.mark.parametrize(
     ('output', 'expected'),
     [
         (b'100'.ljust(63) + b'\n', (99, 40)),
         (b'100'.ljust(64) + b'\n', (79, 24)),
         (b'100'.ljust(100_000) + b'\n', (79, 24)),
+        (b'100\0\n', (79, 24)),
     ],
-    ids=['64 bytes', '65 bytes', '100001 bytes'],
+    ids=['64 bytes', '65 bytes', '100001 bytes', 'NUL byte'],
 )
 def test_tput_output_is_read_up_to_a_limit(
     fake: FakeTerminal,
@@ -626,35 +610,20 @@ def test_tput_output_is_read_up_to_a_limit(
     output: bytes,
     expected: tuple[int, int],
 ) -> None:
-    """Read at most 64 bytes of ``tput`` and reject more (PR4-R5-04).
+    """Keep at most 64 bytes of ``tput`` and reject more (PR4-R5-04).
 
     The whole file was read before ``int`` looked at it, so a faulty
     ``tput`` could make ``get_terminal_size`` allocate as much as it wrote
     within the timeout. ``int`` takes the padded number, so only the limit
-    rejects the longer outputs.
+    rejects the longer outputs. The pipe is read to its end all the same
+    and closed (PR4-R6-02). A NUL byte is output like any other.
     """
-    import tempfile
-
-    files: list[RecordingFile] = []
-    real_temporary_file: collections.abc.Callable[[], typing.BinaryIO] = (
-        tempfile.TemporaryFile
-    )
-
-    def recording_file() -> RecordingFile:
-        files.append(RecordingFile(real_temporary_file()))
-        return files[-1]
-
-    monkeypatch.setattr(tempfile, 'TemporaryFile', recording_file)
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (output, b'40\n')
     assert terminal.get_terminal_size() == expected
-    assert files
-    for file in files:
-        assert file.closed
-        assert file.reads
-        assert all(0 <= size <= 65 for size in file.reads)
+    assert_pipes_closed(fake)
 
 
 @pytest.mark.parametrize('status', [1, 2, 255, -15])
@@ -675,17 +644,18 @@ def test_tput_with_an_error_status_is_no_answer(
     (process,) = fake.processes
     assert process.timeouts == [1.0]
     assert not process.killed
-    assert process.stdout.closed
+    assert_pipes_closed(fake)
 
 
 @pytest.mark.parametrize('hangs', [1, 2])
-def test_tput_that_hangs_is_reaped_and_its_file_closed(
+def test_tput_that_hangs_is_reaped_and_its_pipe_closed(
     fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, hangs: int
 ) -> None:
-    """Kill a ``tput`` that does not end, wait for it, close its file.
+    """Kill a ``tput`` that does not end, wait for it, close its pipe.
 
     The second wait has a timeout as well, and the size is the default
-    when it runs out too (PR4-R4-03).
+    when it runs out too (PR4-R4-03). Both ends of the pipe are closed
+    (PR4-R6-02).
     """
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
@@ -698,7 +668,7 @@ def test_tput_that_hangs_is_reaped_and_its_file_closed(
     assert process.timeouts == [1.0, 1.0]
     assert process.options['stdin'] == subprocess.DEVNULL
     assert process.options['stderr'] == subprocess.DEVNULL
-    assert process.stdout.closed
+    assert_pipes_closed(fake)
 
 
 def test_tput_stays_unused_where_the_ioctl_exists(
@@ -732,6 +702,285 @@ def test_tput_that_hangs_is_given_up(
     (process,) = fake.processes
     assert process.killed
     assert process.timeouts == [1.0, 1.0]
+
+
+#: The seconds that a real helper process gets in the capture tests. They
+#: are far more than the helper needs, so the clock decides nothing.
+REAL_TIMEOUT: float = 30.0
+
+
+def capture(code: str, *arguments: str) -> bytes:
+    """Run Python ``code`` through ``terminal._capture``.
+
+    Args:
+        code: The program for ``python -c``.
+        *arguments: Its arguments.
+
+    Returns:
+        What ``_capture`` returns.
+    """
+    capture_output: typing.Any = vars(terminal)['_capture']
+    return typing.cast(
+        bytes, capture_output([sys.executable, '-c', code, *arguments])
+    )
+
+
+#: A helper that prints a mebibyte and then waits for half a minute.
+FLOOD: str = """
+import sys, time
+sys.stdout.buffer.write(b'1' * 2**20)
+sys.stdout.flush()
+time.sleep(30)
+"""
+
+
+def test_capture_kills_a_helper_that_prints_too_much(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop a helper that prints more than the limit at once (PR4-R6-02).
+
+    The output went to a temporary file without a limit, so a faulty
+    ``tput`` could fill a small file system before its timeout. The pipe
+    is read in a thread that keeps 64 bytes and kills the process as
+    soon as more arrive, instead of waiting for the timeout.
+    """
+    import time
+
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
+    started: float = time.monotonic()
+    with pytest.raises(ValueError, match='more than 64 bytes'):
+        capture(FLOOD)
+
+    assert time.monotonic() - started < REAL_TIMEOUT / 2
+
+
+#: A helper that leaves a process behind with its standard output, writes
+#: the process id of that process to a file and prints 132.
+DESCENDANT: str = """
+import pathlib, subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+print(132)
+"""
+
+
+def test_capture_does_not_wait_for_a_descendant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Take the answer of a helper whose descendant holds the pipe.
+
+    The descendant keeps the write end of the pipe open for half a minute,
+    so the pipe does not end. The parent ends the reading itself once the
+    helper has ended (PR4-R4-03, PR4-R6-02).
+    """
+    import signal
+    import time
+
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
+    pid_file: pathlib.Path = tmp_path / 'descendant.pid'
+    started: float = time.monotonic()
+    try:
+        assert capture(DESCENDANT, str(pid_file)) == b'132\n'
+        assert time.monotonic() - started < REAL_TIMEOUT / 2
+    finally:
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+@pytest.mark.parametrize(
+    ('code', 'expected'),
+    [
+        ('print(132)', b'132\n'),
+        ('import sys; sys.stdout.buffer.write(b"1" + bytes(1))', b'1\0'),
+        ('print(132); raise SystemExit(3)', subprocess.CalledProcessError),
+        ('print(1)\nimport time; time.sleep(30)', subprocess.TimeoutExpired),
+    ],
+    ids=['answer', 'NUL byte', 'status 3', 'hangs'],
+)
+def test_capture_of_a_real_helper(
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    expected: bytes | type[Exception],
+) -> None:
+    """Capture the output of real processes through the pipe (PR4-R6-02).
+
+    A NUL byte is output like any other, which ``int`` then rejects.
+    """
+    if expected is subprocess.TimeoutExpired:
+        monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.5)
+    else:
+        monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
+
+    if isinstance(expected, bytes):
+        assert capture(code) == expected
+    else:
+        with pytest.raises(expected):
+            capture(code)
+
+
+def test_capture_of_a_program_that_cannot_start(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Close both ends of the pipe when the program does not start."""
+    capture_output: typing.Any = vars(terminal)['_capture']
+    with pytest.raises(OSError):
+        capture_output([str(tmp_path / 'missing'), 'cols'])
+
+
+def test_tput_whose_reader_does_not_start(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kill and reap ``tput`` when no thread can read its output."""
+
+    def fail(self: object, on_overflow: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(vars(terminal)['_PipeReader'], 'start', fail)
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    (process,) = fake.processes
+    assert process.killed
+    assert process.timeouts == [1.0]
+    assert_pipes_closed(fake)
+
+
+def test_tput_whose_output_does_not_end(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Give up on output that does not reach the token in time.
+
+    A descendant that writes into the token of the parent could keep the
+    reader from it. Here the token goes to another pipe. The answer
+    counts as none, and the thread closes the read end once the pipe
+    ends.
+    """
+    import time
+
+    reader_class: typing.Any = vars(terminal)['_PipeReader']
+    real_finish: collections.abc.Callable[[object, int], bool] = (
+        reader_class.finish
+    )
+
+    def finish_elsewhere(self: object, writer: int) -> bool:
+        other_reader, other_writer = os.pipe()
+        try:
+            return real_finish(self, other_writer)
+        finally:
+            os.close(other_writer)
+            os.close(other_reader)
+
+    monkeypatch.setattr(reader_class, 'finish', finish_elsewhere)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.05)
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    (process,) = fake.processes
+    assert not process.killed
+    deadline: float = time.monotonic() + REAL_TIMEOUT
+    while fake.pipes[0][0] not in fake.closed:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+    assert all(
+        descriptor in fake.closed for pair in fake.pipes for descriptor in pair
+    )
+
+
+def pipe_reader(limit: int) -> tuple[typing.Any, int]:
+    """Return a ``_PipeReader`` on a new pipe, and the write end."""
+    reader_end, writer_end = os.pipe()
+    reader: typing.Any = vars(terminal)['_PipeReader'](reader_end, limit)
+    return reader, writer_end
+
+
+def test_pipe_reader_keeps_the_limit_and_drains_the_rest() -> None:
+    """Hold no more than the limit, read the rest, kill once (PR4-R6-02)."""
+    killed: list[bool] = []
+    reader, writer = pipe_reader(4)
+    reader.start(lambda: killed.append(True))
+    os.write(writer, b'12345' * 100_000)
+    assert reader.finish(writer)
+    os.close(writer)
+    assert bytes(reader.data) == b'1234'
+    assert reader.overflow
+    assert reader.total == 500_000
+    assert killed == [True]
+
+
+@pytest.mark.parametrize('split', [1, 8, 15])
+def test_pipe_reader_finds_a_token_across_reads(split: int) -> None:
+    """End at the token also when it arrives in two pieces.
+
+    The output before the token is kept, a byte that looks like the start
+    of the token is output when the rest does not follow, and what comes
+    after the token is not read as output.
+    """
+    reader, writer = pipe_reader(64)
+    token: bytes = reader.token
+    reader.start(lambda: None)
+    first: bytes = b'13' + token[:1] + b'2' + token[:split]
+    os.write(writer, first)
+    import time
+
+    # Wait for the first piece to be read on its own.
+    deadline: float = time.monotonic() + REAL_TIMEOUT
+    while (
+        reader.total + len(reader.pending) < len(first)
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+
+    os.write(writer, token[split:] + b'spam')
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    assert bytes(reader.data) == b'13' + token[:1] + b'2'
+    assert reader.finish(writer)
+    os.close(writer)
+
+
+def test_pipe_reader_that_never_started() -> None:
+    """Close the read end of a reader that has no thread."""
+    reader, writer = pipe_reader(64)
+    assert not reader.finish(writer)
+    os.close(writer)
+    with pytest.raises(OSError):
+        os.fstat(reader.descriptor)
+
+
+def test_pipe_reader_that_is_given_up() -> None:
+    """Leave the read end to a thread that does not end in time.
+
+    A descendant that writes into the token of the parent could keep the
+    thread from it. Here the token goes to another pipe. The thread
+    closes the read end itself once its read returns, at the end of the
+    pipe.
+    """
+    reader, writer = pipe_reader(64)
+    other_reader, other_writer = os.pipe()
+    reader.start(lambda: None)
+    assert not reader.finish(other_writer)
+    assert reader.abandoned
+    os.close(other_writer)
+    os.close(other_reader)
+    os.close(writer)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    with pytest.raises(OSError):
+        os.fstat(reader.descriptor)
+
+
+def test_pipe_reader_that_fails() -> None:
+    """Count a read that fails as no output."""
+    reader_end, writer_end = os.pipe()
+    # The write end of a pipe cannot be read.
+    reader: typing.Any = vars(terminal)['_PipeReader'](writer_end, 64)
+    reader.start(lambda: None)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.failed
+    assert not reader.finish(writer_end)
+    os.close(reader_end)
 
 
 @pytest.mark.parametrize(

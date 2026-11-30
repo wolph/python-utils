@@ -21,6 +21,10 @@ import typing
 
 from . import converters
 
+if typing.TYPE_CHECKING:
+    import collections.abc
+    import subprocess
+
 #: A terminal size as ``(width, height)`` in character cells.
 Dimensions = tuple[int, int]
 #: A ``Dimensions`` tuple, or ``None`` if the size could not be determined.
@@ -37,9 +41,14 @@ _DEFAULT: Dimensions = (80, 24)
 #: The seconds that one ``tput`` call gets to answer, and to end once it is
 #: killed. ``get_terminal_size`` is called while a progress bar starts.
 _TPUT_TIMEOUT: float = 1.0
-#: The most bytes of ``tput`` output that are read. A terminal dimension
+#: The most bytes of ``tput`` output that are kept. A terminal dimension
 #: with its line end fits many times over, and longer output is no answer.
 _TPUT_OUTPUT_LIMIT: int = 64
+#: The bytes that are asked for at a time when a pipe is read.
+_READ_SIZE: int = 4096
+#: The number of random bytes that the parent writes into the pipe of
+#: ``tput`` once ``tput`` has ended, to end the reading of its output.
+_TOKEN_SIZE: int = 16
 
 
 def _has_ioctl() -> bool:
@@ -88,7 +97,7 @@ def _is_trusted_directory(entry: str, windows: bool) -> bool:
     An empty entry, ``.`` and any other relative entry point at the
     working directory, which whoever controls that directory fills. On
     Windows an absolute path also needs a drive or a network share:
-    ``\\bin`` is on the drive of the working directory.
+    ``\bin`` is on the drive of the working directory.
 
     Args:
         entry: One entry of ``PATH``.
@@ -154,15 +163,242 @@ def _find_tput() -> str | None:
     return None
 
 
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    """Kill ``process`` and reap it, waiting ``_TPUT_TIMEOUT`` at most.
+
+    A process that does not end once it is killed is left behind.
+
+    Args:
+        process: The child process.
+    """
+    import subprocess
+
+    process.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=_TPUT_TIMEOUT)
+
+
+def _wait(process: subprocess.Popen[bytes]) -> int:
+    """Wait ``_TPUT_TIMEOUT`` seconds for ``process`` to end.
+
+    Args:
+        process: The child process.
+
+    Returns:
+        The exit status of the process.
+
+    Raises:
+        subprocess.TimeoutExpired: When the process does not end in time.
+            It is killed and reaped with the same limit first.
+    """
+    import subprocess
+
+    try:
+        return process.wait(timeout=_TPUT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _stop(process)
+        raise
+
+
+class _PipeReader:
+    """Read the output of a child process from a pipe, in a thread.
+
+    The thread keeps the first ``limit`` bytes and reads every further
+    byte only to drop it, so neither the child nor a descendant that
+    inherited the pipe can block on it or make the parent hold more. When
+    more than ``limit`` bytes arrive, the child is killed.
+
+    The parent keeps the write end of the pipe open and ends the reading
+    by writing a token of random bytes once the child has ended. No end
+    of file is awaited, which a descendant that holds the write end could
+    put off for as long as it runs. The token is new for every reader, so
+    no output contains it by chance, and it is short enough to reach the
+    pipe in one piece.
+
+    The descriptor of the read end is closed by the parent once the
+    thread has ended, or by the thread itself when the parent gave up on
+    it, never while the thread may still read it: a descriptor that is
+    closed under a read can be reused for another file.
+    """
+
+    def __init__(self, descriptor: int, limit: int) -> None:
+        """Prepare to read ``descriptor``, keeping ``limit`` bytes at most.
+
+        Args:
+            descriptor: The read end of the pipe, owned by the reader now.
+            limit: The most bytes of output that are valid.
+        """
+        import threading
+
+        self.descriptor: int = descriptor
+        self.limit: int = limit
+        self.token: bytes = os.urandom(_TOKEN_SIZE)
+        #: The bytes that may be the start of the token, not yet output.
+        self.pending: bytes = b''
+        self.data: bytearray = bytearray()
+        self.total: int = 0
+        self.failed: bool = False
+        self.on_overflow: collections.abc.Callable[[], object] | None = None
+        self.lock: threading.Lock = threading.Lock()
+        self.done: bool = False
+        self.abandoned: bool = False
+        self.thread: threading.Thread = threading.Thread(
+            target=self.run, name='python-utils-tput-reader', daemon=True
+        )
+
+    @property
+    def overflow(self) -> bool:
+        """Return whether more than ``limit`` bytes of output arrived."""
+        return self.total > self.limit
+
+    def start(self, on_overflow: collections.abc.Callable[[], object]) -> None:
+        """Start the thread, which calls ``on_overflow`` once on overflow.
+
+        Args:
+            on_overflow: What stops the child, ``Popen.kill``.
+        """
+        self.on_overflow = on_overflow
+        self.thread.start()
+
+    def run(self) -> None:
+        """Read up to the token or the end of the pipe, then hand back."""
+        try:
+            while not self.read():
+                pass
+        except OSError:
+            self.failed = True
+        finally:
+            with self.lock:
+                self.done = True
+                if self.abandoned:
+                    os.close(self.descriptor)
+
+    def read(self) -> bool:
+        """Read one chunk of the pipe.
+
+        The last bytes of a chunk wait for the next one when they can be
+        the start of the token.
+
+        Returns:
+            ``True`` once the token, or the end of the pipe, was read.
+        """
+        chunk: bytes = os.read(self.descriptor, _READ_SIZE)
+        buffer: bytes = self.pending + chunk
+        end: int = buffer.find(self.token)
+        if end >= 0:
+            self.keep(buffer[:end])
+            return True
+
+        if not chunk:
+            self.keep(buffer)
+            return True
+
+        cut: int = max(len(buffer) - len(self.token) + 1, 0)
+        self.keep(buffer[:cut])
+        self.pending = buffer[cut:]
+        return False
+
+    def keep(self, output: bytes) -> None:
+        """Keep what fits of ``output`` and stop the child on overflow.
+
+        Args:
+            output: Bytes of output, in order.
+        """
+        overflow: bool = self.overflow
+        self.data += output[: max(self.limit - len(self.data), 0)]
+        self.total += len(output)
+        if self.overflow and not overflow and self.on_overflow is not None:
+            # The child may have ended and been reaped already.
+            with contextlib.suppress(OSError):
+                self.on_overflow()
+
+    def finish(self, writer: int) -> bool:
+        """End the reading, and close the read end or hand it over.
+
+        Args:
+            writer: The write end of the pipe, which the parent keeps.
+
+        Returns:
+            Whether the thread read up to the token, or the end of the
+            pipe, within ``_TPUT_TIMEOUT``.
+        """
+        if self.thread.is_alive():
+            os.write(writer, self.token)
+            self.thread.join(timeout=_TPUT_TIMEOUT)
+
+        with self.lock:
+            if self.thread.is_alive() and not self.done:
+                # The thread closes the read end once its read returns.
+                self.abandoned = True
+                return False
+
+        os.close(self.descriptor)
+        return self.done and not self.failed
+
+
+def _capture(command: list[str]) -> bytes:
+    """Run ``command`` and return what it prints on standard output.
+
+    The output goes through a pipe that a thread of ``_PipeReader`` reads,
+    and standard input and error to ``os.devnull``. The process gets
+    ``_TPUT_TIMEOUT`` seconds to end, and no more than
+    ``_TPUT_OUTPUT_LIMIT`` bytes of its output are kept.
+
+    Args:
+        command: The absolute path of the program and its arguments.
+
+    Returns:
+        The output, when the process ended with status 0 and printed at
+        most ``_TPUT_OUTPUT_LIMIT`` bytes.
+
+    Raises:
+        subprocess.TimeoutExpired: When the process does not end within
+            ``_TPUT_TIMEOUT`` seconds, or its output cannot be read to its
+            end within the same time after that. The process is killed
+            and reaped with the same limit.
+        subprocess.CalledProcessError: When the process ends with another
+            status than 0.
+        OSError: When the process cannot be started.
+        ValueError: When the process prints more than
+            ``_TPUT_OUTPUT_LIMIT`` bytes.
+    """
+    import subprocess
+
+    reader_end, writer_end = os.pipe()
+    reader: _PipeReader = _PipeReader(reader_end, _TPUT_OUTPUT_LIMIT)
+    try:
+        process: subprocess.Popen[bytes] = subprocess.Popen(
+            command,
+            executable=command[0],
+            stdin=subprocess.DEVNULL,
+            stdout=writer_end,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            reader.start(process.kill)
+        except BaseException:
+            _stop(process)
+            raise
+
+        status: int = _wait(process)
+    finally:
+        ended: bool = reader.finish(writer_end)
+        os.close(writer_end)
+
+    if not ended:
+        raise subprocess.TimeoutExpired(command, _TPUT_TIMEOUT)
+    if reader.overflow:
+        raise ValueError(
+            f'{command[0]} printed more than {reader.limit} bytes'
+        )
+    if status != 0:
+        raise subprocess.CalledProcessError(status, command)
+
+    return bytes(reader.data)
+
+
 def _tput(executable: str, capability: str) -> int:
     """Return the number that ``tput`` prints for ``capability``.
-
-    The output goes to a temporary file, and standard input and error to
-    ``os.devnull``. No pipe is read until its end, which a descendant of
-    ``tput`` that inherits it could hold off for as long as it runs, so
-    the wait is for the process alone and its file is read after it has
-    ended. The output counts only when ``tput`` ends with status 0, and
-    at most ``_TPUT_OUTPUT_LIMIT`` bytes of it are read.
 
     Args:
         executable: The absolute path of ``tput``.
@@ -172,53 +408,14 @@ def _tput(executable: str, capability: str) -> int:
         The value of the capability.
 
     Raises:
-        subprocess.TimeoutExpired: When ``tput`` does not end within
-            ``_TPUT_TIMEOUT`` seconds. The process is killed and waited
-            for with the same limit.
+        subprocess.TimeoutExpired: When ``tput`` does not end in time.
         subprocess.CalledProcessError: When ``tput`` ends with another
             status than 0.
         OSError: When ``tput`` cannot be started.
         ValueError: When ``tput`` prints something else than a number, or
             more than ``_TPUT_OUTPUT_LIMIT`` bytes.
     """
-    import subprocess
-    import tempfile
-
-    with tempfile.TemporaryFile() as output:
-        process: subprocess.Popen[bytes] = subprocess.Popen(
-            [executable, capability],
-            executable=executable,
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.DEVNULL,
-        )
-        try:
-            status: int = process.wait(timeout=_TPUT_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            # Reap the process, with a limit as well: a process that does
-            # not end once it is killed is left behind.
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=_TPUT_TIMEOUT)
-
-            raise
-
-        if status != 0:
-            raise subprocess.CalledProcessError(
-                status, [executable, capability]
-            )
-
-        # The process wrote through a descriptor of its own, which moved
-        # the position of the file that both share. One byte more than the
-        # limit is read to tell output of the limit from longer output.
-        output.seek(0)
-        answer: bytes = output.read(_TPUT_OUTPUT_LIMIT + 1)
-        if len(answer) > _TPUT_OUTPUT_LIMIT:
-            raise ValueError(
-                f'tput printed more than {_TPUT_OUTPUT_LIMIT} bytes'
-            )
-
-        return int(answer)
+    return int(_capture([executable, capability]))
 
 
 def _is_usable(size: tuple[int | None, int | None]) -> bool:
