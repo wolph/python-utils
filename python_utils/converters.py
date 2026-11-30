@@ -485,7 +485,12 @@ def scale_1024(
     (-2.0, 1)
 
     ``n_prefixes`` has to be an integer, because the returned power indexes
-    a list of prefixes. A ``float`` raises ``TypeError``.
+    a list of prefixes. A ``float`` raises ``TypeError``:
+
+    >>> scale_1024(2**30, 2.5)
+    Traceback (most recent call last):
+    ...
+    TypeError: n_prefixes must be an integer, got 2.5
 
     Text and bytes are not numbers here, although ``float()`` can read them.
     They raise ``TypeError``, as does everything else that has neither
@@ -505,7 +510,13 @@ def scale_1024(
 
     # A float here would leak into the returned power, which indexes a list
     # of prefixes.
-    n_prefixes = operator.index(n_prefixes)
+    try:
+        n_prefixes = operator.index(n_prefixes)
+    except TypeError as error:
+        raise TypeError(
+            'n_prefixes must be an integer, got '
+            f'{_messages.shown(n_prefixes, repr)}'
+        ) from error
 
     exact: int | float
     if isinstance(x, numbers.Integral):
