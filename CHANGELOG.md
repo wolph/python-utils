@@ -80,7 +80,9 @@
   finite one beyond the float range counts as infinite:
   `timeout_generator(100, 0.01, interval_multiplier=fractions.Fraction(
   10**400))` raised `OverflowError` after its first sleep in 4.2.2 and now
-  raises the `ValueError` before the first item. A `decimal.Decimal`
+  raises the `ValueError` before the first item. So does a multiplier
+  whose type has an `__index__` beyond the float range and no `__float__`,
+  with the sign of its index. A `decimal.Decimal`
   multiplier raised `TypeError` after the first sleep and is now used as
   its float. A multiplier whose type has neither `__float__` nor
   `__index__`, such as text or a buffer like `memoryview(b'2')`, raises

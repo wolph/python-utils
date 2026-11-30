@@ -2914,3 +2914,37 @@ async def test_timeout_generators_multiplier_that_only_indexes(
 
     assert items == [0, 1, 2, 3]
     assert fake_clock.sleeps == [1, 2, 4]
+
+
+class _HugeIndex:
+    """A multiplier whose index is beyond the float range, with no order."""
+
+    def __init__(self, sign: int) -> None:
+        """Store the sign of the index."""
+        self.sign: int = sign
+
+    def __index__(self) -> int:
+        """Return an int that no float can hold."""
+        return self.sign * 10**400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize('sign', [1, -1], ids=['positive', 'negative'])
+async def test_timeout_generators_reject_index_beyond_float(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    sign: int,
+) -> None:
+    """Read an index that no float can hold as an infinite multiplier."""
+    # `float()` raises `OverflowError` for it, and the object itself has no
+    # sign to saturate with, so it was reported as no number at all.
+    source: RecordingSource = RecordingSource()
+    with pytest.raises(ValueError, match='interval_multiplier must be finite'):
+        await request_first_item(
+            variant, fake_clock, monkeypatch, source, 100, 1, _HugeIndex(sign)
+        )
+
+    assert source.taken == []
+    assert fake_clock.sleeps == []
