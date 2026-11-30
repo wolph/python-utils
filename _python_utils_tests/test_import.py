@@ -1336,14 +1336,45 @@ def test_import_global_relative_import_hook_reads_a_changing_spec(
     assert scope['camel_to_underscore'] is formatters.camel_to_underscore
 
 
-def test_import_global_spec_that_differs_warns_once() -> None:
-    """Warn once when ``__package__`` and the spec disagree.
+def native_warnings(
+    scope: dict[str, types.Any],
+) -> list[tuple[type[Warning], str]]:
+    """Return what a native relative import of the formatters warns.
 
-    The import system compares the parent of the spec that it gets with
-    ``__package__`` as well, and finds the package that was resolved.
+    Python 3.12 and later warn with ``DeprecationWarning`` where earlier
+    versions and PyPy warn with ``ImportWarning``, and PyPy adds the two
+    values to the message, so the expectation is taken from the running
+    interpreter itself.
+
+    Args:
+        scope: The globals of the import, which it does not change.
+
+    Returns:
+        The category and the message of every warning, in order.
     """
     import warnings
 
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        __import__('formatters', dict(scope), {}, ['camel_to_underscore'], 1)
+
+    return [(warning.category, str(warning.message)) for warning in caught]
+
+
+def test_import_global_spec_that_differs_warns_once() -> None:
+    """Warn once, as Python does, when ``__package__`` and the spec disagree.
+
+    ``import_global`` warned with its own ``ImportWarning``, where Python
+    3.12 and later warn with ``DeprecationWarning`` (PR4-R6-03). The
+    import system now compares ``__package__`` with the parent of the
+    spec as it was read once and gives its own warning.
+    """
+    import warnings
+
+    expected: list[tuple[type[Warning], str]] = native_warnings(
+        {'__package__': 'python_utils', '__spec__': LocatedSpec('eggs')}
+    )
+    assert len(expected) == 1
     spec: LocatedSpec = LocatedSpec('eggs')
     scope: dict[str, types.Any] = {
         '__package__': 'python_utils',
@@ -1355,7 +1386,38 @@ def test_import_global_spec_that_differs_warns_once() -> None:
             '.formatters', ['camel_to_underscore'], ImportError, {}, scope
         )
 
-    assert [type(warning.message) for warning in caught] == [ImportWarning]
+    assert [
+        (warning.category, str(warning.message)) for warning in caught
+    ] == expected
+    assert spec.reads == 1
+
+
+def test_import_global_spec_that_differs_under_warnings_as_errors() -> None:
+    """Stop the import where Python stops it with ``-W error``.
+
+    ``-W error::DeprecationWarning`` stopped this import in 4.2.2 on Python
+    3.12 and later, and ``import_global`` went on with its own
+    ``ImportWarning`` (PR4-R6-03). The category is that of the running
+    interpreter.
+    """
+    import warnings
+
+    ((category, _),) = native_warnings(
+        {'__package__': 'python_utils', '__spec__': LocatedSpec('eggs')}
+    )
+    spec: LocatedSpec = LocatedSpec('eggs')
+    scope: dict[str, types.Any] = {
+        '__package__': 'python_utils',
+        '__spec__': spec,
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', category)
+        with pytest.raises(category):
+            import_.import_global(
+                '.formatters', ['camel_to_underscore'], ImportError, {}, scope
+            )
+
+    assert scope == {'__package__': 'python_utils', '__spec__': spec}
     assert spec.reads == 1
 
 
@@ -1395,14 +1457,18 @@ def test_import_global_package_that_differs_from_the_spec() -> None:
     """Warn as Python does when ``__package__`` and the spec disagree.
 
     ``__package__`` wins, and ``__spec__.parent`` is read once for the
-    comparison (PR4-R3-05).
+    comparison (PR4-R3-05), with the category of the running interpreter
+    (PR4-R6-03).
     """
+    ((category, _),) = native_warnings(
+        {'__package__': 'python_utils', '__spec__': ChangingSpec('eggs')}
+    )
     spec: ChangingSpec = ChangingSpec('eggs')
     scope: dict[str, types.Any] = {
         '__package__': 'python_utils',
         '__spec__': spec,
     }
-    with pytest.warns(ImportWarning):
+    with pytest.warns(category):
         import_.import_global(
             '.formatters', ['camel_to_underscore'], ImportError, {}, scope
         )
