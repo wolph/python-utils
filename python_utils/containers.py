@@ -923,7 +923,10 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         they were stored with. A dictionary that casts when a value is read
         casts every value for the comparison, see `_comparable`, so the
         error of a value cast that refuses a stored value is raised here as
-        it is by a read.
+        it is by a read. The cast items are compared with a `dict` by the
+        comparison of `dict` as well, so the `__eq__` of a `dict` subclass
+        on the right does not decide a comparison that came here. A mapping
+        that is no `dict` compares the cast items itself.
 
         The interpreter calls this method only when the comparison reaches
         it. For `other == d` it tries the `__eq__` of `other` first, unless
@@ -961,16 +964,20 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             )
             theirs = casted._comparable()
 
-        if mine is self:
-            # The stored entries, compared by `dict` itself. It returns
-            # NotImplemented for a mapping that is no `dict`, which leaves
-            # the comparison to that mapping, as in 4.2.2.
-            compare: collections.abc.Callable[[object, object], bool] = vars(
-                dict
-            )['__eq__']
-            return compare(self, theirs)
+        # Compared by `dict` itself, so the `__eq__` of a `dict` subclass on
+        # the right does not take over a comparison that came here. It
+        # returns NotImplemented for a mapping that is no `dict`.
+        compare: collections.abc.Callable[[object, object], typing.Any] = vars(
+            dict
+        )['__eq__']
+        equal: typing.Any = compare(mine, theirs)
+        if equal is NotImplemented and mine is not self:
+            # The cast items, compared by that mapping.
+            return mine == theirs
 
-        return mine == theirs
+        # For the stored entries that leaves the comparison to the mapping,
+        # as in 4.2.2.
+        return typing.cast(bool, equal)
 
     def __ne__(self, other: object) -> bool:
         """

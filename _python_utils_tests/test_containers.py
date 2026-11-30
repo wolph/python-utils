@@ -2328,6 +2328,46 @@ def test_lazy_casted_dict_eq_with_a_dict_subclass_on_the_left(
     assert (raw != lazy) is False
 
 
+class RejectingDict(dict[typing.Any, typing.Any]):
+    """A ``dict`` subclass that is equal to nothing."""
+
+    def __eq__(self, other: object) -> bool:
+        """Reject every comparison."""
+        return False
+
+
+class RejectingCastedDict(containers.CastedDict[typing.Any, typing.Any]):
+    """A ``CastedDict`` subclass that is equal to nothing."""
+
+    def __eq__(self, other: object) -> bool:
+        """Reject every comparison."""
+        return False
+
+
+@pytest.mark.parametrize('dict_type', [RejectingDict, RejectingCastedDict])
+def test_lazy_casted_dict_eq_with_a_dict_subclass_on_the_right(
+    dict_type: type[dict[typing.Any, typing.Any]],
+) -> None:
+    """Keep a comparison that reached the casts away from the right side."""
+    lazy: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(int, int)
+    )
+    lazy['1'] = '10'
+    other: dict[typing.Any, typing.Any] = (
+        RejectingCastedDict(int, int)
+        if dict_type is RejectingCastedDict
+        else dict_type()
+    )
+    other.update({1: 10})
+
+    assert (lazy == other) is True
+    assert (lazy != other) is False
+    assert (lazy == dict_type()) is False
+    assert (lazy != dict_type()) is True
+    # On the left the subclass runs its own comparison first.
+    assert (other == lazy) is False
+
+
 def test_lazy_casted_dict_eq_raises_cast_errors() -> None:
     """Raise the error of the value cast when the items are compared."""
     lazy: containers.LazyCastedDict[int, typing.Any] = (

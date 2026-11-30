@@ -88,7 +88,9 @@
   such as `collections.OrderedDict` or `collections.defaultdict`, runs its
   own comparison first, which compares the stored values as in 4.2.2:
   `OrderedDict({1: 10}) == d` stays `False` while `d == OrderedDict({1: 10})`
-  is `True`.
+  is `True`. Once the comparison reaches the casted dict, the cast items are
+  compared with a `dict` by the comparison of `dict` itself, so the
+  `__eq__` of a `dict` subclass on the right does not decide it.
   A dict that is compared with itself is read once, so `d == d` stays `True`
   for `d = LazyCastedDict(None, float)` holding `'x': 'nan'`, where two
   reads give two NaN values that are not equal to each other.
