@@ -347,33 +347,43 @@ def _defining_class(klass: type, name: str, after: type | None = None) -> type:
     return owner
 
 
-def _owned_dictionary(klass: type) -> types.GetSetDescriptorType | None:
+def _dictionary_member(klass: type) -> object:
     """
-    Returns the descriptor that stores the instance dictionary for a class.
-
-    The interpreter gives a class whose instances have a dictionary a
-    descriptor of this kind for it, which names that class as its
-    `__objclass__`. A property or any other object that a subclass stores
-    under the name is something else, and so is the descriptor of another
-    class that a subclass stores under it, which does not apply to its
-    instances.
+    Returns what the namespace of a class holds under `__dict__`.
 
     Args:
         klass (type): The class to look in.
 
     Returns:
-        types.GetSetDescriptorType | None: The descriptor, or None when the
-            namespace of the class itself holds no such descriptor of its
-            own.
+        object: The entry, or None when the class itself defines none.
     """
-    member: object = _class_namespace(klass).get('__dict__')
-    if (
-        isinstance(member, types.GetSetDescriptorType)
-        and member.__objclass__ is klass
-    ):
-        return member
+    return _class_namespace(klass).get('__dict__')
 
-    return None
+
+def _is_dictionary_storage(
+    member: object, chain: tuple[type, ...]
+) -> typing.TypeGuard[types.GetSetDescriptorType]:
+    """
+    Tells whether a `__dict__` entry stores the dictionary of an instance.
+
+    The interpreter gives a class whose instances have a dictionary a
+    descriptor of this kind for it. Its `__objclass__` is that class, or
+    `object` from Python 3.15 on, where one descriptor serves every class.
+    A property or any other object that a subclass stores under the name
+    is something else, and so is the descriptor of an unrelated class that
+    a subclass stores under it, which does not apply to its instances.
+
+    Args:
+        member (object): The entry that a class namespace holds.
+        chain (tuple[type, ...]): The method resolution order of the class
+            of the instance.
+
+    Returns:
+        bool: True for a descriptor of a class in `chain`.
+    """
+    return isinstance(member, types.GetSetDescriptorType) and any(
+        base is member.__objclass__ for base in chain
+    )
 
 
 def _instance_attributes(instance: object) -> dict[str, typing.Any]:
@@ -382,10 +392,11 @@ def _instance_attributes(instance: object) -> dict[str, typing.Any]:
 
     The dictionary is read through the descriptor that the interpreter
     creates for it, the first one in the method resolution order of the
-    class that the class holding it owns, see `_owned_dictionary`.
-    Attribute lookup does not run, so neither a `__getattribute__` nor a
-    `__dict__` property of a subclass, which hides that descriptor, can
-    hand out another mapping, as both can for `vars(instance)`.
+    class that belongs to a class in that order, see
+    `_is_dictionary_storage`. Attribute lookup does not run, so neither a
+    `__getattribute__` nor a `__dict__` property of a subclass, which hides
+    that descriptor, can hand out another mapping, as both can for
+    `vars(instance)`.
 
     Args:
         instance (object): An object whose class gives its instances a
@@ -395,10 +406,12 @@ def _instance_attributes(instance: object) -> dict[str, typing.Any]:
         dict[str, typing.Any]: The instance dictionary itself.
     """
     owner: type = type(instance)
-    members: collections.abc.Iterator[types.GetSetDescriptorType | None] = map(
-        _owned_dictionary, _class_chain(owner)
+    chain: tuple[type, ...] = _class_chain(owner)
+    storage: types.GetSetDescriptorType = next(
+        member
+        for member in map(_dictionary_member, chain)
+        if _is_dictionary_storage(member, chain)
     )
-    storage: types.GetSetDescriptorType = next(filter(None, members))
     attributes: dict[str, typing.Any] = storage.__get__(instance, owner)
     return attributes
 
