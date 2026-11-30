@@ -201,6 +201,9 @@
   it is here. The direction of the
   count and the check for a step of zero go by the same exact value, and a
   float or an int `stop` is nan by its value alone, not by its own `!=`.
+  A step of zero is told by its value, never by its own `__bool__`: a
+  `Fraction` subclass that holds 1 and calls itself false counts as a
+  step of one, as it did in 4.2.2, and is read by its exact ratio.
   Another number whose class defines its own
   `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of a class that
   is not built in, such as `numpy.float32`, is still counted by adding the

@@ -1682,6 +1682,31 @@ async def test_acount_float_count_moves_by_the_value_of_the_step(
     assert await count(0.0, step, 2.0, limit=10) == [0.0, 1.0]
 
 
+class _FalsyOneFraction(fractions.Fraction):
+    """A ``Fraction`` one that is false by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be zero."""
+        return False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'step,stop,expected',
+    [
+        (_FalsyOneFraction(1), 2.0, [0.0, 1.0]),
+        (_FalsyOneFraction(-1), -2.0, [0.0, -1.0]),
+    ],
+    ids=['up', 'down'],
+)
+async def test_acount_float_count_takes_a_fraction_step_by_its_ratio(
+    step: types.Any, stop: float, expected: types.List[float]
+) -> None:
+    """Count by a ``Fraction`` step of one that says it is false."""
+    # Its ratio is one, and the exact float count goes by the ratio.
+    assert await count(0.0, step, stop, limit=10) == expected
+
+
 class _PlainFloat(float):
     """A float subclass that inherits all of its arithmetic."""
 
