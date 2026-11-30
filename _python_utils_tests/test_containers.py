@@ -2950,6 +2950,41 @@ class DisguisedTenfoldDeque(TenfoldDeque, metaclass=InheritedLookupMeta):
     """A tenfold deque whose metaclass hides its own ``__getitem__``."""
 
 
+class TimesTenDeque(collections.deque[int]):
+    """A plain deque base that reads a single item as ten times its value."""
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        """Multiply a lookup by position, leave slices to the deque."""
+        parent: typing.Any = super()
+        if isinstance(index, slice):
+            return parent.__getitem__(index)
+
+        return parent.__getitem__(index) * 10
+
+
+class TimesTenAfterSliceableDeque(
+    containers.SliceableDeque[int], TimesTenDeque
+):
+    """A sliceable deque with a deque base after it that reads items."""
+
+
+@pytest.mark.parametrize('bounds', SUBCLASS_SLICES)
+def test_sliceable_deque_slice_reads_through_a_deque_base(
+    bounds: slice,
+) -> None:
+    """Read every item of a slice as an index reads it, past the class."""
+    # Only the class of the deque was checked for its own `__getitem__`.
+    # A slice of at most one item went through the deque base after
+    # `SliceableDeque`, and a longer one read the stored items.
+    values: TimesTenAfterSliceableDeque = TimesTenAfterSliceableDeque(range(5))
+    part: containers.SliceableDeque[int] = values[bounds]
+    expected: list[int] = [value * 10 for value in list(range(5))[bounds]]
+
+    assert [values[index] for index in range(5)] == [0, 10, 20, 30, 40]
+    assert stored_items(part) == expected
+    assert type(part) is TimesTenAfterSliceableDeque
+
+
 @pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)
 def test_sliceable_deque_slice_uses_a_disguised_index(bounds: slice) -> None:
     """Read a slice through a ``__getitem__`` that a metaclass hides."""
