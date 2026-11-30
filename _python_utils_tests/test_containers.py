@@ -5147,6 +5147,109 @@ class Halt(BaseException):
     """An interruption that is not an `Exception`."""
 
 
+class TrippingCollider:
+    """An item of a shared hash whose comparisons raise once it trips."""
+
+    def __init__(self) -> None:
+        """Start out comparing by identity."""
+        self.tripped: bool = False
+
+    def __hash__(self) -> int:
+        """Share one hash with every other such item."""
+        return 7
+
+    def __eq__(self, other: object) -> bool:
+        """Raise once tripped, compare by identity before that."""
+        if self.tripped:
+            raise RuntimeError('tripped')
+
+        return self is other
+
+
+class TrippingInsertMixin(list[typing.Any]):
+    """A list base that trips every item and refuses the insert."""
+
+    def insert(self, index: typing.SupportsIndex, value: typing.Any) -> None:
+        """Trip the stored items and the value, then refuse."""
+        base: type[list[typing.Any]] = list
+        for item in [*base.__iter__(self), value]:
+            item.tripped = True
+
+        raise OSError('refused')
+
+
+class TrippingInsertUniqueList(
+    containers.UniqueList[typing.Any], TrippingInsertMixin
+):
+    """A `UniqueList` whose base list trips its items on an insert."""
+
+
+def test_unique_list_failed_take_back_keeps_the_error_of_the_write() -> None:
+    """Raise the error of the write and attach the error of the take back."""
+    # Taking the value back out of the membership compares it with the
+    # stored item of the same hash, which raises by then.
+    first: TrippingCollider = TrippingCollider()
+    new: TrippingCollider = TrippingCollider()
+    values: containers.UniqueList[typing.Any] = TrippingInsertUniqueList(first)
+    with pytest.raises(OSError, match='refused') as raised:
+        values.insert(0, new)
+
+    context: BaseException | None = raised.value.__context__
+    assert isinstance(context, RuntimeError)
+    assert context.args == ('tripped',)
+    assert list(values) == [first]
+
+
+class SecondComparisonTrap:
+    """An item of a shared hash whose second comparison with a value raises."""
+
+    def __init__(self, error: type[BaseException]) -> None:
+        """Remember the error and start without a value to watch."""
+        self.error: type[BaseException] = error
+        self.watched: object = None
+        self.comparisons: int = 0
+
+    def __hash__(self) -> int:
+        """Share one hash with every other such item."""
+        return 11
+
+    def __eq__(self, other: object) -> bool:
+        """Raise on the second comparison with the watched value."""
+        if other is not None and other is self.watched:
+            self.comparisons += 1
+            if self.comparisons == 2:
+                raise self.error('second comparison')
+
+        return self is other
+
+
+@pytest.mark.parametrize('error', [LookupError, Halt])
+def test_unique_list_removal_that_stops_halfway(
+    error: type[BaseException],
+) -> None:
+    """Put the items back when taking them out of the membership raises."""
+    # The check that the item is a member compares it once and succeeds.
+    # Taking it out compares it again and raises. An `Exception` builds the
+    # membership from the items, an interruption is passed on unwritten.
+    first: SecondComparisonTrap = SecondComparisonTrap(error)
+    second: SecondComparisonTrap = SecondComparisonTrap(error)
+    values: containers.UniqueList[SecondComparisonTrap] = (
+        containers.UniqueList(first, second)
+    )
+    first.watched = second
+    if error is Halt:
+        with pytest.raises(Halt):
+            del values[1]
+
+        assert list(values) == [first, second]
+        assert member_ids(values) == sorted(map(id, (first, second)))
+    else:
+        del values[1]
+
+        assert list(values) == [first]
+        assert member_ids(values) == [id(first)]
+
+
 class HaltingTrap(CollidingTrap):
     """A colliding value that interrupts a comparison with a given value."""
 

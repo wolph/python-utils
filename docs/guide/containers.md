@@ -110,12 +110,10 @@ strict.append(2)        # ValueError: Duplicate value: 2
 ```
 
 Item assignment, slice assignment, deletion, `insert`, `append`, `extend`,
-`pop` and `remove` update the internal `set` before the list. All of them
-but `append` and `extend` change a copy of the `set`, which takes its place
-before the list is written, so a write that fails puts the old `set` back
-without hashing anything again. That copy takes time linear in the length of
-the list, also for `pop()` of the last item. An item whose `__hash__` or
-`__eq__` method changes the list while one of them writes it is not
+`pop` and `remove` update the internal `set` before the list. They hash an
+item once for that, and a write that fails takes the `set` back with the
+hashes it stored, without calling `__hash__` again. An item whose `__hash__`
+or `__eq__` method changes the list while one of them writes it is not
 supported. The list and its internal `set` can then disagree, and
 `UniqueList` does not detect it.
 
