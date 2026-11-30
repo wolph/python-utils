@@ -708,9 +708,21 @@ def test_tput_that_hangs_is_given_up(
 #: are far more than the helper needs, so the clock decides nothing.
 REAL_TIMEOUT: float = 30.0
 
+#: The first line of every helper program. It ends the helper's text lines
+#: with CRLF, as native Windows Python does on a redirected standard output,
+#: so a helper that relies on text newlines fails the raw-byte assertions
+#: on every platform (PR4-R7-03).
+WINDOWS_NEWLINES: str = (
+    "import sys; sys.stdout.reconfigure(newline='\\r\\n')\n"
+)
+
 
 def capture(code: str, *arguments: str) -> bytes:
     """Run Python ``code`` through ``terminal._capture``.
+
+    The helper's text output gets the line ends of native Windows, which
+    ``_capture`` returns as they are. The helpers write raw bytes through
+    ``sys.stdout.buffer`` instead.
 
     Args:
         code: The program for ``python -c``.
@@ -720,8 +732,9 @@ def capture(code: str, *arguments: str) -> bytes:
         What ``_capture`` returns.
     """
     capture_output: typing.Any = vars(terminal)['_capture']
+    program: str = WINDOWS_NEWLINES + code
     return typing.cast(
-        bytes, capture_output([sys.executable, '-c', code, *arguments])
+        bytes, capture_output([sys.executable, '-c', program, *arguments])
     )
 
 
@@ -755,12 +768,12 @@ def test_capture_kills_a_helper_that_prints_too_much(
 
 
 #: A helper that leaves a process behind with its standard output, writes
-#: the process id of that process to a file and prints 132.
+#: the process id of that process to a file and writes 132 as raw bytes.
 DESCENDANT: str = """
 import pathlib, subprocess, sys
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
 pathlib.Path(sys.argv[1]).write_text(str(child.pid))
-print(132)
+sys.stdout.buffer.write(b'132\\n')
 """
 
 
@@ -789,9 +802,12 @@ def test_capture_does_not_wait_for_a_descendant(
 @pytest.mark.parametrize(
     ('code', 'expected'),
     [
-        ('print(132)', b'132\n'),
+        ('sys.stdout.buffer.write(b"132\\n")', b'132\n'),
         ('import sys; sys.stdout.buffer.write(b"1" + bytes(1))', b'1\0'),
-        ('print(132); raise SystemExit(3)', subprocess.CalledProcessError),
+        (
+            'sys.stdout.buffer.write(b"132\\n"); raise SystemExit(3)',
+            subprocess.CalledProcessError,
+        ),
         ('print(1)\nimport time; time.sleep(30)', subprocess.TimeoutExpired),
     ],
     ids=['answer', 'NUL byte', 'status 3', 'hangs'],
