@@ -70,7 +70,9 @@ def _decimal_to_size(number: decimal.Decimal) -> int | None:
 
     A ``Decimal`` can be compact and huge: the int of ``1e999999999`` has
     a billion digits. Its value is settled by asking and comparing, and
-    `int()` only sees a whole number that a batch can be as long as.
+    only a whole number that a batch can be as long as is converted. The
+    conversion is that of ``Decimal`` itself, which reads the stored
+    value: ``int()`` would ask a subclass for its own ``__int__``.
     """
     if not number.is_finite() or number < 1:
         return None
@@ -80,7 +82,7 @@ def _decimal_to_size(number: decimal.Decimal) -> int | None:
         # No batch is ever that long. The longest length there is batches
         # the same way.
         return sys.maxsize
-    return int(number)
+    return decimal.Decimal.__int__(number)
 
 
 def _batch_size_to_int(batch_size: typing.Any) -> int | None:

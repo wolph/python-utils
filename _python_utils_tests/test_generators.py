@@ -800,6 +800,37 @@ async def test_batchers_read_the_stored_value_of_a_size(
     assert list(python_utils.batcher(range(5), batch_size)) == expected
 
 
+class _DecimalWithIntOfOne(decimal.Decimal):
+    """A ``Decimal`` whose own ``__int__`` says that it is one."""
+
+    def __int__(self) -> int:
+        """Return one, whatever the value is."""
+        return 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interval', [None, 10])
+async def test_batchers_read_the_stored_value_of_a_decimal_size(
+    interval: int | None,
+) -> None:
+    """Batch by the value a ``Decimal`` size stores, as 4.2.2 did.
+
+    The size is checked by its value, and ``int()`` then asks the subclass
+    for its own ``__int__``, which says something else here.
+    """
+    batch_size: typing.Any = _DecimalWithIntOfOne(2)
+    expected: list[list[int]] = [[0, 1], [2, 3], [4]]
+    batches: list[list[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), batch_size, interval
+        )
+    ]
+
+    assert batches == expected
+    assert list(python_utils.batcher(range(5), batch_size)) == expected
+
+
 #: An int with more digits than the interpreter converts to text by default.
 UNPRINTABLE: int = 10**5000
 
