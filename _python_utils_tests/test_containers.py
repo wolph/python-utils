@@ -5000,6 +5000,149 @@ def test_unique_list_refused_removal_keeps_the_membership(
         values.append(third)
 
 
+class LimitedHash:
+    """A value whose hash works a limited number of times."""
+
+    def __init__(self) -> None:
+        """Start without a limit."""
+        self.hashes: int = 0
+        self.allowed: int = -1
+        self.interrupt: bool = False
+
+    def __hash__(self) -> int:
+        """Count, then interrupt or raise once the limit is used up."""
+        self.hashes += 1
+        if self.interrupt:
+            raise KeyboardInterrupt
+
+        if 0 <= self.allowed < self.hashes:
+            raise ValueError('hash used up')
+
+        return id(self)
+
+    def limit(self, more: int) -> None:
+        """Allow that many hashes from now on."""
+        self.allowed = self.hashes + more
+
+
+def member_ids(values: containers.UniqueList[typing.Any]) -> list[int]:
+    """Return the identities of the members without hashing them."""
+    return sorted(map(id, vars(values)['_set']))
+
+
+def test_unique_list_interrupted_deletion_keeps_the_membership() -> None:
+    """Pass an interruption on and leave the membership object alone."""
+    # The first item left the membership and the hash of the second one
+    # was interrupted. Putting the first one back hashed it again, which
+    # raised and replaced the interruption, and it stayed out.
+    first: LimitedHash = LimitedHash()
+    second: LimitedHash = LimitedHash()
+    third: LimitedHash = LimitedHash()
+    values: containers.UniqueList[LimitedHash] = containers.UniqueList(
+        first, second, third
+    )
+    members: set[LimitedHash] = vars(values)['_set']
+    first.limit(1)
+    second.interrupt = True
+    with pytest.raises(KeyboardInterrupt):
+        del values[:2]
+
+    second.interrupt = False
+    assert list(values) == [first, second, third]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second, third)))
+
+
+@pytest.mark.parametrize(
+    'remove',
+    REFUSED_REMOVALS,
+    ids=['delete index', 'delete slice', 'pop', 'remove'],
+)
+def test_unique_list_refused_removal_does_not_hash_again(
+    remove: collections.abc.Callable[
+        [containers.UniqueList[typing.Any]], object
+    ],
+) -> None:
+    """Put the membership object back without hashing the items again."""
+    # Taking the membership back hashed the removed item a second time,
+    # which raised and replaced the error of the refused removal.
+    first: LimitedHash = LimitedHash()
+    second: LimitedHash = LimitedHash()
+    third: LimitedHash = LimitedHash()
+    values: containers.UniqueList[typing.Any] = RefusingRemovalUniqueList(
+        first, second, third, on_duplicate='raise'
+    )
+    members: set[LimitedHash] = vars(values)['_set']
+    second.limit(1)
+    third.limit(1)
+    with pytest.raises(OSError, match='refused'):
+        remove(values)
+
+    assert list(values) == [first, second, third]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second, third)))
+
+
+class RefusingWriteMixin(list[typing.Any]):
+    """A list base after `UniqueList` that refuses assignment and insert."""
+
+    @typing.overload
+    def __setitem__(
+        self, indices: typing.SupportsIndex, values: typing.Any
+    ) -> None:
+        """Overload: an integer index."""
+
+    @typing.overload
+    def __setitem__(
+        self, indices: slice, values: collections.abc.Iterable[typing.Any]
+    ) -> None:
+        """Overload: a slice."""
+
+    def __setitem__(
+        self,
+        indices: typing.SupportsIndex | slice,
+        values: typing.Any,
+    ) -> None:
+        """Refuse the assignment."""
+        raise OSError('refused')
+
+    def insert(self, index: typing.SupportsIndex, value: typing.Any) -> None:
+        """Refuse the insert."""
+        raise OSError('refused')
+
+
+class RefusingWriteUniqueList(
+    containers.UniqueList[typing.Any], RefusingWriteMixin
+):
+    """A `UniqueList` whose base list refuses assignment and insert."""
+
+
+@pytest.mark.parametrize('write', ['assign', 'insert'])
+def test_unique_list_refused_write_does_not_hash_again(write: str) -> None:
+    """Put the membership object back without hashing the new value."""
+    # The new value left the membership again through `discard`, which
+    # hashed it a third time and replaced the error of the refused write.
+    first: LimitedHash = LimitedHash()
+    second: LimitedHash = LimitedHash()
+    new: LimitedHash = LimitedHash()
+    values: containers.UniqueList[typing.Any] = RefusingWriteUniqueList(
+        first, second
+    )
+    members: set[LimitedHash] = vars(values)['_set']
+    second.limit(1)
+    # One hash for the check for a duplicate and one for the membership.
+    new.limit(2)
+    with pytest.raises(OSError, match='refused'):
+        if write == 'assign':
+            values[1] = new
+        else:
+            values.insert(1, new)
+
+    assert list(values) == [first, second]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second)))
+
+
 class Halt(BaseException):
     """An interruption that is not an `Exception`."""
 
