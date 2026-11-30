@@ -371,47 +371,65 @@ def _exact_decimal_item(
         return None
 
 
+def _decimal_count(
+    start: typing.Any, step: typing.Any, stop: typing.Any
+) -> collections.abc.Iterator[typing.Any]:
+    """Count with a ``Decimal`` ``start`` or ``step``, in its arithmetic.
+
+    The first value is ``start`` itself, only compared with ``stop``,
+    which is exact. Rounding ``start + 0 * step`` in the decimal context
+    could overflow or flag a value that is never yielded. The formula and
+    its rounding start at the second value.
+    """
+    # Formed in a context of its own, which signals nothing in that of the
+    # caller, so that a float or a `Fraction` next to a `Decimal` is refused
+    # by the operators before the first value, as it always was.
+    _decimal_item(_wide_context(decimal.getcontext()), start, step, 0)
+    if _reached(start, step, stop):
+        return
+    yield start
+    index: int = 1
+    while True:
+        # Compared first, exactly: a value at or past `stop` ends the count,
+        # also when the context of the caller would round it back or has no
+        # room for it, and without a signal there. Where the exact value has
+        # too many digits, it is compared as the context of the caller
+        # rounds it.
+        if stop is not None:
+            bound: typing.Any = _exact_decimal_item(start, step, stop, index)
+            if bound is None:
+                bound = _rounded_decimal_item(start, step, index)
+            if _reached(bound, step, stop):
+                return
+        # Rounded once, in the context of the caller, with its exponent
+        # range, its traps and its flags. An underflow can round a value
+        # onto `stop`.
+        item: typing.Any = _decimal_item(
+            decimal.getcontext(), start, step, index
+        )
+        if _reached(item, step, stop):
+            return
+        yield item
+        index += 1
+
+
 def _generic_count(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[typing.Any]:
-    """Count in the arithmetic of the arguments, ``Decimal`` for one.
+    """Count in the arithmetic of the arguments, a ``Fraction`` for one.
 
-    The first value is computed and checked like every other one, with the
-    signals of the decimal context, and yielded as ``start`` itself.
+    The first value is computed and checked like every other one, and then
+    yielded as ``start`` itself.
     """
-    decimals: bool = isinstance(start, decimal.Decimal) or isinstance(
-        step, decimal.Decimal
-    )
     index: int = 0
     while True:
-        item: typing.Any
-        if decimals:
-            # Compared first, exactly: a value at or past `stop` ends the
-            # count, also when the context of the caller would round it
-            # back or has no room for it, and without a signal there.
-            # Where the exact value has too many digits, it is compared as
-            # the context of the caller rounds it.
-            if stop is not None:
-                bound: typing.Any = _exact_decimal_item(
-                    start, step, stop, index
-                )
-                if bound is None:
-                    bound = _rounded_decimal_item(start, step, index)
-                if _reached(bound, step, stop):
-                    return
-            # Rounded once, in the context of the caller, with its
-            # exponent range, its traps and its flags. An underflow can
-            # round a value onto `stop`.
-            item = _decimal_item(decimal.getcontext(), start, step, index)
-        else:
-            item = start + index * step
+        item: typing.Any = start + index * step
         if _reached(item, step, stop):
             return
         if not index:
             # The first value is `start` as it was passed in, and not the
-            # sum that has the type of `step` or the digits of the context.
-            # The context can round `start` back across `stop`, so `start`
-            # itself is compared as well.
+            # sum that has the type of `step`. That sum can lie on the other
+            # side of `stop`, so `start` itself is compared as well.
             if _reached(start, step, stop):
                 return
             item = start
@@ -499,6 +517,8 @@ def _count(
         # infinite for a step of `complex(1e308, 0)`, while `-1e308` plus
         # that step twice is `1e308`.
         return _additive_count(start, step, stop)
+    if isinstance(start, decimal.Decimal) or isinstance(step, decimal.Decimal):
+        return _decimal_count(start, step, stop)
     return _generic_count(start, step, stop)
 
 
@@ -585,9 +605,12 @@ async def acount(
     ``itertools.count``: ``acount(1, 0.5)`` yields the int ``1`` and then
     the float ``1.5``, a ``start`` of ``-0.0`` keeps its sign and a
     ``Decimal`` keeps its digits and its exponent. The formula gives the
-    values after it. The first value is still checked against ``stop`` the
-    way the later ones are, as the value of the formula, and also as it
-    was passed in.
+    values after it. The first value is still checked against ``stop`` as
+    it was passed in, and in a count without a ``Decimal`` also as the value
+    of the formula. In a count with a ``Decimal`` it is never rounded in the
+    decimal context, so a ``start`` with more digits than the precision, or
+    beyond the largest number of the context, signals nothing and comes
+    first as it is.
 
     Args:
         start: First value to yield, as it is.

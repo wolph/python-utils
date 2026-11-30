@@ -893,6 +893,57 @@ async def test_acount_decimal_intermediate_beyond_the_context_cancels(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('overflow_trap', [True, False], ids=['trap', 'flag'])
+@pytest.mark.parametrize(
+    'start', [decimal.Decimal(1000), 1000], ids=['decimal', 'int']
+)
+@pytest.mark.parametrize('stop', [None, 997], ids=['without_stop', 'stop'])
+async def test_acount_decimal_start_beyond_the_context_comes_first(
+    overflow_trap: bool, start: types.Any, stop: types.Optional[int]
+) -> None:
+    """Yield a ``start`` that the context has no room for, as 4.2.2 did."""
+    # With three digits 1000 rounds to `1.00E+3`, past the largest number
+    # of 999. The first value is not computed, so nothing rounds it, and
+    # the values after it fit.
+    with decimal.localcontext(small_context(overflow_trap)) as active:
+        items: types.List[types.Any] = await count(
+            start,
+            decimal.Decimal(-1),
+            None if stop is None else decimal.Decimal(stop),
+            limit=3,
+        )
+
+        assert not any(active.flags.values())
+
+    assert items == [1000, 999, 998]
+    assert items[0] is start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop',
+    [('1.2341', '0.1', '1.235'), ('1.2345', '0.001', '1.2349')],
+)
+async def test_acount_decimal_start_is_compared_with_stop_as_it_is(
+    start: str, step: str, stop: str
+) -> None:
+    """Yield a ``start`` short of ``stop`` that the context rounds onto it."""
+    # Rounded up to three digits, both starts are 1.24, past their stop.
+    # The start itself is short of it, so 4.2.2 yielded it.
+    context: decimal.Context = decimal.Context(
+        prec=3, rounding=decimal.ROUND_UP
+    )
+    with decimal.localcontext(context):
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal(start),
+            decimal.Decimal(step),
+            decimal.Decimal(stop),
+        )
+
+    assert items == [decimal.Decimal(start)]
+
+
+@pytest.mark.asyncio
 async def test_acount_decimal_value_beyond_the_context_raises() -> None:
     """Raise the ``Overflow`` of the caller for a value that does not fit."""
     context: decimal.Context = small_context(overflow_trap=True)
@@ -1936,6 +1987,28 @@ async def test_acount_float_with_other_number_keeps_its_arithmetic() -> None:
         await count(0.5, decimal.Decimal(1), limit=3)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop',
+    [
+        (0.5, decimal.Decimal(1), None),
+        (0.5, decimal.Decimal(-900), 3),
+        (fractions.Fraction(1, 2), decimal.Decimal(1), None),
+        (decimal.Decimal(1), fractions.Fraction(1, 2), 3),
+    ],
+    ids=['float', 'float_past_stop', 'fraction', 'fraction_step'],
+)
+async def test_acount_decimal_with_other_number_refuses_first_value(
+    start: types.Any, step: types.Any, stop: types.Any
+) -> None:
+    """Raise ``TypeError`` before the first value, as 4.2.2 did."""
+    # `itertools.count` added the step before it handed out `start`, and the
+    # operators refuse a `Decimal` next to a float or a `Fraction`. The
+    # first value is not computed, but its sum is still formed.
+    with pytest.raises(TypeError):
+        await first_value(start, step, stop)
+
+
 #: A ``Decimal`` with more digits than the 28 of the default context.
 LONG: decimal.Decimal = decimal.Decimal('1.' + '1' * 40)
 
@@ -2097,18 +2170,48 @@ async def test_acount_float_start_past_other_stop_before_rounding(
     assert await count(start, step, _Bound(stop)) == []
 
 
+class _PastEverythingFraction(fractions.Fraction):
+    """A ``Fraction`` that is at or past everything by its own ``>=``."""
+
+    def __ge__(self, b: object) -> bool:
+        """Claim to be at least anything."""
+        return True
+
+
 @pytest.mark.asyncio
-async def test_acount_first_decimal_is_checked_in_the_context() -> None:
-    """Signal a start that the context has to round, as for later values."""
+async def test_acount_fraction_start_is_compared_with_stop_itself() -> None:
+    """Yield nothing for a start whose own ordering puts it past ``stop``."""
+    # 4.2.2 compared `start` itself with `stop` before it yielded it. The sum
+    # of the formula is a plain `Fraction` without that ordering.
+    start: fractions.Fraction = _PastEverythingFraction(0)
+
+    assert await count(start, fractions.Fraction(1), 2) == []
+
+
+@pytest.mark.asyncio
+async def test_acount_first_decimal_is_not_rounded_in_the_context() -> None:
+    """Yield a start that the context would round, without a signal."""
+    # The first value is `start` as it was passed in and is not computed.
+    # The second one is, and the context rounds and signals it.
     context: decimal.Context = decimal.Context(prec=3)
     with decimal.localcontext(context) as active:
-        items: types.List[decimal.Decimal] = await count(LONG, 1, limit=1)
+        first: types.List[decimal.Decimal] = await count(LONG, 1, limit=1)
+
+        assert not active.flags[decimal.Inexact]
+        assert not active.flags[decimal.Rounded]
+
+    assert first == [LONG]
+
+    with decimal.localcontext(context) as active:
+        items: types.List[decimal.Decimal] = await count(LONG, 1, limit=2)
 
         assert active.flags[decimal.Inexact]
         assert active.flags[decimal.Rounded]
 
-    assert items == [LONG]
+    assert items == [LONG, decimal.Decimal('2.11')]
 
     context.traps[decimal.Inexact] = True
-    with decimal.localcontext(context), pytest.raises(decimal.Inexact):
-        await count(LONG, 1, limit=1)
+    with decimal.localcontext(context):
+        assert await count(LONG, 1, limit=1) == [LONG]
+        with pytest.raises(decimal.Inexact):
+            await count(LONG, 1, limit=2)
