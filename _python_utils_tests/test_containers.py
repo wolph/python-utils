@@ -5358,6 +5358,63 @@ def test_unique_list_refused_insert_runs_no_comparison() -> None:
     assert member_ids(values) == sorted(map(id, (first, new)))
 
 
+class RefusingAppendMixin(list[typing.Any]):
+    """A list base after `UniqueList` that refuses appends while armed."""
+
+    refusing: bool = False
+
+    def append(self, value: typing.Any) -> None:
+        """Refuse the append while armed."""
+        if self.refusing:
+            raise OSError('refused')
+
+        super().append(value)
+
+
+class RefusingAppendUniqueList(
+    containers.UniqueList[typing.Any], RefusingAppendMixin
+):
+    """A `UniqueList` whose base list can refuse an append."""
+
+
+#: Ways to append 3 to a `UniqueList`.
+APPENDS: dict[
+    str, collections.abc.Callable[[containers.UniqueList[typing.Any]], object]
+] = {
+    'append': lambda values: values.append(3),
+    'extend': lambda values: values.extend([3]),
+    'iadd': lambda values: values.__iadd__([3]),
+}
+
+
+@pytest.mark.parametrize('mode', ['ignore', 'raise'])
+@pytest.mark.parametrize('how', APPENDS)
+def test_unique_list_refused_append_keeps_the_membership(
+    how: str, mode: containers.OnDuplicate
+) -> None:
+    """Leave the value out of the membership when the base refuses it."""
+    # The value entered the membership before the append, which had no
+    # way back. It stayed a member out of the list, `in` found it and a
+    # retry was ignored or refused as a duplicate (CONT-R6-04).
+    values: RefusingAppendUniqueList = RefusingAppendUniqueList(
+        1, 2, on_duplicate=mode
+    )
+    members: set[int] = vars(values)['_set']
+    values.refusing = True
+    with pytest.raises(OSError, match='refused'):
+        APPENDS[how](values)
+
+    assert list(values) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2]
+    assert 3 not in values
+
+    values.refusing = False
+    APPENDS[how](values)
+    assert list(values) == [1, 2, 3]
+    assert sorted(vars(values)['_set']) == [1, 2, 3]
+
+
 class TrippingWriteMixin(list[typing.Any]):
     """A list base that trips the items it is given after every write."""
 
@@ -5368,6 +5425,11 @@ class TrippingWriteMixin(list[typing.Any]):
         item: TrippingCollider
         for item in self.colliders:
             item.tripped = True
+
+    def append(self, value: typing.Any) -> None:
+        """Append, then trip."""
+        super().append(value)
+        self.trip()
 
     def insert(self, index: typing.SupportsIndex, value: typing.Any) -> None:
         """Insert, then trip."""
@@ -5427,6 +5489,14 @@ TRIPPED_WRITES: dict[
         ],
     ],
 ] = {
+    'append': (
+        lambda values, new: values.append(new),
+        lambda first, second, new: [first, second, new],
+    ),
+    'extend': (
+        lambda values, new: values.extend([new]),
+        lambda first, second, new: [first, second, new],
+    ),
     'insert': (
         lambda values, new: values.insert(1, new),
         lambda first, second, new: [first, new, second],
