@@ -6168,6 +6168,23 @@ def test_unique_list_pop_passes_the_index_to_a_list_base() -> None:
     assert sorted(vars(values)['_set']) == [1]
 
 
+@pytest.mark.parametrize('index', [99, -99])
+def test_unique_list_pop_out_of_range_through_a_list_base(index: int) -> None:
+    """Release what a base pops for an index that the list does not have."""
+    base: type[list[int]] = list
+    values: TailPopUniqueList = TailPopUniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+
+    assert values.pop(index) == 3
+    assert vars(values)['indexes'] == [index]
+    assert list(base.__iter__(values)) == [1, 2]
+    assert sorted(vars(values)['_set']) == [1, 2]
+    assert 3 not in values
+    values.append(3)
+    assert list(base.__iter__(values)) == [1, 2, 3]
+
+
 class ErrorArmedHash:
     """A value whose ``__hash__`` raises a given error once it is armed."""
 
