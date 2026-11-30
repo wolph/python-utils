@@ -330,7 +330,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         record. A subclass can override it to send keywords of its own, as
         in 4.2.2. The ``exc_info`` and ``extra`` of the caller are
         translated by the log methods themselves, and `loguru` has no
-        counterpart for ``stack_info`` and ``stacklevel``.
+        counterpart for ``stack_info`` and ``stacklevel``. The log method
+        looks ``cls.logger`` up before it calls this, as in 4.2.2, so an
+        override that assigns another logger changes the next call.
 
         Args:
             exc_info: The ``exc_info`` of the log call.
@@ -346,6 +348,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     @classmethod
     def _emit(
         cls,
+        target: loguru.Logger,
         method: _Method,
         level: tuple[int | str, ...],
         msg: object,
@@ -380,6 +383,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ``str()``.
 
         Args:
+            target: The logger of the class when the call began, looked up
+                before ``_log_kwargs`` ran, as in 4.2.2.
             method: The name of the `loguru` method to call.
             level: The level for ``Logger.log``, as its only item, and
                 empty for a severity method.
@@ -396,7 +401,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 record is emitted, or when a key of ``extra`` is the name
                 of a parameter of ``bind``.
         """
-        target: loguru.Logger = cls.logger
         if extra:
             target = _bind_extra(target, extra)
 
@@ -432,13 +436,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
         if _is_forwarded(msg, args, exc_info, extra):
-            cls.logger.debug(msg, *args, **keywords)
+            target.debug(msg, *args, **keywords)
         else:
-            cls._emit('debug', (), msg, args, exc_info, extra, keywords)
+            cls._emit(
+                target, 'debug', (), msg, args, exc_info, extra, keywords
+            )
 
     @decorators.wraps_classmethod(logging.Logger.info)
     @classmethod
@@ -452,13 +459,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
         if _is_forwarded(msg, args, exc_info, extra):
-            cls.logger.info(msg, *args, **keywords)
+            target.info(msg, *args, **keywords)
         else:
-            cls._emit('info', (), msg, args, exc_info, extra, keywords)
+            cls._emit(target, 'info', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.warning)
     @classmethod
@@ -472,13 +480,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
         if _is_forwarded(msg, args, exc_info, extra):
-            cls.logger.warning(msg, *args, **keywords)
+            target.warning(msg, *args, **keywords)
         else:
-            cls._emit('warning', (), msg, args, exc_info, extra, keywords)
+            cls._emit(
+                target, 'warning', (), msg, args, exc_info, extra, keywords
+            )
 
     @decorators.wraps_classmethod(logging.Logger.error)
     @classmethod
@@ -492,13 +503,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
         if _is_forwarded(msg, args, exc_info, extra):
-            cls.logger.error(msg, *args, **keywords)
+            target.error(msg, *args, **keywords)
         else:
-            cls._emit('error', (), msg, args, exc_info, extra, keywords)
+            cls._emit(
+                target, 'error', (), msg, args, exc_info, extra, keywords
+            )
 
     @decorators.wraps_classmethod(logging.Logger.critical)
     @classmethod
@@ -512,13 +526,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
         if _is_forwarded(msg, args, exc_info, extra):
-            cls.logger.critical(msg, *args, **keywords)
+            target.critical(msg, *args, **keywords)
         else:
-            cls._emit('critical', (), msg, args, exc_info, extra, keywords)
+            cls._emit(
+                target, 'critical', (), msg, args, exc_info, extra, keywords
+            )
 
     @decorators.wraps_classmethod(logging.Logger.exception)
     @classmethod
@@ -533,6 +550,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
         # The ``stacklevel`` that 4.2.2 passed on for `logging`.
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info,
             stack_info,
@@ -541,9 +559,11 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         )
         # With its default `exc_info` this is the `exception` of `loguru`.
         if exc_info is True and _is_forwarded(msg, args, None, extra):
-            cls.logger.exception(msg, *args, **keywords)
+            target.exception(msg, *args, **keywords)
         else:
-            cls._emit('error', (), msg, args, exc_info, extra, keywords)
+            cls._emit(
+                target, 'error', (), msg, args, exc_info, extra, keywords
+            )
 
     @decorators.wraps_classmethod(logging.Logger.log)
     @classmethod
@@ -582,13 +602,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         if isinstance(supplied, int):
             name = _LEVEL_NAMES.get(supplied, supplied)
 
+        target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
         if _is_forwarded(msg, args, exc_info, extra):
-            cls.logger.log(name, msg, *args, **keywords)
+            target.log(name, msg, *args, **keywords)
         else:
-            cls._emit('log', (name,), msg, args, exc_info, extra, keywords)
+            cls._emit(
+                target, 'log', (name,), msg, args, exc_info, extra, keywords
+            )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """

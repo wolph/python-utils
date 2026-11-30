@@ -503,6 +503,53 @@ def test_logurud_keywords_of_an_override_format_the_message(
     assert [record['message'] for record in records] == ['for a']
 
 
+def test_logurud_logs_on_the_logger_from_before_the_override(
+    records: list[typing.Any],
+) -> None:
+    """Log on the logger that the class had when the call began (PR4-R7-04).
+
+    In 4.2.2 every log method looked ``cls.logger`` up before it called
+    ``_log_kwargs``, so an override that assigns another logger changes
+    the logger of the next call. The log methods of ``Logurud`` called the
+    override first and logged the current record on the new logger, on
+    the forwarded path and on the translated one.
+    """
+
+    class Rerouted(loguru.Logurud):
+        logger = loguru_lib.logger.bind(route=0)
+        routes: typing.ClassVar[int] = 0
+
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: collections.abc.Mapping[str, object] | None,
+        ) -> dict[str, typing.Any]:
+            """Assign the logger for the next call."""
+            cls.routes += 1
+            cls.logger = loguru_lib.logger.bind(route=cls.routes)
+            return {}
+
+    Rerouted.info('ready')
+    Rerouted.info('%s ready', 'all')
+    Rerouted.debug('ready')
+    Rerouted.warning('ready', extra={'x': 1})
+    Rerouted.error('ready')
+    Rerouted.critical('ready', exc_info=False)
+    Rerouted.log(logging.INFO, 'ready')
+    Rerouted.log(logging.INFO, '%d ready', 1)
+    try:
+        int('eggs')
+    except ValueError:
+        Rerouted.exception('ready')
+        Rerouted.exception('%s ready', 'all')
+
+    assert [record['extra']['route'] for record in records] == list(range(10))
+    assert Rerouted.routes == 10
+
+
 class LevelKeyword(loguru.Logurud):
     """A class whose keyword has the name of the level parameter of loguru.
 
