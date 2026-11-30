@@ -7,6 +7,8 @@ whether a value is nan, because a ``Decimal`` nan cannot be compared.
 """
 
 import decimal
+import math
+import numbers
 import typing
 
 
@@ -48,7 +50,9 @@ def is_nan(value: typing.Any) -> bool:
     A float nan is the one value that differs from itself. A ``Decimal``
     is asked instead: in the default context an ordered comparison with a
     nan raises ``decimal.InvalidOperation``, and for a signalling nan
-    ``==`` and ``!=`` raise it as well.
+    ``==`` and ``!=`` raise it as well. A float is read by ``math.isnan``
+    and an int or a ``Fraction`` is never nan, so the comparison of a
+    subclass, which can ask its own numerator, plays no part for them.
 
     Args:
         value: The value to check, of any type.
@@ -64,4 +68,8 @@ def is_nan(value: typing.Any) -> bool:
     """
     if isinstance(value, decimal.Decimal):
         return value.is_nan()
+    if isinstance(value, float):
+        return math.isnan(value)
+    if isinstance(value, numbers.Rational):
+        return False
     return bool(value != value)

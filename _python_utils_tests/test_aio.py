@@ -1367,6 +1367,147 @@ async def test_acount_float_subclass_with_its_own_sum_counts_exactly() -> None:
     assert [type(item) for item in items[1:]] == [float, float]
 
 
+class _FloatRatioOfZero(float):
+    """A float whose own ``as_integer_ratio`` says that it is zero."""
+
+    def as_integer_ratio(self) -> types.Tuple[int, int]:
+        """Return the ratio of zero, whatever the value is."""
+        return 0, 1
+
+
+class _FloatRatioOfMinusOne(float):
+    """A float whose own ``as_integer_ratio`` says that it is -1."""
+
+    def as_integer_ratio(self) -> types.Tuple[int, int]:
+        """Return the ratio of -1, whatever the value is."""
+        return -1, 1
+
+
+class _IntRatioOfZero(int):
+    """An int whose own numerator says that it is zero."""
+
+    @property
+    def numerator(self) -> int:
+        """Return zero, whatever the value is."""
+        return 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (0.0, _FloatRatioOfZero(1.0), 2.0, [0.0, 1.0]),
+        (0.0, _FloatRatioOfMinusOne(1.0), 2.0, [0.0, 1.0]),
+        (_FloatRatioOfZero(1.0), 0.5, 2.0, [1.0, 1.5]),
+        (_IntRatioOfZero(1), 0.5, 2.0, [1, 1.5]),
+        (0.0, _IntRatioOfZero(1), 2.0, [0.0, 1.0]),
+        (0.0, 0.5, _FloatRatioOfZero(1.5), [0.0, 0.5, 1.0]),
+        (0.0, 0.5, _IntRatioOfZero(1), [0.0, 0.5]),
+    ],
+    ids=[
+        'float_step',
+        'float_step_minus_one',
+        'float_start',
+        'int_start',
+        'int_step',
+        'float_stop',
+        'int_stop',
+    ],
+)
+async def test_acount_float_count_reads_the_ratio_of_the_base_class(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Count by the value of a subclass, not by its own ratio.
+
+    The exact float count reads ``as_integer_ratio`` of ``float`` or
+    ``int`` itself. A subclass that says its value is zero would otherwise
+    count in steps of zero, and yield ``start`` forever, while 4.2.2 added
+    its stored value.
+    """
+    items: types.List[types.Any] = await count(start, step, stop, limit=10)
+
+    assert items == expected
+    # The first value is `start` as it was passed in.
+    assert type(items[0]) is type(start)
+
+
+class _TruthyZero(float):
+    """A float zero that is true by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be nonzero."""
+        return True
+
+
+class _FalsyOne(float):
+    """A float one that is false by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be zero."""
+        return False
+
+
+class _TruthyZeroFraction(fractions.Fraction):
+    """A ``Fraction`` zero that is true by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be nonzero."""
+        return True
+
+
+class _AlwaysNegative(float):
+    """A float that is below everything by its own ``<``."""
+
+    def __lt__(self, other: object) -> bool:
+        """Claim to be smaller."""
+        return True
+
+
+class _UnequalToItself(float):
+    """A float that differs from itself by its own ``!=``, as nan does."""
+
+    def __ne__(self, other: object) -> bool:
+        """Claim to differ from everything."""
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start,step', [(0, 1), (0.0, 1.0)], ids=repr)
+async def test_acount_reads_nan_of_stop_from_its_value(
+    start: types.Any, step: types.Any
+) -> None:
+    """Count to a stop of two whose ``!=`` says that it is nan."""
+    stop: _UnequalToItself = _UnequalToItself(2.0)
+
+    assert await count(start, step, stop, limit=10) == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'step', [_TruthyZero(0.0), _TruthyZeroFraction(0)], ids=repr
+)
+async def test_acount_float_count_rejects_zero_step_by_its_value(
+    step: types.Any,
+) -> None:
+    """Refuse a step of zero with a ``stop``, whatever it says of itself."""
+    with pytest.raises(ValueError, match='step must not be zero'):
+        await first_value(0.0, step, 1.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'step', [_FalsyOne(1.0), _AlwaysNegative(1.0)], ids=repr
+)
+async def test_acount_float_count_moves_by_the_value_of_the_step(
+    step: types.Any,
+) -> None:
+    """Count up for a step of one, whatever it says of itself."""
+    assert await count(0.0, step, 2.0, limit=10) == [0.0, 1.0]
+
+
 class _PlainFloat(float):
     """A float subclass that inherits all of its arithmetic."""
 

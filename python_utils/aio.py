@@ -86,11 +86,29 @@ def _check_count_arguments(
         return
     if _special.is_nan(stop):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
-    if not step:
-        raise ValueError(
-            'step must not be zero when stop is given: '
-            f'{_special.describe(step)}'
-        )
+    if not _plain_number(step):
+        _refuse_zero_step(step)
+
+
+def _refuse_zero_step(step: typing.Any) -> typing.NoReturn:
+    """Raise the ``ValueError`` for a step of zero next to a ``stop``."""
+    raise ValueError(
+        f'step must not be zero when stop is given: {_special.describe(step)}'
+    )
+
+
+def _plain_number(value: typing.Any) -> typing.Any:
+    """Return an int or a float of any subclass as a plain int or float.
+
+    The conversion of the base class reads the stored value, so a subclass
+    whose ``__bool__`` or ordering says otherwise has no say in the checks
+    that use it. Every other value is returned as it is.
+    """
+    if isinstance(value, float):
+        return float.__float__(value)
+    if isinstance(value, int):
+        return int.__index__(value)
+    return value
 
 
 def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
@@ -102,21 +120,52 @@ def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
     return reached
 
 
-def _exact_stop(stop: typing.Any) -> typing.Any:
-    """Return ``stop`` as a bound that an exact ``Fraction`` compares with.
+def _exact_fraction(value: typing.Any) -> typing.Any:
+    """Return a finite int, float or ``Fraction`` exactly, as a ``Fraction``.
+
+    The ratio of a float or an int comes from ``float.as_integer_ratio`` or
+    ``int.as_integer_ratio`` itself, which reads the stored value that the
+    sums of a float or an int use. ``Fraction(value)`` asks a subclass for
+    its own ``as_integer_ratio`` or ``numerator`` instead, and a subclass
+    can give another value there than the one it adds with. A ``Fraction``
+    goes to ``Fraction()``, which reads its ``numerator`` and
+    ``denominator``, as the sums of a ``Fraction`` with a float do.
 
     Returns:
-        An int, a float, a ``Fraction`` or a ``Decimal`` as it is. A
-        ``Decimal`` compares exactly with a ``Fraction``, whatever the
-        decimal context is, and it is not converted to one: the ratio of
-        ints of ``Decimal('1e999999999')`` has a billion digits. None for
-        every other type, which only the rounded float is compared with.
+        A ``Fraction`` equal to the value that the sums of ``value`` use.
     """
     # Imported lazily, only a count with a float needs it.
     import fractions
 
-    if isinstance(stop, (int, float, fractions.Fraction, decimal.Decimal)):
+    if isinstance(value, float):
+        return fractions.Fraction(*float.as_integer_ratio(value))
+    if isinstance(value, int):
+        return fractions.Fraction(*int.as_integer_ratio(value))
+    return fractions.Fraction(value)
+
+
+def _exact_stop(stop: typing.Any) -> typing.Any:
+    """Return ``stop`` as a bound that an exact ``Fraction`` compares with.
+
+    Returns:
+        A finite int or float as the ``Fraction`` of its stored value, and
+        an infinite float as a plain float. A ``Fraction`` or a ``Decimal``
+        as it is. A ``Decimal`` compares exactly with a ``Fraction``,
+        whatever the decimal context is, and it is not converted to one:
+        the ratio of ints of ``Decimal('1e999999999')`` has a billion
+        digits. None for every other type, which only the rounded float is
+        compared with.
+    """
+    # Imported lazily, only a count with a float needs it.
+    import fractions
+
+    if isinstance(stop, (fractions.Fraction, decimal.Decimal)):
         return stop
+    if isinstance(stop, float) and not math.isfinite(stop):
+        # Infinity has no ratio, and a plain one compares with a Fraction.
+        return float.__float__(stop)
+    if isinstance(stop, (int, float)):
+        return _exact_fraction(stop)
     return None
 
 
@@ -140,13 +189,17 @@ def _float_count(
     # Imported lazily, only a count with a float needs it.
     import fractions
 
-    exact_start: fractions.Fraction = fractions.Fraction(start)
-    exact_step: fractions.Fraction = fractions.Fraction(step)
+    # The stored values, whatever a subclass says of its own ratio. The
+    # direction and the zero check go by the same exact step.
+    exact_start: fractions.Fraction = _exact_fraction(start)
+    exact_step: fractions.Fraction = _exact_fraction(step)
+    if stop is not None and not exact_step:
+        _refuse_zero_step(step)
     exact_stop: typing.Any = _exact_stop(stop)
     index: int = 0
     while True:
         exact: fractions.Fraction = exact_start + index * exact_step
-        if _reached(exact, step, exact_stop):
+        if _reached(exact, exact_step, exact_stop):
             return
         item: float
         try:
@@ -160,14 +213,14 @@ def _float_count(
                 ) from None
             return
         # Rounding can lift a value below `stop` onto it.
-        if _reached(item, step, stop):
+        if _reached(item, exact_step, stop):
             return
         if not index:
             # The first value is `start` as it was passed in: an int stays
             # an int and `-0.0` keeps its sign, as for `itertools.count`.
             # A stop that is only compared with the float can lie between
             # that float and `start`, so `start` itself is compared too.
-            if _reached(start, step, stop):
+            if _reached(start, exact_step, stop):
                 return
             item = start
         yield item
@@ -473,8 +526,15 @@ async def acount(
     ``acount(complex(-1e308, 0), complex(1e308, 0))`` yields
     ``(1e+308+0j)`` as its third value.
 
-    A number whose class defines its own sums or products, a subclass of
-    ``Decimal`` or ``float`` with an ``__add__`` of its own for one, and a
+    A ``float`` subclass, such as ``numpy.float64``, is part of the float
+    count whatever arithmetic it defines. Its value is read by
+    ``float.as_integer_ratio`` itself, and that of an int next to it by
+    ``int.as_integer_ratio``, so the ratio, truth or ordering that a
+    subclass gives of itself changes neither the values, nor the direction
+    of the count, nor the check for a step of zero.
+
+    Another number whose class defines its own sums or products, a
+    subclass of ``Decimal`` with an ``__add__`` of its own for one, and a
     number of any class that is not built in, is counted as
     ``itertools.count`` counts it, by adding ``step`` again and again. The
     formula would skip its ``__add__`` or need a product it may not have.

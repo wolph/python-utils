@@ -89,6 +89,24 @@ def test_sample_rejects_rate_outside_zero_to_one(sample_rate: float) -> None:
         decorators.sample(sample_rate)
 
 
+class _UnequalToItself(float):
+    """A float that differs from itself by its own ``!=``, as nan does."""
+
+    def __ne__(self, other: object) -> bool:
+        """Claim to differ from everything."""
+        return True
+
+
+def test_sample_reads_nan_from_the_value() -> None:
+    """Accept a rate of a half whose ``!=`` says that it is nan."""
+    # 4.2.2 accepted it, and a float is nan by its value alone.
+    decorated: typing.Callable[[], int | None] = decorators.sample(
+        _UnequalToItself(0.5)
+    )(lambda: 1)
+
+    assert callable(decorated)
+
+
 @pytest.mark.parametrize('sign', [1, -1])
 def test_sample_names_rate_beyond_the_digit_limit(sign: int) -> None:
     """Raise the ``ValueError`` of the rate, not one of its conversion."""
