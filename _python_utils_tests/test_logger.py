@@ -503,6 +503,42 @@ def test_logurud_keywords_of_an_override_format_the_message(
     assert [record['message'] for record in records] == ['for a']
 
 
+def test_logurud_keywords_of_an_override_format_a_message_object(
+    records: list[typing.Any],
+) -> None:
+    """Format a message object with the keywords of an override as well.
+
+    A message object with positional arguments is formatted by the log
+    method, and its brace branch had the positional arguments only, so
+    ``'{tenant} {}'`` raised ``KeyError`` where the same string logged
+    ``'a 1'`` (S16, review PR4-R5-03). The keywords also reach the extra.
+    """
+    Tenant.calls.clear()
+    Tenant.info(Text('{tenant} {}'), 1)
+    Tenant.info(Text('{} {tenant}'), 1, extra={'x': 2})
+    Tenant.log(logging.INFO, Text('{tenant} {0}'), 1, exc_info=False)
+    Tenant.info(Text('{source.__name__} {}'), 1)
+    Tenant.info('{tenant} {}', 1)
+    assert [record['message'] for record in records] == [
+        'a 1',
+        '1 a',
+        'a 1',
+        'tenant 1',
+        'a 1',
+    ]
+    assert [dict(record['extra']) for record in records] == [
+        TENANT,
+        {'x': 2, **TENANT},
+        TENANT,
+        TENANT,
+        TENANT,
+    ]
+    assert len(Tenant.calls) == 5
+
+    with pytest.raises(KeyError):
+        Tenant.info(Text('{other} {}'), 1)
+
+
 @pytest.mark.parametrize(
     'message', ['{', 'brace {x} extra', 'payload {"spam": 1}', '100%']
 )
