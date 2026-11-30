@@ -2133,6 +2133,195 @@ def test_format_time_timedelta_subclass_overflow_propagates(
         python_utils.format_time(kind(seconds=1))
 
 
+def ordered_as(result: types.Any) -> types.Callable[..., bool]:
+    """Return a comparison that raises ``result`` or answers it."""
+
+    def compare(self: datetime.timedelta, other: types.Any) -> bool:
+        """Answer every comparison the same way, or raise."""
+        if isinstance(result, Exception):
+            raise result
+        answer: bool = result
+        return answer
+
+    return compare
+
+
+class _LessRaises(datetime.timedelta):
+    """A timedelta whose ``<`` raises and whose arithmetic is inherited."""
+
+    __lt__ = ordered_as(TypeError('no ordering'))
+
+
+class _AlwaysLess(datetime.timedelta):
+    """A timedelta that is less than everything, by its own ``<``."""
+
+    __lt__ = ordered_as(True)
+
+
+class _NoOrdering(datetime.timedelta):
+    """A timedelta whose four orderings all raise."""
+
+    __lt__ = __le__ = __gt__ = __ge__ = ordered_as(TypeError('no ordering'))
+
+
+class _AlwaysTrue(datetime.timedelta):
+    """A timedelta whose four orderings all answer True."""
+
+    __lt__ = __le__ = __gt__ = __ge__ = ordered_as(True)
+
+
+class _AlwaysFalse(datetime.timedelta):
+    """A timedelta whose four orderings all answer False."""
+
+    __lt__ = __le__ = __gt__ = __ge__ = ordered_as(False)
+
+
+ORDERINGS: types.List[type[datetime.timedelta]] = [
+    _LessRaises,
+    _AlwaysLess,
+    _NoOrdering,
+    _AlwaysTrue,
+    _AlwaysFalse,
+]
+
+
+@pytest.mark.parametrize('kind', ORDERINGS, ids=lambda kind: kind.__name__)
+@pytest.mark.parametrize(
+    'seconds,expected', [(1, '0:00:01'), (-1.5, '-1 day, 23:59:58')]
+)
+def test_format_time_timedelta_ignores_ordering_of_subclass(
+    kind: type[datetime.timedelta], seconds: float, expected: str
+) -> None:
+    """Truncate as 4.2.2 did, whatever the subclass says about its order."""
+    # 4.2.2 only took `%` and `-`, which these subclasses inherit. The check
+    # for a value below the smallest timedelta compares plain values.
+    assert python_utils.format_time(kind(seconds=seconds)) == expected
+
+
+@pytest.mark.parametrize('kind', ORDERINGS, ids=lambda kind: kind.__name__)
+def test_format_time_timedelta_minimum_ignores_ordering_of_subclass(
+    kind: type[datetime.timedelta],
+) -> None:
+    """Return the smallest timedelta for a value truncated below it."""
+    result: str = python_utils.format_time(
+        kind(days=-999_999_999), datetime.timedelta(days=7)
+    )
+
+    assert result == '-999999999 days, 0:00:00'
+
+
+@pytest.mark.parametrize('kind', ORDERINGS, ids=lambda kind: kind.__name__)
+@pytest.mark.parametrize(
+    'timestamp,seconds,expected',
+    [
+        (1.5, 1, '0:00:01'),
+        (datetime.datetime(2000, 1, 2, 3, 4, 5), 3600, '2000-01-02 03:00:00'),
+    ],
+    ids=['seconds', 'datetime'],
+)
+def test_format_time_precision_ignores_ordering_of_subclass(
+    kind: type[datetime.timedelta],
+    timestamp: types.timestamp_type,
+    seconds: int,
+    expected: str,
+) -> None:
+    """Accept a positive precision whatever its own ordering says."""
+    result: str = python_utils.format_time(timestamp, kind(seconds=seconds))
+
+    assert result == expected
+
+
+@pytest.mark.parametrize('kind', ORDERINGS, ids=lambda kind: kind.__name__)
+@pytest.mark.parametrize('seconds', [0, -1])
+def test_format_time_rejects_precision_whatever_its_ordering(
+    kind: type[datetime.timedelta], seconds: int
+) -> None:
+    """Refuse a precision of zero or below whatever its ordering says."""
+    with pytest.raises(ValueError, match='precision must be positive'):
+        python_utils.format_time(1.5, kind(seconds=seconds))
+
+
+class _RemainderOfOtherType(datetime.timedelta):
+    """A timedelta whose ``%`` gives a number and whose ``-`` takes it."""
+
+    def __mod__(self, other: datetime.timedelta) -> types.Any:
+        """Return a remainder that is no timedelta."""
+        return 0
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Return text, which ``format_time`` shows as it is."""
+        return f'{self} minus {other!r}'
+
+
+class _NegativeRemainder(datetime.timedelta):
+    """A timedelta whose ``%`` gives a negative remainder."""
+
+    def __mod__(self, other: datetime.timedelta) -> datetime.timedelta:
+        """Return a remainder below zero, which no plain ``%`` gives."""
+        return datetime.timedelta(seconds=-5)
+
+
+@pytest.mark.parametrize(
+    'timestamp,expected',
+    [
+        (_RemainderOfOtherType(seconds=1), '0:00:01 minus 0'),
+        (_NegativeRemainder(seconds=1), '0:00:06'),
+        (_NegativeRemainder(days=-999_999_999), '-999999999 days, 0:00:05'),
+    ],
+    ids=['other_type', 'negative', 'negative_minimum'],
+)
+def test_format_time_timedelta_subtracts_any_remainder(
+    timestamp: datetime.timedelta, expected: str
+) -> None:
+    """Subtract whatever the ``%`` of a subclass gives, as 4.2.2 did."""
+    # Only a timedelta remainder above zero can take the value below the
+    # smallest timedelta, so the check asks nothing of another one.
+    assert python_utils.format_time(timestamp) == expected
+
+
+class _UnorderedDifference(datetime.datetime):
+    """A datetime whose difference with a datetime has no ordering."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract as a datetime does, without ordering on a timedelta."""
+        if isinstance(other, datetime.datetime):
+            difference: datetime.timedelta = datetime.datetime.__sub__(
+                self, other
+            )
+            return _NoOrdering(
+                difference.days, difference.seconds, difference.microseconds
+            )
+        earlier: datetime.datetime = datetime.datetime.__sub__(
+            self, types.cast(datetime.timedelta, other)
+        )
+        return earlier
+
+
+@pytest.mark.parametrize(
+    'timestamp,precision,expected',
+    [
+        (
+            _UnorderedDifference(2000, 1, 2, 3, 4, 5, 6),
+            datetime.timedelta(seconds=1),
+            '2000-01-02 03:04:05',
+        ),
+        (
+            _UnorderedDifference(1, 1, 1),
+            datetime.timedelta(days=7),
+            '0001-01-01 00:00:00',
+        ),
+    ],
+    ids=['ordinary', 'minimum'],
+)
+def test_format_time_datetime_ignores_ordering_of_its_difference(
+    timestamp: datetime.datetime,
+    precision: datetime.timedelta,
+    expected: str,
+) -> None:
+    """Truncate a datetime whose differences cannot be ordered."""
+    assert python_utils.format_time(timestamp, precision) == expected
+
+
 @pytest.mark.parametrize(
     'delta',
     [
