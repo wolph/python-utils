@@ -153,8 +153,8 @@ def _bind_extra(
     for key in values:
         if key in reserved:
             raise TypeError(
-                f'extra key {key!r} is the name of a parameter of the '
-                'loguru bind method and cannot be bound'
+                f'extra key {shown(key, repr)} is the name of a parameter of '
+                'the loguru bind method and cannot be bound'
             )
 
     return target.bind(**values)

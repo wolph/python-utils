@@ -14,6 +14,8 @@ Functions::
 import collections.abc
 import typing
 
+from python_utils._shown import shown
+
 
 def raise_exception(
     exception_class: type[Exception],
@@ -58,7 +60,8 @@ def raise_exception(
         isinstance(candidate, type) and issubclass(candidate, BaseException)
     ):
         raise TypeError(
-            f'exception_class is not a BaseException subclass: {candidate!r}'
+            'exception_class is not a BaseException subclass: '
+            f'{shown(exception_class, repr)}'
         )
 
     def raise_(*args_: typing.Any, **kwargs_: typing.Any) -> typing.Any:
