@@ -365,24 +365,32 @@ def _capture(command: list[str]) -> bytes:
     import subprocess
 
     reader_end, writer_end = os.pipe()
-    reader: _PipeReader = _PipeReader(reader_end, _TPUT_OUTPUT_LIMIT)
     try:
-        process: subprocess.Popen[bytes] = subprocess.Popen(
-            command,
-            executable=command[0],
-            stdin=subprocess.DEVNULL,
-            stdout=writer_end,
-            stderr=subprocess.DEVNULL,
-        )
         try:
-            reader.start(process.kill)
+            reader: _PipeReader = _PipeReader(reader_end, _TPUT_OUTPUT_LIMIT)
         except BaseException:
-            _stop(process)
+            os.close(reader_end)
             raise
 
-        status: int = _wait(process)
+        # The reader owns the read end from here on.
+        try:
+            process: subprocess.Popen[bytes] = subprocess.Popen(
+                command,
+                executable=command[0],
+                stdin=subprocess.DEVNULL,
+                stdout=writer_end,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                reader.start(process.kill)
+            except BaseException:
+                _stop(process)
+                raise
+
+            status: int = _wait(process)
+        finally:
+            ended: bool = reader.finish(writer_end)
     finally:
-        ended: bool = reader.finish(writer_end)
         os.close(writer_end)
 
     if not ended:
