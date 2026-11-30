@@ -138,6 +138,35 @@ def test_scale_1024_overflow_of_a_number_without_lt(
     assert scale(_LessEqualOnly(sign * 10**400), 0) == (expected[0], 0)
 
 
+class _IndexOnlyOf:
+    """A number that only knows ``__index__``, without any comparison."""
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+@pytest.mark.parametrize(
+    ('sign', 'expected'),
+    [(1, (math.inf, 8)), (-1, (-math.inf, 8))],
+    ids=['positive', 'negative'],
+)
+def test_scale_1024_overflow_of_a_number_with_only_index(
+    sign: int, expected: tuple[float, int]
+) -> None:
+    """Find the sign of an index-only number from its int (C9, CVF-R5-02).
+
+    Such a number has no ``<=``, so the int that ``__index__`` returns
+    tells the sign when it is beyond the float range.
+    """
+    scale: typing.Any = converters.scale_1024
+    assert scale(_IndexOnlyOf(sign * 10**400), 9) == expected
+    assert scale(_IndexOnlyOf(sign * 10**400), 0) == (expected[0], 0)
+    assert scale(_IndexOnlyOf(sign * 2048), 3) == (sign * 2.0, 1)
+
+
 @pytest.mark.parametrize(
     'value,old_min,old_max,new_min,new_max',
     [
