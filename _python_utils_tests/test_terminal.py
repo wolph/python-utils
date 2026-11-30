@@ -46,6 +46,7 @@ class FakeTerminal:
         tput_calls: The commands that were run through ``subprocess.Popen``.
         tput_hangs: How many waits of a ``tput`` process run into their
             timeout before the process answers.
+        tput_status: The exit status of a ``tput`` process that answers.
         processes: The ``tput`` processes that were started.
         ttys: The standard file descriptors for which ``os.isatty`` is true.
     """
@@ -58,6 +59,7 @@ class FakeTerminal:
         self.tput: tuple[bytes, bytes] | None = None
         self.tput_calls: list[list[str]] = []
         self.tput_hangs: int = 0
+        self.tput_status: int = 0
         self.processes: list[FakeProcess] = []
         self.ttys: set[int] = set()
 
@@ -103,6 +105,7 @@ class FakeTerminal:
             self.tput[command == ['tput', 'lines']],
             self.tput_hangs,
             kwargs,
+            self.tput_status,
         )
         self.processes.append(process)
         return process
@@ -120,6 +123,7 @@ class FakeProcess:
         output: What the command prints.
         hangs: How many waits run into their timeout before it answers.
         options: The keyword arguments that ``subprocess.Popen`` got.
+        status: The exit status when it answers.
         timeouts: The timeout of every wait, in order.
         killed: Whether the process was killed.
     """
@@ -130,12 +134,14 @@ class FakeProcess:
         output: bytes,
         hangs: int,
         options: dict[str, object],
+        status: int = 0,
     ) -> None:
-        """Store the output of the command."""
+        """Store the output and the exit status of the command."""
         self.command: list[str] = command
         self.output: bytes = output
         self.hangs: int = hangs
         self.options: dict[str, object] = options
+        self.status: int = status
         self.timeouts: list[float | None] = []
         self.killed: bool = False
 
@@ -154,7 +160,7 @@ class FakeProcess:
         if len(self.timeouts) == 1:
             os.write(self.stdout.fileno(), self.output)
 
-        return -9 if self.killed else 0
+        return -9 if self.killed else self.status
 
     def kill(self) -> None:
         """Record that the process was killed."""
@@ -383,6 +389,113 @@ def test_tput_answers_through_a_file(
         assert process.stdout.closed
         assert process.timeouts == [1.0]
         assert not process.killed
+
+
+class RecordingFile:
+    """A temporary file that records how much every read asks for.
+
+    Attributes:
+        file: The real temporary file.
+        reads: The size argument of every read, in order.
+    """
+
+    def __init__(self, file: typing.BinaryIO) -> None:
+        """Wrap a real temporary file."""
+        self.file: typing.BinaryIO = file
+        self.reads: list[int] = []
+
+    def __enter__(self) -> 'RecordingFile':
+        """Return the file itself."""
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Close the real file."""
+        self.file.close()
+
+    @property
+    def closed(self) -> bool:
+        """Return whether the real file is closed."""
+        return self.file.closed
+
+    def fileno(self) -> int:
+        """Return the descriptor of the real file."""
+        return self.file.fileno()
+
+    def seek(self, offset: int) -> int:
+        """Move the position of the real file."""
+        return self.file.seek(offset)
+
+    def read(self, size: int = -1) -> bytes:
+        """Record the size and read from the real file."""
+        self.reads.append(size)
+        return self.file.read(size)
+
+
+@pytest.mark.parametrize(
+    ('output', 'expected'),
+    [
+        (b'100'.ljust(63) + b'\n', (99, 40)),
+        (b'100'.ljust(64) + b'\n', (79, 24)),
+        (b'100'.ljust(100_000) + b'\n', (79, 24)),
+    ],
+    ids=['64 bytes', '65 bytes', '100001 bytes'],
+)
+def test_tput_output_is_read_up_to_a_limit(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    output: bytes,
+    expected: tuple[int, int],
+) -> None:
+    """Read at most 64 bytes of ``tput`` and reject more (PR4-R5-04).
+
+    The whole file was read before ``int`` looked at it, so a faulty
+    ``tput`` could make ``get_terminal_size`` allocate as much as it wrote
+    within the timeout. ``int`` takes the padded number, so only the limit
+    rejects the longer outputs.
+    """
+    import tempfile
+
+    files: list[RecordingFile] = []
+    real_temporary_file: collections.abc.Callable[[], typing.BinaryIO] = (
+        tempfile.TemporaryFile
+    )
+
+    def recording_file() -> RecordingFile:
+        files.append(RecordingFile(real_temporary_file()))
+        return files[-1]
+
+    monkeypatch.setattr(tempfile, 'TemporaryFile', recording_file)
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
+    fake.tput = (output, b'40\n')
+    assert terminal.get_terminal_size() == expected
+    assert files
+    for file in files:
+        assert file.closed
+        assert file.reads
+        assert all(0 <= size <= 65 for size in file.reads)
+
+
+@pytest.mark.parametrize('status', [1, 2, 255, -15])
+def test_tput_with_an_error_status_is_no_answer(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Take no number from a ``tput`` that ends with an error (PR4-R5-04).
+
+    The exit status was ignored, so a wrapper that printed a number and
+    failed still gave the terminal a size.
+    """
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    fake.tput_status = status
+    assert terminal.get_terminal_size() == (79, 24)
+    (process,) = fake.processes
+    assert process.timeouts == [1.0]
+    assert not process.killed
+    assert process.stdout.closed
 
 
 @pytest.mark.parametrize('hangs', [1, 2])
