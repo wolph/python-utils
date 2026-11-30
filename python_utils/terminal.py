@@ -78,7 +78,83 @@ def _may_have_terminal() -> bool:
     )
 
 
-def _tput(capability: str) -> int:
+#: The extensions that Windows tries when ``PATHEXT`` gives none.
+_DEFAULT_PATHEXT: str = '.COM;.EXE;.BAT;.CMD'
+
+
+def _is_trusted_directory(entry: str, windows: bool) -> bool:
+    r"""Return whether ``entry`` of ``PATH`` is an absolute directory.
+
+    An empty entry, ``.`` and any other relative entry point at the
+    working directory, which whoever controls that directory fills. On
+    Windows an absolute path also needs a drive or a network share:
+    ``\\bin`` is on the drive of the working directory.
+
+    Args:
+        entry: One entry of ``PATH``.
+        windows: Whether the entry is a Windows path.
+
+    Returns:
+        ``True`` when the entry does not depend on the working directory.
+    """
+    if windows:
+        import ntpath
+
+        return ntpath.isabs(entry) and bool(ntpath.splitdrive(entry)[0])
+
+    import posixpath
+
+    return posixpath.isabs(entry)
+
+
+def _executable_names(
+    name: str, windows: bool, pathext: str | None
+) -> list[str]:
+    """Return the file names that a program called ``name`` can have.
+
+    Args:
+        name: The name of the program, without an extension.
+        windows: Whether the extensions of ``PATHEXT`` apply.
+        pathext: The value of ``PATHEXT``, ``None`` when it is not set.
+
+    Returns:
+        ``name`` itself, or on Windows ``name`` with every extension of
+        ``PATHEXT`` in its order.
+    """
+    if not windows:
+        return [name]
+
+    extensions: list[str] = (pathext or _DEFAULT_PATHEXT).split(';')
+    return [name + extension for extension in extensions if extension]
+
+
+def _find_tput() -> str | None:
+    """Return the absolute path of the ``tput`` program.
+
+    Only the absolute directories of ``PATH`` are searched, in their
+    order, and never the working directory, which Windows searches first
+    for a program that is started by its bare name.
+
+    Returns:
+        The path of the first file that may be executed, or ``None``.
+    """
+    windows: bool = os.name == 'nt'
+    names: list[str] = _executable_names(
+        'tput', windows, os.environ.get('PATHEXT')
+    )
+    for directory in os.get_exec_path():
+        if not _is_trusted_directory(directory, windows):
+            continue
+
+        for name in names:
+            candidate: str = os.path.join(directory, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+
+    return None
+
+
+def _tput(executable: str, capability: str) -> int:
     """Return the number that ``tput`` prints for ``capability``.
 
     The output goes to a temporary file, and standard input and error to
@@ -89,6 +165,7 @@ def _tput(capability: str) -> int:
     at most ``_TPUT_OUTPUT_LIMIT`` bytes of it are read.
 
     Args:
+        executable: The absolute path of ``tput``.
         capability: The terminfo capability, ``cols`` or ``lines``.
 
     Returns:
@@ -109,7 +186,8 @@ def _tput(capability: str) -> int:
 
     with tempfile.TemporaryFile() as output:
         process: subprocess.Popen[bytes] = subprocess.Popen(
-            ['tput', capability],
+            [executable, capability],
+            executable=executable,
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.DEVNULL,
@@ -126,7 +204,9 @@ def _tput(capability: str) -> int:
             raise
 
         if status != 0:
-            raise subprocess.CalledProcessError(status, ['tput', capability])
+            raise subprocess.CalledProcessError(
+                status, [executable, capability]
+            )
 
         # The process wrote through a descriptor of its own, which moved
         # the position of the file that both share. One byte more than the
@@ -462,16 +542,22 @@ def _get_terminal_size_tput() -> OptionalDimensions:  # pragma: no cover
     """Return the terminal size by shelling out to ``tput``.
 
     This is mainly needed for Windows Python running under Cygwin's xterm.
-    Each ``tput`` call is given ``_TPUT_TIMEOUT`` seconds, and a call that
-    takes longer counts as no answer.
+    ``tput`` is started by the absolute path that ``_find_tput`` finds,
+    and not at all when it finds none. Each ``tput`` call is given
+    ``_TPUT_TIMEOUT`` seconds, and a call that takes longer counts as no
+    answer.
 
     Returns:
         The ``(width, height)`` in cells, or ``None`` on any failure.
     """
+    executable: str | None = _find_tput()
+    if executable is None:
+        return None
+
     # get terminal width src: http://stackoverflow.com/questions/263890/
     try:
-        w = _tput('cols')
-        h = _tput('lines')
+        w = _tput(executable, 'cols')
+        h = _tput(executable, 'lines')
     except Exception:
         return None
     else:

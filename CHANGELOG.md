@@ -227,6 +227,13 @@
   printed `132` and exited with status 1 gave `(132, 132)` from the
   `tput` lookup in 4.2.2, and so did one that printed `132` followed by a
   million spaces, after reading all of them. Both now count as no answer.
+  4.2.2 started `tput` by its bare name, which Windows looks up in the
+  working directory before `PATH`, as an empty, `.` or relative entry of
+  `PATH` does on any platform: with `PATH=.:/usr/bin` and a `tput` in the
+  working directory that printed `777`, the `tput` lookup gave
+  `(777, 777)`. `tput` is now started by its absolute path, found in the
+  absolute directories of `PATH` only (with the extensions of `PATHEXT` on
+  Windows), and without one the size is the default.
   The window size of a redirected
   terminal is read as the unsigned numbers it consists of, so a terminal
   of 40,000 columns by 50 rows on standard error gives `(39999, 50)`.
