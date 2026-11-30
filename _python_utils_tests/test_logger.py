@@ -550,6 +550,57 @@ def test_logurud_logs_on_the_logger_from_before_the_override(
     assert Rerouted.routes == 10
 
 
+class LoguruPerClass:
+    """A descriptor that gives every class a loguru logger bound to it."""
+
+    def __get__(self, instance: object, owner: type) -> typing.Any:
+        """Return the logger of ``owner``."""
+        return loguru_lib.logger.bind(owner=owner.__name__)
+
+
+def test_logurud_logger_of_a_mixin_after_it(
+    records: list[typing.Any],
+) -> None:
+    """Use the logger of a mixin that comes after ``Logurud`` (PR4-R7-01).
+
+    The default lookup of ``Logurud`` comes before such a mixin in the
+    method resolution order, so it gave the default logger where 4.2.2
+    found the logger of the mixin, before the first instance at least.
+    The mixin's logger wins before and after the first instance, and a
+    descriptor there is bound to the class that is asked.
+    """
+    custom: typing.Any = loguru_lib.logger.bind(route='mixin')
+
+    class Configured:
+        logger: typing.Any = custom
+
+    class Child(loguru.Logurud, Configured):
+        pass
+
+    class PerClass:
+        logger: typing.Any = LoguruPerClass()
+
+    class Other(loguru.Logurud, PerClass):
+        pass
+
+    child: typing.Any = Child
+    other: typing.Any = Other
+    assert child.logger is custom
+    child.info('before')
+    child().info('after')
+    other.info('ready')
+    other().info('ready')
+    assert [dict(record['extra']) for record in records] == [
+        {'route': 'mixin'},
+        {'route': 'mixin'},
+        {'owner': 'Other'},
+        {'owner': 'Other'},
+    ]
+    assert '_python_utils_logger' not in vars(Child)
+    del Configured.logger
+    assert child.logger is not custom
+
+
 class LevelKeyword(loguru.Logurud):
     """A class whose keyword has the name of the level parameter of loguru.
 

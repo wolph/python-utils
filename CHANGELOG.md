@@ -63,7 +63,14 @@
   its subclasses before and after instantiation: with `logger = custom` in
   the body of `Parent` and `class Child(Parent)`, `Child.logger` after
   `Child()` was a new logger named after `Child` in 4.2.2 and is `custom`
-  now. A logger assigned to `Logged` itself and deleted again brings the
+  now. The same goes for a mixin listed after `Logged`: with
+  `logger = custom` in the body of `Configured` and
+  `class Child(Logged, Configured)`, `Child.logger` was `custom` until
+  `Child()` and a new logger named after `Child` from then on in 4.2.2,
+  and is `custom` at every moment now. The default lookup comes before
+  such a mixin in `__mro__`, so it looks the later classes up first, and
+  creates no default logger when one of them has a `logger`. A logger
+  assigned to `Logged` itself and deleted again brings the
   default loggers back: after `Logged.logger = custom` and
   `del Logged.logger`, every subclass without a logger of its own gets its
   default logger and can be instantiated, as 4.2.2 gave it one at every

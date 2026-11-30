@@ -518,8 +518,9 @@ class Logged(LoggerBase, DefaultLogger):
     the same module and name share one logger with its level and handlers,
     also when one is a subclass of the other. A ``logger`` that is assigned
     in a class body or on a class is used instead, by that class and its
-    subclasses. Deleting it again, also from ``Logged`` itself, brings the
-    default loggers back.
+    subclasses, also when that class is a mixin listed after ``Logged``.
+    Deleting it again, also from ``Logged`` itself, brings the default
+    loggers back.
 
     >>> class Child(MyClass):
     ...     pass

@@ -791,3 +791,46 @@ def test_logged_default_logger_after_an_assignment_is_deleted(
     assert Child().logger is Child.logger
     assert logger.Logged.logger.name == 'python_utils.logger.Logged'
     assert logger.Logged().logger is logger.Logged.logger
+
+
+class LoggerPerClass:
+    """A descriptor that gives every class a logger named after it."""
+
+    def __get__(self, instance: object, owner: type) -> logging.Logger:
+        """Return the logger of ``owner``."""
+        return logging.getLogger(f'python_utils.tests.per.{owner.__name__}')
+
+
+def test_logged_logger_of_a_mixin_after_it() -> None:
+    """Use the logger of a mixin that comes after ``Logged`` (PR4-R7-01).
+
+    The default lookup of ``Logged`` comes before such a mixin in the
+    method resolution order, so it gave the default logger where 4.2.2
+    found the logger of the mixin, before the first instance at least.
+    The mixin's logger wins before and after the first instance, a
+    descriptor there is bound to the class that is asked, and no default
+    logger is made for the class.
+    """
+    custom: logging.Logger = logging.getLogger('python_utils.tests.mixin')
+
+    class Configured:
+        logger: typing.Any = custom
+
+    class Child(logger.Logged, Configured):
+        pass
+
+    class PerClass:
+        logger: typing.Any = LoggerPerClass()
+
+    class Other(logger.Logged, PerClass):
+        pass
+
+    assert Child.logger is custom
+    assert Child().logger is custom
+    assert Child.logger is custom
+    assert Other.logger.name == 'python_utils.tests.per.Other'
+    assert Other().logger is Other.logger
+    assert '_python_utils_logger' not in vars(Child)
+    assert '_python_utils_logger' not in vars(Other)
+    del Configured.logger
+    assert Child.logger is logging.getLogger(f'{__name__}.Child')
