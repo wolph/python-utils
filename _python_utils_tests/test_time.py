@@ -2283,6 +2283,97 @@ def test_format_time_timedelta_minimum_ignores_ordering_of_subclass(
     assert result == '-999999999 days, 0:00:00'
 
 
+class _DatetimeRefusingDelta(datetime.datetime):
+    """A datetime whose own ``-`` refuses a timedelta and nothing else."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract a datetime as the base class does, refuse a timedelta."""
+        if isinstance(other, datetime.datetime):
+            difference: datetime.timedelta = datetime.datetime.__sub__(
+                self, other
+            )
+            return difference
+        raise RuntimeError('the subtraction of the subclass')
+
+
+class _RefusedByReflection(datetime.timedelta):
+    """A timedelta whose own reflected ``-`` raises ``RuntimeError``."""
+
+    def __rsub__(self, other: types.Any) -> types.Any:
+        """Fail the way a reflected operator of a subclass can."""
+        raise RuntimeError('the reflected subtraction of the subclass')
+
+
+class _RemainderOfOneDay(datetime.timedelta):
+    """A precision whose reflected ``%`` gives a remainder of its own."""
+
+    def __rmod__(self, other: types.Any) -> types.Any:
+        """Return one day, which reflects the subtraction it is part of."""
+        return _RefusedByReflection(days=1)
+
+
+class _InheritedRemainderOfOneDay(datetime.timedelta):
+    """A precision whose reflected ``%`` gives a subclass of plain sums."""
+
+    def __rmod__(self, other: types.Any) -> types.Any:
+        """Return one day of a subclass that inherits its subtraction."""
+        return _AlwaysFalse(days=1)
+
+
+def test_format_time_minimum_of_inherited_reflected_subtraction() -> None:
+    """Return the smallest timedelta where the reflection is inherited.
+
+    The remainder is of a subclass of the value, so Python asks its
+    reflected subtraction first. That one is the base class's own, which
+    can only overflow, so the smallest timedelta is returned.
+    """
+    result: str = python_utils.format_time(
+        datetime.timedelta.min, _InheritedRemainderOfOneDay(days=7)
+    )
+
+    assert result == '-999999999 days, 0:00:00'
+
+
+@pytest.mark.parametrize(
+    'timestamp,precision,error,message',
+    [
+        (
+            _DatetimeRefusingDelta(1, 1, 1),
+            datetime.timedelta.max,
+            RuntimeError,
+            'the subtraction of',
+        ),
+        (
+            _RaisingSubtraction(days=-999_999_999),
+            datetime.timedelta(days=7),
+            OverflowError,
+            'the difference of',
+        ),
+        (
+            datetime.timedelta.min,
+            _RemainderOfOneDay(days=7),
+            RuntimeError,
+            'the reflected subtraction of',
+        ),
+    ],
+    ids=['datetime_sub', 'timedelta_sub', 'timedelta_rsub'],
+)
+def test_format_time_minimum_leaves_own_subtraction_to_the_subclass(
+    timestamp: types.timestamp_type,
+    precision: datetime.timedelta,
+    error: type[Exception],
+    message: str,
+) -> None:
+    """Pass on the error of a subtraction of its own below the minimum.
+
+    The smallest value is only returned where the subtraction of the base
+    class would run. 4.2.2 called the subtraction of the subclass, and its
+    error is what the caller sees.
+    """
+    with pytest.raises(error, match=message):
+        python_utils.format_time(timestamp, precision)
+
+
 @pytest.mark.parametrize('kind', ORDERINGS, ids=lambda kind: kind.__name__)
 @pytest.mark.parametrize(
     'timestamp,seconds,expected',
@@ -2370,29 +2461,28 @@ class _UnorderedDifference(datetime.datetime):
         return earlier
 
 
-@pytest.mark.parametrize(
-    'timestamp,precision,expected',
-    [
-        (
-            _UnorderedDifference(2000, 1, 2, 3, 4, 5, 6),
-            datetime.timedelta(seconds=1),
-            '2000-01-02 03:04:05',
-        ),
-        (
-            _UnorderedDifference(1, 1, 1),
-            datetime.timedelta(days=7),
-            '0001-01-01 00:00:00',
-        ),
-    ],
-    ids=['ordinary', 'minimum'],
-)
-def test_format_time_datetime_ignores_ordering_of_its_difference(
-    timestamp: datetime.datetime,
-    precision: datetime.timedelta,
-    expected: str,
-) -> None:
+def test_format_time_datetime_ignores_ordering_of_its_difference() -> None:
     """Truncate a datetime whose differences cannot be ordered."""
-    assert python_utils.format_time(timestamp, precision) == expected
+    result: str = python_utils.format_time(
+        _UnorderedDifference(2000, 1, 2, 3, 4, 5, 6),
+        datetime.timedelta(seconds=1),
+    )
+
+    assert result == '2000-01-02 03:04:05'
+
+
+def test_format_time_datetime_minimum_calls_its_own_subtraction() -> None:
+    """Leave a value below the minimum to the subtraction of the subclass.
+
+    The subclass has a subtraction of its own, which runs as it does for
+    every other value. That of the base class raises ``OverflowError`` for
+    a result before the first datetime. The ordering of the difference,
+    which raises ``TypeError``, is never asked.
+    """
+    with pytest.raises(OverflowError):
+        python_utils.format_time(
+            _UnorderedDifference(1, 1, 1), datetime.timedelta(days=7)
+        )
 
 
 @pytest.mark.parametrize(

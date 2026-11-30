@@ -330,6 +330,33 @@ def _plain_timedelta(value: datetime.timedelta) -> datetime.timedelta:
     return datetime.timedelta.__add__(value, _NO_TIME)
 
 
+def _subtracts_as(
+    base: type[datetime.datetime] | type[datetime.timedelta],
+    left: object,
+    right: datetime.timedelta,
+) -> bool:
+    """Tell whether ``left - right`` runs the subtraction of ``base``.
+
+    That is so when the type of ``left`` inherits ``__sub__`` from
+    ``base``, and the reflected ``__rsub__`` of ``right`` does not come
+    first with one of its own. Python tries the reflected operation first
+    when the type of ``right`` is a subclass of the type of ``left``. Only
+    then does the subtraction depend on nothing but the stored values, so
+    its result can be settled in advance.
+    """
+    left_type: typing.Any = type(left)
+    right_type: type[datetime.timedelta] = type(right)
+    if left_type.__sub__ is not base.__sub__:
+        return False
+    reflected_first: bool = right_type is not left_type and issubclass(
+        right_type, left_type
+    )
+    return (
+        not reflected_first
+        or right_type.__rsub__ is datetime.timedelta.__rsub__
+    )
+
+
 def _truncate_wall_clock(
     timestamp: datetime.datetime, precision: datetime.timedelta
 ) -> datetime.datetime:
@@ -341,13 +368,18 @@ def _truncate_wall_clock(
     datetime. The ``fold`` of the input is put back on both, because it
     selects the offset of an aware datetime in a repeated hour. Whether
     the result is before the first datetime is settled with the operators
-    of the base classes, on plain values.
+    of the base classes, on plain values, and only where the subtraction of
+    the base class is the one that runs. A subtraction of a subclass is
+    called, and its result or its error stands.
     """
     wall_clock: datetime.datetime = timestamp.replace(tzinfo=None)
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
-    if isinstance(remainder, datetime.timedelta) and _plain_timedelta(
-        remainder
-    ) > datetime.datetime.__sub__(wall_clock, datetime.datetime.min):
+    if (
+        isinstance(remainder, datetime.timedelta)
+        and _subtracts_as(datetime.datetime, timestamp, remainder)
+        and _plain_timedelta(remainder)
+        > datetime.datetime.__sub__(wall_clock, datetime.datetime.min)
+    ):
         return datetime.datetime.min.replace(
             tzinfo=timestamp.tzinfo, fold=timestamp.fold
         )
@@ -374,15 +406,18 @@ def _truncate_timedelta(
     """Truncate a timedelta to ``precision``, stopping at the smallest one.
 
     Only a truncated value before the smallest timedelta is replaced by
-    it. That is settled before the subtraction, so an ``OverflowError``
-    that the operators of a subclass raise is passed on. It is settled on
-    plain values, so ``%`` and ``-`` are all that a subclass is asked for,
-    as in 4.2.2.
+    it, and only where the subtraction of the base class is the one that
+    runs. A subtraction of a subclass, reflected or not, is called, so its
+    result stands and an ``OverflowError`` it raises is passed on. The
+    check is settled on plain values, so ``%`` and ``-`` are all that a
+    subclass is asked for, as in 4.2.2.
     """
     remainder: datetime.timedelta = delta % precision
     # Only a timedelta above zero can take `delta` below the smallest one.
     # A `%` of a subclass can give anything, which is subtracted as it is.
-    if isinstance(remainder, datetime.timedelta):
+    if isinstance(remainder, datetime.timedelta) and _subtracts_as(
+        datetime.timedelta, delta, remainder
+    ):
         plain_remainder: datetime.timedelta = _plain_timedelta(remainder)
         # The remainder is above zero, so the smallest timedelta plus the
         # remainder is always in range, where `delta -
