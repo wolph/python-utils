@@ -113,8 +113,9 @@
   returns `(-inf, 8)`, the same power as for `inf`.
 - Read `n_prefixes` in `scale_1024` with `operator.index`.
   `scale_1024(2**30, 2.5)` returned `(32768.0, 1.5)` in 4.2.2, a power that
-  cannot index a list of prefixes, and now raises `TypeError`. So does a
-  float with an integer value, such as `3.0`.
+  cannot index a list of prefixes, and now raises
+  `TypeError: n_prefixes must be an integer, got 2.5`. So does a float with
+  an integer value, such as `3.0`.
 - Write the bounds of an empty range in the `ValueError` of `remap` with a
   word between them. `remap(1, -5, -5, 0, 1)` raised
   `ValueError: Input range (-5--5) is empty` in 4.2.2 and now raises

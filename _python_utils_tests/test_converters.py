@@ -770,9 +770,31 @@ def test_scale_1024_negative_zero() -> None:
 
 @pytest.mark.parametrize('n_prefixes', [2.5, 3.0, math.inf, math.nan, '3'])
 def test_scale_1024_n_prefixes_must_be_an_integer(n_prefixes: object) -> None:
-    """Raise ``TypeError`` for an ``n_prefixes`` that is no integer (C17)."""
-    with pytest.raises(TypeError):
+    """Raise ``TypeError`` for an ``n_prefixes`` that is no integer (C17).
+
+    The message names the parameter and its value, and the error of
+    ``operator.index`` is its cause (CVF-R6-04).
+    """
+    with pytest.raises(TypeError) as exc_info:
         _scale_1024(2**30, n_prefixes)
+
+    assert str(exc_info.value) == (
+        f'n_prefixes must be an integer, got {n_prefixes!r}'
+    )
+    assert isinstance(exc_info.value.__cause__, TypeError)
+
+
+def test_scale_1024_n_prefixes_beyond_the_int_digit_limit(
+    int_digit_limit: bool,
+) -> None:
+    """Name an ``n_prefixes`` that CPython cannot write (CVF-R6-04)."""
+    huge: Fraction = Fraction(10**5000)
+    shown: str = _HUGE_FRACTION if int_digit_limit else repr(huge)
+    with pytest.raises(TypeError) as exc_info:
+        _scale_1024(2**30, huge)
+
+    assert str(exc_info.value) == f'n_prefixes must be an integer, got {shown}'
+    assert isinstance(exc_info.value.__cause__, TypeError)
 
 
 def test_scale_1024_n_prefixes_integer_types() -> None:
