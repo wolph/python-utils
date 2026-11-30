@@ -217,16 +217,20 @@
   `(79, 24)` without a `tput` call. Each `tput` call gets one second to
   answer. After that it is killed, waited for with the same limit, and
   counts as no answer, where 4.2.2 waited for it without a limit. Its
-  output goes to a temporary file that is read once it has ended, and
-  standard input and error to `os.devnull`, where 4.2.2 read pipes until
-  their end: a `tput` that leaves a process behind with those pipes open,
-  such as `sleep 5 &` in a wrapper script, kept 4.2.2 waiting for that
-  process, and the answer of `tput` now counts as soon as `tput` itself
-  has ended. The answer counts only when `tput` ends with status 0 and
-  prints at most 64 bytes, of which no more are read: a wrapper that
-  printed `132` and exited with status 1 gave `(132, 132)` from the
-  `tput` lookup in 4.2.2, and so did one that printed `132` followed by a
-  million spaces, after reading all of them. Both now count as no answer.
+  output goes to a pipe that a thread reads, and standard input and error
+  to `os.devnull`. 4.2.2 read its pipes until their end, so a `tput` that
+  leaves a process behind with those pipes open, such as `sleep 5 &` in a
+  wrapper script, kept 4.2.2 waiting for that process. The parent now
+  ends the reading itself once `tput` has ended, and the answer counts at
+  once. The answer counts only when `tput` ends with status 0 and prints
+  at most 64 bytes: a wrapper that printed `132` and exited with status 1
+  gave `(132, 132)` from the `tput` lookup in 4.2.2, and so did one that
+  printed `132` followed by a million spaces, after reading all of them.
+  Both now count as no answer. No more than 64 bytes are kept and the
+  rest is read and dropped, and a `tput` that prints more is killed at
+  once: a wrapper that printed 50 MB and then slept kept 4.2.2 reading
+  until it ended, and is stopped after the first bytes now, with no file
+  in between that it could fill.
   4.2.2 started `tput` by its bare name, which Windows looks up in the
   working directory before `PATH`, as an empty, `.` or relative entry of
   `PATH` does on any platform: with `PATH=.:/usr/bin` and a `tput` in the
