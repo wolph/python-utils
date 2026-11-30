@@ -133,7 +133,13 @@
   empty`. `to_int('abc', regexp=10**5000)` raised the `ValueError` about
   the limit as well and now raises the `TypeError` for an unknown `regexp`
   argument, as it does for `regexp=123`. The same goes for the new messages
-  of `scale_1024` and `apply_recursive`.
+  of `scale_1024` and `apply_recursive`. A value that cannot be written for
+  any other reason, such as a list nested too deeply for `repr`, is
+  described by its type alone. For such a list `deep`,
+  `scale_1024(deep, 3)` raised `TypeError` in 4.2.2 and now raises
+  `TypeError: x must be a number, got <list that cannot be shown>`, and
+  `to_int('abc', regexp=deep)` raised `RecursionError` in 4.2.2 and now
+  raises the `TypeError` for an unknown `regexp` argument.
 - Raise `ValueError` in `remap` for an argument of the Decimal path that is
   no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
   `decimal.InvalidOperation` in 4.2.2 and now raises

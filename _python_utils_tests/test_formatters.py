@@ -462,6 +462,28 @@ def test_apply_recursive_colliding_keys_beyond_the_int_digit_limit(
         )
 
 
+class _UnshowableKey:
+    """A key whose ``repr`` raises an error that is no ``ValueError``."""
+
+    def __repr__(self) -> str:
+        raise RecursionError('no text for this key')
+
+
+def test_apply_recursive_colliding_keys_that_cannot_be_shown() -> None:
+    """Raise the collision error for keys without text (CVF-R7-02).
+
+    Writing a key for the message raised an error of its own, which took
+    the place of the ``ValueError`` about the keys.
+    """
+    with pytest.raises(ValueError) as exc_info:
+        _apply_recursive(_same, {_UnshowableKey(): 1, 'b': 2})
+
+    assert str(exc_info.value) == (
+        "keys <_UnshowableKey that cannot be shown> and 'b' both convert to "
+        "'same'"
+    )
+
+
 def test_apply_recursive_rejects_colliding_keys() -> None:
     """Raise ``ValueError`` when two keys convert to one name (C18a)."""
     with pytest.raises(ValueError) as exc_info:
