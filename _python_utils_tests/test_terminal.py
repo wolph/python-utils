@@ -861,6 +861,59 @@ def test_tput_whose_reader_does_not_start(
     assert_pipes_closed(fake)
 
 
+@pytest.mark.parametrize('failing', ['os.urandom', 'threading.Thread'])
+def test_tput_whose_reader_cannot_be_made(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Close both ends of the pipe when the reader fails (PR4-R7-02).
+
+    The pipe was opened before the reader made its token and its thread,
+    outside the cleanup, so a failure there left both descriptors open on
+    every call. No ``tput`` is started without a reader.
+    """
+    import threading
+
+    def fail(*args: object, **kwargs: object) -> typing.NoReturn:
+        raise OSError(24, 'Too many open files')
+
+    module_name, name = failing.split('.')
+    module: types.ModuleType = {'os': os, 'threading': threading}[module_name]
+    monkeypatch.setattr(module, name, fail)
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.processes == []
+    assert_pipes_closed(fake)
+
+
+def test_tput_whose_reading_fails_to_end(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Close the write end when ending the reading fails (PR4-R7-02).
+
+    The write end was closed after the reader was finished, in the same
+    cleanup, so an error there left it open.
+    """
+    reader_class: typing.Any = vars(terminal)['_PipeReader']
+    real_finish: collections.abc.Callable[[object, int], bool] = (
+        reader_class.finish
+    )
+
+    def finish_and_fail(self: object, writer: int) -> bool:
+        real_finish(self, writer)
+        raise OSError(32, 'Broken pipe')
+
+    monkeypatch.setattr(reader_class, 'finish', finish_and_fail)
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    (process,) = fake.processes
+    assert not process.killed
+    assert_pipes_closed(fake)
+
+
 def test_tput_whose_output_does_not_end(
     fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
