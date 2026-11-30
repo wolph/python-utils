@@ -2674,6 +2674,78 @@ def test_sliceable_deque_slice_reads_past_a_shadowing_dictionary() -> None:
     ) is not owned_attributes(values, containers.SliceableDeque)
 
 
+class ForeignSlot:
+    """An unrelated class with a slot."""
+
+    __slots__ = ('slot',)
+
+
+class ForeignDictionary:
+    """An unrelated class whose instances have a dictionary."""
+
+
+def foreign_alias_subclass(base: type, alias: str) -> type:
+    """Return a subclass with a slot that also holds a foreign descriptor."""
+    namespace: dict[str, object] = {
+        '__slots__': ('tag',),
+        '__doc__': 'A subclass that aliases a descriptor of another class.',
+    }
+    if alias == 'slot':
+        namespace['alias'] = vars(ForeignSlot)['slot']
+    else:
+        namespace['__dict__'] = vars(ForeignDictionary)['__dict__']
+
+    return type(f'Foreign{alias.title()}{base.__name__}', (base,), namespace)
+
+
+@pytest.mark.parametrize('alias', ['slot', 'dict'])
+def test_casted_dict_copy_skips_a_foreign_descriptor(alias: str) -> None:
+    """Copy through the descriptors that the class itself owns."""
+    # A member descriptor of an unrelated slotted class in the namespace of
+    # a class with `__slots__` was taken for a slot of that class, and
+    # reading it raised `TypeError`. The same held for a `__dict__` entry.
+    kind: type[containers.CastedDict[int, int]] = typing.cast(
+        'type[containers.CastedDict[int, int]]',
+        foreign_alias_subclass(containers.CastedDict, alias),
+    )
+    values: containers.CastedDict[int, int] = kind(int, int)
+    values['1'] = '2'
+    tag: typing.Any = vars(kind)['tag']
+    tag.__set__(values, 'spam')
+    owned_attributes(values, containers.CastedDictBase)['label'] = 'eggs'
+
+    for result in (values.copy(), values | {}):
+        assert type(result) is kind
+        assert raw_items(result) == {1: 2}
+        assert tag.__get__(result) == 'spam'
+        assert owned_attributes(result, containers.CastedDictBase) == {
+            '_key_cast': int,
+            '_value_cast': int,
+            'label': 'eggs',
+        }
+
+
+@pytest.mark.parametrize('alias', ['slot', 'dict'])
+def test_sliceable_deque_slice_skips_a_foreign_descriptor(alias: str) -> None:
+    """Give a slice the attributes through the descriptors it owns."""
+    kind: type[containers.SliceableDeque[int]] = typing.cast(
+        'type[containers.SliceableDeque[int]]',
+        foreign_alias_subclass(containers.SliceableDeque, alias),
+    )
+    values: containers.SliceableDeque[int] = kind(range(5))
+    tag: typing.Any = vars(kind)['tag']
+    tag.__set__(values, 'spam')
+    owned_attributes(values, containers.SliceableDeque)['label'] = 'eggs'
+    part: containers.SliceableDeque[int] = values[1:3]
+
+    assert type(part) is kind
+    assert stored_items(part) == [1, 2]
+    assert tag.__get__(part) == 'spam'
+    assert owned_attributes(part, containers.SliceableDeque) == {
+        'label': 'eggs'
+    }
+
+
 def hidden_namespace_attribute(cls: type, name: str) -> typing.Any:
     """Return an empty view for `__dict__`, else the class attribute."""
     if name == '__dict__':
