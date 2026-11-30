@@ -50,9 +50,11 @@ def stored_number(value: typing.Any) -> typing.Any:
     The sums and the comparisons of a float or an int read the value that
     is stored in it. ``float()``, and ``math.isfinite`` on PyPy, ask a
     subclass for its own ``__float__`` instead, which can say something
-    else. The methods of the base class read the stored value, so a check
-    that goes through this function sees what the arithmetic sees. Every
-    other value is returned as it is.
+    else. ``float.__float__`` and the sum of ``int`` itself read the stored
+    value, so a check that goes through this function sees what the
+    arithmetic sees. ``int.__index__`` is not used for an int: PyPy hands it
+    to the ``__index__`` of the subclass. Every other value is returned as
+    it is.
 
     >>> class Lying(float):
     ...     def __float__(self) -> float:
@@ -65,7 +67,7 @@ def stored_number(value: typing.Any) -> typing.Any:
     if isinstance(value, float):
         return float.__float__(value)
     if isinstance(value, int):
-        return int.__index__(value)
+        return int.__add__(value, 0)
     return value
 
 
