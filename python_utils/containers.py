@@ -1313,11 +1313,13 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         cast therefore runs while the item is out of the dictionary, and
         what the cast stores in the dictionary stays.
 
-        A value cast that raises puts the item back with `dict.__setitem__`
+        A value cast that raises puts the item back with `dict.setdefault`
         and passes its error on. The item is then the last one again, after
-        any entry that the cast added. Putting it back hashes the key, so a
-        key whose `__hash__` raises at that point is lost, and the error of
-        the `__hash__` is raised with the error of the cast as its context.
+        any entry that the cast added. A value that the cast stored under
+        the same key itself stays instead. Putting the item back hashes the
+        key, so a key whose `__hash__` raises at that point is lost, and the
+        error of the `__hash__` is raised with the error of the cast as its
+        context.
 
         Returns:
             tuple[KT, VT]: The key and the cast value of the last item.
@@ -1332,7 +1334,8 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         try:
             value: VT = self._cast_read_value(stored)
         except BaseException:
-            base.__setitem__(self, key, stored)
+            # A value that the cast stored under the key wins.
+            base.setdefault(self, key, stored)
             raise
 
         return key, value
