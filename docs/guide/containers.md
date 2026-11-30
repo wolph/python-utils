@@ -74,8 +74,8 @@ with `d` on the left and with a plain `dict`, another casted dictionary or a
 `collections.UserDict` on the left. A `dict` subclass on the left, such as
 `collections.OrderedDict` or `collections.defaultdict`, runs its own
 comparison first, and that compares the values as they are stored:
-`d == OrderedDict({3: 4, 5: 6})` is `True` and
-`OrderedDict({3: 4, 5: 6}) == d` is `False`.
+`d == OrderedDict({3: 4})` is `True` and `OrderedDict({3: 4}) == d` is
+`False`.
 
 A key that the key cast rejects with a `TypeError`, a `ValueError` or an
 `ArithmeticError` is missing for `in`, `get`, `del` and `pop`: `'spam' in d`
