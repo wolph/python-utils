@@ -277,9 +277,13 @@
   did in 4.2.2. `__import__` gets a copy of the scope with `__package__`
   set to that answer, so a `builtins.__import__` hook still finds
   `__name__` and the other names of the importing module, as in 4.2.2.
-  In that copy `__spec__` is `None`, where 4.2.2 passed the scope itself:
-  with `__package__` set, the import system would read `__spec__.parent`
-  again to compare the two. The test `test_import_global_looks_an_attribute_up_once` used a
+  In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
+  passed the scope itself: its `parent` is the package that was read once,
+  because with `__package__` set the import system reads `__spec__.parent`
+  again to compare the two, and every other attribute, such as `origin`,
+  `loader` and `name`, is that of the spec, so a hook that reads them gets
+  what 4.2.2 gave it. The view is not the spec, so a hook that compares it
+  with the spec by identity, `isinstance` or `==` finds a difference. The test `test_import_global_looks_an_attribute_up_once` used a
   list as its target and now uses a module.
 
 ## 4.2.2 - 2026-11-13
