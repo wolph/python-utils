@@ -1143,6 +1143,57 @@ async def test_acount_decimal_beyond_the_exact_digits_compares_rounded(
 
 
 @pytest.mark.asyncio
+async def test_acount_decimal_beyond_the_exact_digits_rounds_as_the_caller() -> (
+    None
+):
+    """Compare the value rounded with the exponent range of the caller."""
+    # The second value, 0.0001 + 0.00004999...9 with 150 nines, is just
+    # below the stop and has more digits than the 112 that are computed
+    # exactly with a precision of 3. With Emin -2 the context of the caller
+    # keeps no digit below 1E-4, so it rounds that value to 0.0001, short
+    # of the stop. Rounded without that limit it is 0.000150, on the stop.
+    start: decimal.Decimal = decimal.Decimal('0.0001')
+    step: decimal.Decimal = decimal.Decimal('0.00004' + '9' * 150)
+    stop: decimal.Decimal = decimal.Decimal('0.00015')
+    context: decimal.Context = decimal.Context(
+        prec=3, Emin=-2, rounding=decimal.ROUND_HALF_EVEN, traps=[]
+    )
+    with decimal.localcontext(context) as active:
+        items: types.List[decimal.Decimal] = await count(
+            start, step, stop, limit=4
+        )
+
+        assert active.flags[decimal.Subnormal]
+
+    assert items == [start, decimal.Decimal('0.0001')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'flag'])
+async def test_acount_decimal_beyond_the_exact_digits_overflows_as_the_caller(
+    trapped: bool,
+) -> None:
+    """Leave a value that the caller has no room for to its own context."""
+    # The second value, 500 - 9000.111...1 with 150 ones, has more digits
+    # than the 112 that are computed exactly with a precision of 3, and is
+    # beyond the largest number of the context, 999. That context has no
+    # rounded value for it to compare with the stop, only its `Overflow`
+    # signal. It raises that signal when it traps it, as 4.2.2 did, and
+    # otherwise ends the count at its infinity.
+    start: decimal.Decimal = decimal.Decimal('500')
+    step: decimal.Decimal = decimal.Decimal('-9000.' + '1' * 150)
+    stop: decimal.Decimal = decimal.Decimal('-30000')
+    context: decimal.Context = decimal.Context(prec=3, Emax=2)
+    context.traps[decimal.Overflow] = trapped
+    with decimal.localcontext(context):
+        if trapped:
+            with pytest.raises(decimal.Overflow):
+                await count(start, step, stop, limit=4)
+        else:
+            assert await count(start, step, stop, limit=4) == [start]
+
+
+@pytest.mark.asyncio
 async def test_acount_decimal_start_beyond_the_exact_digits_past_stop() -> (
     None
 ):
