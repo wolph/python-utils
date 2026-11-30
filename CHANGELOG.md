@@ -276,11 +276,15 @@
   members and now leaves `[2, 3]`. `del l[index:]` left `[1]` without any
   member and now leaves an empty list. An index that was out of range the
   second time it was read made the assignment and the deletion raise
-  `IndexError` in 4.2.2, and both now use the position of the one read. `l.insert(index, 9)` with an
-  `__index__` method that calls `l.clear()` left `[9]` without any member,
-  and 9 is a member now. `insert` reads the index before it looks at the
-  value, as a `list` does, so an `__index__` method runs for a duplicate
-  value as well, where 4.2.2 ignored or refused the duplicate first.
+  `IndexError` in 4.2.2, and both now use the position of the one read.
+  `l.insert(index, 9)` with an `__index__` method that calls `l.clear()`
+  left `[9]` without any member, and 9 is a member now. `insert` reads the
+  index before it looks at the value, as a `list` does, so an `__index__`
+  method runs for a duplicate value as well, where 4.2.2 ignored or refused
+  the duplicate first. The `__index__` method is looked up in the
+  namespaces of the class of the index and its bases, where the
+  interpreter finds it, so a metaclass that hides it from `hasattr` does
+  not make an assignment, a deletion, `pop` or a slice read it twice.
 
 ## 4.2.2 - 2026-11-13
 

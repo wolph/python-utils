@@ -221,7 +221,9 @@ def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
     the same position.
 
     An object without an `__index__` method is returned as it is, so that
-    the list refuses it with its own error.
+    the list refuses it with its own error. Whether it has one is read
+    from the namespaces of its class and bases, see `_has_index`, and the
+    method runs once.
 
     Args:
         index (typing.SupportsIndex): The index as it was given.
@@ -230,10 +232,33 @@ def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
         typing.SupportsIndex: The index as an integer, or the object
             itself when it cannot be an index.
     """
-    if hasattr(type(index), '__index__'):
+    if _has_index(index):
         return operator.index(index)
 
     return index
+
+
+def _has_index(value: object) -> bool:
+    """
+    Tells whether an object can be read as an index.
+
+    The interpreter reads an index through the `__index__` method that the
+    namespace of its class or of one of its bases defines. Attribute
+    lookup on the class can answer otherwise: a metaclass with its own
+    `__getattribute__` can hide the method from `hasattr`, while the
+    interpreter still calls it. The namespaces are read the way `type`
+    stores them instead.
+
+    Args:
+        value (object): The index, or a part of a slice.
+
+    Returns:
+        bool: True when the interpreter reads the object as an index.
+    """
+    return any(
+        '__index__' in _class_namespace(base)
+        for base in _class_chain(type(value))
+    )
 
 
 def _slice_part(part: object) -> int | None:
@@ -256,7 +281,7 @@ def _slice_part(part: object) -> int | None:
     if part is None:
         return None
 
-    if not hasattr(type(part), '__index__'):
+    if not _has_index(part):
         refusing: list[object] = []
         refused: typing.Any = part
         operator.getitem(refusing, slice(refused))
