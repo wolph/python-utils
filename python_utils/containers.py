@@ -825,11 +825,12 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         Compares the items as a read returns them with another mapping.
 
         A dictionary that stores the values that a read returns, such as a
-        `CastedDict`, is compared by the comparison of `dict` itself, which
-        looks its stored entries up by the hashes they were stored with, as
-        in 4.2.2. A dictionary that casts when a value is read casts every
-        value for the comparison, see `_comparable`, so the error of a value
-        cast that refuses a stored value is raised here as it is by a read.
+        `CastedDict`, is compared by the comparison of `dict` itself, as in
+        4.2.2. On CPython that looks the stored entries up by the hashes
+        they were stored with. A dictionary that casts when a value is read
+        casts every value for the comparison, see `_comparable`, so the
+        error of a value cast that refuses a stored value is raised here as
+        it is by a read.
 
         The interpreter calls this method only when the comparison reaches
         it. For `other == d` it tries the `__eq__` of `other` first, unless
