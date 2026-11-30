@@ -145,7 +145,9 @@
     `l.log(20.0, 'x')` was passed on in 4.2.2, where `loguru` raised its
     own `TypeError` for it until level 20 had been logged once and logged
     the record under `'Level 20'` from then on, and did nothing at all
-    without a sink.
+    without a sink. A level whose `repr` fails, such as `[10**5000]`
+    beyond the digit limit of CPython, is given by its type in the
+    message, so the error stays the `TypeError` about the level.
   - `stack_info` and `stacklevel` are still ignored, which the class
     docstring states.
   - A call that needs none of these translations goes to the logger of
@@ -203,7 +205,11 @@
   `2**31 - 1`, such as `sys.maxsize`, raised `OverflowError` and now raises
   `ValueError`. The same goes for such a level next to a relative name,
   where the leading dots replace the level and 4.2.2 imported the name:
-  `import_global('.formatters', level=2**31)` raises `ValueError`. A
+  `import_global('.formatters', level=2**31)` raises `ValueError`. So
+  does `import_global('os', level=10**5000)`, whose message gives the
+  level as `<int of 16610 bits>`, because CPython writes no int of more
+  than 4,300 digits by default. A name or a level whose `repr` fails is
+  given by its type in the message of its `TypeError`. A
   `level` that is not an `int` raises `TypeError` for a name without
   leading dots, whatever its value and the scope of the call are, as it
   did in 4.2.2 for every such level but a negative one:

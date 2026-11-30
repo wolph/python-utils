@@ -522,6 +522,73 @@ def test_import_global_level_beyond_c_int_with_a_relative_name(
     assert globals_ == {'__package__': 'python_utils'}
 
 
+#: An int with more digits than CPython writes as a decimal by default.
+HUGE: int = 10**5000
+
+
+class Unshowable:
+    """A value whose ``repr`` raises."""
+
+    def __repr__(self) -> str:
+        """Fail as a ``__repr__`` of its own can."""
+        raise RuntimeError('no repr')
+
+
+@pytest.mark.parametrize('name', ['os', '.formatters'])
+def test_import_global_level_beyond_the_digit_limit(name: str) -> None:
+    """Name the level and its limit for a level of 5,001 digits (PR4-R7-05).
+
+    The message wrote the level as a decimal, which CPython refuses for an
+    int of more than 4,300 digits by default. Its ``ValueError`` replaced
+    the one about the level, without the level or the limit in it.
+    """
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ValueError, match='level must be at most') as caught:
+        import_.import_global(name, locals_={}, globals_=globals_, level=HUGE)
+
+    assert str(caught.value) == (
+        f'level must be at most {2**31 - 1}, got <int of 16610 bits>'
+    )
+    error: types.Any = import_.import_global(
+        name, ['sep'], ValueError, {}, globals_, HUGE
+    )
+    assert str(error) == str(caught.value)
+    assert globals_ == {'__package__': 'python_utils'}
+
+
+@pytest.mark.parametrize(
+    ('value', 'shown'),
+    [
+        ([HUGE], '<list that cannot be shown>'),
+        (Unshowable(), '<Unshowable that cannot be shown>'),
+    ],
+    ids=['digits', 'repr'],
+)
+def test_import_global_argument_that_cannot_be_shown(
+    value: object, shown: str
+) -> None:
+    """Raise the ``TypeError`` for a name or level without a text (PR4-R7-05).
+
+    The messages hold the ``repr`` of the value. A list with an int of
+    5,001 digits raised the ``ValueError`` of the digit limit instead, and
+    a ``__repr__`` that raises raised its own error.
+    """
+    import_global: types.Any = import_.import_global
+    with pytest.raises(TypeError) as caught:
+        import_global(value, locals_={}, globals_={})
+
+    type_name: str = type(value).__name__
+    assert str(caught.value) == f'name must be a str, got {type_name}: {shown}'
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    with pytest.raises(TypeError) as caught:
+        import_global('os', locals_={}, globals_=globals_, level=value)
+
+    assert str(caught.value) == (
+        f'level must be an int, got {type_name}: {shown}'
+    )
+    assert globals_ == {'__name__': __name__}
+
+
 def test_import_global_relative_name_replaces_a_level_that_fits() -> None:
     """Keep ignoring a level that fits when the name has leading dots.
 

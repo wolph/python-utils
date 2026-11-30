@@ -29,6 +29,7 @@ from . import (
     logger as logger_module,
 )
 from ._class_logger import DefaultLogger
+from ._shown import shown
 
 __all__ = ['Logurud']
 
@@ -574,7 +575,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         if not isinstance(supplied, (int, str)):
             raise TypeError(
                 'level must be an int or a str, got '
-                f'{type(supplied).__name__}: {supplied!r}'
+                f'{type(supplied).__name__}: {shown(supplied, repr)}'
             )
 
         name: int | str = supplied

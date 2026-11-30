@@ -1611,6 +1611,47 @@ def test_logurud_log_checks_the_level_before_loguru(level: object) -> None:
     assert recorder.calls == ['log', 'log', 'log']
 
 
+class Unshowable:
+    """A value whose ``repr`` raises."""
+
+    def __repr__(self) -> str:
+        """Fail as a ``__repr__`` of its own can."""
+        raise RuntimeError('no repr')
+
+
+@pytest.mark.parametrize(
+    ('level', 'shown'),
+    [
+        ([10**5000], '<list that cannot be shown>'),
+        (Unshowable(), '<Unshowable that cannot be shown>'),
+    ],
+    ids=['digits', 'repr'],
+)
+def test_logurud_log_level_that_cannot_be_shown(
+    level: object, shown: str
+) -> None:
+    """Raise the ``TypeError`` for a level without a text (PR4-R7-05).
+
+    The message holds the ``repr`` of the level. A list with an int of
+    5,001 digits raised the ``ValueError`` of the digit limit instead, and
+    a ``__repr__`` that raises raised its own error.
+    """
+    recorder: Recorder = Recorder()
+    stand_in: typing.Any = recorder
+
+    class MyClass(loguru.Logurud):
+        logger = stand_in
+
+    my_class: typing.Any = MyClass
+    with pytest.raises(TypeError) as caught:
+        my_class.log(level, 'spam')
+
+    assert str(caught.value) == (
+        f'level must be an int or a str, got {type(level).__name__}: {shown}'
+    )
+    assert recorder.calls == []
+
+
 def test_logurud_new_forwards_arguments() -> None:
     """Keep the value of a built-in type that is created in ``__new__``."""
 
