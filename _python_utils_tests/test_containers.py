@@ -4820,9 +4820,8 @@ class RefusingOnce:
 
 def test_unique_list_remove_passes_on_a_comparison_error() -> None:
     """Raise the error of a comparison and leave the list alone."""
-    # The search raises the `ValueError` of `__eq__`, which is no miss. The
-    # comparison on the copy that tells them apart succeeds, and the list
-    # and its membership stay as they were.
+    # The search raises the `ValueError` of `__eq__`, which is no miss.
+    # The list and its membership stay as they were.
     first: RefusingOnce = RefusingOnce()
     second: RefusingOnce = RefusingOnce()
     second.refusals = 0
@@ -4838,6 +4837,95 @@ def test_unique_list_remove_passes_on_a_comparison_error() -> None:
     values.remove(second)
     assert list(values) == [first]
     assert second not in values
+
+
+class ChangingComplaint:
+    """An item whose comparisons raise a different error every time."""
+
+    def __init__(self) -> None:
+        """Start without any comparison."""
+        self.comparisons: int = 0
+
+    def __hash__(self) -> int:
+        """Hash by identity."""
+        return id(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Raise ``ValueError`` first and ``RuntimeError`` after that."""
+        self.comparisons += 1
+        if self.comparisons == 1:
+            raise ValueError('first comparison')
+
+        raise RuntimeError('second comparison')
+
+
+def test_unique_list_remove_compares_each_item_once() -> None:
+    """Raise the error of the first comparison, as ``list.remove`` does."""
+    # A `ValueError` of the search was taken for a miss and the items were
+    # compared again, which raised the error of the second comparison.
+    item: ChangingComplaint = ChangingComplaint()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(item)
+    with pytest.raises(ValueError) as raised:
+        values.remove(object())
+
+    assert raised.value.args == ('first comparison',)
+    assert item.comparisons == 1
+    assert list(values) == [item]
+    assert item in values
+
+
+def test_unique_list_remove_compares_like_a_list() -> None:
+    """Compare every stored item with the value, the item on the left."""
+    calls: list[tuple[str, str]] = []
+
+    class Named:
+        """An item that records its comparisons."""
+
+        def __init__(self, name: str) -> None:
+            """Remember the name."""
+            self.name: str = name
+
+        def __hash__(self) -> int:
+            """Hash by identity."""
+            return id(self)
+
+        def __eq__(self, other: object) -> bool:
+            """Record the comparison and match another with its name."""
+            assert isinstance(other, Named)
+            calls.append((self.name, other.name))
+            return self.name == other.name
+
+    first: Named = Named('a')
+    second: Named = Named('b')
+    plain: list[Named] = [first, second]
+    plain.remove(Named('b'))
+    expected: list[tuple[str, str]] = calls.copy()
+    calls.clear()
+    values: containers.UniqueList[Named] = containers.UniqueList(first, second)
+    calls.clear()
+
+    values.remove(Named('b'))
+    assert calls == expected
+    assert list(values) == [first]
+    assert second not in values
+    calls.clear()
+    values.remove(first)
+    assert calls == []
+    assert list(values) == []
+
+    # A miss compares every item once and raises the error of the list.
+    values.append(first)
+    plain = [first]
+    calls.clear()
+    with pytest.raises(ValueError) as native:
+        plain.remove(Named('z'))
+    expected = calls.copy()
+    calls.clear()
+    with pytest.raises(ValueError) as missing:
+        values.remove(Named('z'))
+
+    assert calls == expected == [('a', 'z')]
+    assert missing.value.args == native.value.args
 
 
 def test_unique_list_deletion_with_an_unusable_membership() -> None:

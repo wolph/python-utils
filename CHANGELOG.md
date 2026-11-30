@@ -239,11 +239,11 @@
   `a` and `c` as the members. `l[1] = r` with an `__eq__` of `a` that raises
   once position 1 holds `r` left `b` a member in the same way, and now
   leaves `a`, `r` and `c`. A list base after `UniqueList` that refuses the
-  write gets the membership back as it was. `remove` finds the item with
-  the search of `list` and deletes it by its position, so such a list base
-  sees a deletion where 4.2.2 called its `remove`. A value that is not in
-  the list is compared with the items twice, by the search and by
-  `list.remove` on a copy of the items, which raises the error of 4.2.2.
+  write gets the membership back as it was. `remove` searches the stored
+  items once, as `list.remove` does, and deletes the item it finds by its
+  position, so such a list base sees a deletion where 4.2.2 called its
+  `remove`. The error of a comparison is raised as it is, and a value that
+  is not in the list raises the error of `list.remove`, as in 4.2.2.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
