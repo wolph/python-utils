@@ -1054,7 +1054,10 @@ def test_casted_dict_empty_pickle_is_default(
 
 
 def test_unique_list_pop_with_broken_hash() -> None:
-    """Return a popped item when no item in the list can be hashed."""
+    """Refuse to remove an item when no item in the list can be hashed."""
+    # 4.2.2 removed the items and kept the membership it could not build.
+    # The build comes before the write now and its error is raised, with
+    # list and membership as they were (CONT-R6-03).
     first: BrokenHash = BrokenHash()
     second: BrokenHash = BrokenHash()
     values: containers.UniqueList[BrokenHash] = containers.UniqueList(
@@ -1062,10 +1065,17 @@ def test_unique_list_pop_with_broken_hash() -> None:
     )
     first.broken = True
     second.broken = True
-    popped: BrokenHash = values.pop()
-    values.remove(first)
+    with pytest.raises(ValueError, match='broken hash'):
+        values.pop()
+    with pytest.raises(ValueError, match='broken hash'):
+        values.remove(first)
 
-    assert popped is second
+    assert values == [first, second]
+    first.broken = False
+    second.broken = False
+    assert member_ids(values) == sorted(map(id, (first, second)))
+    assert values.pop() is second
+    values.remove(first)
     assert values == []
 
 
@@ -3488,17 +3498,20 @@ class BreakingSortUniqueList(
     """A `UniqueList` whose base list changes its items when it sorts."""
 
 
-def test_unique_list_sort_keeps_the_membership_when_a_rebuild_fails() -> None:
-    """Put the membership of the start back when the items cannot be hashed."""
+def test_unique_list_sort_raises_when_a_rebuild_fails() -> None:
+    """Raise the error of the rebuild after a sort that changed the items."""
     # The items changed, so the membership is built from them, and the
-    # hash of the first item raises. The set stays as it was when the sort
-    # started, as a removal leaves it when it cannot build the set either.
+    # hash of the first item raises. That error was suppressed and the sort
+    # returned. It is raised now (CONT-R6-03), with the list sorted and the
+    # membership of the moment the sort started, as documented: an item
+    # whose hash breaks in the list is not supported.
     first: BrokenHash = BrokenHash()
     extra: BrokenHash = BrokenHash()
     values: BreakingSortUniqueList = BreakingSortUniqueList(first)
     values.first = first
     values.extra = extra
-    values.sort(key=id)
+    with pytest.raises(ValueError, match='broken hash'):
+        values.sort(key=id)
 
     first.broken = False
     assert list(values) == [first, extra]
@@ -5835,27 +5848,33 @@ def test_unique_list_remove_passes_on_a_stop_iteration() -> None:
     assert item in values
 
 
-def test_unique_list_deletion_with_an_unusable_membership() -> None:
-    """Delete the item when the membership can be neither updated nor built."""
+@pytest.mark.parametrize('bounds', [1, slice(1, 2)], ids=['index', 'slice'])
+def test_unique_list_deletion_with_an_unusable_membership(
+    bounds: int | slice,
+) -> None:
+    """Raise when the membership can be neither updated nor built."""
     # Both hashes raise, so the item cannot be taken out of the membership
     # and the membership cannot be built from the items that stay. The
-    # deletion still happens and the membership stays as it was, as in
-    # 4.2.2.
+    # deletion happened and left the removed item a member, as in 4.2.2.
+    # The error of the build is raised now, before the list is written
+    # (CONT-R6-03).
     first: BrokenHash = BrokenHash()
     second: BrokenHash = BrokenHash()
     values: containers.UniqueList[BrokenHash] = containers.UniqueList(
         first, second
     )
+    members: set[BrokenHash] = vars(values)['_set']
     first.broken = True
     second.broken = True
 
-    del values[1]
+    with pytest.raises(ValueError, match='broken hash'):
+        del values[bounds]
 
     first.broken = False
     second.broken = False
-    assert list(values) == [first]
-    assert first in values
-    assert second in values
+    assert list(values) == [first, second]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second)))
 
 
 class HashingOnce:

@@ -200,11 +200,19 @@
   `UniqueList` whose own `sort` changes the items, by appending after the
   sort for example, leaves other objects in the list. The membership is
   then built from the items the list stores, read through the `__iter__`
-  of `list`, and stays the copy when that build raises.
+  of `list`. When that build raises, `sort` raises its error with the list
+  sorted and the membership of the moment the sort started, because an
+  item whose hash breaks in the list is not supported.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
-  that the list keeps, before the list is written.
+  that the list keeps, before the list is written. When that build raises,
+  because the `__hash__` of an item raises, its error is raised and the
+  list is not written. With `a` and `b` two items whose `__hash__` raises,
+  `UniqueList(a, b).pop()` and `del l[1]` removed the item in 4.2.2 and
+  kept a membership that still held it, without an error. They now raise
+  the error of the `__hash__` and leave the list as it was, because an
+  item whose hash breaks in the list is not supported.
   4.2.2 read the list through `__iter__` for that, so in a subclass whose
   `__iter__` skips items the skipped ones were no longer members: they were
   still in the list, `in` returned `False` for them and `append` added them
