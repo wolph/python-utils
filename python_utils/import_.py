@@ -12,6 +12,8 @@ Functions:
         relative imports and custom exception handling.
 """
 
+import collections.abc
+import functools
 import importlib
 import sys
 import types
@@ -28,16 +30,28 @@ class DummyError(Exception):
 DummyException = DummyError
 
 
-def _get_attribute(module: typing.Any, attr: str, name: str) -> typing.Any:
+def _get_attribute(
+    module: typing.Any,
+    attr: str,
+    name: str,
+    traversed: collections.abc.Callable[[], str],
+) -> typing.Any:
     """Return ``module.attr``, importing it as a submodule when needed.
 
     A submodule only becomes an attribute of its parent once something has
-    imported it.
+    imported it. Only a module has submodules, which the type of
+    ``module`` decides, or ``sys.modules`` holding ``module`` under the
+    name that led to it, as for the final target of ``import_global``. A
+    module is asked for its ``__name__``, as it always was, and a
+    replacement that ``sys.modules`` holds is known by the name that led
+    to it.
 
     Args:
         module: The module, or other object, to take the attribute from.
         attr: The name of the attribute or submodule.
         name: The full dotted name that is being imported, for the error.
+        traversed: Returns the absolute name that led to ``module``. It is
+            only called for an object that is not a module.
 
     Returns:
         The attribute or the imported submodule.
@@ -50,13 +64,18 @@ def _get_attribute(module: typing.Any, attr: str, name: str) -> typing.Any:
     try:
         return getattr(module, attr)
     except AttributeError as error:
-        if not isinstance(module, types.ModuleType):
-            # The same error as for a missing module, as it always was.
-            raise ImportError(  # noqa: TRY004
-                f'No module named {name}'
-            ) from error
+        # The type decides, because `isinstance` honours the `__class__`
+        # that an object reports, which a `Mock` of a module sets.
+        parent: str
+        if issubclass(type(module), types.ModuleType):
+            parent = module.__name__
+        else:
+            parent = traversed()
+            if not _is_registered(module, parent):
+                # The same error as for a missing module, as it always was.
+                raise ImportError(f'No module named {name}') from error
 
-    submodule: str = f'{module.__name__}.{attr}'
+    submodule: str = f'{parent}.{attr}'
     try:
         return importlib.import_module(submodule)
     except ModuleNotFoundError as error:
@@ -408,8 +427,15 @@ def import_global(  # noqa: C901
 
                 # Make sure we get the right part of a dotted import (i.e.
                 # spam.eggs should return eggs, not spam)
-                for attr in name_parts[1:]:
-                    module = _get_attribute(module, attr, '.'.join(name_parts))
+                for index, attr in enumerate(name_parts[1:], start=1):
+                    module = _get_attribute(
+                        module,
+                        attr,
+                        '.'.join(name_parts),
+                        functools.partial(
+                            _absolute_name, name_parts[:index], level, package
+                        ),
+                    )
             except ImportError as error:
                 # Every multi-dot name failed with ModuleNotFoundError in
                 # 4.2.0. Python raises a plain ImportError for some of them,
