@@ -169,6 +169,14 @@ def listify(
     return _listify
 
 
+def _rate_type_error(sample_rate: object) -> TypeError:
+    """Return the error for a sample rate that is not a real number."""
+    return TypeError(
+        'sample_rate must be a number between 0 and 1, not '
+        f'{type(sample_rate)}: {_special.describe(sample_rate)}'
+    )
+
+
 def sample(
     sample_rate: float,
 ) -> collections.abc.Callable[
@@ -197,6 +205,10 @@ def sample(
         ...
     ValueError: sample_rate must be a fraction between 0 and 1: 50
     """
+    # An object that is no number can still order itself between 0 and 1,
+    # so its type is asked before the range.
+    if not _special.converts_as_number(sample_rate):
+        raise _rate_type_error(sample_rate)
     try:
         # A nan is asked for first: comparing a `Decimal` nan raises
         # `decimal.InvalidOperation` in the default context.
@@ -204,10 +216,7 @@ def sample(
             not _special.is_nan(sample_rate) and 0 <= sample_rate <= 1
         )
     except TypeError:
-        raise TypeError(
-            'sample_rate must be a number between 0 and 1, not '
-            f'{type(sample_rate)}: {_special.describe(sample_rate)}'
-        ) from None
+        raise _rate_type_error(sample_rate) from None
     if not usable:
         raise ValueError(
             'sample_rate must be a fraction between 0 and 1: '

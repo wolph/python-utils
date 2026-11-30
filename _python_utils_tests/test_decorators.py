@@ -136,6 +136,63 @@ def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
         decorators.sample(sample_rate)
 
 
+class _AlwaysInRange:
+    """Not a number, but between 0 and 1 by its own ordering."""
+
+    def __ge__(self, other: object) -> bool:
+        """Claim to be at least anything."""
+        return True
+
+    def __le__(self, other: object) -> bool:
+        """Claim to be at most anything."""
+        return True
+
+
+class _OrderedNumber(_AlwaysInRange):
+    """The same ordering, with the conversion of a number."""
+
+    def __float__(self) -> float:
+        """Convert to a half."""
+        return 0.5
+
+    def __gt__(self, other: object) -> bool:
+        """Claim to be above anything, so every call is sampled."""
+        return True
+
+
+def test_sample_rejects_ordered_rate_that_is_no_number() -> None:
+    """Raise at decoration for a non-number that passes the range check."""
+    with pytest.raises(TypeError, match='sample_rate must be a number'):
+        decorators.sample(typing.cast(typing.Any, _AlwaysInRange()))
+
+
+class _UnorderedNumber:
+    """Converts as a number, but has no ordering to check its range."""
+
+    def __float__(self) -> float:
+        """Convert to a half."""
+        return 0.5
+
+
+def test_sample_rejects_number_without_ordering() -> None:
+    """Raise at decoration for a number that cannot be compared."""
+    with pytest.raises(TypeError, match='sample_rate must be a number'):
+        decorators.sample(typing.cast(typing.Any, _UnorderedNumber()))
+
+
+def test_sample_keeps_ordered_rate_with_a_number_conversion(
+    random: mock.MagicMock,
+) -> None:
+    """Sample with a rate whose type converts as a number."""
+    demo_function = mock.MagicMock()
+    random.return_value = 0.75
+    decorators.sample(typing.cast(typing.Any, _OrderedNumber()))(
+        demo_function
+    )()
+
+    assert demo_function.call_count == 1
+
+
 @pytest.mark.parametrize(
     'sample_rate,calls',
     [
