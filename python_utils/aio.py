@@ -91,8 +91,25 @@ def _check_count_arguments(
         return
     if _special.is_nan(stop):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
-    if not _special.stored_number(step):
+    if _is_zero(step):
         _refuse_zero_step(step)
+
+
+def _is_zero(step: typing.Any) -> bool:
+    """Tell whether a step is zero by its value, never by its truth.
+
+    ``bool()`` asks a subclass for its own ``__bool__``, which can call a
+    step of one false. An int or a float is read by the value it stores,
+    and a ``Fraction`` by its exact ratio, the one that the exact float
+    count adds up.
+    """
+    # Imported lazily, only a count with a `Fraction` needs it.
+    import fractions
+
+    number: typing.Any = _special.stored_number(step)
+    if isinstance(number, fractions.Fraction):
+        return not _exact_fraction(number)
+    return not number
 
 
 def _refuse_zero_step(step: typing.Any) -> typing.NoReturn:
@@ -181,11 +198,10 @@ def _float_count(
     import fractions
 
     # The stored values, whatever a subclass says of its own ratio. The
-    # direction and the zero check go by the same exact step.
+    # direction goes by the exact step, which the check for a step of zero
+    # has read as well.
     exact_start: fractions.Fraction = _exact_fraction(start)
     exact_step: fractions.Fraction = _exact_fraction(step)
-    if stop is not None and not exact_step:
-        _refuse_zero_step(step)
     exact_stop: typing.Any = _exact_stop(stop)
     index: int = 0
     while True:
@@ -531,7 +547,8 @@ async def acount(
     ``float.as_integer_ratio`` itself, and that of an int next to it by
     ``int.as_integer_ratio``, so the ratio, truth or ordering that a
     subclass gives of itself changes neither the values, nor the direction
-    of the count, nor the check for a step of zero.
+    of the count, nor the check for a step of zero. A ``Fraction`` step is
+    zero by its ratio, whatever its own ``__bool__`` says.
 
     Another number whose class defines its own sums or products, a
     subclass of ``Decimal`` with an ``__add__`` of its own for one, and a
