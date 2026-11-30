@@ -206,6 +206,40 @@ BIND_PARAMETERS: tuple[str, ...] = BIND_CODE.co_varnames[
 ]
 
 
+class UnshowableKey(str):
+    """A key whose ``repr`` raises."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        """Fail as a ``__repr__`` of its own can."""
+        raise RuntimeError('no repr')
+
+
+def test_logurud_extra_key_of_bind_that_cannot_be_shown(
+    records: list[typing.Any],
+) -> None:
+    """Raise the ``TypeError`` for a key of ``bind`` without a text.
+
+    The message holds the ``repr`` of the key, so a ``str`` subclass with
+    the name of the parameter of ``bind`` and a ``__repr__`` that raises
+    raised the error of its ``__repr__`` instead (PR4-R7-05).
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    key: str = UnshowableKey(BIND_PARAMETERS[0])
+    with pytest.raises(TypeError) as caught:
+        MyClass.info('x', extra={key: 1})
+
+    assert str(caught.value) == (
+        'extra key <UnshowableKey that cannot be shown> is the name of a '
+        'parameter of the loguru bind method and cannot be bound'
+    )
+    assert records == []
+
+
 @pytest.mark.parametrize('key', ['__self', 'self', 'kwargs'])
 def test_logurud_extra_binds_keys_like_the_parameters_of_bind(
     records: list[typing.Any], key: str

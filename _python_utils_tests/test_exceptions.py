@@ -83,6 +83,40 @@ def test_raise_exception_checks_the_arguments_when_it_fires() -> None:
         rejected()
 
 
+class Unshowable:
+    """A value whose ``repr`` raises."""
+
+    def __repr__(self) -> str:
+        """Fail as a ``__repr__`` of its own can."""
+        raise RuntimeError('no repr')
+
+
+@pytest.mark.parametrize(
+    ('value', 'shown'),
+    [
+        (10**5000, '<int of 16610 bits>'),
+        (Unshowable(), '<Unshowable that cannot be shown>'),
+    ],
+    ids=['digits', 'repr'],
+)
+def test_raise_exception_class_that_cannot_be_shown(
+    value: object, shown: str
+) -> None:
+    """Raise the ``TypeError`` for a class without a text (PR4-R7-05).
+
+    The message holds the ``repr`` of the value. An int of 5,001 digits
+    raised the ``ValueError`` of the digit limit instead, and a
+    ``__repr__`` that raises raised its own error.
+    """
+    raise_exception: typing.Any = exceptions.raise_exception
+    with pytest.raises(TypeError) as caught:
+        raise_exception(value, 'spam')
+
+    assert str(caught.value) == (
+        f'exception_class is not a BaseException subclass: {shown}'
+    )
+
+
 def test_reraise() -> None:
     """Raise the exception that is being handled again."""
     with pytest.raises(ValueError, match='spam'):

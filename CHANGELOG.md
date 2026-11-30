@@ -135,7 +135,8 @@
     `'_Logger__self'`, the name of its own first parameter after name
     mangling, is rejected: `l.info('x', extra={'_Logger__self': 1})` gave
     the record the extra `{'extra': {'_Logger__self': 1}}` in 4.2.2 and
-    raises `TypeError` naming the key now, before anything is logged.
+    raises `TypeError` naming the key now, before anything is logged, or
+    giving its type when the `repr` of the key fails.
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
     `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`
@@ -198,7 +199,10 @@
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The
   call itself now raises `TypeError`, because the class must be a
-  `BaseException` subclass. The arguments are still not checked early,
+  `BaseException` subclass. A value whose `repr` fails, such as
+  `10**5000` beyond the digit limit of CPython, is given by its size or
+  its type in the message, so the error stays this `TypeError`. The
+  arguments are still not checked early,
   since that would run the constructor of the exception one extra time:
   `raise_exception(ValueError, 'spam', a=1)` keeps returning a callable
   that raises the `TypeError` of `ValueError` when it fires, which the
