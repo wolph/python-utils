@@ -178,6 +178,30 @@ def _settle(
         raise
 
 
+def _put_back(
+    error: BaseException, step: collections.abc.Callable[[], object]
+) -> None:
+    """
+    Puts an item back after a failed value cast and keeps the cast's error.
+
+    The error of the cast is the one that the caller raises. An error of
+    the step, which can come from the `__hash__` of a key that the cast
+    broke, is attached to it as its `__context__`, in front of the context
+    it had. The item is lost in that case: a `dict` cannot store an item
+    without hashing its key.
+
+    Args:
+        error (BaseException): The error of the cast, which the caller
+            raises after this.
+        step (Callable[[], object]): Puts the item back.
+    """
+    try:
+        step()
+    except BaseException as failure:
+        failure.__context__ = error.__context__
+        error.__context__ = failure
+
+
 def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     """
     Returns a duplicate policy after checking that it is a known one.
@@ -1374,8 +1398,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         object than the key it was stored under. A value that the cast
         stored under the same key itself stays instead. Putting the item
         back hashes the key, so a key whose `__hash__` raises at that point
-        is lost, and the error of the `__hash__` is raised with the error of
-        the cast as its context.
+        is lost: a `dict` cannot store an item without hashing its key. The
+        error of the cast is raised all the same, with the error of the
+        `__hash__` as its context.
 
         Args:
             key (typing.Any): The key to remove, before casting.
@@ -1403,9 +1428,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
 
         try:
             value: VT = self._cast_read_value(stored)
-        except BaseException:
+        except BaseException as error:
             # A value that the cast stored under the key wins.
-            base.setdefault(self, lookup, stored)
+            _put_back(error, lambda: base.setdefault(self, lookup, stored))
             raise
 
         return value
@@ -1423,8 +1448,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         and passes its error on. The item is then the last one again, after
         any entry that the cast added. A value that the cast stored under
         the same key itself stays instead. Putting the item back hashes the
-        key, so a key whose `__hash__` raises at that point is lost, and the
-        error of the `__hash__` is raised with the error of the cast as its
+        key, so a key whose `__hash__` raises at that point is lost: a `dict`
+        cannot store an item without hashing its key. The error of the cast
+        is raised all the same, with the error of the `__hash__` as its
         context.
 
         Returns:
@@ -1439,9 +1465,9 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         key, stored = base.popitem(self)
         try:
             value: VT = self._cast_read_value(stored)
-        except BaseException:
+        except BaseException as error:
             # A value that the cast stored under the key wins.
-            base.setdefault(self, key, stored)
+            _put_back(error, lambda: base.setdefault(self, key, stored))
             raise
 
         return key, value
