@@ -1674,7 +1674,9 @@ class UniqueList(list[HT]):
         `copy` restores the attributes before the items and `pickle` restores
         them after the items. A stored membership set is only right in the
         second case, so the set is always derived from the items that are in
-        the list at this point.
+        the list at this point. They are read through the `__iter__` of
+        `list` itself, so an `__iter__` of a subclass or of a list base after
+        this class does not change them.
 
         Args:
             state (typing.Any): The instance attributes, with the slot values
@@ -1683,7 +1685,8 @@ class UniqueList(list[HT]):
         # A mixin after this class can have a `__setstate__` of its own.
         inherited: typing.Any = getattr(super(), '__setstate__', None)
         _restore_attributes(self, state, inherited)
-        self._set = set(self)
+        base: type[list[HT]] = list
+        self._set = set(base.__iter__(self))
 
     def _duplicate_policy(self) -> OnDuplicate:
         """
