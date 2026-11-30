@@ -160,8 +160,13 @@
   calls that returned a number with such a bound:
   `remap(0.5, 0.0, 1.0, 0.0, float('inf'))` returned `inf` and
   `remap(decimal.Decimal('0.5'), decimal.Decimal('NaN'),
-  decimal.Decimal('NaN'), 0, 1)` returned `Decimal('NaN')`. A `value` that
-  is nan or infinite keeps its result when the bounds are finite.
+  decimal.Decimal('NaN'), 0, 1)` returned `Decimal('NaN')`. On the Decimal
+  path this does not depend on the traps of the current decimal context:
+  with `decimal.FloatOperation` trapped, `remap(decimal.Decimal(1), 0,
+  float('inf'), 0, 1)` raised `decimal.FloatOperation` in 4.2.2 and now
+  raises `ValueError: old_max must be finite, got Decimal('Infinity')`. A
+  finite float bound still signals `decimal.FloatOperation` there. A `value`
+  that is nan or infinite keeps its result when the bounds are finite.
 - Remap exactly in `remap` where the conversion to `float` loses an
   argument. `remap(10**400, 0.0, 10**400, 0, 100)` raised `OverflowError` in
   4.2.2 and now returns `100.0`. `remap(2**53 + 1, 2**53, 2**53 + 1, 0.0,
