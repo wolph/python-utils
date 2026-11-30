@@ -153,16 +153,6 @@ def _duration_to_seconds_or_none(
     return _duration_to_seconds(duration, name)
 
 
-#: The methods that `float()` converts a number with, in the order it
-#: tries them. Without one, it reads the value as text.
-_FLOAT_METHODS: tuple[str, ...] = ('__float__', '__index__')
-
-
-def _has_float_method(value: object) -> bool:
-    """Tell whether ``float()`` finds a method to convert the value with."""
-    return any(hasattr(type(value), method) for method in _FLOAT_METHODS)
-
-
 def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
     """Convert the interval multiplier to a float, as a duration is.
 
@@ -181,9 +171,7 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
     # `float()` reads text and other buffers, such as a `memoryview`, as a
     # number. Only a value whose type converts as a number gets that far,
     # and text never does, even of a subclass with such a method.
-    if _has_float_method(interval_multiplier) and not isinstance(
-        interval_multiplier, (str, bytes, bytearray)
-    ):
+    if _special.converts_as_number(interval_multiplier):
         with contextlib.suppress(TypeError):
             return _durations.saturating_float(interval_multiplier)
     raise TypeError(

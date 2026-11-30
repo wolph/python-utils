@@ -236,7 +236,8 @@
   `sample(50)` let every call through in 4.2.2 and `sample(float('nan'))`
   none at all, and both now raise `ValueError`. `sample('0.5')` raised
   `TypeError` on the first call of the decorated function and now raises it
-  at decoration.
+  at decoration. So does an object whose type has no `__float__` or
+  `__index__`, even when its own ordering puts it between 0 and 1.
 - Pass an empty tuple to the `collection` of `listify` when the decorated
   function returns `None`. With `listify(collection=str)` such a function
   returned `'<tuple_iterator object at 0x...>'` in 4.2.2 and now returns

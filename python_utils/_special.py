@@ -71,6 +71,33 @@ def stored_number(value: typing.Any) -> typing.Any:
     return value
 
 
+#: The methods that ``float()`` converts a number with, in the order it
+#: tries them. Without one, it reads the value as text.
+_NUMBER_METHODS: tuple[str, ...] = ('__float__', '__index__')
+
+
+def converts_as_number(value: object) -> bool:
+    """Tell whether the type of a value converts it as a number.
+
+    ``float()`` asks the type for ``__float__`` and then ``__index__``, and
+    without either it reads text and other buffers, such as a
+    ``memoryview``, as a number. A value is a number here when its type has
+    one of the two methods. Text never is, even of a subclass with such a
+    method. Every int, float, ``Decimal`` and ``Fraction`` is a number,
+    and an object that only orders itself is not.
+
+    >>> converts_as_number(decimal.Decimal('0.5'))
+    True
+    >>> converts_as_number('0.5')
+    False
+    >>> converts_as_number(memoryview(b'2'))
+    False
+    """
+    return not isinstance(value, (str, bytes, bytearray)) and any(
+        hasattr(type(value), method) for method in _NUMBER_METHODS
+    )
+
+
 def is_nan(value: typing.Any) -> bool:
     """Tell whether a value is nan, without comparing a ``Decimal``.
 
