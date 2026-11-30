@@ -13,6 +13,7 @@ import collections.abc
 import ctypes
 import importlib.util
 import os
+import pathlib
 import struct
 import subprocess
 import sys
@@ -43,7 +44,10 @@ class FakeTerminal:
             ``None`` when the process has none.
         tput: The output of ``tput cols`` and ``tput lines``, ``None`` when
             ``tput`` cannot be run.
-        tput_calls: The commands that were run through ``subprocess.Popen``.
+        tput_path: The absolute path of the ``tput`` that ``PATH`` leads
+            to, the only program that may be started.
+        tput_calls: The commands that were run through ``subprocess.Popen``,
+            with ``tput`` in place of its path.
         tput_hangs: How many waits of a ``tput`` process run into their
             timeout before the process answers.
         tput_status: The exit status of a ``tput`` process that answers.
@@ -57,6 +61,7 @@ class FakeTerminal:
         self.descriptors: dict[int, tuple[int, int]] = {}
         self.controlling: tuple[int, int] | None = None
         self.tput: tuple[bytes, bytes] | None = None
+        self.tput_path: str = ''
         self.tput_calls: list[list[str]] = []
         self.tput_hangs: int = 0
         self.tput_status: int = 0
@@ -95,14 +100,21 @@ class FakeTerminal:
         return '/dev/python-utils-fake-tty'
 
     def popen(self, command: list[str], **kwargs: object) -> 'FakeProcess':
-        """Stand in for ``subprocess.Popen``, which only ``tput`` uses."""
-        self.tput_calls.append(command)
+        """Stand in for ``subprocess.Popen``, which only ``tput`` uses.
+
+        The program is started by the absolute path that ``PATH`` leads
+        to, never by its bare name (PR4-R6-01).
+        """
+        program, *arguments = command
+        assert program == self.tput_path
+        assert kwargs['executable'] == self.tput_path
+        self.tput_calls.append(['tput', *arguments])
         if self.tput is None:
             raise FileNotFoundError(2, 'No such file or directory', 'tput')
 
         process: FakeProcess = FakeProcess(
             command,
-            self.tput[command == ['tput', 'lines']],
+            self.tput[arguments == ['lines']],
             self.tput_hangs,
             kwargs,
             self.tput_status,
@@ -167,15 +179,41 @@ class FakeProcess:
         self.killed = True
 
 
+def executable(path: pathlib.Path) -> pathlib.Path:
+    """Create an empty file at ``path`` that may be executed.
+
+    Args:
+        path: Where the file goes. Its directory is created as well.
+
+    Returns:
+        ``path``.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'')
+    path.chmod(0o755)
+    return path
+
+
 @pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> FakeTerminal:
+def fake(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> FakeTerminal:
     """Replace every source of a terminal size with a ``FakeTerminal``.
 
     IPython, ``blessings`` and the Windows console are switched off,
     ``COLUMNS``, ``LINES`` and ``TERM`` are unset and no standard stream is
-    a terminal. A test switches on what it needs.
+    a terminal. ``PATH`` is one absolute directory with a ``tput`` in it,
+    which ``subprocess.Popen`` does not really start. A test switches on
+    what it needs.
     """
     fake_terminal: FakeTerminal = FakeTerminal()
+    directory: pathlib.Path = tmp_path / 'fake-bin'
+    # A search with `PATHEXT` finds the second name on Windows.
+    executable(directory / 'tput')
+    executable(directory / 'tput.exe')
+    fake_terminal.tput_path = str(
+        directory / ('tput.exe' if os.name == 'nt' else 'tput')
+    )
     real_open: collections.abc.Callable[..., int] = os.open
     real_close: collections.abc.Callable[[int], None] = os.close
 
@@ -207,6 +245,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeTerminal:
     monkeypatch.delenv('COLUMNS', raising=False)
     monkeypatch.delenv('LINES', raising=False)
     monkeypatch.delenv('TERM', raising=False)
+    monkeypatch.setenv('PATH', str(directory))
     monkeypatch.setitem(sys.modules, 'IPython', None)
     monkeypatch.setitem(sys.modules, 'blessings', None)
     monkeypatch.setitem(sys.modules, 'fcntl', fcntl)
@@ -389,6 +428,147 @@ def test_tput_answers_through_a_file(
         assert process.stdout.closed
         assert process.timeouts == [1.0]
         assert not process.killed
+
+
+def without_ioctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the window size ioctl away, so ``tput`` may be asked."""
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setitem(sys.modules, 'termios', None)
+
+
+@pytest.mark.parametrize(
+    'entries', [[''], ['.'], ['relative'], ['', '.', 'relative']], ids=str
+)
+def test_tput_in_the_working_directory_is_never_started(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    entries: list[str],
+) -> None:
+    """Start no ``tput`` that only a relative ``PATH`` leads to (PR4-R6-01).
+
+    4.2.2 started ``tput`` by its bare name. Windows looks in the working
+    directory before ``PATH`` for such a name, and an empty, ``.`` or
+    relative entry of ``PATH`` points at the working directory on any
+    platform, so a progress bar started in a directory that someone else
+    controls could run their program.
+    """
+    working: pathlib.Path = tmp_path / 'untrusted'
+    executable(working / 'tput')
+    executable(working / 'tput.exe')
+    executable(working / 'relative' / 'tput')
+    executable(working / 'relative' / 'tput.exe')
+    monkeypatch.chdir(working)
+    monkeypatch.setenv('PATH', os.pathsep.join(entries))
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    find_tput: typing.Any = vars(terminal)['_find_tput']
+    assert find_tput() is None
+    assert terminal.get_terminal_size() == (79, 24)
+    assert fake.tput_calls == []
+
+
+def test_tput_is_started_by_its_absolute_path(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Start the ``tput`` of the first absolute ``PATH`` entry (PR4-R6-01).
+
+    The relative entries before it are skipped, as is a directory of that
+    name and a file that may not be executed, and the program is started
+    by the absolute path that was found.
+    """
+    working: pathlib.Path = tmp_path / 'untrusted'
+    executable(working / 'tput')
+    executable(working / 'relative' / 'tput')
+    (tmp_path / 'directory' / 'tput').mkdir(parents=True)
+    (tmp_path / 'directory' / 'tput.exe').mkdir(parents=True)
+    plain: pathlib.Path = tmp_path / 'plain'
+    plain.mkdir()
+    (plain / 'tput').write_bytes(b'')
+    (plain / 'tput').chmod(0o644)
+    monkeypatch.chdir(working)
+    monkeypatch.setenv(
+        'PATH',
+        os.pathsep.join(
+            [
+                '',
+                '.',
+                'relative',
+                str(tmp_path / 'missing'),
+                str(tmp_path / 'directory'),
+                # Windows has no execute permission to take away.
+                *([] if os.name == 'nt' else [str(plain)]),
+                os.path.dirname(fake.tput_path),
+            ]
+        ),
+    )
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'100\n', b'40\n')
+    find_tput: typing.Any = vars(terminal)['_find_tput']
+    assert find_tput() == fake.tput_path
+    assert terminal.get_terminal_size() == (99, 40)
+    assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
+    assert [process.command[0] for process in fake.processes] == [
+        fake.tput_path,
+        fake.tput_path,
+    ]
+
+
+@pytest.mark.parametrize(
+    ('entry', 'windows', 'trusted'),
+    [
+        ('/usr/bin', False, True),
+        ('/', False, True),
+        ('', False, False),
+        ('.', False, False),
+        ('bin', False, False),
+        ('./bin', False, False),
+        ('C:\\cygwin\\bin', True, True),
+        ('C:/cygwin/bin', True, True),
+        ('C:\\', True, True),
+        ('\\\\server\\share\\bin', True, True),
+        ('C:bin', True, False),
+        ('\\bin', True, False),
+        ('/bin', True, False),
+        ('bin', True, False),
+        ('.', True, False),
+        ('', True, False),
+    ],
+)
+def test_tput_directories_that_are_searched(
+    entry: str, windows: bool, trusted: bool
+) -> None:
+    r"""Search only absolute directories for ``tput`` (PR4-R6-01).
+
+    On Windows a path needs a drive or a share as well as a root: ``\\bin``
+    is on the drive of the working directory, and Python 3.13 stopped
+    calling it absolute.
+    """
+    is_trusted: typing.Any = vars(terminal)['_is_trusted_directory']
+    assert is_trusted(entry, windows) is trusted
+
+
+@pytest.mark.parametrize(
+    ('windows', 'pathext', 'names'),
+    [
+        (False, None, ['tput']),
+        (False, '.EXE', ['tput']),
+        (True, '.COM;.EXE', ['tput.COM', 'tput.EXE']),
+        (True, ';.EXE;;', ['tput.EXE']),
+        (True, None, ['tput.COM', 'tput.EXE', 'tput.BAT', 'tput.CMD']),
+        (True, '', ['tput.COM', 'tput.EXE', 'tput.BAT', 'tput.CMD']),
+    ],
+)
+def test_tput_names_that_are_searched(
+    windows: bool, pathext: str | None, names: list[str]
+) -> None:
+    """Look for ``tput`` with the extensions of ``PATHEXT`` on Windows."""
+    executable_names: typing.Any = vars(terminal)['_executable_names']
+    assert executable_names('tput', windows, pathext) == names
 
 
 class RecordingFile:
