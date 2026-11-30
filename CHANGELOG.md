@@ -137,7 +137,10 @@
   of `type`, so a `__getattribute__` or a `__dict__` property that shows
   the instance dictionary as a read-only view, or a metaclass that hides
   the namespace of a class with slots or leaves it out of `__mro__`, does
-  not change what is copied.
+  not change what is copied. A descriptor is used only in the namespace of
+  the class it belongs to, so a subclass that stores the slot or the
+  `__dict__` descriptor of an unrelated class under a name of its own
+  copies like any other, where the copy raised `TypeError`.
 - Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice
   up by its position, and a deque walks to a position from one of its ends,
   so `d[:]` took time quadratic in the length of the deque. A slice now

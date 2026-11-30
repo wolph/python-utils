@@ -340,36 +340,33 @@ def _defining_class(klass: type, name: str) -> type:
     return owner
 
 
-def _dictionary_member(klass: type) -> object:
+def _owned_dictionary(klass: type) -> types.GetSetDescriptorType | None:
     """
-    Returns what the namespace of a class holds under `__dict__`.
+    Returns the descriptor that stores the instance dictionary for a class.
+
+    The interpreter gives a class whose instances have a dictionary a
+    descriptor of this kind for it, which names that class as its
+    `__objclass__`. A property or any other object that a subclass stores
+    under the name is something else, and so is the descriptor of another
+    class that a subclass stores under it, which does not apply to its
+    instances.
 
     Args:
         klass (type): The class to look in.
 
     Returns:
-        object: The entry, or None when the class itself defines none.
+        types.GetSetDescriptorType | None: The descriptor, or None when the
+            namespace of the class itself holds no such descriptor of its
+            own.
     """
-    return _class_namespace(klass).get('__dict__')
+    member: object = _class_namespace(klass).get('__dict__')
+    if (
+        isinstance(member, types.GetSetDescriptorType)
+        and member.__objclass__ is klass
+    ):
+        return member
 
-
-def _is_dictionary_storage(
-    member: object,
-) -> typing.TypeGuard[types.GetSetDescriptorType]:
-    """
-    Tells whether a `__dict__` entry is the one that stores the dictionary.
-
-    The interpreter gives a class whose instances have a dictionary a
-    descriptor of this kind for it. A property or any other object that a
-    subclass stores under the name is something else.
-
-    Args:
-        member (object): The entry that a class namespace holds.
-
-    Returns:
-        bool: True for the descriptor that stores the instance dictionary.
-    """
-    return isinstance(member, types.GetSetDescriptorType)
+    return None
 
 
 def _instance_attributes(instance: object) -> dict[str, typing.Any]:
@@ -378,9 +375,10 @@ def _instance_attributes(instance: object) -> dict[str, typing.Any]:
 
     The dictionary is read through the descriptor that the interpreter
     creates for it, the first one in the method resolution order of the
-    class. Attribute lookup does not run, so neither a `__getattribute__`
-    nor a `__dict__` property of a subclass, which hides that descriptor,
-    can hand out another mapping, as both can for `vars(instance)`.
+    class that the class holding it owns, see `_owned_dictionary`.
+    Attribute lookup does not run, so neither a `__getattribute__` nor a
+    `__dict__` property of a subclass, which hides that descriptor, can
+    hand out another mapping, as both can for `vars(instance)`.
 
     Args:
         instance (object): An object whose class gives its instances a
@@ -390,12 +388,10 @@ def _instance_attributes(instance: object) -> dict[str, typing.Any]:
         dict[str, typing.Any]: The instance dictionary itself.
     """
     owner: type = type(instance)
-    members: collections.abc.Iterator[object] = map(
-        _dictionary_member, _class_chain(owner)
+    members: collections.abc.Iterator[types.GetSetDescriptorType | None] = map(
+        _owned_dictionary, _class_chain(owner)
     )
-    storage: types.GetSetDescriptorType = next(
-        filter(_is_dictionary_storage, members)
-    )
+    storage: types.GetSetDescriptorType = next(filter(None, members))
     attributes: dict[str, typing.Any] = storage.__get__(instance, owner)
     return attributes
 
@@ -415,7 +411,10 @@ def _copy_attributes(source: object, target: object) -> None:
     gets for them, and each one is read and written through its own
     descriptor. The declaration itself can be an iterator that is used up
     when the class exists, and a subclass can declare a name again, which
-    hides the slot of its parent from `getattr` while both hold a value.
+    hides the slot of its parent from `getattr` while both hold a value. A
+    descriptor counts only in the namespace of the class it names as its
+    `__objclass__`: one that a class stores of another, unrelated class
+    does not apply to its instances.
 
     Args:
         source (object): The instance to read the attributes from.
@@ -435,8 +434,11 @@ def _copy_attributes(source: object, target: object) -> None:
             # `__dict__` and `__weakref__` can be named as slots too. They
             # get another kind of descriptor and are skipped here: the
             # dictionary is copied above and weak references stay with
-            # their object.
-            if not isinstance(member, types.MemberDescriptorType):
+            # their object. So is the slot of another class.
+            if (
+                not isinstance(member, types.MemberDescriptorType)
+                or member.__objclass__ is not klass
+            ):
                 continue
 
             try:
