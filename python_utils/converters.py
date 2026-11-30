@@ -865,14 +865,18 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     # so the text is read in a context that always raises. A context only
     # decides about the signal here, never about the digits that are kept.
     strict: decimal.Context = decimal.Context(traps=[decimal.InvalidOperation])
+    # The pure Python ``decimal`` of PyPy writes the ``repr`` of the text into
+    # its error, so a ``str`` subclass is read as the plain text it holds,
+    # which has the same digits and a ``repr`` that cannot fail.
+    text: str = str.__str__(argument)
     try:
-        return decimal.Decimal(argument, strict)
+        return decimal.Decimal(text, strict)
     except decimal.InvalidOperation as exception:
         # The caller's context still sees the signal as a flag, as it does
         # when it reads the text itself.
         decimal.getcontext().flags[decimal.InvalidOperation] = True
         raise ValueError(
-            f'{name} must be a number, got {argument!r}'
+            f'{name} must be a number, got {_messages.shown(argument, repr)}'
         ) from exception
 
 

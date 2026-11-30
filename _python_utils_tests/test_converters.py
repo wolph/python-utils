@@ -1243,6 +1243,36 @@ def test_remap_decimal_rejects_text_whatever_the_trap(
     assert isinstance(exc_info.value.__cause__, decimal.InvalidOperation)
 
 
+class _UnshowableText(str):
+    """Text whose ``repr`` raises an error that is no ``ValueError``."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError('no text for this value')
+
+
+@pytest.mark.parametrize('position', range(5), ids=_REMAP_PARAMETERS)
+def test_remap_decimal_rejects_text_that_cannot_be_shown(
+    position: int,
+) -> None:
+    """Raise the ``ValueError`` for text without a repr (C16, CVF-R7-02).
+
+    Writing the text for the message raised an error of its own, which took
+    the place of the ``ValueError`` about the argument.
+    """
+    name: str = _REMAP_PARAMETERS[position]
+    arguments: list[typing.Any] = [
+        decimal.Decimal(number) for number in (1, 0, 1, 0, 1)
+    ]
+    arguments[position] = _UnshowableText('abc')
+    with pytest.raises(ValueError) as exc_info:
+        _remap(*arguments)
+
+    assert str(exc_info.value) == (
+        f'{name} must be a number, got <_UnshowableText that cannot be shown>'
+    )
+    assert isinstance(exc_info.value.__cause__, decimal.InvalidOperation)
+
+
 @pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'no trap'])
 @pytest.mark.parametrize('text', ['NaN', 'sNaN', 'Infinity'])
 def test_remap_decimal_nonfinite_text_is_a_nonfinite_number(
