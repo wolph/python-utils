@@ -36,20 +36,19 @@
   `False`, `d.get(1)` returned the raw `'10'` and now returns `None`, and
   `del d[1]` and `d.pop(1)` removed the item and now raise `KeyError`. A
   rejected key that cannot be hashed is missing as well: `[1] in d` and
-  `d.get([1])` raised `TypeError` and are now `False` and `None`. `pop`
-  casts the value before it removes the item, so a value cast that raises
-  leaves the item in place. It removes the entry while its key still holds
-  the object it read: another object that the cast stores under the same
-  key in the meantime stays in the dictionary. The stored object is what
-  identifies the entry, so a cast that removes the key and stores the same
-  object under it again leaves an entry that is taken for the one that was
-  read, and it is removed. `popitem` removes the last item with
-  `dict.popitem` first, as 4.2.2 did, so the key is not hashed and a key
-  that can no longer be hashed goes like any other. The value is cast
-  after that, and what the cast stores in the dictionary stays. A value
-  cast that raises puts the item back with `dict.setdefault`, after any
-  entry that the cast added, and passes its error on. A value that the
-  cast stored under the same key itself stays. Putting the item
+  `d.get([1])` raised `TypeError` and are now `False` and `None`. `del`
+  and `pop` remove the item with a single `dict.pop`, which hashes the cast
+  key once, as the `del` and `pop` of 4.2.2 did. `popitem` removes the last
+  item with `dict.popitem`, as 4.2.2 did, so the key is not hashed and a
+  key that can no longer be hashed goes like any other. `pop` and
+  `popitem` cast the value after the item is removed, and what the cast
+  stores in the dictionary stays. A value cast that raises puts the item
+  back with `dict.setdefault` and passes its error on. The item is then
+  the last one, after any entry that the cast added, and `pop` puts it
+  back under the key it was given after the key cast, which can be another
+  object than the stored key: with `d = LazyCastedDict(None, int)` holding
+  `1: 'bad'`, `d.pop(1.0)` raises `ValueError` and leaves the key `1.0`. A
+  value that the cast stored under the same key itself stays. Putting the item
   back hashes the key: a key whose `__hash__` raises at that point is lost,
   and the error of its `__hash__` is raised with the error of the cast as
   its context.

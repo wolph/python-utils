@@ -3377,6 +3377,115 @@ def test_lazy_casted_dict_pop_entry_removed_by_cast() -> None:
     assert raw_items(values) == {}
 
 
+class CountedHash:
+    """A key that counts its hashes and raises after a number of them."""
+
+    def __init__(self, allowed: int = -1) -> None:
+        """Allow that many hashes, or any number for a negative count."""
+        self.allowed: int = allowed
+        self.hashes: int = 0
+        self.target: dict[typing.Any, typing.Any] | None = None
+        self.armed_at: int = 0
+
+    def __hash__(self) -> int:
+        """Count, store a replacement when armed for this hash, or raise."""
+        self.hashes += 1
+        if self.hashes == self.armed_at and self.target is not None:
+            target: dict[typing.Any, typing.Any] = self.target
+            self.target = None
+            dict[typing.Any, typing.Any].__setitem__(target, self, 'armed')
+
+        if 0 <= self.allowed < self.hashes:
+            raise ValueError('hash used up')
+
+        return id(self)
+
+
+@pytest.mark.parametrize('remove', ['del', 'pop'])
+def test_lazy_casted_dict_removal_hashes_the_key_once(remove: str) -> None:
+    """Hash the key once to remove it, as ``dict`` does in 4.2.2."""
+    # A check for the key and a separate deletion hashed it twice, which
+    # failed for a key whose hash works once more after it was stored.
+    key: CountedHash = CountedHash()
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, int)
+    )
+    values['first'] = '1'
+    values[key] = '10'
+    key.allowed = key.hashes + 1
+    if remove == 'del':
+        del values[key]
+    else:
+        assert values.pop(key) == 10
+
+    assert raw_items(values) == {'first': '1'}
+
+
+def test_lazy_casted_dict_pop_with_a_hash_armed_by_cast() -> None:
+    """Hash the key before the cast only, so an armed hash never fires."""
+    # The entry was looked up again after the cast and then deleted. A
+    # hash that the cast armed for the deletion stored a replacement under
+    # the key, and the deletion removed that replacement.
+    key: CountedHash = CountedHash()
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def arming(value: str) -> int:
+        """Arm the second hash of the key after this one."""
+        key.target = values
+        key.armed_at = key.hashes + 2
+        return int(value)
+
+    values = containers.LazyCastedDict(None, arming)
+    values['first'] = '1'
+    values[key] = '10'
+    before: int = key.hashes
+
+    assert values.pop(key) == 10
+    assert key.hashes == before + 1
+    assert key.target is values
+    assert list(dict[typing.Any, typing.Any].items(values)) == [('first', '1')]
+
+
+def test_lazy_casted_dict_pop_puts_the_item_back_last() -> None:
+    """Put the item back last, under the key it was popped with."""
+    # The item is out of the dictionary while the value cast runs, as for
+    # `popitem`. It goes back with `dict.setdefault` under the key that
+    # `pop` was given, which can be another object than the stored key.
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, int)
+    )
+    values.update({1: 'bad', 2: '20'})
+    with pytest.raises(ValueError):
+        values.pop(1.0)
+
+    stored: list[tuple[typing.Any, typing.Any]] = list(
+        dict[typing.Any, typing.Any].items(values)
+    )
+    assert stored == [(2, '20'), (1, 'bad')]
+    assert type(stored[1][0]) is float
+
+
+def test_lazy_casted_dict_pop_keeps_a_replacement_of_a_failing_cast() -> None:
+    """Keep what a failing cast of ``pop`` stored under the popped key."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def replacing(value: str) -> int:
+        """Store another value under the popped key, then refuse it."""
+        values['2'] = '40'
+        raise ArithmeticError(value)
+
+    values = lazy_with_cast(replacing)
+    with pytest.raises(ArithmeticError) as raised:
+        values.pop('2')
+
+    assert raised.value.args == ('20',)
+    assert list(dict[typing.Any, typing.Any].items(values)) == [
+        (1, '10'),
+        (3, '30'),
+        (2, '40'),
+    ]
+
+
 def test_lazy_casted_dict_popitem_keeps_replacement_by_cast() -> None:
     """Leave an entry alone that the value cast of ``popitem`` replaced."""
     values: containers.LazyCastedDict[typing.Any, typing.Any]
@@ -4160,8 +4269,8 @@ def test_lazy_casted_dict_compared_with_itself_raises_cast_errors() -> None:
     assert equal
 
 
-def test_lazy_casted_dict_pop_removes_same_object_stored_again() -> None:
-    """Take an entry that a cast removed and stored again for the same."""
+def test_lazy_casted_dict_pop_keeps_same_object_stored_again() -> None:
+    """Keep an entry that a cast stored again with the same object."""
     values: containers.LazyCastedDict[typing.Any, typing.Any]
 
     def restoring(value: str) -> int:
@@ -4173,11 +4282,13 @@ def test_lazy_casted_dict_pop_removes_same_object_stored_again() -> None:
     values = lazy_with_cast(restoring)
     stored: str = raw_items(values)[1]
 
+    # `pop` removes the item before the cast, so the entry that the cast
+    # stores again is a new one and stays (CONT-R5-03).
     assert values.pop('1') == 10
-    assert raw_items(values) == {}
+    assert raw_items(values) == {1: stored}
 
-    # `popitem` removes the item before the cast, so the entry that the
-    # cast stores again is a new one and stays (CONT-R4-01).
+    # `popitem` removes the item before the cast as well (CONT-R4-01).
+    values.clear()
     values.update({'2': '20', '1': stored})
     assert values.popitem() == (1, 10)
     assert raw_items(values) == {1: stored}
