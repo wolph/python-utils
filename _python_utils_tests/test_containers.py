@@ -5448,6 +5448,57 @@ def test_unique_list_refused_append_keeps_the_membership(
     assert sorted(vars(values)['_set']) == [1, 2, 3]
 
 
+class WatchingWriteMixin(list[int]):
+    """A list base that records the membership while it is written."""
+
+    seen: tuple[bool, bool] = (False, False)
+
+    @typing.overload
+    def __setitem__(self, indices: typing.SupportsIndex, values: int) -> None:
+        """Overload: an integer index."""
+
+    @typing.overload
+    def __setitem__(
+        self, indices: slice, values: collections.abc.Iterable[int]
+    ) -> None:
+        """Overload: a slice."""
+
+    def __setitem__(
+        self,
+        indices: typing.SupportsIndex | slice,
+        values: int | collections.abc.Iterable[int],
+    ) -> None:
+        """Record whether 1 and 9 are members, then write."""
+        self.seen = (1 in self, 9 in self)
+        parent: typing.Any = super()
+        parent.__setitem__(indices, values)
+
+
+class WatchingWriteUniqueList(containers.UniqueList[int], WatchingWriteMixin):
+    """A `UniqueList` whose base list watches the membership."""
+
+
+@pytest.mark.parametrize('bounds', [0, slice(0, 1)], ids=['index', 'slice'])
+def test_unique_list_assignment_changes_the_membership_after_the_write(
+    bounds: int | slice,
+) -> None:
+    """Keep the membership of before the assignment until it is written."""
+    # A slice assignment made the new values members before the list was
+    # written, while an item assignment adds the new value after the write
+    # (CONT-R6-01). Both install the new membership after the write now.
+    values: WatchingWriteUniqueList = WatchingWriteUniqueList(
+        1, 2, on_duplicate='raise'
+    )
+    if isinstance(bounds, slice):
+        values[bounds] = [9]
+    else:
+        values[bounds] = 9
+
+    assert values.seen == (True, False)
+    assert list(values) == [9, 2]
+    assert sorted(vars(values)['_set']) == [2, 9]
+
+
 class TrippingWriteMixin(list[typing.Any]):
     """A list base that trips the items it is given after every write."""
 
