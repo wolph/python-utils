@@ -6119,3 +6119,92 @@ def test_unique_list_index_assignment_with_a_hash_that_stops() -> None:
     assert all(item in values for item in (1, 2, 3))
     with pytest.raises(ValueError, match='Duplicate'):
         values.append(2)
+
+
+class TailPopMixin(list[typing.Any]):
+    """A list base whose ``pop`` removes the last item for any index."""
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Record the index and remove the last item."""
+        vars(self).setdefault('indexes', []).append(index)
+        return super().pop(-1)
+
+
+class TailPopUniqueList(containers.UniqueList[typing.Any], TailPopMixin):
+    """A unique list whose ``pop`` reaches a base that pops the last item."""
+
+
+def test_unique_list_pop_releases_what_a_list_base_pops() -> None:
+    """Take the item that the ``pop`` of a base returns out of the set."""
+    base: type[list[int]] = list
+    values: TailPopUniqueList = TailPopUniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+
+    assert values.pop(0) == 3
+    assert list(base.__iter__(values)) == [1, 2]
+    assert sorted(vars(values)['_set']) == [1, 2]
+    assert 1 in values
+    assert 3 not in values
+    with pytest.raises(ValueError, match='Duplicate value: 1'):
+        values.append(1)
+    values.append(3)
+    assert list(base.__iter__(values)) == [1, 2, 3]
+    assert sorted(vars(values)['_set']) == [1, 2, 3]
+
+
+def test_unique_list_pop_passes_the_index_to_a_list_base() -> None:
+    """Hand the index to the ``pop`` of a base as given, read once."""
+    index: SteppingIndex = SteppingIndex()
+    values: TailPopUniqueList = TailPopUniqueList(1, 2, 3, 4)
+
+    assert values.pop(-4) == 4
+    assert values.pop(index) == 3
+    assert values.pop() == 2
+    assert index.uses == 1
+    assert vars(values)['indexes'] == [-4, 0, -1]
+    assert [type(seen) for seen in vars(values)['indexes']] == [int] * 3
+    assert list(values) == [1]
+    assert sorted(vars(values)['_set']) == [1]
+
+
+class ErrorArmedHash:
+    """A value whose ``__hash__`` raises a given error once it is armed."""
+
+    def __init__(self) -> None:
+        """Start unarmed."""
+        self.error: BaseException | None = None
+
+    def __hash__(self) -> int:
+        """Raise the armed error, else hash by identity."""
+        if self.error is not None:
+            raise self.error
+
+        return id(self)
+
+
+@pytest.mark.parametrize(
+    'error', [ValueError('broken hash'), Halt()], ids=['error', 'halt']
+)
+def test_unique_list_pop_through_a_list_base_with_a_broken_hash(
+    error: BaseException,
+) -> None:
+    """Build the membership again when the popped item cannot be hashed."""
+    first: ErrorArmedHash = ErrorArmedHash()
+    last: ErrorArmedHash = ErrorArmedHash()
+    values: TailPopUniqueList = TailPopUniqueList(
+        first, last, on_duplicate='raise'
+    )
+    last.error = error
+
+    if isinstance(error, Exception):
+        assert values.pop(0) is last
+    else:
+        with pytest.raises(Halt):
+            values.pop(0)
+
+    assert list(values) == [first]
+    assert member_ids(values) == [id(first)]
+    last.error = None
+    values.append(last)
+    assert list(values) == [first, last]

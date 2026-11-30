@@ -292,7 +292,11 @@
   and deletes the item it finds by its position, so such a list base sees
   a deletion where 4.2.2 called its `remove`. The error of a comparison is
   raised as it is, a `StopIteration` included, and a value that is not in
-  the list raises the error of `list.remove`, as in 4.2.2.
+  the list raises the error of `list.remove`, as in 4.2.2. A list base
+  after `UniqueList` with a `pop` of its own decides which item `pop`
+  removes: it gets the index as it was given, read once, and the item it
+  returns leaves the membership, as in 4.2.2. That item is hashed after
+  the write, because it is not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
