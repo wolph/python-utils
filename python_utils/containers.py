@@ -2397,11 +2397,15 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
 
         The pass reads the deque as `collections.deque` iterates it, so an
         `__iter__` or `__reversed__` of a subclass does not change what a
-        slice holds. A subclass that overrides `__getitem__` decides what
-        the item at a position is. Its slices are read through that
-        method, one lookup per item. So does a base after this class with
-        a `__getitem__` of its own, which an index reaches as well: its
-        slices are read one lookup per item, as an index reads them.
+        slice holds. It selects the positions that the length from
+        `__len__` gives, counted in the items the deque stores. When one of
+        them is past those items the slice is read one lookup per item, as
+        in 4.2.2, and on CPython that lookup raises `IndexError`. A
+        subclass that overrides `__getitem__` decides what the item at a
+        position is. Its slices are read through that method, one lookup
+        per item. So does a base after this class with a `__getitem__` of
+        its own, which an index reaches as well: its slices are read one
+        lookup per item, as an index reads them.
 
         Args:
             start (int): The first position, as `slice.indices` returns it.
@@ -2420,22 +2424,27 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             return map(lookup, positions)
 
         base: type[collections.deque[T]] = collections.deque
+        # The positions come from the length that `__len__` reports, the
+        # pass reads the items the deque stores.
+        stored: int = base.__len__(self)
         if (
             len(positions) <= 1
             or _defining_class(type(self), '__getitem__', SliceableDeque)
             is not base
+            or max(positions[0], positions[-1]) >= stored
         ):
             # The lookup of an index. At most one lookup covers a step that
             # is too large for `itertools.islice`, which can never select a
-            # second item.
+            # second item. A position past the stored items raises the
+            # error of that lookup, as it did in 4.2.2.
             lookup = super().__getitem__
             return [lookup(position) for position in positions]
 
         if step > 0:
             return itertools.islice(base.__iter__(self), start, stop, step)
 
-        # The same positions counted from the right end.
-        last: int = len(self) - 1
+        # The same positions counted from the right end of the storage.
+        last: int = stored - 1
         return itertools.islice(
             base.__reversed__(self), last - start, last - stop, -step
         )

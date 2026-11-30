@@ -2960,6 +2960,64 @@ def stored_items(values: collections.deque[int]) -> list[int]:
     return list(base.__iter__(values))
 
 
+class ReportedLengthDeque(containers.SliceableDeque[int]):
+    """A deque whose ``__len__`` reports a length it does not store."""
+
+    reported: int = 2
+
+    def __len__(self) -> int:
+        """Return the reported length."""
+        return self.reported
+
+
+@pytest.mark.parametrize('reported', [2, 6])
+@pytest.mark.parametrize(
+    'bounds',
+    [
+        slice(None),
+        slice(None, None, -1),
+        slice(1, None, -1),
+        slice(3, 0, -1),
+        slice(None, None, 2),
+        slice(None, None, -2),
+        slice(0, 5),
+    ],
+    ids=str,
+)
+def test_sliceable_deque_slice_with_a_reported_length(
+    bounds: slice, reported: int
+) -> None:
+    """Select the positions of the reported length from the stored items."""
+    stored: list[int] = [0, 1, 2, 3]
+    values: ReportedLengthDeque = ReportedLengthDeque(stored)
+    values.reported = reported
+    positions: range = range(*bounds.indices(reported))
+    lookup: collections.abc.Callable[[collections.deque[int], int], int] = (
+        vars(collections.deque)['__getitem__']
+    )
+    part: containers.SliceableDeque[int]
+
+    if any(position >= len(stored) for position in positions):
+        # A position past the stored items is looked up by position, as in
+        # 4.2.2. CPython raises `IndexError` for it, while the `deque` of
+        # PyPy checks the position against `__len__` and returns None.
+        looked_up: list[int] = []
+        try:
+            looked_up = [lookup(values, i) for i in positions]
+        except IndexError:
+            with pytest.raises(IndexError):
+                values[bounds]
+        else:
+            part = values[bounds]
+            assert stored_items(part) == looked_up
+    else:
+        part = values[bounds]
+        assert type(part) is ReportedLengthDeque
+        assert stored_items(part) == [stored[i] for i in positions]
+
+    assert stored_items(values) == stored
+
+
 #: Slices that select no item, one item and several, in both directions.
 SUBCLASS_SLICES: list[slice] = [
     slice(2, 2),
