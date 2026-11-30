@@ -3886,6 +3886,43 @@ def test_sliceable_deque_index_that_raises_overflow() -> None:
     assert index.uses == 1
 
 
+class OverflowingDeque(collections.deque[int]):
+    """A plain deque base whose lookup of an item raises `OverflowError`."""
+
+    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        """Create the error that every lookup raises."""
+        super().__init__(*args, **kwargs)
+        self.error: OverflowError = OverflowError('base lookup')
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        """Raise the stored error."""
+        raise self.error
+
+
+class OverflowingAfterSliceableDeque(
+    containers.SliceableDeque[int], OverflowingDeque
+):
+    """A sliceable deque with a deque base after it that overflows."""
+
+
+@pytest.mark.parametrize(
+    'index', [0, -1, slice(None, 1), slice(0, 2), slice(None, None, -1)]
+)
+def test_sliceable_deque_passes_on_the_overflow_of_a_deque_base(
+    index: typing.Any,
+) -> None:
+    """Translate only the overflow of `collections.deque` itself."""
+    # Every `OverflowError` of the lookup became an `IndexError` for an
+    # index, while a slice passed on the same error of the same base.
+    values: OverflowingAfterSliceableDeque = OverflowingAfterSliceableDeque(
+        [1, 2, 3]
+    )
+    with pytest.raises(OverflowError) as raised:
+        values[index]
+
+    assert raised.value is values.error
+
+
 @pytest.mark.parametrize('position', [2**70, -(2**70)])
 def test_sliceable_deque_index_object_beyond_index_size(position: int) -> None:
     """Raise ``IndexError`` for an ``__index__`` result that is too large."""
