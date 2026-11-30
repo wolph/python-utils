@@ -1,6 +1,7 @@
 """Tests for the async helpers in ``python_utils.aio``."""
 
 import asyncio
+import cmath
 import datetime
 import decimal
 import fractions
@@ -427,6 +428,32 @@ async def test_acount_finite_complex_counts() -> None:
         1.5 + 0j,
         2 - 1j,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step',
+    [
+        (complex(-1e308, 0), complex(1e308, 0)),
+        (complex(-1e308, 0), 1e308),
+        (-1e308, complex(1e308, 0)),
+        (complex(-1e308, 1), 1),
+    ],
+    ids=['complex_step', 'float_step', 'float_start', 'int_step'],
+)
+async def test_acount_complex_adds_the_step(
+    start: types.Any, step: types.Any
+) -> None:
+    """Count a complex number by adding the step, as ``count`` does."""
+    # The product `2 * step` of the formula is infinite for a step of
+    # 1e308, where the sum `-1e308 + 1e308 + 1e308` is not.
+    expected: types.List[types.Any] = list(
+        itertools.islice(itertools.count(start, step), 3)
+    )
+    items: types.List[types.Any] = await count(start, step, limit=3)
+
+    assert [repr(item) for item in items] == [repr(item) for item in expected]
+    assert all(cmath.isfinite(item) for item in items)
 
 
 @pytest.mark.asyncio

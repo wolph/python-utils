@@ -197,9 +197,9 @@ def _decimal_item(
     A fused multiply and add rounds only the sum, so ``-999 + 2 * 501`` is
     exactly 3, where rounding the product of 1002 to three digits first
     gave 1. The product is not rounded at all, so it does not have to fit
-    the exponent range either. A float, a ``Fraction`` or a complex number
-    next to a ``Decimal`` goes to the operators, which refuse it in the sum
-    as they always did. The product before that sum is computed in a
+    the exponent range either. A float or a ``Fraction`` next to a
+    ``Decimal`` goes to the operators, which refuse it in the sum as they
+    always did. The product before that sum is computed in a
     context of its own, so it signals nothing: ``itertools.count`` never
     computed it.
     """
@@ -257,9 +257,8 @@ def _exact_digits(
     The sum is below ten to the power of one more than the larger of the
     adjusted exponents of ``start`` and ``index * step``, and none of its
     digits lies below the lowest exponent of ``start``, ``step`` and
-    ``stop``. A float, a ``Fraction`` or a complex number next to a
-    ``Decimal`` counts as a single digit: the operators refuse it whatever
-    the precision is.
+    ``stop``. A float or a ``Fraction`` next to a ``Decimal`` counts as a
+    single digit: the operators refuse it whatever the precision is.
     """
     start_digits: tuple[int, int] = _decimal_digits(start) or (0, 0)
     step_digits: tuple[int, int] = _decimal_digits(step) or (0, 0)
@@ -352,9 +351,11 @@ def _additive_count(
 ) -> collections.abc.Iterator[typing.Any]:
     """Count by adding ``step`` again and again, as ``itertools.count`` does.
 
-    Ints are exact that way. A number with arithmetic of its own is counted
-    this way too, because adding the step is all that ``itertools.count``
-    ever asked of it.
+    Ints are exact that way. A complex number is counted this way, as it
+    was by ``itertools.count``, because the product of the formula leaves
+    the float range where the sum does not. A number with arithmetic of its
+    own is counted this way too, because adding the step is all that
+    ``itertools.count`` ever asked of it.
     """
     counter: itertools.count[typing.Any] = itertools.count(start, step)
     while True:
@@ -410,6 +411,13 @@ def _count(
         return _additive_count(start, step, stop)
     if isinstance(start, int) and isinstance(step, int):
         return _additive_count(start, step, stop)
+    if isinstance(start, complex) or isinstance(step, complex):
+        # Counted as `itertools.count` counts it, once both parts of `start`
+        # and `step` are known to be finite. The product of the formula
+        # leaves the float range where the sum does not: `2 * step` is
+        # infinite for a step of `complex(1e308, 0)`, while `-1e308` plus
+        # that step twice is `1e308`.
+        return _additive_count(start, step, stop)
     if isinstance(start, float) or isinstance(step, float):
         # Imported lazily, only a count with a float needs it.
         import fractions
@@ -457,6 +465,13 @@ async def acount(
     computed when it is needed and not one ahead, as ``itertools.count``
     computes it, so the decimal context is not signalled for the value after
     the one that ends the count. That holds for every count by the formula.
+
+    A complex ``start`` or ``step`` is counted as ``itertools.count`` counts
+    it, by adding ``step`` again and again, once both of its parts are
+    known to be finite. The formula would compute ``index * step`` first,
+    which is infinite for ``2 * complex(1e308, 0)``, where
+    ``acount(complex(-1e308, 0), complex(1e308, 0))`` yields
+    ``(1e+308+0j)`` as its third value.
 
     A number whose class defines its own sums or products, a subclass of
     ``Decimal`` or ``float`` with an ``__add__`` of its own for one, and a
