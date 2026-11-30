@@ -3436,6 +3436,75 @@ def test_unique_list_sort_key_that_clears() -> None:
         values.append(1)
 
 
+class AppendingSortListMixin(list[int]):
+    """A list base after `UniqueList` that appends 99 after every sort."""
+
+    def sort(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        """Sort as a list does, then append 99 through the class."""
+        super().sort(*args, **kwargs)
+        self.append(99)
+
+
+class AppendingSortUniqueList(
+    containers.UniqueList[int], AppendingSortListMixin
+):
+    """A `UniqueList` whose base list adds an item when it sorts."""
+
+
+def test_unique_list_sort_keeps_what_a_list_base_adds() -> None:
+    """Take the membership from the items when the sort changed them."""
+    # The membership of the start of the sort was put back, so the 99 that
+    # the base appended stayed in the list without being a member, and
+    # could be appended again.
+    values: AppendingSortUniqueList = AppendingSortUniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+    values.sort()
+
+    assert list(values) == [1, 2, 3, 99]
+    assert sorted(vars(values)['_set']) == [1, 2, 3, 99]
+    assert 99 in values
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+    assert list(values) == [1, 2, 3, 99]
+
+
+class BreakingSortListMixin(list[typing.Any]):
+    """A list base that appends an item after a sort and breaks a hash."""
+
+    extra: BrokenHash
+    first: BrokenHash
+
+    def sort(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        """Sort, append the extra item and break the hash of the first."""
+        super().sort(*args, **kwargs)
+        self.append(self.extra)
+        self.first.broken = True
+
+
+class BreakingSortUniqueList(
+    containers.UniqueList[typing.Any], BreakingSortListMixin
+):
+    """A `UniqueList` whose base list changes its items when it sorts."""
+
+
+def test_unique_list_sort_keeps_the_membership_when_a_rebuild_fails() -> None:
+    """Put the membership of the start back when the items cannot be hashed."""
+    # The items changed, so the membership is built from them, and the
+    # hash of the first item raises. The set stays as it was when the sort
+    # started, as a removal leaves it when it cannot build the set either.
+    first: BrokenHash = BrokenHash()
+    extra: BrokenHash = BrokenHash()
+    values: BreakingSortUniqueList = BreakingSortUniqueList(first)
+    values.first = first
+    values.extra = extra
+    values.sort(key=id)
+
+    first.broken = False
+    assert list(values) == [first, extra]
+    assert vars(values)['_set'] == {first}
+
+
 def lazy_with_cast(
     cast: collections.abc.Callable[[typing.Any], typing.Any],
 ) -> containers.LazyCastedDict[typing.Any, typing.Any]:

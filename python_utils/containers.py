@@ -1881,12 +1881,16 @@ class UniqueList(list[HT]):
         items it started with: what a key function adds to the list or
         removes from it in the meantime is discarded. The membership set
         does see those changes, so the set of the moment the sort started
-        is put back when the sort ends, whether it succeeded or not.
+        is put back when the sort ends with the same items, whether it
+        succeeded or not.
 
-        The set is copied and never built again from the items. That does
-        not call `__iter__`, which a subclass can override, and it does not
-        hash the items, which can fail for an item that changed after it
-        was added.
+        That set is a copy and is not built again from the items, which
+        would hash them, and that can fail for an item that changed after
+        it was added. A list base after this class can change the items
+        in its own `sort`, however. When the list holds other objects
+        after the sort than before it, the set is built from the items
+        that the list stores, read through the `__iter__` of `list`
+        itself. When that build fails as well, the set of the start stays.
 
         `reverse` is read before the membership is copied, because reading
         it can run code as well: the `__bool__` or `__index__` method of
@@ -1904,11 +1908,22 @@ class UniqueList(list[HT]):
         probe: list[int] = [0, 1]
         probe.sort(reverse=reverse)
         descending: bool = probe[0] == 1
+        base: type[list[HT]] = list
+        # Held until the end, so that the identities of the items stay
+        # theirs.
+        before: list[HT] = list(base.__iter__(self))
         members: set[HT] = self._set.copy()
         sort: typing.Any = super().sort
         try:
             sort(key=key, reverse=descending)
         finally:
+            after: list[HT] = list(base.__iter__(self))
+            if collections.Counter(map(id, after)) != collections.Counter(
+                map(id, before)
+            ):
+                with contextlib.suppress(Exception):
+                    members = set(after)
+
             self._set = members
 
     def _find_duplicates(

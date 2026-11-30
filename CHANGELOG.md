@@ -195,7 +195,11 @@
   calls `l.clear()` left a list of three items that reported none of them
   as a member, and they now stay members. The membership is copied and not
   built again from the items, so a subclass with its own `__iter__` and
-  items that can no longer be hashed do not change it.
+  items that can no longer be hashed do not change it. A list base after
+  `UniqueList` whose own `sort` changes the items, by appending after the
+  sort for example, leaves other objects in the list. The membership is
+  then built from the items the list stores, read through the `__iter__`
+  of `list`, and stays the copy when that build raises.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
