@@ -438,6 +438,33 @@ def test_to_int_empty_input_the_regexp_can_search(
     assert to_int(input_, default=9, exception=(), regexp=regexp) == 9
 
 
+class _FalseMatch:
+    """A search object that reports a miss with ``False``."""
+
+    def search(self, input_: object) -> bool:
+        return False
+
+
+@pytest.mark.parametrize('exception', [(), (AttributeError,)])
+def test_to_int_and_to_float_regexp_falsy_miss(
+    exception: tuple[type[Exception], ...],
+) -> None:
+    """Treat a falsy search result as a miss, as 4.2.2 did (C12, CVF-R5-03).
+
+    Text without a match gives the default, and other input without a match
+    is converted as a whole, whatever falsy value the search returns.
+    """
+    to_int: typing.Any = converters.to_int
+    to_float: typing.Any = converters.to_float
+    regexp: _FalseMatch = _FalseMatch()
+    assert to_int('42', -1, exception, regexp) == -1
+    assert to_int(b'42', -1, exception, regexp) == -1
+    assert to_float('4.5', -1, exception, regexp) == -1
+    assert to_float(b'4.5', -1, exception, regexp) == -1
+    assert to_int(bytearray(b'42'), -1, exception, regexp) == 42
+    assert to_float(bytearray(b'4.5'), -1, exception, regexp) == 4.5
+
+
 def test_to_int_and_to_float_regexp_unused_group() -> None:
     """Use the whole match when the chosen group took no part (C15)."""
     assert converters.to_int('12', regexp=r'(\d+)|(a)', default=-1) == 12
