@@ -746,3 +746,48 @@ def test_logger_is_never_the_root_logger(
     assert odd.logger is not logging.getLogger()
     assert odd.logger.name == expected
     assert odd().logger is odd.logger
+
+
+#: Marks a name that the namespace of a class does not hold.
+MISSING: object = object()
+
+
+@pytest.fixture
+def logged_namespace() -> typing.Iterator[None]:
+    """Give ``Logged`` its namespace back after a test changed it."""
+    names: tuple[str, ...] = ('logger', '_python_utils_logger')
+    saved: dict[str, object] = {
+        name: vars(logger.Logged).get(name, MISSING) for name in names
+    }
+    yield
+    for name, value in saved.items():
+        if value is MISSING:
+            if name in vars(logger.Logged):
+                delattr(logger.Logged, name)
+        else:
+            setattr(logger.Logged, name, value)
+
+
+def test_logged_default_logger_after_an_assignment_is_deleted(
+    logged_namespace: None,
+) -> None:
+    """Restore the default loggers once ``Logged.logger`` is deleted.
+
+    Assigning a logger to ``Logged`` itself replaced the only default
+    lookup, so after deleting it again ``Logged`` and every subclass
+    without a logger of its own had none, and construction raised
+    ``AttributeError`` (S14, review PR4-R6-06).
+    """
+
+    class Child(logger.Logged):
+        pass
+
+    custom: logging.Logger = logging.getLogger('python_utils.tests.custom')
+    logger.Logged.logger = custom
+    assert Child.logger is custom
+    assert Child().logger is custom
+    del logger.Logged.logger
+    assert Child.logger is logging.getLogger(f'{__name__}.Child')
+    assert Child().logger is Child.logger
+    assert logger.Logged.logger.name == 'python_utils.logger.Logged'
+    assert logger.Logged().logger is logger.Logged.logger

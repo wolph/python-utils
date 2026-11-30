@@ -1817,3 +1817,49 @@ def test_logurud_new_accepts_arguments_for_init() -> None:
     my_class: loguru.Logurud = MyClass(1, name='eggs')
     assert isinstance(my_class, MyClass)
     assert (my_class.value, my_class.name) == (1, 'eggs')
+
+
+#: Marks a name that the namespace of a class does not hold.
+MISSING: object = object()
+
+
+@pytest.fixture
+def logurud_namespace() -> collections.abc.Iterator[None]:
+    """Give ``Logurud`` its namespace back after a test changed it."""
+    names: tuple[str, ...] = ('logger', '_python_utils_logger')
+    saved: dict[str, object] = {
+        name: vars(loguru.Logurud).get(name, MISSING) for name in names
+    }
+    yield
+    for name, value in saved.items():
+        if value is MISSING:
+            if name in vars(loguru.Logurud):
+                delattr(loguru.Logurud, name)
+        else:
+            setattr(loguru.Logurud, name, value)
+
+
+def test_logurud_default_logger_after_an_assignment_is_deleted(
+    logurud_namespace: None,
+) -> None:
+    """Restore the default loggers once ``Logurud.logger`` is deleted.
+
+    Assigning a logger to ``Logurud`` itself replaced the only default
+    lookup, so after deleting it again ``Logurud`` and every subclass
+    without a logger of its own had none, and class-level logging raised
+    ``AttributeError`` (S14, review PR4-R6-06).
+    """
+
+    class Child(loguru.Logurud):
+        pass
+
+    custom: loguru_lib.Logger = loguru_lib.logger.bind(spam='eggs')
+    loguru.Logurud.logger = custom
+    assert Child.logger is custom
+    assert Child().logger is custom
+    del loguru.Logurud.logger
+    assert Child.logger is not custom
+    assert isinstance(Child.logger, type(custom))
+    assert Child().logger is Child.logger
+    assert loguru.Logurud.logger is not Child.logger
+    assert loguru.Logurud().logger is loguru.Logurud.logger

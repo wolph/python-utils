@@ -28,6 +28,7 @@ from . import (
     decorators,
     logger as logger_module,
 )
+from ._class_logger import DefaultLogger
 
 __all__ = ['Logurud']
 
@@ -228,7 +229,7 @@ def _as_is(value: object) -> collections.abc.Callable[[], object]:
     return get
 
 
-class Logurud(logger_module.LoggerBase):
+class Logurud(logger_module.LoggerBase, DefaultLogger):
     """
     A class that extends `LoggerBase` and uses `loguru` for logging.
 
@@ -302,8 +303,6 @@ class Logurud(logger_module.LoggerBase):
 
     if typing.TYPE_CHECKING:
         logger: loguru.Logger
-    else:
-        logger = logger_module._ClassLogger()
 
     @classmethod
     def _create_logger(cls) -> loguru.Logger:

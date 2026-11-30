@@ -40,6 +40,7 @@ if typing.TYPE_CHECKING:
     import typing_extensions
 
 from . import decorators
+from ._class_logger import DefaultLogger
 
 __all__ = ['Logged']
 
@@ -285,35 +286,6 @@ def _create_instance(
             raise error from None
 
 
-#: Name of the class attribute that caches the default logger of a class.
-_LOGGER_CACHE: str = '_python_utils_logger'
-
-
-class _ClassLogger:
-    """Descriptor that creates the default logger of a class on first use.
-
-    It is a non-data descriptor, so a ``logger`` that is assigned in a class
-    body or on a class is found first, for that class and its subclasses.
-    Without one, every class asks its ``_create_logger`` classmethod for its
-    logger. The answer is cached on the class itself, under a private name
-    that is read from the namespace of the class, so a subclass never reads
-    the cache of its parent.
-
-    Nothing is created when a class is defined. A logger that exists at
-    import time is disabled by a later ``logging.config.dictConfig``.
-    """
-
-    def __get__(self, instance: object, owner: type[typing.Any]) -> typing.Any:
-        """Return the logger of ``owner``, creating it on the first call."""
-        namespace: collections.abc.Mapping[str, typing.Any] = vars(owner)
-        cached: typing.Any = namespace.get(_LOGGER_CACHE)
-        if cached is None:
-            cached = owner._create_logger()
-            setattr(owner, _LOGGER_CACHE, cached)
-
-        return cached
-
-
 class LoggerBase(abc.ABC):
     """Class which automatically adds logging utilities to your class when
     inheriting. Expects `logger` to be a logging.Logger or compatible instance.
@@ -518,7 +490,7 @@ class LoggerBase(abc.ABC):
         )
 
 
-class Logged(LoggerBase):
+class Logged(LoggerBase, DefaultLogger):
     """Class which automatically adds a named logger to your class when
     inheriting.
 
@@ -546,7 +518,8 @@ class Logged(LoggerBase):
     the same module and name share one logger with its level and handlers,
     also when one is a subclass of the other. A ``logger`` that is assigned
     in a class body or on a class is used instead, by that class and its
-    subclasses.
+    subclasses. Deleting it again, also from ``Logged`` itself, brings the
+    default loggers back.
 
     >>> class Child(MyClass):
     ...     pass
@@ -559,8 +532,6 @@ class Logged(LoggerBase):
 
     if typing.TYPE_CHECKING:
         logger: logging.Logger
-    else:
-        logger = _ClassLogger()
 
     @classmethod
     def __get_name(cls, *name_parts: object) -> str:
