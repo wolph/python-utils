@@ -375,8 +375,12 @@ def import_global(  # noqa: C901
 
             # A dotted name can end at a class, a function or a constant.
             # Importing "everything" from one of those would copy its
-            # methods into the scope, or nothing at all.
-            if not isinstance(module, types.ModuleType) and not _is_registered(
+            # methods into the scope, or nothing at all. The type decides,
+            # because `isinstance` honours the `__class__` that an object
+            # reports, which a `Mock` of a module sets to the module type.
+            if not issubclass(
+                type(module), types.ModuleType
+            ) and not _is_registered(
                 module, _absolute_name(name_parts, level, package)
             ):
                 raise ImportError(f'{name} is not a module')

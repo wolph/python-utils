@@ -252,8 +252,11 @@
   12 method names of the class, such as `clear` and `copy`, into the global
   scope in 4.2.2, and `import_global('os.path.join')` did nothing without
   an error. Both now raise `ImportError` saying that the target is not a
-  module, which `exceptions=ImportError` catches like any other. An object
-  of another type still counts as a module when `sys.modules` holds it
+  module, which `exceptions=ImportError` catches like any other. The type
+  of the target decides, not the class it reports: an attribute that holds
+  `unittest.mock.Mock(spec=types.ModuleType)` had its public methods, such
+  as `assert_called`, copied into the scope in 4.2.2 and now raises the
+  same `ImportError`. An object of another type still counts as a module when `sys.modules` holds it
   under the name that is imported, as it does for a module that replaced
   itself. The same object reached through another name is an attribute and
   raises the `ImportError`. For a relative name, the package of the scope
