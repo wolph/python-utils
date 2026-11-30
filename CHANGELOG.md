@@ -178,12 +178,13 @@
   because the exact second value, `1.0006`, is past `stop`. The exact
   value is computed with at most `4 * prec + 100` digits, and a value
   that needs more is compared as the context rounds it, with its precision
-  and its exponent range, as in 4.2.2. One that is beyond the largest
-  number of the context raises `Overflow` when the context traps it, as in
-  4.2.2. The first value is `start` as it was passed in on every path,
-  so `acount(1, Decimal('0.5'))` starts with the int `1` and
-  `acount(-0.0, 1)` with `-0.0`. It is still checked
-  against `stop` as the value of the formula, and also as it was passed
+  and its exponent range, as in 4.2.2. One beyond the largest number of
+  the context is compared as rounded to its precision: past `stop` it ends
+  the count without a signal, and short of it raises `Overflow` when the
+  context traps it, as in 4.2.2. The first value is `start` as it was
+  passed in on every path, so `acount(1, Decimal('0.5'))` starts with the
+  int `1` and `acount(-0.0, 1)` with `-0.0`. It is still checked against
+  `stop` as the value of the formula, and also as it was passed
   in, so a `start` past `stop` yields nothing, as in 4.2.2, where its
   float or the decimal context rounds it back. A `float` subclass, such as
   `numpy.float64`, is part of the exact float count whatever arithmetic it

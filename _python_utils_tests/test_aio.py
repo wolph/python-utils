@@ -1143,7 +1143,7 @@ async def test_acount_decimal_beyond_the_exact_digits_compares_rounded(
 
 
 @pytest.mark.asyncio
-async def test_acount_decimal_beyond_the_exact_digits_rounds_as_the_caller() -> (
+async def test_acount_decimal_beyond_exact_digits_rounds_as_the_caller() -> (
     None
 ):
     """Compare the value rounded with the exponent range of the caller."""
@@ -1177,9 +1177,10 @@ async def test_acount_decimal_beyond_the_exact_digits_overflows_as_the_caller(
     # The second value, 500 - 9000.111...1 with 150 ones, has more digits
     # than the 112 that are computed exactly with a precision of 3, and is
     # beyond the largest number of the context, 999. That context has no
-    # rounded value for it to compare with the stop, only its `Overflow`
-    # signal. It raises that signal when it traps it, as 4.2.2 did, and
-    # otherwise ends the count at its infinity.
+    # rounded value for it, only its `Overflow` signal. Rounded to three
+    # digits it is short of the stop, so it is computed in that context,
+    # which raises the signal when it traps it, as 4.2.2 did, and otherwise
+    # ends the count at its infinity.
     start: decimal.Decimal = decimal.Decimal('500')
     step: decimal.Decimal = decimal.Decimal('-9000.' + '1' * 150)
     stop: decimal.Decimal = decimal.Decimal('-30000')
@@ -1191,6 +1192,27 @@ async def test_acount_decimal_beyond_the_exact_digits_overflows_as_the_caller(
                 await count(start, step, stop, limit=4)
         else:
             assert await count(start, step, stop, limit=4) == [start]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'flag'])
+async def test_acount_decimal_overflow_past_stop_ends_without_signal(
+    trapped: bool,
+) -> None:
+    """End at a value past ``stop`` that the caller has no room for."""
+    # The second value, 900 - 1E+999999, has a million digits and is beyond
+    # the largest number of the context, 999. Rounded to three digits it is
+    # past the stop, so it is never yielded and signals nothing (B18).
+    context: decimal.Context = decimal.Context(prec=3, Emax=2, Emin=-2)
+    context.traps[decimal.Overflow] = trapped
+    with decimal.localcontext(context) as active:
+        items: types.List[decimal.Decimal] = await count(
+            decimal.Decimal(900), decimal.Decimal('-1E+999999'), 3, limit=4
+        )
+
+        assert not active.flags[decimal.Overflow]
+
+    assert items == [decimal.Decimal(900)]
 
 
 @pytest.mark.asyncio

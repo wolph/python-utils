@@ -263,24 +263,24 @@ def _rounded_decimal_item(
 ) -> typing.Any:
     """Return ``start + index * step`` as the context of the caller rounds it.
 
-    The value is computed in a copy of the current context without traps
-    or flags, so it has the precision, the rounding and the exponent range
-    of the caller, and signals nothing there. A value that becomes
-    subnormal is rounded to the digits the caller keeps of it: with a
-    precision of 3 and ``Emin=-2``, ``0.0001 + 0.0000499`` is ``0.0001``.
+    The value is computed in a copy of the current context without traps,
+    so it has the precision, the rounding and the smallest exponent of the
+    caller, and signals nothing there. A value that becomes subnormal is
+    rounded to the digits the caller keeps of it: with a precision of 3 and
+    ``Emin=-2``, ``0.0001 + 0.0000499`` is ``0.0001``.
 
-    Returns:
-        The rounded value, or None for a value beyond the largest number of
-        the caller. The context of the caller has no rounded value for that
-        one, only its ``Overflow`` signal, which the item itself raises.
+    Only the largest exponent is raised, to the largest that ``decimal``
+    has. That changes nothing for a value that the caller has room for. A
+    value beyond its largest number has no rounded value there, only an
+    ``Overflow`` signal, and is compared as rounded to its precision then.
+    One past ``stop`` ends the count without that signal, as a value that
+    is never yielded does, and one short of it is computed in the context
+    of the caller, which signals as it did in 4.2.2.
     """
     context: decimal.Context = decimal.getcontext().copy()
     context.clear_traps()
-    context.clear_flags()
-    item: typing.Any = _decimal_item(context, start, step, index)
-    if context.flags[decimal.Overflow]:
-        return None
-    return item
+    context.Emax = decimal.MAX_EMAX
+    return _decimal_item(context, start, step, index)
 
 
 def _decimal_digits(value: typing.Any) -> tuple[int, int] | None:
@@ -370,16 +370,14 @@ def _generic_count(
             # count, also when the context of the caller would round it
             # back or has no room for it, and without a signal there.
             # Where the exact value has too many digits, it is compared as
-            # the context of the caller rounds it. One that overflows there
-            # is left to the item, which signals as the caller's context
-            # does, and is compared with `stop` when it is not trapped.
+            # the context of the caller rounds it.
             if stop is not None:
                 bound: typing.Any = _exact_decimal_item(
                     start, step, stop, index
                 )
                 if bound is None:
                     bound = _rounded_decimal_item(start, step, index)
-                if bound is not None and _reached(bound, step, stop):
+                if _reached(bound, step, stop):
                     return
             # Rounded once, in the context of the caller, with its
             # exponent range, its traps and its flags. An underflow can
@@ -567,7 +565,9 @@ async def acount(
             more is compared as that context rounds it, with its precision
             and its exponent range, which can keep a step far below that
             precision from reaching ``stop``. A value beyond the largest
-            number of the context signals ``Overflow`` there, as in 4.2.2.
+            number of the context is compared as rounded to its precision:
+            past ``stop`` it ends the count without a signal, and short of
+            it it signals ``Overflow`` there, as in 4.2.2.
 
     Yields:
         The successive counter values.
