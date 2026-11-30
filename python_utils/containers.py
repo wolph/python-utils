@@ -1200,27 +1200,6 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         except (TypeError, ValueError, ArithmeticError):
             return _MISSING
 
-    def _remove_read(self, key: typing.Any, stored: typing.Any) -> None:
-        """
-        Removes an entry after its value was read and cast.
-
-        The value cast ran between the read and this call and can have
-        changed the dictionary. The entry is removed while the key still
-        holds the object that was read. Another object that was stored
-        under the key in the meantime stays, and an entry that is gone
-        already is left at that.
-
-        The stored object is all that tells the entries apart. A cast that
-        removes the key and stores the same object under it again leaves
-        an entry that counts as the one that was read, and it is removed.
-
-        Args:
-            key (typing.Any): The key of the entry, as it is stored.
-            stored (typing.Any): The stored value that was read.
-        """
-        if super().get(key, _MISSING) is stored:
-            super().__delitem__(key)
-
     def __contains__(self, key: object) -> bool:
         """
         Checks for a key, casting it if a key cast callable is provided.
@@ -1242,16 +1221,22 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Args:
             key (typing.Any): The key to delete, before casting.
 
+        The item is removed by a single `dict.pop`, which hashes the cast
+        key once, as the deletion of a `dict` does.
+
         Raises:
             KeyError: If the cast key is not in the dictionary or the key
                 cast rejects the key. The error names the key as it was
                 given.
         """
+        base: type[dict[typing.Any, typing.Any]] = dict
         lookup: typing.Any = self._cast_lookup_key(key)
-        if lookup is _MISSING or not super().__contains__(lookup):
-            raise KeyError(key)
+        removed: typing.Any = _MISSING
+        if lookup is not _MISSING:
+            removed = base.pop(self, lookup, _MISSING)
 
-        super().__delitem__(lookup)
+        if removed is _MISSING:
+            raise KeyError(key)
 
     @typing.overload
     def pop(self, key: typing.Any, /) -> VT:
@@ -1271,11 +1256,19 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         Removes a key and returns its value, cast like an indexed read.
 
-        The value is cast before the item is removed. A value cast that
-        raises leaves the item in the dictionary, and so does a value cast
-        that stores another object under the key. A value cast that removes
-        the key and stores the same object again does not: that entry is
-        taken for the one that was read and is removed.
+        The item is removed by a single `dict.pop` first, which hashes the
+        cast key once, as `dict.pop` does in 4.2.2, and its value is cast
+        after that. The value cast therefore runs while the item is out of
+        the dictionary, and what the cast stores in the dictionary stays.
+
+        A value cast that raises puts the item back with `dict.setdefault`
+        and passes its error on. The item is then the last one, under the
+        key that `pop` was given after the key cast, which can be another
+        object than the key it was stored under. A value that the cast
+        stored under the same key itself stays instead. Putting the item
+        back hashes the key, so a key whose `__hash__` raises at that point
+        is lost, and the error of the `__hash__` is raised with the error of
+        the cast as its context.
 
         Args:
             key (typing.Any): The key to remove, before casting.
@@ -1289,10 +1282,11 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             KeyError: If the key is missing or rejected and no default is
                 given. The error names the key as it was given.
         """
+        base: type[dict[typing.Any, typing.Any]] = dict
         lookup: typing.Any = self._cast_lookup_key(key)
         stored: typing.Any = _MISSING
         if lookup is not _MISSING:
-            stored = super().get(lookup, _MISSING)
+            stored = base.pop(self, lookup, _MISSING)
 
         if stored is _MISSING:
             if default is _MISSING:
@@ -1300,8 +1294,13 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
 
             return default
 
-        value: VT = self._cast_read_value(stored)
-        self._remove_read(lookup, stored)
+        try:
+            value: VT = self._cast_read_value(stored)
+        except BaseException:
+            # A value that the cast stored under the key wins.
+            base.setdefault(self, lookup, stored)
+            raise
+
         return value
 
     def popitem(self) -> tuple[KT, VT]:
