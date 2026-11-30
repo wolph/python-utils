@@ -199,7 +199,9 @@ def to_int(
             )
         ):
             match: re.Match[str] | None = regexp.search(input_)
-            if match is None:
+            # Any falsy result is a miss, as in 4.2.2, so a search object
+            # may report one with ``False`` as well as with ``None``.
+            if not match:
                 # The caller asked for the pattern, so text without it is
                 # not converted as a whole. Other input that the pattern
                 # can search, such as a ``bytearray``, is converted as it
@@ -339,7 +341,9 @@ def to_float(
     try:
         if regexp:
             match: re.Match[str] | None = regexp.search(input_)
-            if match is None:
+            # Any falsy result is a miss, as in 4.2.2, so a search object
+            # may report one with ``False`` as well as with ``None``.
+            if not match:
                 # The caller asked for the pattern, so text without it is
                 # not converted as a whole. Other input that the pattern
                 # can search, such as a ``bytearray``, is converted as it
