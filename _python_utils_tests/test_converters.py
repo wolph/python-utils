@@ -1118,6 +1118,101 @@ _REMAP_PARAMETERS: tuple[str, ...] = (
 
 
 @pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'no trap'])
+@pytest.mark.parametrize('position', range(1, 5), ids=_REMAP_PARAMETERS[1:])
+@pytest.mark.parametrize(
+    ('bound', 'shown'),
+    [
+        (math.inf, "Decimal('Infinity')"),
+        (-math.inf, "Decimal('-Infinity')"),
+        (math.nan, "Decimal('NaN')"),
+    ],
+    ids=['inf', '-inf', 'nan'],
+)
+def test_remap_decimal_nonfinite_float_bound_whatever_the_trap(
+    bound: float, shown: str, position: int, trapped: bool
+) -> None:
+    """Reject a nan or infinite float bound with any trap (C7, CVF-R6-01).
+
+    With ``FloatOperation`` trapped, ``decimal.Decimal(float('inf'))``
+    raises that signal, which must not decide what ``remap`` does with the
+    bound. The caller's context sees the flag, as when it reads the float.
+    """
+    name: str = _REMAP_PARAMETERS[position]
+    arguments: list[typing.Any] = [
+        decimal.Decimal(number) for number in (1, 0, 2, 0, 1)
+    ]
+    arguments[position] = bound
+
+    with decimal.localcontext() as context:
+        context.traps[decimal.FloatOperation] = trapped
+        context.clear_flags()
+        with pytest.raises(ValueError) as exc_info:
+            _remap(*arguments)
+
+        assert context.flags[decimal.FloatOperation]
+
+    assert not isinstance(exc_info.value, ArithmeticError)
+    assert str(exc_info.value) == f'{name} must be finite, got {shown}'
+
+
+@pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'no trap'])
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [
+        (
+            (decimal.Decimal(1), math.inf, 'abc', 0, 1),
+            "old_max must be a number, got 'abc'",
+        ),
+        (
+            (decimal.Decimal(1), 0, 1, decimal.Decimal('NaN'), math.inf),
+            "new_min must be finite, got Decimal('NaN')",
+        ),
+    ],
+    ids=['text after', 'decimal nan before'],
+)
+def test_remap_decimal_nonfinite_float_bound_keeps_the_order(
+    arguments: tuple[typing.Any, ...], message: str, trapped: bool
+) -> None:
+    """Report the same argument with and without the trap (CVF-R6-01).
+
+    Every argument is read before the bounds are checked, so text that is
+    no number is reported first, and the bounds in their order after that.
+    """
+    with decimal.localcontext() as context:
+        context.traps[decimal.FloatOperation] = trapped
+        with pytest.raises(ValueError) as exc_info:
+            _remap(*arguments)
+
+    assert str(exc_info.value) == message
+
+
+def test_remap_decimal_float_keeps_the_float_operation_trap() -> None:
+    """Keep the signal of 4.2.2 for a finite float or a float value (C7).
+
+    A finite float bound is read as in 4.2.2, before the bounds are
+    checked, so it signals even next to a bound that is infinite.
+    """
+    with decimal.localcontext() as context:
+        context.traps[decimal.FloatOperation] = True
+        with pytest.raises(decimal.FloatOperation):
+            _remap(decimal.Decimal(1), 0, 2.0, 0, 1)
+
+        with pytest.raises(decimal.FloatOperation):
+            _remap(math.inf, 0, 2, 0, decimal.Decimal(1))
+
+        with pytest.raises(decimal.FloatOperation):
+            _remap(decimal.Decimal(1), math.inf, 0.5, 0, 1)
+
+    with decimal.localcontext() as context:
+        context.traps[decimal.FloatOperation] = False
+        context.clear_flags()
+        assert _remap(decimal.Decimal(1), 0, 2.0, 0, 1) == decimal.Decimal(
+            '0.5'
+        )
+        assert context.flags[decimal.FloatOperation]
+
+
+@pytest.mark.parametrize('trapped', [True, False], ids=['trap', 'no trap'])
 @pytest.mark.parametrize('position', range(5), ids=_REMAP_PARAMETERS)
 @pytest.mark.parametrize('text', ['abc', '', '1.2.3', '0x10'])
 def test_remap_decimal_rejects_text_whatever_the_trap(

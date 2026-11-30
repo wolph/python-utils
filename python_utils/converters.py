@@ -845,6 +845,18 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     if _is_fraction(argument):
         return typing.cast(numbers.Rational, argument)
 
+    if (
+        name != 'value'
+        and isinstance(argument, float)
+        and not math.isfinite(argument)
+    ):
+        # With ``FloatOperation`` trapped, ``Decimal(float)`` raises that
+        # signal, which would hide the ``ValueError`` for a bound that is nan
+        # or infinite. The explicit conversion never signals, and the caller's
+        # context still sees the flag, as it does when it reads the float.
+        decimal.getcontext().flags[decimal.FloatOperation] = True
+        return decimal.Decimal.from_float(argument)
+
     if not isinstance(argument, str):
         return decimal.Decimal(argument)
 
@@ -1511,6 +1523,11 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Traceback (most recent call last):
     ...
     ValueError: old_min must be finite, got inf
+
+    On the Decimal path that does not depend on the traps of the current
+    decimal context either: a float bound that is nan or infinite raises
+    this ``ValueError`` also with ``decimal.FloatOperation`` trapped, where a
+    finite float signals as it did in 4.2.2.
 
     A ``value`` that is nan or infinite is not an error. It gives the nan or
     infinity that the arithmetic makes of it. Nothing is calculated exactly
