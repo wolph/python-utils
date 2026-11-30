@@ -91,24 +91,27 @@ def _check_count_arguments(
         return
     if _special.is_nan(stop):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
-    if _is_zero(step):
-        _refuse_zero_step(step)
 
 
 def _is_zero(step: typing.Any) -> bool:
-    """Tell whether a step is zero by its value, never by its truth.
+    """Tell whether a step is zero by the value it stores, not its truth.
 
     ``bool()`` asks a subclass for its own ``__bool__``, which can call a
-    step of one false. An int or a float is read by the value it stores,
-    and a ``Fraction`` by its exact ratio, the one that the exact float
-    count adds up.
+    step of one false. The truth of the built-in type itself reads the
+    value that its sums add up. A number of any other type is asked as it
+    is. The exact float count does not ask here: it reads the step by its
+    exact ratio.
     """
     # Imported lazily, only a count with a `Fraction` needs it.
     import fractions
 
     number: typing.Any = _special.stored_number(step)
+    if isinstance(number, decimal.Decimal):
+        return decimal.Decimal.is_zero(number)
     if isinstance(number, fractions.Fraction):
-        return not _exact_fraction(number)
+        return not fractions.Fraction.__bool__(number)
+    if isinstance(number, complex):
+        return not complex.__bool__(number)
     return not number
 
 
@@ -197,11 +200,12 @@ def _float_count(
     # Imported lazily, only a count with a float needs it.
     import fractions
 
-    # The stored values, whatever a subclass says of its own ratio. The
-    # direction goes by the exact step, which the check for a step of zero
-    # has read as well.
+    # The stored values, whatever a subclass says of its own ratio or its
+    # truth. The direction and the zero check go by the same exact step.
     exact_start: fractions.Fraction = _exact_fraction(start)
     exact_step: fractions.Fraction = _exact_fraction(step)
+    if stop is not None and not exact_step:
+        _refuse_zero_step(step)
     exact_stop: typing.Any = _exact_stop(stop)
     index: int = 0
     while True:
@@ -476,7 +480,15 @@ def _count(
 ) -> collections.abc.Iterator[typing.Any]:
     """Yield the values of ``acount``, in the arithmetic that fits them."""
     _check_count_arguments(start, step, stop)
-    if not (_has_builtin_arithmetic(start) and _has_builtin_arithmetic(step)):
+    arithmetic: bool = _has_builtin_arithmetic(
+        start
+    ) and _has_builtin_arithmetic(step)
+    if arithmetic and _counts_in_floats(start, step):
+        # The float count tells a step of zero by its exact ratio.
+        return _float_count(start, step, stop)
+    if stop is not None and _is_zero(step):
+        _refuse_zero_step(step)
+    if not arithmetic:
         return _additive_count(start, step, stop)
     if isinstance(start, int) and isinstance(step, int):
         return _additive_count(start, step, stop)
@@ -487,18 +499,27 @@ def _count(
         # infinite for a step of `complex(1e308, 0)`, while `-1e308` plus
         # that step twice is `1e308`.
         return _additive_count(start, step, stop)
-    if isinstance(start, float) or isinstance(step, float):
-        # Imported lazily, only a count with a float needs it.
-        import fractions
-
-        # A `Fraction` next to a float gives a float in every sum, so that
-        # is a float count as well. Counted in the arithmetic of Python,
-        # `index * step` is converted to a float before `start` is added
-        # and overflows where the value itself fits.
-        exact: tuple[type, ...] = (int, float, fractions.Fraction)
-        if isinstance(start, exact) and isinstance(step, exact):
-            return _float_count(start, step, stop)
     return _generic_count(start, step, stop)
+
+
+def _counts_in_floats(start: typing.Any, step: typing.Any) -> bool:
+    """Tell whether ``start`` and ``step`` make an exact float count.
+
+    That takes a float, next to an int, a float or a ``Fraction``. A
+    ``Fraction`` next to a float gives a float in every sum, so that is a
+    float count as well. Counted in the arithmetic of Python,
+    ``index * step`` is converted to a float before ``start`` is added and
+    overflows where the value itself fits.
+    """
+    # Imported lazily, only a count with a float needs it.
+    import fractions
+
+    exact: tuple[type, ...] = (int, float, fractions.Fraction)
+    return (
+        (isinstance(start, float) or isinstance(step, float))
+        and isinstance(start, exact)
+        and isinstance(step, exact)
+    )
 
 
 async def acount(
@@ -547,8 +568,9 @@ async def acount(
     ``float.as_integer_ratio`` itself, and that of an int next to it by
     ``int.as_integer_ratio``, so the ratio, truth or ordering that a
     subclass gives of itself changes neither the values, nor the direction
-    of the count, nor the check for a step of zero. A ``Fraction`` step is
-    zero by its ratio, whatever its own ``__bool__`` says.
+    of the count, nor the check for a step of zero. A ``Fraction`` step
+    next to a float is zero by its ratio, and any other step by the value
+    it stores, whatever its own ``__bool__`` says.
 
     Another number whose class defines its own sums or products, a
     subclass of ``Decimal`` with an ``__add__`` of its own for one, and a

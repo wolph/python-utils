@@ -1707,6 +1707,124 @@ async def test_acount_float_count_takes_a_fraction_step_by_its_ratio(
     assert await count(0.0, step, stop, limit=10) == expected
 
 
+class _FalsyOneDecimal(decimal.Decimal):
+    """A ``Decimal`` that is false by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be zero."""
+        return False
+
+
+class _TruthyZeroDecimal(decimal.Decimal):
+    """A ``Decimal`` zero that is true by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be nonzero."""
+        return True
+
+
+class _FalsyOneComplex(complex):
+    """A complex number that is false by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be zero."""
+        return False
+
+
+class _TruthyZeroComplex(complex):
+    """A complex zero that is true by its own ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        """Claim to be nonzero."""
+        return True
+
+
+class _RatioOfZeroFraction(fractions.Fraction):
+    """A ``Fraction`` whose own ``numerator`` says that it is zero."""
+
+    @property
+    def numerator(self) -> int:
+        """Claim a numerator of zero."""
+        return 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (
+            fractions.Fraction(0),
+            _FalsyOneFraction(1),
+            2,
+            [fractions.Fraction(0), fractions.Fraction(1)],
+        ),
+        (
+            decimal.Decimal(0),
+            _FalsyOneDecimal(1),
+            2,
+            [decimal.Decimal(0), decimal.Decimal(1)],
+        ),
+        (
+            decimal.Decimal(0),
+            _FalsyOneDecimal(-1),
+            -2,
+            [decimal.Decimal(0), decimal.Decimal(-1)],
+        ),
+    ],
+    ids=['fraction', 'decimal', 'decimal_down'],
+)
+async def test_acount_takes_a_step_by_the_value_it_stores(
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    expected: types.List[types.Any],
+) -> None:
+    """Count by a step of one that says it is false, as 4.2.2 did."""
+    assert await count(start, step, stop, limit=10) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step',
+    [
+        (fractions.Fraction(0), _TruthyZeroFraction(0)),
+        (decimal.Decimal(0), _TruthyZeroDecimal(0)),
+        (decimal.Decimal(0), _TruthyZeroDecimal('-0')),
+        (0j, _TruthyZeroComplex(0)),
+    ],
+    ids=['fraction', 'decimal', 'negative_decimal', 'complex'],
+)
+async def test_acount_refuses_a_zero_step_that_says_it_is_true(
+    start: types.Any, step: types.Any
+) -> None:
+    """Refuse a step of zero with a ``stop``, whatever it says of itself."""
+    # Without the check the count never moves and never reaches `stop`.
+    with pytest.raises(ValueError, match='step must not be zero'):
+        await first_value(start, step, 2)
+
+
+@pytest.mark.asyncio
+async def test_acount_complex_step_of_one_that_says_it_is_false() -> None:
+    """Leave a complex step of one that says it is false to the count."""
+    # 4.2.2 raised the `TypeError` of ordering a complex step against zero,
+    # which a count to a `stop` does to find its direction.
+    with pytest.raises(TypeError):
+        await first_value(0j, _FalsyOneComplex(1), 2)
+
+
+@pytest.mark.asyncio
+async def test_acount_fraction_count_keeps_a_step_it_stores() -> None:
+    """Count by a ``Fraction`` step whose own ``numerator`` says zero."""
+    # Without a float, the sums of a `Fraction` read the numerator that it
+    # stores on Python 3.12 and later, and its own `numerator` before. The
+    # truth of a `Fraction` reads the stored one on every version, as the
+    # check for a step of zero in 4.2.2 did.
+    start: fractions.Fraction = fractions.Fraction(0)
+    step: fractions.Fraction = _RatioOfZeroFraction(1, 2)
+
+    assert await first_value(start, step, 2) == 0
+
+
 class _PlainFloat(float):
     """A float subclass that inherits all of its arithmetic."""
 
