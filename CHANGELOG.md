@@ -47,8 +47,9 @@
   `dict.popitem` first, as 4.2.2 did, so the key is not hashed and a key
   that can no longer be hashed goes like any other. The value is cast
   after that, and what the cast stores in the dictionary stays. A value
-  cast that raises puts the item back with `dict.__setitem__`, after any
-  entry that the cast added, and passes its error on. Putting the item
+  cast that raises puts the item back with `dict.setdefault`, after any
+  entry that the cast added, and passes its error on. A value that the
+  cast stored under the same key itself stays. Putting the item
   back hashes the key: a key whose `__hash__` raises at that point is lost,
   and the error of its `__hash__` is raised with the error of the cast as
   its context.

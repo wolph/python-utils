@@ -1852,6 +1852,33 @@ def test_lazy_casted_dict_popitem_puts_the_item_back_last() -> None:
     ]
 
 
+def test_lazy_casted_dict_popitem_keeps_a_replacement_of_a_failing_cast() -> (
+    None
+):
+    """Keep what a failing cast stored under the key of the last item."""
+    # The item went back with `dict.__setitem__`, which wrote the old raw
+    # value over the one that the cast had stored.
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
+
+    def replacing(value: str) -> int:
+        """Store another value under the popped key, then refuse the value."""
+        values['4'] = '40'
+        raise ArithmeticError(value)
+
+    values = lazy_with_cast(replacing)
+    dict[typing.Any, typing.Any].__setitem__(values, 4, 'bad')
+    with pytest.raises(ArithmeticError) as raised:
+        values.popitem()
+
+    assert raised.value.args == ('bad',)
+    assert list(dict[typing.Any, typing.Any].items(values)) == [
+        (1, '10'),
+        (2, '20'),
+        (3, '30'),
+        (4, '40'),
+    ]
+
+
 def test_lazy_casted_dict_popitem_cannot_put_a_broken_key_back() -> None:
     """Raise the hash error when the item cannot be put back."""
     # Putting the item back stores it under its key, which hashes the key.
