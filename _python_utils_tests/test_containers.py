@@ -4686,6 +4686,85 @@ def test_unique_list_slice_deletion_reads_each_part_once(
     assert_in_step(values, expected)
 
 
+class HiddenIndexMeta(type):
+    """A metaclass that hides `__index__` from attribute lookup."""
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        """Report `__index__` as missing, look anything else up."""
+        if name == '__index__':
+            raise AttributeError(name)
+
+        return super().__getattribute__(name)
+
+
+class HiddenSteppingIndex(SteppingIndex, metaclass=HiddenIndexMeta):
+    """A stepping index whose class hides `__index__` from `hasattr`."""
+
+
+#: Writes to ``UniqueList(1, 2, 3)`` with an index or a slice part that is
+#: 0 when it is read once, and what they leave.
+HIDDEN_INDEX_WRITES: dict[
+    str,
+    tuple[
+        collections.abc.Callable[
+            [containers.UniqueList[int], typing.Any], object
+        ],
+        list[int],
+    ],
+] = {
+    'assign': (lambda values, index: values.__setitem__(index, 9), [9, 2, 3]),
+    'delete': (lambda values, index: values.__delitem__(index), [2, 3]),
+    'pop': (lambda values, index: values.pop(index), [2, 3]),
+    'insert': (lambda values, index: values.insert(index, 9), [9, 1, 2, 3]),
+    'assign slice': (
+        lambda values, index: values.__setitem__(slice(index, 2), [7]),
+        [7, 3],
+    ),
+    'delete slice': (
+        lambda values, index: values.__delitem__(slice(index, 2)),
+        [3],
+    ),
+}
+
+
+@pytest.mark.parametrize('write', HIDDEN_INDEX_WRITES)
+def test_unique_list_reads_a_hidden_index_once(write: str) -> None:
+    """Read an index once when its class hides `__index__` from lookup."""
+    # The index was probed with `hasattr` on its class. A metaclass that
+    # hides the method made the list read it twice, for its lookup and for
+    # its write, which then used another position than the lookup.
+    change: collections.abc.Callable[
+        [containers.UniqueList[int], typing.Any], object
+    ]
+    expected: list[int]
+    change, expected = HIDDEN_INDEX_WRITES[write]
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    index: HiddenSteppingIndex = HiddenSteppingIndex()
+    assert not hasattr(type(index), '__index__')
+
+    change(values, index)
+
+    assert index.uses == 1
+    assert_in_step(values, expected)
+
+
+@pytest.mark.parametrize('bounds', ['index', 'slice'])
+def test_sliceable_deque_reads_a_hidden_index_once(bounds: str) -> None:
+    """Read an index once when its class hides `__index__` from lookup."""
+    values: containers.SliceableDeque[int] = containers.SliceableDeque(
+        [1, 2, 3]
+    )
+    index: typing.Any = HiddenSteppingIndex()
+    if bounds == 'index':
+        assert values[index] == 1
+    else:
+        assert list(values[index:2]) == [1, 2]
+
+    assert index.uses == 1
+
+
 def test_unique_list_insert_reads_the_index_first() -> None:
     """Add a value as a member after its index changed the list."""
     values: containers.UniqueList[int] = containers.UniqueList(
