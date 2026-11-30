@@ -3427,6 +3427,55 @@ def test_unique_list_sort_with_filtered_iter() -> None:
     assert list(base.__iter__(values)) == [-1, 2, 3]
 
 
+def assert_hidden_item_stays_a_member(values: VisibleUniqueList) -> None:
+    """Check that the hidden ``-1`` of ``[-1, 2]`` stays a member."""
+    base: type[list[int]] = list
+    assert list(base.__iter__(values)) == [-1, 2]
+    assert sorted(vars(values)['_set']) == [-1, 2]
+    assert -1 in values
+    with pytest.raises(ValueError, match='Duplicate value: -1'):
+        values.append(-1)
+    assert list(base.__iter__(values)) == [-1, 2]
+
+
+def test_unique_list_setstate_with_filtered_iter() -> None:
+    """Keep the hidden items of a filtering subclass members on a restore."""
+    values: VisibleUniqueList = VisibleUniqueList(-1, 2, on_duplicate='raise')
+    values.__setstate__({})
+
+    assert values.on_duplicate == 'raise'
+    assert_hidden_item_stays_a_member(values)
+
+
+class StoringVisibleUniqueList(VisibleUniqueList):
+    """A filtering list that pickles every item it stores."""
+
+    def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
+        """Pickle the stored items, the hidden ones included."""
+        base: type[list[int]] = list
+        return (new_storing_visible_list, (), vars(self), base.__iter__(self))
+
+
+def new_storing_visible_list() -> StoringVisibleUniqueList:
+    """Create an empty list for ``pickle`` without calling ``__init__``."""
+    return StoringVisibleUniqueList.__new__(StoringVisibleUniqueList)
+
+
+@pytest.mark.parametrize('protocol', range(pickle.HIGHEST_PROTOCOL + 1))
+def test_unique_list_pickle_with_filtered_iter(protocol: int) -> None:
+    """Keep the hidden items of a filtering subclass members on unpickling."""
+    values: StoringVisibleUniqueList = StoringVisibleUniqueList(
+        -1, 2, on_duplicate='raise'
+    )
+    restored: StoringVisibleUniqueList = pickle.loads(
+        pickle.dumps(values, protocol=protocol)
+    )
+
+    assert type(restored) is StoringVisibleUniqueList
+    assert restored.on_duplicate == 'raise'
+    assert_hidden_item_stays_a_member(restored)
+
+
 def test_unique_list_sort_key_that_appends_with_broken_hash() -> None:
     """Drop what a sort key appended without hashing the items again."""
     first: BrokenHash = BrokenHash()

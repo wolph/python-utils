@@ -208,11 +208,13 @@
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
   that the list keeps, after the list is written, as in 4.2.2. A removal
-  succeeds whether that build works or not, as in 4.2.2.
-  4.2.2 read the list through `__iter__` for that, so in a subclass whose
-  `__iter__` skips items the skipped ones were no longer members: they were
-  still in the list, `in` returned `False` for them and `append` added them
-  a second time. The stored items are read now, through the `__iter__` of
+  succeeds whether that build works or not, as in 4.2.2. A list that
+  `pickle` restores, or that `__setstate__` restores in any other way,
+  builds its membership from the items it stores as well. 4.2.2 read the
+  list through `__iter__` for both, so in a subclass whose `__iter__` skips
+  items the skipped ones were no longer members: they were still in the
+  list, `in` returned `False` for them and `append` added them a second
+  time. The stored items are read now, through the `__iter__` of
   `list` itself, and all of them stay members. That holds for a list base
   after `UniqueList` with an `__iter__` of its own as well.
 - Read the items that an item assignment, a slice assignment or a deletion
