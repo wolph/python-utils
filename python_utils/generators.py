@@ -93,7 +93,12 @@ def _batch_size_to_int(batch_size: typing.Any) -> int | None:
     Raises:
         TypeError: If the size is not a number, or has an imaginary part.
     """
-    number: typing.Any = _check_batch_size_type(batch_size)
+    # An int or a float of a subclass is read by the value it stores, the
+    # one its length checks compared with in 4.2.2, not by its own
+    # `__int__`.
+    number: typing.Any = _special.stored_number(
+        _check_batch_size_type(batch_size)
+    )
     if isinstance(number, decimal.Decimal):
         return _decimal_to_size(number)
     size: int
