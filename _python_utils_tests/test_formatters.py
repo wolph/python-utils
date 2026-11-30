@@ -704,6 +704,31 @@ def test_apply_recursive_cyclic_sequence_ends_in_recursion_error() -> None:
         formatters.apply_recursive(formatters.camel_to_underscore, scope)
 
 
+def test_apply_recursive_walks_the_items_a_list_had() -> None:
+    """Walk the items of a list as they were when its walk began (CVF-R6-03).
+
+    A function that appends a new dict to the list for every key it sees
+    would otherwise keep the walk going without end, because every new
+    dict has an identity of its own. The function is bounded, so such a
+    walk fails at once.
+    """
+    items: list[dict[str, int]] = [{'Child': 1}]
+    convert: typing.Callable[[str], str] = _bounded(10)
+    calls: list[str] = []
+
+    def grow(key: str) -> str:
+        calls.append(key)
+        if key == 'Child':
+            items.append({'Child': 1})
+        return convert(key)
+
+    result = formatters.apply_recursive(grow, {'Root': items})
+
+    assert result == {'root': [{'child': 1}]}
+    assert calls == ['Root', 'Child']
+    assert len(items) == 2
+
+
 def _dict_chain(levels: int) -> dict[str, typing.Any]:
     """Nest ``levels`` dicts in each other, one key per level."""
     chain: dict[str, typing.Any] = {'LeafKey': 1}

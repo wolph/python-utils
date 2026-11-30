@@ -149,6 +149,8 @@ def apply_recursive(
     is, with its keys unconverted. The walk is recursive, so a dict or a list
     that contains itself, or one nested deeper than the recursion limit, ends
     in ``RecursionError``. A dict inside a dict costs one frame per level.
+    A list is walked with the items that it holds when its walk begins, so
+    items that ``function`` adds to it meanwhile are not converted.
 
     Two keys of one dict that convert to the same name raise ``ValueError``,
     because one of the two values would be lost:
@@ -246,7 +248,10 @@ def _apply_to_sequence(
         return result
 
     items: list[typing.Any] = []
-    for item in sequence:
+    # The items as they are now: a function that adds items to the list
+    # while its keys are converted cannot make the walk go on without end.
+    # A tuple is its own snapshot.
+    for item in tuple(sequence):
         # The type is compared without narrowing ``item``, so that it stays
         # the untyped value it is.
         kind: type[object] = typing.cast('type[object]', type(item))
