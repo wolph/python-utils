@@ -48,10 +48,11 @@
   back under the key it was given after the key cast, which can be another
   object than the stored key: with `d = LazyCastedDict(None, int)` holding
   `1: 'bad'`, `d.pop(1.0)` raises `ValueError` and leaves the key `1.0`. A
-  value that the cast stored under the same key itself stays. Putting the item
-  back hashes the key: a key whose `__hash__` raises at that point is lost,
-  and the error of its `__hash__` is raised with the error of the cast as
-  its context.
+  value that the cast stored under the same key itself stays. Putting the
+  item back hashes the key, so a key whose `__hash__` raises at that point
+  is lost, because a `dict` cannot store an item without hashing its key.
+  The error of the cast is raised in that case as well, with the error of
+  the `__hash__` as its context.
   `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
   returned it. It now raises the `ValueError` of the value cast and stores
   nothing. A value that a cast stores under the missing key itself is kept

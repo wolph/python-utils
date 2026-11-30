@@ -1889,27 +1889,47 @@ def test_lazy_casted_dict_popitem_keeps_a_replacement_of_a_failing_cast() -> (
     ]
 
 
-def test_lazy_casted_dict_popitem_cannot_put_a_broken_key_back() -> None:
-    """Raise the hash error when the item cannot be put back."""
+@pytest.mark.parametrize('replace', [False, True], ids=['lost', 'replaced'])
+@pytest.mark.parametrize('remove', ['popitem', 'pop'])
+def test_lazy_casted_dict_cannot_put_a_broken_key_back(
+    remove: str, replace: bool
+) -> None:
+    """Raise the cast error when the item cannot be put back."""
     # Putting the item back stores it under its key, which hashes the key.
-    # A key whose hash raises by then cannot be stored again.
+    # A key whose hash raises by then cannot be stored again, and the
+    # error of that hash replaced the error of the cast. The cast error is
+    # raised now, with the hash error as its context (CONT-R6-05). The item
+    # is lost, unless the cast stored a value under the key itself.
     key: BrokenHash = BrokenHash()
+    values: containers.LazyCastedDict[typing.Any, typing.Any]
 
     def refusing(value: str) -> int:
         """Break the hash of the key and refuse the value."""
+        if replace:
+            dict[typing.Any, typing.Any].__setitem__(values, key, '20')
+
         key.broken = True
         raise ArithmeticError(value)
 
-    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
-        containers.LazyCastedDict(None, refusing)
-    )
+    values = containers.LazyCastedDict(None, refusing)
     values['first'] = None
     values[key] = '10'
-    with pytest.raises(ValueError, match='broken hash') as raised:
-        values.popitem()
+    with pytest.raises(ArithmeticError) as raised:
+        if remove == 'pop':
+            values.pop(key)
+        else:
+            values.popitem()
 
-    assert isinstance(raised.value.__context__, ArithmeticError)
-    assert raw_items(values) == {'first': None}
+    assert raised.value.args == ('10',)
+    context: BaseException | None = raised.value.__context__
+    assert isinstance(context, ValueError)
+    assert context.args == ('broken hash',)
+    key.broken = False
+    expected: dict[typing.Any, typing.Any] = {'first': None}
+    if replace:
+        expected[key] = '20'
+
+    assert raw_items(values) == expected
 
 
 def test_lazy_casted_dict_setdefault_returns_cast_value() -> None:
