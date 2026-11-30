@@ -1002,9 +1002,14 @@ _ALL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
 
 
 #: The exact terms of the recovery of ``remap``: both ranges, the product of
-#: the offset and the new range, and the numerator of the result.
+#: the offset and the new range, and the numerator and the denominator of the
+#: result.
 _ExactTerms: typing.TypeAlias = tuple[
-    decimal.Decimal, decimal.Decimal, decimal.Decimal, decimal.Decimal
+    decimal.Decimal,
+    decimal.Decimal,
+    decimal.Decimal,
+    decimal.Decimal,
+    decimal.Decimal,
 ]
 
 
@@ -1013,8 +1018,10 @@ def _exact_terms(
 ) -> _ExactTerms | None:
     """Compute the terms of ``remap`` without rounding, if they fit.
 
-    ``exact`` traps every signal, so ``None`` means that a term needs more
-    digits than it has or leaves the widest exponent range.
+    ``exact`` traps every signal, so ``None`` means that a term of the 4.2.2
+    arithmetic needs more digits than it has or leaves the widest exponent
+    range. The numerator of the result is no such term and may lie beyond
+    that range (review CVF-R5-01).
     """
     value, low, high, out_low, out_high = numbers_
     try:
@@ -1023,8 +1030,8 @@ def _exact_terms(
         product: decimal.Decimal = exact.multiply(
             exact.subtract(value, low), new_range
         )
-        numerator: decimal.Decimal = exact.add(
-            product, exact.multiply(out_low, old_range)
+        numerator, denominator = _exact_fraction(
+            exact, product, out_low, old_range
         )
     except (decimal.DecimalException, ValueError):
         # ``ValueError``: the decimal module of PyPy keeps the digits as
@@ -1032,7 +1039,40 @@ def _exact_terms(
         # the interpreter refuses for a long number.
         return None
 
-    return old_range, new_range, product, numerator
+    return old_range, new_range, product, numerator, denominator
+
+
+def _exact_fraction(
+    exact: decimal.Context,
+    product: decimal.Decimal,
+    out_low: decimal.Decimal,
+    old_range: decimal.Decimal,
+) -> tuple[decimal.Decimal, decimal.Decimal]:
+    """Return the numerator and the denominator of the result of ``remap``.
+
+    The result is ``(product + new_min * old_range) / old_range``. The
+    product ``new_min * old_range`` is no term of the 4.2.2 arithmetic, and
+    it can leave the widest exponent range where the terms of the formula
+    fit (review CVF-R5-01). So the numerator and the denominator are both
+    divided by one power of ten, ``10**shift``, which centres their exponents
+    on zero, and ``new_min`` and ``old_range`` share that power between them.
+    The coefficients stay as they are, so every operation is still exact in
+    ``exact``, and the quotient and its ideal exponent do not change.
+    """
+    # The numerator is at most one digit longer than its larger term.
+    top: int = max(
+        product.adjusted(), out_low.adjusted() + old_range.adjusted()
+    )
+    shift: int = (top + 1 + old_range.adjusted()) // 2
+    low_shift: int = out_low.adjusted()
+    numerator: decimal.Decimal = exact.add(
+        exact.scaleb(product, -shift),
+        exact.multiply(
+            exact.scaleb(out_low, -low_shift),
+            exact.scaleb(old_range, low_shift - shift),
+        ),
+    )
+    return numerator, exact.scaleb(old_range, -shift)
 
 
 def _exact_digits(numbers_: tuple[decimal.Decimal, ...]) -> int:
@@ -1059,13 +1099,15 @@ def _remap_decimal_exact(
 ) -> decimal.Decimal | None:
     """Remap exactly and round once in ``caller``, if the numbers allow it.
 
-    The offset, both ranges and both products are computed without any
-    rounding, and one division in the caller's context rounds the result,
-    subnormal results included. Its ideal exponent is the one of the 4.2.2
-    arithmetic. Returns ``None`` when the numbers could need more than
-    ``_EXACT_PER_DIGIT`` digits per digit of the caller's precision plus
-    ``_EXACT_SLACK``, when one leaves the widest exponent range, and on
-    PyPy also when one exceeds ``sys.get_int_max_str_digits()``.
+    The offset, both ranges, the product and the numerator
+    ``product + new_min * old_range`` are computed without any rounding,
+    the numerator scaled by a power of ten, and one division in the
+    caller's context rounds the result, subnormal results included. Its
+    ideal exponent is the one of the 4.2.2 arithmetic. Returns ``None``
+    when the numbers could need more than ``_EXACT_PER_DIGIT`` digits per
+    digit of the caller's precision plus ``_EXACT_SLACK``, when a term of
+    the 4.2.2 arithmetic leaves the widest exponent range, and on PyPy also
+    when one exceeds ``sys.get_int_max_str_digits()``.
     """
     # A Fraction is divided out at the precision of the caller first.
     convert: decimal.Context = wide.copy()
@@ -1094,7 +1136,7 @@ def _remap_decimal_exact(
     if terms is None:
         return None
 
-    old_range, new_range, product, numerator = terms
+    old_range, new_range, product, numerator, denominator = terms
     # An exact difference is zero only for equal bounds.
     if old_range == 0:
         raise _empty_range('Input', operands[1], operands[2])
@@ -1103,7 +1145,7 @@ def _remap_decimal_exact(
         raise _empty_range('Output', operands[3], operands[4])
 
     if not numerator.is_zero():
-        return caller.divide(numerator, old_range)
+        return caller.divide(numerator, denominator)
 
     # A zero result: 4.2.2 adds ``new_min`` to the quotient, which decides
     # the sign and the exponent of the zero. The quotient is exact, either
@@ -1221,7 +1263,8 @@ def _remap_decimal(
     if exact is not None:
         return exact
 
-    # The exact numbers are too long or leave the widest exponent range.
+    # The exact numbers are too long, or a term of the 4.2.2 arithmetic
+    # leaves the widest exponent range.
     # Repeat the arithmetic in the wide context, and let the caller's
     # context judge the final value alone.
     try:
@@ -1410,12 +1453,15 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     instead, rounding every operation, so a subnormal result can be rounded
     twice there.
 
-    That works while every intermediate value fits the widest exponent range
-    that ``decimal`` has, ``decimal.MAX_EMAX`` and ``decimal.MIN_EMIN``. An
-    intermediate value beyond it signals ``decimal.Overflow`` or
-    ``decimal.Underflow`` in the current context, even when the result
-    itself would fit. With the default traps the first is an exception and
-    the second gives a zero and sets its flag.
+    That works while every intermediate value of the 4.2.2 arithmetic fits
+    the widest exponent range that ``decimal`` has, ``decimal.MAX_EMAX`` and
+    ``decimal.MIN_EMIN``. An intermediate value beyond it signals
+    ``decimal.Overflow`` or ``decimal.Underflow`` in the current context,
+    even when the result itself would fit. With the default traps the first
+    is an exception and the second gives a zero and sets its flag. The exact
+    computation also multiplies ``new_min`` by the input range, which 4.2.2
+    does not. It scales that product by a power of ten, so it has no such
+    limit.
 
     An argument that cannot be read as a number raises ``ValueError`` on
     every path. On the Decimal path that does not depend on the traps of the

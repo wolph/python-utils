@@ -95,10 +95,12 @@ Numbers further apart are computed in the widest exponent range at the
 precision of the context instead, rounding every operation, which can round
 a subnormal result twice. The bound keeps a crafted operand from forcing a
 computation with millions of digits. That works while every intermediate value
-fits the widest exponent range that `decimal` has, `decimal.MAX_EMAX` and
-`decimal.MIN_EMIN`. An intermediate value beyond
+of the 4.2.2 arithmetic fits the widest exponent range that `decimal` has,
+`decimal.MAX_EMAX` and `decimal.MIN_EMIN`. An intermediate value beyond
 it signals `decimal.Overflow` or `decimal.Underflow` in the current context,
-even when the result itself would fit.
+even when the result itself would fit. The exact computation also multiplies
+`new_min` by the input range, which 4.2.2 does not. It scales that product by
+a power of ten, so it has no such limit.
 
 ## `camel_to_underscore` & `apply_recursive`
 
