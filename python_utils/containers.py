@@ -1884,14 +1884,15 @@ class UniqueList(list[HT]):
             ValueError: If the value is not in the list.
         """
         base: type[list[HT]] = list
-        found: tuple[int, HT] | None = next(
-            (
-                (position, item)
-                for position, item in enumerate(base.__iter__(self))
-                if item is value or item == value
-            ),
-            None,
-        )
+        found: tuple[int, HT] | None = None
+        # An ordinary loop and no generator, which would turn a
+        # `StopIteration` of a comparison into a `RuntimeError`.
+        entry: tuple[int, HT]
+        for entry in enumerate(base.__iter__(self)):
+            if entry[1] is value or entry[1] == value:
+                found = entry
+                break
+
         if found is None:
             # An empty list raises the error of a miss and compares nothing.
             # Its `remove` always raises here, which the type says.

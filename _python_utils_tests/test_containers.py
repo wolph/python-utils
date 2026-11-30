@@ -5421,6 +5421,41 @@ def test_unique_list_remove_compares_like_a_list() -> None:
     assert missing.value.args == native.value.args
 
 
+class StoppingComparison:
+    """An item whose comparison raises a `StopIteration` it holds."""
+
+    def __init__(self) -> None:
+        """Create the error that every comparison raises."""
+        self.error: StopIteration = StopIteration('stopped comparison')
+
+    def __hash__(self) -> int:
+        """Hash by identity."""
+        return id(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Raise the stored `StopIteration`."""
+        raise self.error
+
+
+def test_unique_list_remove_passes_on_a_stop_iteration() -> None:
+    """Raise the `StopIteration` of a comparison itself, as a list does."""
+    # The search ran inside a generator, which turned the `StopIteration`
+    # into a `RuntimeError`.
+    item: StoppingComparison = StoppingComparison()
+    plain: list[typing.Any] = [item]
+    with pytest.raises(StopIteration) as native:
+        plain.remove(object())
+
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(item)
+    with pytest.raises(StopIteration) as raised:
+        values.remove(object())
+
+    assert native.value is item.error
+    assert raised.value is item.error
+    assert list(values) == [item]
+    assert item in values
+
+
 def test_unique_list_deletion_with_an_unusable_membership() -> None:
     """Delete the item when the membership can be neither updated nor built."""
     # Both hashes raise, so the item cannot be taken out of the membership

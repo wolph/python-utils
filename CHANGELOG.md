@@ -264,8 +264,8 @@
   `__context__`. `remove` searches the stored
   items once, as `list.remove` does, and deletes the item it finds by its
   position, so such a list base sees a deletion where 4.2.2 called its
-  `remove`. The error of a comparison is raised as it is, and a value that
-  is not in the list raises the error of `list.remove`, as in 4.2.2.
+  `remove`. The error of a comparison is raised as it is, a `StopIteration`
+  included, and a value that is not in the list raises the error of `list.remove`, as in 4.2.2.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
