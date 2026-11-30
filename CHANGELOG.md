@@ -34,10 +34,12 @@
   `{'a': [{'BcD': 1}]}` in 4.2.2 and now returns `{'a': [{'bc_d': 1}]}`.
   Only values whose type is exactly `list` or `tuple` are walked, and they
   come back as a new `list` or `tuple`. Subclasses of them, such as named
-  tuples, are left untouched. A `dict` that the data refers to more than
-  once through dicts alone is converted once per reference, as in 4.2.2, so
-  every place in the result holds an independent copy. Everything that the
-  data reaches through a `list` or `tuple`, the lists and tuples themselves
+  tuples, are left untouched. A list is walked with the items that it holds
+  when its walk begins, so a function that adds items to the list while it
+  converts the keys inside it cannot extend the walk. A `dict` that the data
+  refers to more than once through dicts alone is converted once per
+  reference, as in 4.2.2, so every place in the result holds an independent
+  copy. Everything that the data reaches through a `list` or `tuple`, the lists and tuples themselves
   and every dict inside them, is converted once per call: every reference
   through a list or tuple gets the same result and the function sees its
   keys once. 4.2.2 returned these unchanged, so they were shared there as
