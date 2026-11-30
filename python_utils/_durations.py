@@ -15,6 +15,14 @@ from python_utils import _aliases, _special
 INFINITY: float = float('inf')
 
 
+def _only_indexes(value: object) -> bool:
+    """Tell whether ``float()`` converts the value through ``__index__``."""
+    value_type: type[object] = type(value)
+    return not hasattr(value_type, '__float__') and hasattr(
+        value_type, '__index__'
+    )
+
+
 def saturating_float(value: typing.Any) -> float:
     """Convert a number to a float, with infinity for one beyond its range.
 
@@ -41,9 +49,7 @@ def saturating_float(value: typing.Any) -> float:
     # An int or a float of a subclass counts by the value it stores, as it
     # does in the sums of 4.2.2, not by what its own `__float__` says.
     number: typing.Any = _special.stored_number(value)
-    if not hasattr(type(number), '__float__') and hasattr(
-        type(number), '__index__'
-    ):
+    if _only_indexes(number):
         number = _special.stored_number(operator.index(number))
     try:
         return float(number)
