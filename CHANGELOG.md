@@ -169,6 +169,11 @@
     `_log_kwargs` of `Logurud` itself returned `{'extra': extra}` for an
     `extra` in 4.2.2 and returns `{}` now, so an override that adds to
     the keywords of its parent no longer nests the `extra` of the caller.
+    The keywords also fill the fields of a message object with positional
+    arguments whose text has a `{` in it: `l.info(Text('{tenant} {}'), 1)`,
+    with a `Text` whose `str()` is that text, raised `loguru`'s
+    `ValueError` in 4.2.2, as every message object with arguments did, and
+    logs `'a 1'` now, as the string `'{tenant} {}'` does.
 - Reject a class that cannot be raised in `raise_exception` (S20).
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The

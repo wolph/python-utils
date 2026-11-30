@@ -61,23 +61,29 @@ _EXCEPTION_FRAMES: int = int(sys.version_info < (3, 11))
 _DEPTH: int = 2
 
 
-def _render(text: str, args: tuple[object, ...]) -> str:
+def _render(
+    text: str,
+    args: tuple[object, ...],
+    keywords: collections.abc.Mapping[str, object],
+) -> str:
     """Format ``args`` into ``text`` under the rules of ``Logurud``.
 
     Args:
         text: The message, as a string.
         args: The positional arguments of the log call, at least one.
+        keywords: The keyword arguments from ``_log_kwargs``, which
+            `loguru` would format a string message with as well.
 
     Returns:
-        ``text.format(*args)`` when the text has a ``{`` in it, and
-        otherwise ``text % args``, where a single non-empty mapping is the
-        operand itself as in `logging`.
+        ``text.format(*args, **keywords)`` when the text has a ``{`` in
+        it, and otherwise ``text % args``, where a single non-empty
+        mapping is the operand itself as in `logging`.
 
     Raises:
         TypeError: When ``args`` do not fit a ``%`` message.
     """
     if '{' in text:
-        return text.format(*args)
+        return text.format(*args, **keywords)
 
     # The rule of `logging.LogRecord` for a single mapping argument.
     operand: object = args
@@ -260,8 +266,11 @@ class Logurud(logger_module.LoggerBase):
       counterpart for them.
     - What ``_log_kwargs`` returns goes to `loguru` as keyword arguments,
       with every call, which `loguru` formats the message with and adds
-      to the ``extra`` of the record. It returns nothing here, and a
-      subclass can override it to send keywords of its own.
+      to the ``extra`` of the record. A message object with positional
+      arguments and a ``{`` in its text is formatted with them by the log
+      method, next to the positional arguments. ``_log_kwargs`` returns
+      nothing here, and a subclass can override it to send keywords of
+      its own.
 
     A call that `loguru` understands as it is, goes to the logger of the
     class untouched: a message without positional arguments or a string
@@ -385,7 +394,7 @@ class Logurud(logger_module.LoggerBase):
 
         def render() -> str:
             """Return the text of the record, from one ``str(msg)``."""
-            return _render(str(msg), args)
+            return _render(str(msg), args, keywords)
 
         lazy: dict[str, collections.abc.Callable[[], object]] = {
             key: _as_is(value) for key, value in keywords.items()
