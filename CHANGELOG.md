@@ -252,13 +252,16 @@
   once position 1 holds `r` left `b` a member in the same way, and now
   leaves `a`, `r` and `c`. A list base after `UniqueList` that refuses the
   write gets the membership back as it was. Item assignment, a deletion,
-  `pop`, `remove` and `insert` change a copy of the membership set, which
-  takes its place before the list is written, and a write that fails or is
-  interrupted puts the old set back without hashing an item again. Taking
-  the membership back by hashing the item again, as `insert` did in 4.2.2,
-  could raise and replace the error of the write, or leave the item out of
-  the membership. The copy takes time linear in the length of the list, so
-  `l.pop()` and `l[i] = v` are no longer constant time. `remove` searches the stored
+  `pop`, `remove` and `insert` hash every item they add or remove once, in
+  a set of its own, and change the membership with the hashes that set
+  stored. A write that fails or is interrupted takes the membership back
+  with those hashes, without calling `__hash__` again, and its error is the
+  one that is raised. Taking the membership back by hashing the item
+  again, as `insert` did in 4.2.2, could raise and replace the error of the
+  write, or leave the item out of the membership. An `__eq__` that the set
+  calls for two items of the same hash can still raise while the write is
+  taken back. That error is attached to the error of the write as its
+  `__context__`. `remove` searches the stored
   items once, as `list.remove` does, and deletes the item it finds by its
   position, so such a list base sees a deletion where 4.2.2 called its
   `remove`. The error of a comparison is raised as it is, and a value that
