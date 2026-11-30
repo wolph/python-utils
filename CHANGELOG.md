@@ -231,7 +231,11 @@
   as the `1E+500000` and `1E-600000` calls, are repeated with the widest exponent range at the
   same precision instead, rounding every operation, which can round a
   subnormal result twice. The bound keeps a crafted operand from forcing a
-  computation with millions of digits. Both work while every intermediate
+  computation with millions of digits. A zero keeps the sign that the 4.2.2
+  arithmetic gives it on both routes: with `prec=3`, `Emin=-2` and
+  `Emax=2`, `remap(decimal.Decimal('-0'), 0, decimal.Decimal('1E+1000'),
+  decimal.Decimal('-0'), 1)` raised `decimal.Overflow` in 4.2.2 and now
+  returns a negative zero. Both work while every intermediate
   value of the 4.2.2 arithmetic fits the widest range itself,
   `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. The exact computation also
   multiplies `new_min` by the input range, which 4.2.2 does not. It scales

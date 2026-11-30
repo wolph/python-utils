@@ -1202,6 +1202,22 @@ def _raise_flags(source: decimal.Context, target: decimal.Context) -> None:
             target.flags[signal] = True
 
 
+def _judged_by(
+    caller: decimal.Context, result: decimal.Decimal
+) -> decimal.Decimal:
+    """Bring a result of the wide pass into the caller's context.
+
+    Unary plus rounds and clamps the result there, with the caller's traps
+    and flags, but it also clears the sign of ``-0`` in every rounding but
+    ``ROUND_FLOOR``. A zero added to itself keeps its sign in every rounding
+    and is clamped like the plus would clamp it.
+    """
+    if result.is_zero():
+        return caller.add(result, result)
+
+    return caller.plus(result)
+
+
 def _remap_decimal(
     value: typing.Any,
     old_min: typing.Any,
@@ -1297,7 +1313,7 @@ def _remap_decimal(
     finally:
         _raise_flags(wide, caller)
 
-    return caller.plus(result)
+    return _judged_by(caller, result)
 
 
 @typing.overload
@@ -1474,7 +1490,8 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Numbers whose exponents lie further apart, such as the ones above, are
     repeated with the widest exponent range at the precision of the context
     instead, rounding every operation, so a subnormal result can be rounded
-    twice there.
+    twice there. A zero keeps the sign that the 4.2.2 arithmetic gives it on
+    both routes.
 
     That works while every intermediate value of the 4.2.2 arithmetic fits
     the widest exponent range that ``decimal`` has, ``decimal.MAX_EMAX`` and
