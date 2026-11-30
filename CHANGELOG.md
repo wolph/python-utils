@@ -63,7 +63,13 @@
   its subclasses before and after instantiation: with `logger = custom` in
   the body of `Parent` and `class Child(Parent)`, `Child.logger` after
   `Child()` was a new logger named after `Child` in 4.2.2 and is `custom`
-  now. The test
+  now. A logger assigned to `Logged` itself and deleted again brings the
+  default loggers back: after `Logged.logger = custom` and
+  `del Logged.logger`, every subclass without a logger of its own gets its
+  default logger and can be instantiated, as 4.2.2 gave it one at every
+  instance. The default comes from a private class after `LoggerBase` in
+  the bases of `Logged` and `Logurud`, which `__bases__` and `__mro__` show.
+  The test
   `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
   changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`
   works before `MyClass()`, where 4.2.2 raised `AttributeError`. The type
