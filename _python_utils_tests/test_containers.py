@@ -4186,6 +4186,54 @@ def test_casted_dict_eq_reads_stored_items_of_a_subclass() -> None:
 
 
 @pytest.mark.parametrize(
+    'make',
+    [containers.CastedDict, IteratingCastedDict],
+    ids=['CastedDict', 'IteratingCastedDict'],
+)
+def test_casted_dict_eq_with_a_key_that_can_no_longer_be_hashed(
+    make: collections.abc.Callable[[], containers.CastedDict[typing.Any, int]],
+) -> None:
+    """Compare the stored entries by their stored hashes, as in 4.2.2."""
+    # The comparison copied the eager dict first, which hashed every key
+    # again for a class with its own `__iter__` and raised.
+    key: BrokenHash = BrokenHash()
+    values: containers.CastedDict[typing.Any, int] = make()
+    values[key] = 1
+    plain: dict[typing.Any, int] = {key: 1}
+    other: dict[typing.Any, int] = {key: 2}
+    key.broken = True
+
+    assert (values == plain) is True
+    assert (plain == values) is True
+    assert (values != plain) is False
+    assert (plain != values) is False
+    assert (values == other) is False
+    assert (other == values) is False
+    same: typing.Any = values
+    assert (values == same) is True
+
+
+def test_casted_dict_eq_with_a_mapping_that_is_no_dict() -> None:
+    """Leave the comparison with a mapping that is no ``dict`` to it."""
+    # The comparison of `dict` returns NotImplemented for such a mapping, as
+    # it did for a `CastedDict` in 4.2.2, and the mapping compares itself.
+    values: containers.CastedDict[int, int] = containers.CastedDict(int, int)
+    values['1'] = '2'
+    other: typing.Any
+    for other in (collections.UserDict({1: 2}), collections.ChainMap({1: 2})):
+        assert values.__eq__(other) is NotImplemented
+        assert (values == other) is True
+        assert (other == values) is True
+        assert (values != other) is False
+        assert (other != values) is False
+
+    different: collections.UserDict[int, int] = collections.UserDict({1: 3})
+    assert (values == different) is False
+    assert (different == values) is False
+    assert (values != different) is True
+
+
+@pytest.mark.parametrize(
     'dict_type', [containers.CastedDict, containers.LazyCastedDict]
 )
 def test_casted_dict_equals_itself_with_nan(dict_type: CastedDictType) -> None:

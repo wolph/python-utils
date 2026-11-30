@@ -683,6 +683,19 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         _take_stored(items, self)
         return items
 
+    def _comparable(self) -> dict[KT, VT]:
+        """
+        Returns the dictionary that `==` compares for this one.
+
+        The base class stores the values that a read returns, so it is
+        compared itself. A subclass that casts when a value is read
+        overrides this method.
+
+        Returns:
+            dict[KT, VT]: This dictionary.
+        """
+        return self
+
     def _copy_raw(self) -> 'typing_extensions.Self':
         """
         Creates a dictionary of the same class with the same stored items.
@@ -809,9 +822,12 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         """
         Compares the items as a read returns them with another mapping.
 
-        A dictionary that casts when a value is read casts every value for
-        the comparison, so the error of a value cast that refuses a stored
-        value is raised here as it is by a read.
+        A dictionary that stores the values that a read returns, such as a
+        `CastedDict`, is compared by the comparison of `dict` itself, which
+        looks its stored entries up by the hashes they were stored with, as
+        in 4.2.2. A dictionary that casts when a value is read casts every
+        value for the comparison, see `_comparable`, so the error of a value
+        cast that refuses a stored value is raised here as it is by a read.
 
         The interpreter calls this method only when the comparison reaches
         it. For `other == d` it tries the `__eq__` of `other` first, unless
@@ -839,18 +855,26 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         if not isinstance(other, collections.abc.Mapping):
             return NotImplemented
 
-        mine: dict[KT, VT] = self._cast_items()
+        mine: dict[KT, VT] = self._comparable()
+        theirs: object = typing.cast(object, other)
         if other is self:
-            same: dict[KT, VT] = mine
-            return mine == same
-
-        if isinstance(other, CastedDictBase):
+            theirs = mine
+        elif isinstance(other, CastedDictBase):
             casted: CastedDictBase[object, object] = typing.cast(
                 'CastedDictBase[object, object]', other
             )
-            return mine == casted._cast_items()
+            theirs = casted._comparable()
 
-        return mine == other
+        if mine is self:
+            # The stored entries, compared by `dict` itself. It returns
+            # NotImplemented for a mapping that is no `dict`, which leaves
+            # the comparison to that mapping, as in 4.2.2.
+            compare: collections.abc.Callable[[object, object], bool] = vars(
+                dict
+            )['__eq__']
+            return compare(self, theirs)
+
+        return mine == theirs
 
     def __ne__(self, other: object) -> bool:
         """
@@ -1175,6 +1199,17 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         stored: collections.abc.ItemsView[KT, typing.Any] = super().items()
         return {key: self._cast_read_value(value) for key, value in stored}
+
+    def _comparable(self) -> dict[KT, VT]:
+        """
+        Returns the items with their cast values for `==`, see
+        `_cast_items`.
+
+        Returns:
+            dict[KT, VT]: A new dictionary with the stored keys and the
+                values that a read returns.
+        """
+        return self._cast_items()
 
     def _cast_lookup_key(self, key: typing.Any) -> typing.Any:
         """
