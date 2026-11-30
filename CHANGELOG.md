@@ -242,31 +242,38 @@
   holds `r`, `l[1:2] = [r]` on `UniqueList(a, b, on_duplicate='raise')`
   stored `[a, r]` in 4.2.2, raised and left `b` a member. It now stores
   `[a, r]` with `a` and `r` as the members.
-- Update the membership of a `UniqueList` before the list in an item
-  assignment, a deletion, `pop` and `remove`, as slice assignment, `insert`
-  and `append` do. 4.2.2 wrote the list first. With `a`, `b` and `c` three
-  items of the same hash and an `__eq__` of `a` that raises once the list
-  holds two items, `del l[1]`, `del l[1:2]`, `l.pop(1)` and `l.remove(b)` on
-  `UniqueList(a, b, c, on_duplicate='raise')` left `[a, c]` in 4.2.2 with
-  `b` still a member, so `l.append(b)` raised `ValueError`. They now leave
-  `a` and `c` as the members. `l[1] = r` with an `__eq__` of `a` that raises
-  once position 1 holds `r` left `b` a member in the same way, and now
-  leaves `a`, `r` and `c`. A list base after `UniqueList` that refuses the
-  write gets the membership back as it was. Item assignment, a deletion,
-  `pop`, `remove` and `insert` hash every item they add or remove once, in
-  a set of its own, and change the membership with the hashes that set
-  stored. A write that fails or is interrupted takes the membership back
-  with those hashes, without calling `__hash__` again, and its error is the
-  one that is raised. Taking the membership back by hashing the item
-  again, as `insert` did in 4.2.2, could raise and replace the error of the
-  write, or leave the item out of the membership. An `__eq__` that the set
-  calls for two items of the same hash can still raise while the write is
-  taken back. That error is attached to the error of the write as its
-  `__context__`. `remove` searches the stored
-  items once, as `list.remove` does, and deletes the item it finds by its
-  position, so such a list base sees a deletion where 4.2.2 called its
-  `remove`. The error of a comparison is raised as it is, a `StopIteration`
-  included, and a value that is not in the list raises the error of `list.remove`, as in 4.2.2.
+- Keep the list and the membership of a `UniqueList` in step when a write
+  fails or a comparison raises. Every item that an item assignment, a
+  deletion, `insert`, `pop` or `remove` adds or removes is hashed once
+  before the list is written, in a set of its own. A write of one item
+  changes the list first and the membership after it, with the hashes that
+  set stored, so no `__hash__` runs after the list changed. When that
+  change raises, which an `__eq__` that the set calls for two items of the
+  same hash can do, the write of the list is taken back by position, which
+  hashes and compares nothing, and the error of the comparison is raised.
+  With `a`, `b` and `c` three items of the same hash and an `__eq__` of `a`
+  that raises once the list holds two items, `del l[1]`, `l.pop(1)` and
+  `l.remove(b)` on `UniqueList(a, b, c, on_duplicate='raise')` left
+  `[a, c]` in 4.2.2 with `b` still a member and no error, so `l.append(b)`
+  raised `ValueError`. They now raise the error of the `__eq__` and leave
+  `[a, b, c]` with all three as members. `l[1] = r` with an `__eq__` of `a`
+  that raises once position 1 holds `r` left `b` a member in the same way,
+  and now raises and leaves `[a, b, c]`. The deletion of a slice builds the
+  membership without its items before the list is written and installs it
+  after, so `del l[1:2]` leaves `[a, c]` with `a` and `c` as the members.
+  A list base after `UniqueList` that refuses a write leaves the membership
+  as it was. `insert` added the value to the membership before the list in
+  4.2.2 and took it out again by hashing it, which could raise, replace the
+  error of the write and leave the value a member that `in` found and a
+  retry refused. An item assignment takes the old item out of the
+  membership before the new one enters it. When the new one cannot enter,
+  because an `__eq__` answers otherwise than in the check for a duplicate,
+  the old item is back in the list and no longer a member, which is not
+  supported. `remove` searches the stored items once, as `list.remove`
+  does, and deletes the item it finds by its position, so such a list base
+  sees a deletion where 4.2.2 called its `remove`. The error of a
+  comparison is raised as it is, a `StopIteration` included, and a value
+  that is not in the list raises the error of `list.remove`, as in 4.2.2.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
