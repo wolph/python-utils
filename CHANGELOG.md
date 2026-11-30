@@ -30,7 +30,9 @@
   conversion to local time needs to call `astimezone()` first. A `datetime`
   subclass goes through the same arithmetic, so `format_time` no longer
   calls `timestamp()` or `fromtimestamp()` and an error from the operators
-  of the subclass is raised unchanged.
+  of the subclass is raised unchanged. That includes a result before the
+  first datetime: `datetime.datetime.min` is only returned where the
+  subtraction of `datetime.datetime` itself would run.
 - Reject a precision in `format_time` that is not a positive `timedelta`,
   before the timestamp is looked at. `format_time(1.234,
   datetime.timedelta(0))` raised `ZeroDivisionError` in 4.2.2 and now raises
@@ -41,10 +43,13 @@
   all for `format_time(None, 1)`, and now always raises `TypeError`.
   `format_time(datetime.timedelta.min, datetime.timedelta(days=7))` raised
   `OverflowError` and now returns `'-999999999 days, 0:00:00'`, the smallest
-  timedelta. An `OverflowError` that the `%` or `-` of a `timedelta`
-  subclass raises itself is still passed on, as in 4.2.2. Both checks
-  compare the plain values of a subclass and never call its ordering, so
-  `format_time` still asks a `timedelta` subclass for `%` and `-` only. One
+  timedelta. That value is only returned where the subtraction of
+  `datetime.timedelta` itself would run. A `timedelta` subclass with a `-`
+  of its own, or a remainder whose own reflected `-` Python asks first, is
+  subtracted as in 4.2.2, and an `OverflowError` that it or the `%` of the
+  subclass raises is still passed on. Both checks compare the plain values
+  of a subclass and never call its ordering, so `format_time` still asks a
+  `timedelta` subclass for `%` and `-` only. One
   whose `<` raises `TypeError` or always returns `True` formats
   `seconds=1` as `'0:00:01'`, as in 4.2.2, and a precision subclass is
   positive or not by its value, whatever its `<=` returns.
