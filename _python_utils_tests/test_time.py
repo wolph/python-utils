@@ -13,7 +13,7 @@ import time
 import pytest
 
 import python_utils
-from _python_utils_tests import clock
+from _python_utils_tests import clock, tasks
 from python_utils import types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
@@ -1086,11 +1086,14 @@ async def test_aio_generator_timeout_detector_infinite_timeout_cancels() -> (
     )
     assert await detector.__anext__() == 0
     consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
-    await started.wait()
-    consumer.cancel()
+    try:
+        await tasks.wait_until_started(started, consumer)
+        consumer.cancel()
 
-    with pytest.raises(asyncio.CancelledError):
-        await consumer
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+    finally:
+        await tasks.finish(consumer)
 
 
 @pytest.mark.asyncio
@@ -1113,23 +1116,74 @@ async def test_aio_generator_timeout_detector_total_timeout_between_items(
         )
     )
     consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
-    await started.wait()
-    # The total timeout has passed while the first read is still waiting.
-    # It is checked before the next read, which never comes.
-    fake_clock.sleep(5)
-    for _ in range(10):
-        await asyncio.sleep(0)
+    try:
+        await tasks.wait_until_started(started, consumer)
+        # The total timeout has passed while the first read is still
+        # waiting. It is checked before the next read, which never comes.
+        fake_clock.sleep(5)
+        for _ in range(10):
+            await asyncio.sleep(0)
 
-    assert not consumer.done()
-    consumer.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await consumer
+        assert not consumer.done()
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+    finally:
+        await tasks.finish(consumer)
 
     # A finite `timeout` is what ends such a read.
     with pytest.raises(asyncio.TimeoutError):
         await python_utils.aio_generator_timeout_detector(
             silent(), timeout=0.01, total_timeout=1
         ).__anext__()
+
+
+@pytest.mark.asyncio
+async def test_wait_until_started_raises_early_failure_of_consumer() -> None:
+    """Raise the error of a consumer that fails before its source starts."""
+
+    async def failing() -> int:
+        """Fail at once, as 4.2.2 did with a timeout beyond the float range."""
+        raise OverflowError('early')
+
+    consumer: asyncio.Task[int] = asyncio.ensure_future(failing())
+    try:
+        with pytest.raises(OverflowError, match='early'):
+            await tasks.wait_until_started(asyncio.Event(), consumer)
+    finally:
+        await tasks.finish(consumer)
+
+
+@pytest.mark.asyncio
+async def test_wait_until_started_fails_without_start_in_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail the test when neither the source starts nor the consumer ends."""
+    monkeypatch.setattr(tasks, 'START_BOUND', 0.01)
+    consumer: asyncio.Task[bool] = asyncio.ensure_future(
+        asyncio.Event().wait()
+    )
+    try:
+        with pytest.raises(pytest.fail.Exception, match='did not begin'):
+            await tasks.wait_until_started(asyncio.Event(), consumer)
+        assert not consumer.done()
+    finally:
+        await tasks.finish(consumer)
+
+    assert consumer.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_wait_until_started_fails_when_consumer_returns() -> None:
+    """Fail the test when the consumer returns before its source starts."""
+
+    async def returning() -> int:
+        """Return at once."""
+        return 0
+
+    consumer: asyncio.Task[int] = asyncio.ensure_future(returning())
+    with pytest.raises(pytest.fail.Exception, match='returned 0'):
+        await tasks.wait_until_started(asyncio.Event(), consumer)
 
 
 #: Every way to say that there is no timeout.

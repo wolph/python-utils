@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import python_utils
+from _python_utils_tests import tasks
 from python_utils import types
 
 
@@ -363,19 +364,18 @@ async def test_abatcher_infinite_interval_cancellation() -> None:
     consumer: asyncio.Task[types.List[int]] = asyncio.create_task(
         batcher.__anext__()
     )
-    waiting: asyncio.Task[bool] = asyncio.create_task(started.wait())
-    # A batcher that fails on its interval ends the consumer here, and the
-    # source never starts.
-    await asyncio.wait(
-        {consumer, waiting}, return_when=asyncio.FIRST_COMPLETED
-    )
-    waiting.cancel()
-    assert not consumer.done()
-    consumer.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await consumer
+    try:
+        # A batcher that fails on its interval ends the consumer here, and
+        # the source never starts.
+        await tasks.wait_until_started(started, consumer)
+        assert not consumer.done()
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+    finally:
+        await tasks.finish(consumer)
 
-    assert asyncio.all_tasks() - {waiting} == before
+    assert asyncio.all_tasks() == before
     assert closed == ['closed']
 
 
