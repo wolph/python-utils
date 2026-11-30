@@ -315,7 +315,7 @@ def _class_namespace(klass: type) -> types.MappingProxyType[str, object]:
     return namespace
 
 
-def _defining_class(klass: type, name: str) -> type:
+def _defining_class(klass: type, name: str, after: type | None = None) -> type:
     """
     Returns the class whose own namespace provides an attribute of a class.
 
@@ -327,15 +327,22 @@ def _defining_class(klass: type, name: str) -> type:
         klass (type): The class to look the attribute up on.
         name (str): The name of the attribute, which a base of every class
             this module looks at defines.
+        after (type | None, optional): Look only at the classes that follow
+            this one in the method resolution order of `klass`, as `super()`
+            in a method of this class does. Defaults to every class.
 
     Returns:
         type: The first class in the method resolution order of `klass`
             whose namespace holds `name`.
     """
+    chain: collections.abc.Iterator[type] = iter(_class_chain(klass))
+    if after is not None:
+        chain = itertools.dropwhile(lambda base: base is not after, chain)
+        # The class itself.
+        next(chain)
+
     owner: type = next(
-        filter(
-            lambda base: name in _class_namespace(base), _class_chain(klass)
-        )
+        filter(lambda base: name in _class_namespace(base), chain)
     )
     return owner
 
@@ -2243,7 +2250,9 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         `__iter__` or `__reversed__` of a subclass does not change what a
         slice holds. A subclass that overrides `__getitem__` decides what
         the item at a position is. Its slices are read through that
-        method, one lookup per item.
+        method, one lookup per item. So does a base after this class with
+        a `__getitem__` of its own, which an index reaches as well: its
+        slices are read one lookup per item, as an index reads them.
 
         Args:
             start (int): The first position, as `slice.indices` returns it.
@@ -2261,13 +2270,17 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             lookup = self.__getitem__
             return map(lookup, positions)
 
-        if len(positions) <= 1:
-            # At most one lookup. This also covers a step that is too large
-            # for `itertools.islice`, which can never select a second item.
+        base: type[collections.deque[T]] = collections.deque
+        if (
+            len(positions) <= 1
+            or _defining_class(type(self), '__getitem__', SliceableDeque)
+            is not base
+        ):
+            # The lookup of an index. At most one lookup covers a step that
+            # is too large for `itertools.islice`, which can never select a
+            # second item.
             lookup = super().__getitem__
             return [lookup(position) for position in positions]
-
-        base: type[collections.deque[T]] = collections.deque
 
         if step > 0:
             return itertools.islice(base.__iter__(self), start, stop, step)

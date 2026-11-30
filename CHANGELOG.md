@@ -150,8 +150,9 @@
   stop and step, as before. A subclass that overrides `__getitem__` keeps
   the lookup per item, so its slices hold what its own lookup returns,
   also when a metaclass reports the `__getitem__` of `SliceableDeque` for
-  it. The
-  parts of the slice are read before the length of the deque, so a part
+  it. So does a deque base after `SliceableDeque` with a `__getitem__` of
+  its own, which an index reaches through `super()`: every item of a slice
+  goes through it, as in 4.2.2. The parts of the slice are read before the length of the deque, so a part
   whose `__index__` method changes the deque gives the slice of the deque
   as it is after that, where 4.2.2 looked up positions of the old length
   and could raise `IndexError`.
