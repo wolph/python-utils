@@ -2302,8 +2302,20 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         # `__index__` of the index raises is not about the size of the
         # result and is passed on as it is.
         position: int = operator.index(index)
-        try:
+        base: type[collections.deque[T]] = collections.deque
+        if (
+            _defining_class(type(self), '__getitem__', SliceableDeque)
+            is not base
+        ):
+            # A base after this class looks the item up, and its errors
+            # are its own, as they are for a slice.
             return super().__getitem__(position)
+
+        lookup: collections.abc.Callable[[SliceableDeque[T], int], T] = vars(
+            base
+        )['__getitem__']
+        try:
+            return lookup(self, position)
         except OverflowError as error:
             # A plain deque reports an index that does not fit the index
             # size as out of range. The method call above does not.

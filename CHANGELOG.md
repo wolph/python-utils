@@ -169,7 +169,8 @@
   same message, so an `except IndexError` around a lookup missed it. Only
   the size of the index is reported that way: an `OverflowError` that the
   `__index__` method of an index raises itself still comes through as it
-  is.
+  is, and so does one that a deque base after `SliceableDeque` with a
+  `__getitem__` of its own raises, for an index as for a slice.
 - Compare a `SliceableDeque` with a set by its items and their number.
   `SliceableDeque([1, 1, 2]) == {1, 2}` was `True` in 4.2.2 and is now
   `False`, because a deque that repeats an item is not a set of two items.
