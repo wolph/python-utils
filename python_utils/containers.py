@@ -1568,7 +1568,9 @@ class UniqueList(list[HT]):
       write and taken out after it with those stored hashes. When that
       raises or does not find them, the membership is built again from
       the items the list keeps, and when that raises as well it stays as
-      it was, see `_released`.
+      it was, see `_released`. A list base after this class with a `pop`
+      of its own decides which item `pop` removes, and the item it returns
+      is hashed after the write, see `_pop_through_base`.
 
     Slice assignment builds the new membership before the list is written
     and installs it after, and `sort` raises when it has to build the
@@ -1936,7 +1938,9 @@ class UniqueList(list[HT]):
 
         The item leaves the list first and the membership after that, see
         `_remove_at`. An index that the list refuses is passed on to the
-        list, which raises its own error.
+        list, which raises its own error. A base between this class and
+        `list` with a `pop` of its own decides which item leaves, see
+        `_pop_through_base`.
 
         Args:
             index (typing.SupportsIndex, optional): The index to pop.
@@ -1946,6 +1950,14 @@ class UniqueList(list[HT]):
             HT: The removed item.
         """
         index = _resolved_index(index)
+        # This class itself has `list` as its only base, so only a subclass
+        # can put another `pop` between them.
+        if (
+            type(self) is not UniqueList
+            and _defining_class(type(self), 'pop', UniqueList) is not list
+        ):
+            return self._pop_through_base(index)
+
         length: int = vars(list)['__len__'](self)
         if not isinstance(index, int) or not -length <= index < length:
             return super().pop(index)
@@ -1957,6 +1969,34 @@ class UniqueList(list[HT]):
             position, lookup(self, position), lambda: parent.pop(position)
         )
         return value
+
+    def _pop_through_base(self, index: typing.SupportsIndex) -> HT:
+        """
+        Pops an item through the `pop` of a base after this class.
+
+        That `pop` gets the index as it was given, read once, and decides
+        which item leaves the list. The item it returns then leaves the
+        membership, as in 4.2.2, see `_released`. It is hashed after the
+        write, because it is not known before. An error of that hash
+        rebuilds the membership from the items the list stores, and an
+        error that is not an `Exception` is passed on after the rebuild.
+
+        Args:
+            index (typing.SupportsIndex): The index, read once.
+
+        Returns:
+            HT: The item that the `pop` of the base returned.
+        """
+        popped: HT = super().pop(index)
+        leaving: set[HT] | None
+        try:
+            leaving = self._leaving([popped])
+        except BaseException:
+            self._rebuild()
+            raise
+
+        self._released(leaving)
+        return popped
 
     def remove(self, value: HT) -> None:
         """
