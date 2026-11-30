@@ -503,6 +503,72 @@ def test_logurud_keywords_of_an_override_format_the_message(
     assert [record['message'] for record in records] == ['for a']
 
 
+class LevelKeyword(loguru.Logurud):
+    """A class whose keyword has the name of the level parameter of loguru.
+
+    ``Logger.log`` of loguru takes the level as ``_Logger__level`` after
+    name mangling, and the severity methods such as ``Logger.info`` have
+    no such parameter, so 4.2.2 logged ``info('ready')`` with this keyword.
+    """
+
+    @classmethod
+    def _log_kwargs(
+        cls,
+        exc_info: typing.Any,
+        stack_info: bool,
+        stacklevel: int,
+        extra: collections.abc.Mapping[str, object] | None,
+    ) -> dict[str, typing.Any]:
+        """Return the keyword with the name of the level parameter."""
+        return {'_Logger__level': 'tenant'}
+
+
+def test_logurud_translated_call_with_the_keyword_of_a_level(
+    records: list[typing.Any],
+) -> None:
+    """Translate a severity call through its own loguru method.
+
+    A call with ``exc_info``, ``extra`` or ``%`` arguments went to the
+    generic ``Logger.log`` of loguru, whose level parameter collided with
+    the keyword of the override, so the call raised ``TypeError`` where
+    ``info('ready')`` logged (S16, review PR4-R6-05). Each severity
+    method now uses its own loguru method, and ``exception`` uses
+    ``error``.
+    """
+    LevelKeyword.info('ready')
+    LevelKeyword.info('ready', exc_info=False)
+    LevelKeyword.info('ready', extra={'x': 1})
+    LevelKeyword.debug('%s ready', 'all')
+    LevelKeyword.warning('{} ready', 'all', exc_info=False)
+    LevelKeyword.error('ready', extra={'x': 1})
+    LevelKeyword.critical('%d ready', 1)
+    try:
+        int('eggs')
+    except ValueError:
+        LevelKeyword.exception('ready', extra={'x': 1})
+        LevelKeyword.exception('%s ready', 'all')
+
+    assert [
+        (record['level'].name, record['message']) for record in records
+    ] == [
+        ('INFO', 'ready'),
+        ('INFO', 'ready'),
+        ('INFO', 'ready'),
+        ('DEBUG', 'all ready'),
+        ('WARNING', 'all ready'),
+        ('ERROR', 'ready'),
+        ('CRITICAL', '1 ready'),
+        ('ERROR', 'ready'),
+        ('ERROR', 'all ready'),
+    ]
+    assert [record['extra']['_Logger__level'] for record in records] == [
+        'tenant'
+    ] * 9
+    assert [record['exception'] is not None for record in records] == [
+        False
+    ] * 7 + [True, True]
+
+
 def test_logurud_keywords_of_an_override_format_a_message_object(
     records: list[typing.Any],
 ) -> None:

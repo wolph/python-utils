@@ -59,6 +59,11 @@ _EXCEPTION_FRAMES: int = int(sys.version_info < (3, 11))
 #: Frames between the `loguru` call in ``Logurud._emit`` and the caller of a
 #: log method: ``_emit`` itself and the log method.
 _DEPTH: int = 2
+#: The `loguru` method that ``Logurud._emit`` calls: the severity method of
+#: the same name, or the generic ``log`` for ``Logurud.log``.
+_Method: typing.TypeAlias = typing.Literal[
+    'debug', 'info', 'warning', 'error', 'critical', 'log'
+]
 
 
 def _render(
@@ -341,7 +346,8 @@ class Logurud(logger_module.LoggerBase):
     @classmethod
     def _emit(
         cls,
-        level: int | str,
+        method: _Method,
+        level: tuple[int | str, ...],
         msg: object,
         args: tuple[object, ...],
         exc_info: _ExcInfoType,
@@ -358,6 +364,13 @@ class Logurud(logger_module.LoggerBase):
         log method does not hand on itself. The options of ``opt()`` are
         set here, which resets the ones of a logger from the class body.
 
+        The severity methods call the `loguru` method of the same name and
+        ``exception`` calls ``error``, as their forwarded calls do, so a
+        keyword of ``_log_kwargs`` that has the name of a parameter of the
+        generic ``Logger.log``, such as ``_Logger__level``, reaches the
+        record as it does for a forwarded call. Only ``Logurud.log`` calls
+        ``Logger.log``.
+
         Nothing is converted or formatted here. A message that `loguru`
         can take as it is, goes to `loguru` as it is, with its template.
         A ``%`` message with arguments and a message object with arguments
@@ -367,7 +380,9 @@ class Logurud(logger_module.LoggerBase):
         ``str()``.
 
         Args:
-            level: The `loguru` level name, or a level number.
+            method: The name of the `loguru` method to call.
+            level: The level for ``Logger.log``, as its only item, and
+                empty for a severity method.
             msg: The message.
             args: The positional arguments for the message.
             exc_info: The exception to attach, in any form that `logging`
@@ -387,9 +402,10 @@ class Logurud(logger_module.LoggerBase):
 
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):
-            target.opt(depth=_DEPTH, exception=exception).log(
-                level, msg, *args, **keywords
+            log: collections.abc.Callable[..., None] = getattr(
+                target.opt(depth=_DEPTH, exception=exception), method
             )
+            log(*level, msg, *args, **keywords)
             return
 
         def render() -> str:
@@ -399,9 +415,10 @@ class Logurud(logger_module.LoggerBase):
         lazy: dict[str, collections.abc.Callable[[], object]] = {
             key: _as_is(value) for key, value in keywords.items()
         }
-        target.opt(depth=_DEPTH, exception=exception, lazy=True).log(
-            level, '{}', render, **lazy
+        lazy_log: collections.abc.Callable[..., None] = getattr(
+            target.opt(depth=_DEPTH, exception=exception, lazy=True), method
         )
+        lazy_log(*level, '{}', render, **lazy)
 
     @decorators.wraps_classmethod(logging.Logger.debug)
     @classmethod
@@ -421,7 +438,7 @@ class Logurud(logger_module.LoggerBase):
         if _is_forwarded(msg, args, exc_info, extra):
             cls.logger.debug(msg, *args, **keywords)
         else:
-            cls._emit('DEBUG', msg, args, exc_info, extra, keywords)
+            cls._emit('debug', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.info)
     @classmethod
@@ -441,7 +458,7 @@ class Logurud(logger_module.LoggerBase):
         if _is_forwarded(msg, args, exc_info, extra):
             cls.logger.info(msg, *args, **keywords)
         else:
-            cls._emit('INFO', msg, args, exc_info, extra, keywords)
+            cls._emit('info', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.warning)
     @classmethod
@@ -461,7 +478,7 @@ class Logurud(logger_module.LoggerBase):
         if _is_forwarded(msg, args, exc_info, extra):
             cls.logger.warning(msg, *args, **keywords)
         else:
-            cls._emit('WARNING', msg, args, exc_info, extra, keywords)
+            cls._emit('warning', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.error)
     @classmethod
@@ -481,7 +498,7 @@ class Logurud(logger_module.LoggerBase):
         if _is_forwarded(msg, args, exc_info, extra):
             cls.logger.error(msg, *args, **keywords)
         else:
-            cls._emit('ERROR', msg, args, exc_info, extra, keywords)
+            cls._emit('error', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.critical)
     @classmethod
@@ -501,7 +518,7 @@ class Logurud(logger_module.LoggerBase):
         if _is_forwarded(msg, args, exc_info, extra):
             cls.logger.critical(msg, *args, **keywords)
         else:
-            cls._emit('CRITICAL', msg, args, exc_info, extra, keywords)
+            cls._emit('critical', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.exception)
     @classmethod
@@ -526,7 +543,7 @@ class Logurud(logger_module.LoggerBase):
         if exc_info is True and _is_forwarded(msg, args, None, extra):
             cls.logger.exception(msg, *args, **keywords)
         else:
-            cls._emit('ERROR', msg, args, exc_info, extra, keywords)
+            cls._emit('error', (), msg, args, exc_info, extra, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.log)
     @classmethod
@@ -571,7 +588,7 @@ class Logurud(logger_module.LoggerBase):
         if _is_forwarded(msg, args, exc_info, extra):
             cls.logger.log(name, msg, *args, **keywords)
         else:
-            cls._emit(name, msg, args, exc_info, extra, keywords)
+            cls._emit('log', (name,), msg, args, exc_info, extra, keywords)
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
