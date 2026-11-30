@@ -2159,6 +2159,43 @@ def test_remap_decimal_exact_recovery_of_a_zero(
     assert str(result) == expected
 
 
+@pytest.mark.parametrize(
+    'rounding',
+    [decimal.ROUND_HALF_EVEN, decimal.ROUND_CEILING, decimal.ROUND_FLOOR],
+)
+@pytest.mark.parametrize('sign', [0, 1], ids=['zero', 'negative zero'])
+def test_remap_decimal_wide_pass_keeps_the_sign_of_a_zero(
+    sign: int, rounding: str
+) -> None:
+    """Keep the sign of a zero from the wide pass (C5, CVF-R6-02).
+
+    ``1E+1000`` overflows the context and is too far from the zeros for the
+    exact recovery, so the wide pass answers. Its zero has the sign of the
+    4.2.2 arithmetic, which ``caller.plus`` would clear for ``-0`` in every
+    rounding but ``ROUND_FLOOR``. That is the sign that the exact recovery
+    gives to the same call with ``1E+10``, which is near enough for it:
+    ``-0`` for a negative zero, and with ``ROUND_FLOOR`` also for a zero,
+    because ``0 - 0`` is ``-0`` there.
+    """
+    zero: decimal.Decimal = decimal.Decimal((sign, (0,), 0))
+    with decimal.localcontext(_small_context(rounding)) as context:
+        result: decimal.Decimal = converters.remap(
+            zero, 0, decimal.Decimal('1E+1000'), zero, 1
+        )
+        flags: set[str] = _raised(context)
+        exact: decimal.Decimal = converters.remap(
+            zero, 0, decimal.Decimal('1E+10'), zero, 1
+        )
+
+    negative: bool = bool(sign) or rounding == decimal.ROUND_FLOOR
+    assert result.is_zero()
+    assert result.is_signed() == negative
+    assert exact.is_zero()
+    assert exact.is_signed() == negative
+    # The exponent of the zero is clamped, as for any other operation.
+    assert flags == {'Clamped', 'Rounded'}
+
+
 def test_remap_decimal_exact_recovery_beyond_the_widest_range() -> None:
     """Leave an exact product beyond ``MAX_EMAX`` to the wide pass (C5).
 
