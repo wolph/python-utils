@@ -154,27 +154,28 @@ def _restore_attributes(
             setattr(instance, name, value)
 
 
-def _take_back(
-    error: BaseException, step: collections.abc.Callable[[], object]
+def _settle(
+    change: collections.abc.Callable[[], object],
+    undo: collections.abc.Callable[[], object],
 ) -> None:
     """
-    Runs a step that takes a failed write back and keeps its error.
+    Changes the membership of a list after its write, or takes the write back.
 
-    The error of the write is the one that is passed on. An error of the
-    step, which can come from an `__eq__` that a set calls on a hash
-    collision, is attached to it as its `__context__`, in front of the
-    context it had.
+    `change` is a single change of a set, which happens completely or not
+    at all. When it raises, `undo` takes the write of the list back by
+    position, with the methods of `list` itself, and the error of the
+    change is raised as it is. Taking a write back hashes and compares
+    nothing, so no method of an item runs for it.
 
     Args:
-        error (BaseException): The error of the write, which the caller
-            raises after this.
-        step (Callable[[], object]): Takes the write back.
+        change (Callable[[], object]): Changes the membership set.
+        undo (Callable[[], object]): Takes the write of the list back.
     """
     try:
-        step()
-    except BaseException as failure:
-        failure.__context__ = error.__context__
-        error.__context__ = failure
+        change()
+    except BaseException:
+        undo()
+        raise
 
 
 def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
@@ -1519,13 +1520,19 @@ class UniqueList(list[HT]):
     `ValueError`, when the list is created or, for a value that a subclass
     sets on the class, when the list reads it.
 
-    Item assignment, slice assignment, deletion, `insert`, `append`,
-    `extend`, `pop` and `remove` update the membership before the list.
-    An item is hashed once for that, and a write that fails takes the
-    membership back with the hashes the set stored, see `_withdraw`. A
+    Every item that a write adds or removes is hashed before the list is
+    written. Item assignment, the deletion of one item, `insert`, `pop`
+    and `remove` write the list first and change the membership after it,
+    with the hashes stored before, see `_remove_at`. When that change
+    raises, which only an `__eq__` that a set calls for two items of the
+    same hash can do, the write of the list is taken back by position and
+    the error is raised, see `_settle`. Taking it back hashes and compares
+    nothing. Slice assignment and the deletion of a slice build the new
+    membership before the list is written and install it after. A
     `__hash__` or `__eq__` method of an item that changes the list while
-    one of them writes it is not supported. The list and its membership
-    can then disagree, and the list does not detect it.
+    one of them writes it, or that answers otherwise during the write than
+    it did before it, is not supported. The list and its membership can
+    then disagree, and the list does not detect it.
 
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
@@ -1656,80 +1663,107 @@ class UniqueList(list[HT]):
         """
         return _checked_on_duplicate(self.on_duplicate)
 
-    def _withdraw(
-        self,
-        leaving: list[HT],
-        write: collections.abc.Callable[[list[HT]], None],
-    ) -> collections.abc.Callable[[BaseException], None]:
+    def _leaving(self, items: list[HT]) -> tuple[set[HT], bool]:
         """
-        Takes the items that a write removes out of the membership set.
+        Hashes the items that a write removes, before the list is written.
 
-        This runs before the list is written, so the `__hash__` and `__eq__`
-        methods it calls see the list as it was. The items are put in a set
-        of their own first, which hashes each of them once. That set is
-        checked to be part of the membership and taken out of it with the
-        hashes it stored, and a write that fails puts it back with those
-        hashes as well, so no item is hashed a second time. Only an
-        `__eq__` that the set calls for two items of the same hash can run
-        again, and an error it raises while the write is taken back is
-        attached to the error of the write, see `_take_back`.
-
-        When the items cannot be taken out, because one changed its hash
-        after it was added or its `__hash__` or `__eq__` raises, the set is
-        built from the items the list will hold instead: the items that the
-        list stores, read through the `__iter__` of `list` itself, with
-        `write` applied to that copy. When the build fails as well the set
-        stays as it is. An error that is not an `Exception`, such as
-        `KeyboardInterrupt`, is passed on before anything is written, with
-        the membership as it was.
+        The items are put in a set of their own, which hashes each of them
+        once and stores the hash. The membership is changed with those
+        stored hashes after the write, so no `__hash__` runs after the
+        list changed. Only an `__eq__` that a set calls for two items of
+        the same hash can run there.
 
         Args:
-            leaving (list[HT]): The items that the write removes.
+            items (list[HT]): The items that the write removes.
+
+        Returns:
+            tuple[set[HT], bool]: The items, and whether all of them are
+                members. They are not when one changed its hash after it was
+                added, or when its `__hash__` or `__eq__` raises an
+                `Exception`. The membership is then built from the items
+                the list will hold, see `_rebuilt`.
+        """
+        try:
+            leaving: set[HT] = set(items)
+            return leaving, leaving.issubset(self._set)
+        except Exception:
+            return set(), False
+
+    def _rebuilt(
+        self, write: collections.abc.Callable[[list[HT]], None]
+    ) -> set[HT]:
+        """
+        Builds the membership of the items the list will hold.
+
+        The items are those that the list stores, read through the
+        `__iter__` of `list` itself, with `write` applied to that copy.
+        This runs before the list is written, and the set it returns is
+        installed after the write. When the build fails the membership
+        stays as it is.
+
+        Args:
             write (Callable[[list[HT]], None]): Applies the write to a plain
                 list.
 
         Returns:
-            Callable[[BaseException], None]: Puts the membership back as it
-                was, for a write that fails with the given error.
+            set[HT]: The new membership set, or the current one when the
+                build fails.
         """
         members: set[HT] = self._set
-        delta: set[HT] = set()
-        found: bool
-        try:
-            delta = set(leaving)
-            found = delta.issubset(members)
-        except Exception:
-            found = False
-
-        if found:
-            try:
-                members.difference_update(delta)
-            except BaseException as error:
-                _take_back(error, lambda: members.update(delta))
-                if not isinstance(error, Exception):
-                    raise
-
-                found = False
-
-        if found:
-
-            def put_back(error: BaseException) -> None:
-                """Put the removed items back with their stored hashes."""
-                _take_back(error, lambda: members.update(delta))
-
-            return put_back
-
         base: type[list[HT]] = list
         with contextlib.suppress(Exception):
             items: list[HT] = list(base.__iter__(self))
             write(items)
-            self._set = set(items)
+            members = set(items)
 
-        def restore(error: BaseException) -> None:
-            """Put the set back that was there before the build."""
-            self._set = members
+        return members
 
-        return restore
+    def _remove_at(
+        self,
+        position: int,
+        item: HT,
+        delete: collections.abc.Callable[[], _T1],
+    ) -> _T1:
+        """
+        Removes a single item from the list and then from the membership.
+
+        The item is hashed before the list is written, see `_leaving`.
+        `delete` writes the list, and the item then leaves the membership
+        with its stored hash. When that raises, the item goes back to its
+        position in the list and the error is raised, see `_settle`. An
+        item that cannot be found in the membership is removed by building
+        it again, see `_rebuilt`.
+
+        Args:
+            position (int): The position of the item, not negative.
+            item (HT): The item the list stores at that position.
+            delete (Callable[[], _T1]): Removes the item from the list.
+
+        Returns:
+            _T1: What `delete` returns.
+        """
+        leaving: set[HT]
+        found: bool
+        leaving, found = self._leaving([item])
+        if not found:
+
+            def write(items: list[HT]) -> None:
+                """Remove the item from a plain list."""
+                del items[position]
+
+            rebuilt: set[HT] = self._rebuilt(write)
+            result: _T1 = delete()
+            self._set = rebuilt
+            return result
+
+        members: set[HT] = self._set
+        removed: _T1 = delete()
+        put_back: typing.Any = vars(list)['insert']
+        _settle(
+            lambda: members.difference_update(leaving),
+            lambda: put_back(self, position, item),
+        )
+        return removed
 
     def insert(self, index: typing.SupportsIndex, value: HT) -> None:
         """
@@ -1752,19 +1786,20 @@ class UniqueList(list[HT]):
             else:
                 return
 
-        # The membership first, right after the check above. Another thread
-        # that inserts the same value in between would get past its own
-        # check as well. The value is hashed once into a set of its own,
-        # and a failed insert takes it out again with that stored hash, see
-        # `_withdraw`.
-        members: set[HT] = self._set
+        # The value is hashed once, into a set of its own, before the list
+        # is written. It enters the membership after the write with that
+        # stored hash, see `_settle`.
         added: set[HT] = {value}
-        members.update(added)
-        try:
-            super().insert(index, value)
-        except BaseException as error:
-            _take_back(error, lambda: members.difference_update(added))
-            raise
+        members: set[HT] = self._set
+        length: int = vars(list)['__len__'](self)
+        super().insert(index, value)
+        # Where `list.insert` put it, within the bounds of the list.
+        position: int = len(range(length)[:index])
+        delete: typing.Any = vars(list)['__delitem__']
+        _settle(
+            lambda: members.update(added),
+            lambda: delete(self, position),
+        )
 
     def append(self, value: HT) -> None:
         """
@@ -1856,8 +1891,8 @@ class UniqueList(list[HT]):
         """
         Removes and returns the item at the given index.
 
-        The item leaves the membership first and the list after that, see
-        `_withdraw`. An index that the list refuses is passed on to the
+        The item leaves the list first and the membership after that, see
+        `_remove_at`. An index that the list refuses is passed on to the
         list, which raises its own error.
 
         Args:
@@ -1874,20 +1909,10 @@ class UniqueList(list[HT]):
 
         position: int = index % length
         lookup: typing.Any = vars(list)['__getitem__']
-
-        def write(items: list[HT]) -> None:
-            """Remove the item from a plain list."""
-            del items[position]
-
-        undo: collections.abc.Callable[[BaseException], None] = self._withdraw(
-            [lookup(self, position)], write
+        parent: typing.Any = super()
+        value: HT = self._remove_at(
+            position, lookup(self, position), lambda: parent.pop(position)
         )
-        try:
-            value: HT = super().pop(position)
-        except BaseException as error:
-            undo(error)
-            raise
-
         return value
 
     def remove(self, value: HT) -> None:
@@ -1898,8 +1923,8 @@ class UniqueList(list[HT]):
         does: an item that is the value itself matches without a
         comparison, and otherwise `item == value` decides, with the item on
         the left. The error of a comparison is passed on as it is. The item
-        that matches leaves the membership first and the list after that,
-        see `_withdraw`. A value that is not in the list raises the error
+        that matches leaves the list first and the membership after that,
+        see `_remove_at`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
 
         Args:
@@ -1933,19 +1958,8 @@ class UniqueList(list[HT]):
         position: int
         item: HT
         position, item = found
-
-        def write(items: list[HT]) -> None:
-            """Remove the item from a plain list."""
-            del items[position]
-
-        undo: collections.abc.Callable[[BaseException], None] = self._withdraw(
-            [item], write
-        )
-        try:
-            super().__delitem__(position)
-        except BaseException as error:
-            undo(error)
-            raise
+        parent: typing.Any = super()
+        self._remove_at(position, item, lambda: parent.__delitem__(position))
 
     def clear(self) -> None:
         """Removes all items from the list."""
@@ -2158,8 +2172,14 @@ class UniqueList(list[HT]):
         """
         Replaces a single item and keeps the membership in sync.
 
-        The old item leaves the membership and the new one enters it before
-        the list is written, see `_withdraw`.
+        Both items are hashed before the list is written, see `_leaving`.
+        After the write the old item leaves the membership and the new one
+        enters it, each with its stored hash. When one of the two raises,
+        the old item goes back to its position in the list and the error
+        is raised, see `_settle`. The old item has left the membership by
+        then when entering the new one raises, which needs an `__eq__` that
+        answers otherwise than it did for the check for a duplicate. That
+        is not supported, see the class.
 
         Args:
             index (typing.SupportsIndex): The index to replace.
@@ -2175,6 +2195,10 @@ class UniqueList(list[HT]):
         index = _resolved_index(index)
         lookup: typing.Any = vars(list)['__getitem__']
         old_value: HT = lookup(self, index)
+        # The position of the old item, for taking the write back. It is
+        # taken right after the lookup, before any method of an item runs.
+        length: int = vars(list)['__len__'](self)
+        position: int = range(length)[index]
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
             if self._duplicate_policy() == 'raise':
@@ -2188,35 +2212,41 @@ class UniqueList(list[HT]):
             super().__setitem__(index, value)
             return
 
-        # The membership first: the old value leaves it, see `_withdraw`,
-        # and the new value enters it for the same reason as in `insert`,
-        # hashed once into a set of its own.
-        position: typing.SupportsIndex = index
+        added: set[HT] = {value}
+        leaving: set[HT]
+        found: bool
+        leaving, found = self._leaving([old_value])
+        if not found:
 
-        def write(items: list[HT]) -> None:
-            """Replace the item in a plain list."""
-            items[position] = value
+            def write(items: list[HT]) -> None:
+                """Replace the item in a plain list."""
+                items[position] = value
 
-        undo: collections.abc.Callable[[BaseException], None] = self._withdraw(
-            [old_value], write
-        )
-        members: set[HT] = self._set
-        added: set[HT] = set()
-        try:
-            added = {value}
-            members.update(added)
+            rebuilt: set[HT] = self._rebuilt(write)
             super().__setitem__(index, value)
-        except BaseException as error:
-            _take_back(error, lambda: members.difference_update(added))
-            undo(error)
-            raise
+            self._set = rebuilt
+            return
+
+        members: set[HT] = self._set
+        super().__setitem__(index, value)
+        assign: typing.Any = vars(list)['__setitem__']
+
+        def put_back() -> None:
+            """Store the old item at its position again."""
+            assign(self, position, old_value)
+
+        # The old item leaves first. Entering the new one then repeats the
+        # comparisons of the check for a duplicate above, no other ones.
+        _settle(lambda: members.difference_update(leaving), put_back)
+        _settle(lambda: members.update(added), put_back)
 
     def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
         """
         Deletes the item(s) at the specified index/indices.
 
-        The items leave the membership first and the list after that, see
-        `_withdraw`.
+        A single item leaves the list first and the membership after that,
+        see `_remove_at`. For a slice the membership without the items is
+        built before the list is written and installed after it.
 
         Args:
             index (typing.SupportsIndex | slice): The index or slice
@@ -2226,29 +2256,59 @@ class UniqueList(list[HT]):
         # lookup and the deletion below select the same items. The items
         # are read from the list itself, as in `_set_slice`.
         lookup: typing.Any = vars(list)['__getitem__']
-        removed: list[HT]
-        if isinstance(index, slice):
-            index = _resolved_slice(index)
-            removed = lookup(self, index)
-        else:
+        parent: typing.Any = super()
+        if not isinstance(index, slice):
             index = _resolved_index(index)
-            removed = [lookup(self, index)]
+            item: HT = lookup(self, index)
+            length: int = vars(list)['__len__'](self)
+            selected: typing.SupportsIndex = index
+            self._remove_at(
+                range(length)[index],
+                item,
+                lambda: parent.__delitem__(selected),
+            )
+            return
 
-        # The membership first, then the list, see `_withdraw`.
-        selected: typing.SupportsIndex | slice = index
+        bounds: slice = _resolved_slice(index)
+        removed: list[HT] = lookup(self, bounds)
 
         def write(items: list[HT]) -> None:
             """Delete the items from a plain list."""
-            del items[selected]
+            del items[bounds]
 
-        undo: collections.abc.Callable[[BaseException], None] = self._withdraw(
-            removed, write
-        )
-        try:
-            super().__delitem__(index)
-        except BaseException as error:
-            undo(error)
-            raise
+        members: set[HT] = self._without(removed, write)
+        super().__delitem__(bounds)
+        self._set = members
+
+    def _without(
+        self,
+        removed: list[HT],
+        write: collections.abc.Callable[[list[HT]], None],
+    ) -> set[HT]:
+        """
+        Builds the membership without the items that a write removes.
+
+        This runs before the list is written. The items are hashed once,
+        see `_leaving`, and the new set is the membership without them,
+        made with their stored hashes. When they cannot be taken out, the
+        set is built from the items the list will hold, see `_rebuilt`.
+
+        Args:
+            removed (list[HT]): The items that the write removes.
+            write (Callable[[list[HT]], None]): Applies the write to a plain
+                list.
+
+        Returns:
+            set[HT]: The membership after the write.
+        """
+        leaving: set[HT]
+        found: bool
+        leaving, found = self._leaving(removed)
+        if found:
+            with contextlib.suppress(Exception):
+                return self._set.difference(leaving)
+
+        return self._rebuilt(write)
 
 
 # Type hinting `collections.deque` does not work consistently between Python

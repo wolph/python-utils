@@ -5000,26 +5000,39 @@ SECOND_ITEM_REMOVALS: list[
     SECOND_ITEM_REMOVALS,
     ids=['delete index', 'delete slice', 'pop', 'remove'],
 )
-def test_unique_list_removal_compares_before_the_write(
+def test_unique_list_removal_with_a_comparison_after_the_write(
     remove: collections.abc.Callable[
         [containers.UniqueList[CollidingTrap], CollidingTrap], object
     ],
 ) -> None:
-    """Take an item out of the membership before it leaves the list."""
+    """Keep the list and its membership in step when a comparison raises."""
     # The three items share a hash, so a lookup of `second` compares it
-    # with `first`, which raises once the list holds two items. Removing
-    # `second` from the membership after the write raised there, and so
-    # did the rebuild from the list that followed. Both were suppressed and
-    # `second` stayed a member, so it could not be added again.
+    # with `first`, which raises once the list holds two items. Up to 4.2.2
+    # that error was suppressed after the write and `second` stayed a
+    # member, so it could not be added again. A single item leaves the
+    # membership after the list (CONT-R6-01): the comparison raises there,
+    # `second` goes back to its position and the error is raised. A slice
+    # builds the membership without `second` before the write.
     first: CollidingTrap = CollidingTrap(1)
     second: CollidingTrap = CollidingTrap(1)
     third: CollidingTrap = CollidingTrap(1)
     values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
         first, second, third, on_duplicate='raise'
     )
+    members: set[CollidingTrap] = vars(values)['_set']
     first.trap = lambda: len(values) == 2
 
-    remove(values, second)
+    if remove is SECOND_ITEM_REMOVALS[1]:
+        remove(values, second)
+    else:
+        with pytest.raises(RuntimeError, match='after the write'):
+            remove(values, second)
+
+        assert list(values) == [first, second, third]
+        assert vars(values)['_set'] is members
+        assert member_ids(values) == sorted(map(id, (first, second, third)))
+        first.trap = lambda: False
+        remove(values, second)
 
     first.trap = lambda: False
     assert list(values) == [first, third]
@@ -5030,8 +5043,11 @@ def test_unique_list_removal_compares_before_the_write(
     assert list(values) == [first, third, second]
 
 
-def test_unique_list_index_assignment_compares_before_the_write() -> None:
-    """Take the replaced item out of the membership before the write."""
+def test_unique_list_index_assignment_with_a_late_comparison() -> None:
+    """Put the replaced item back when a comparison raises after the write."""
+    # The replaced item leaves the membership after the list (CONT-R6-01).
+    # Its lookup compares it with `first`, which raises once position 1
+    # holds the replacement, so the item goes back and the error is raised.
     first: CollidingTrap = CollidingTrap(1)
     second: CollidingTrap = CollidingTrap(1)
     third: CollidingTrap = CollidingTrap(1)
@@ -5039,8 +5055,16 @@ def test_unique_list_index_assignment_compares_before_the_write() -> None:
     values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
         first, second, third, on_duplicate='raise'
     )
+    members: set[CollidingTrap] = vars(values)['_set']
     first.trap = lambda: values[1] is replacement
 
+    with pytest.raises(RuntimeError, match='after the write'):
+        values[1] = replacement
+
+    assert list(values) == [first, second, third]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second, third)))
+    first.trap = lambda: False
     values[1] = replacement
 
     first.trap = lambda: False
@@ -5283,10 +5307,17 @@ class TrippingCollider:
 
 
 class TrippingInsertMixin(list[typing.Any]):
-    """A list base that trips every item and refuses the insert."""
+    """A list base that trips every item and refuses its first insert."""
+
+    refused: bool = False
 
     def insert(self, index: typing.SupportsIndex, value: typing.Any) -> None:
-        """Trip the stored items and the value, then refuse."""
+        """Trip the stored items and the value and refuse, the first time."""
+        if self.refused:
+            super().insert(index, value)
+            return
+
+        self.refused = True
         base: type[list[typing.Any]] = list
         for item in [*base.__iter__(self), value]:
             item.tripped = True
@@ -5300,20 +5331,183 @@ class TrippingInsertUniqueList(
     """A `UniqueList` whose base list trips its items on an insert."""
 
 
-def test_unique_list_failed_take_back_keeps_the_error_of_the_write() -> None:
-    """Raise the error of the write and attach the error of the take back."""
-    # Taking the value back out of the membership compares it with the
-    # stored item of the same hash, which raises by then.
+def test_unique_list_refused_insert_runs_no_comparison() -> None:
+    """Raise the error of a refused insert and leave the membership alone."""
+    # The value entered the membership before the insert, and taking it
+    # out again compared it with the stored item of the same hash, which
+    # raised by then. The value stayed a member, so `in` found it and a
+    # retry was refused as a duplicate. The membership changes after the
+    # list now (CONT-R6-01), and a refused write leaves it as it was.
     first: TrippingCollider = TrippingCollider()
     new: TrippingCollider = TrippingCollider()
     values: containers.UniqueList[typing.Any] = TrippingInsertUniqueList(first)
+    members: set[TrippingCollider] = vars(values)['_set']
     with pytest.raises(OSError, match='refused') as raised:
         values.insert(0, new)
 
-    context: BaseException | None = raised.value.__context__
-    assert isinstance(context, RuntimeError)
-    assert context.args == ('tripped',)
+    assert raised.value.__context__ is None
     assert list(values) == [first]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == [id(first)]
+
+    first.tripped = False
+    new.tripped = False
+    assert new not in values
+    values.insert(0, new)
+    assert list(values) == [new, first]
+    assert member_ids(values) == sorted(map(id, (first, new)))
+
+
+class TrippingWriteMixin(list[typing.Any]):
+    """A list base that trips the items it is given after every write."""
+
+    colliders: tuple[TrippingCollider, ...] = ()
+
+    def trip(self) -> None:
+        """Make the comparisons of the items raise."""
+        item: TrippingCollider
+        for item in self.colliders:
+            item.tripped = True
+
+    def insert(self, index: typing.SupportsIndex, value: typing.Any) -> None:
+        """Insert, then trip."""
+        super().insert(index, value)
+        self.trip()
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Pop, then trip."""
+        value: typing.Any = super().pop(index)
+        self.trip()
+        return value
+
+    @typing.overload
+    def __setitem__(
+        self, indices: typing.SupportsIndex, values: typing.Any
+    ) -> None:
+        """Overload: an integer index."""
+
+    @typing.overload
+    def __setitem__(
+        self, indices: slice, values: collections.abc.Iterable[typing.Any]
+    ) -> None:
+        """Overload: a slice."""
+
+    def __setitem__(
+        self,
+        indices: typing.SupportsIndex | slice,
+        values: typing.Any,
+    ) -> None:
+        """Assign, then trip."""
+        super().__setitem__(indices, values)
+        self.trip()
+
+    def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
+        """Delete, then trip."""
+        super().__delitem__(index)
+        self.trip()
+
+
+class TrippingWriteUniqueList(
+    containers.UniqueList[typing.Any], TrippingWriteMixin
+):
+    """A `UniqueList` whose base list trips its items after a write."""
+
+
+#: Single-item writes to ``[first, second]`` with ``new`` at hand, and the
+#: items they leave.
+TRIPPED_WRITES: dict[
+    str,
+    tuple[
+        collections.abc.Callable[
+            [containers.UniqueList[typing.Any], TrippingCollider], object
+        ],
+        collections.abc.Callable[
+            [TrippingCollider, TrippingCollider, TrippingCollider],
+            list[TrippingCollider],
+        ],
+    ],
+] = {
+    'insert': (
+        lambda values, new: values.insert(1, new),
+        lambda first, second, new: [first, new, second],
+    ),
+    'assign': (
+        lambda values, new: values.__setitem__(1, new),
+        lambda first, second, new: [first, new],
+    ),
+    'pop': (
+        lambda values, new: values.pop(1),
+        lambda first, second, new: [first],
+    ),
+    'delete': (
+        lambda values, new: values.__delitem__(1),
+        lambda first, second, new: [first],
+    ),
+    'remove': (
+        lambda values, new: values.remove(values[1]),
+        lambda first, second, new: [first],
+    ),
+}
+
+
+@pytest.mark.parametrize('write', TRIPPED_WRITES)
+def test_unique_list_membership_change_that_raises_after_the_write(
+    write: str,
+) -> None:
+    """Take the write of the list back when the membership change raises."""
+    # The list is written first and the membership after it. Its change
+    # compares the item with `first`, of the same hash, which the write
+    # tripped. The write is taken back by position, which compares nothing,
+    # and the error of the comparison is raised (CONT-R6-01).
+    change: collections.abc.Callable[
+        [containers.UniqueList[typing.Any], TrippingCollider], object
+    ]
+    leaves: collections.abc.Callable[
+        [TrippingCollider, TrippingCollider, TrippingCollider],
+        list[TrippingCollider],
+    ]
+    change, leaves = TRIPPED_WRITES[write]
+    first: TrippingCollider = TrippingCollider()
+    second: TrippingCollider = TrippingCollider()
+    new: TrippingCollider = TrippingCollider()
+    values: TrippingWriteUniqueList = TrippingWriteUniqueList(first, second)
+    members: set[TrippingCollider] = vars(values)['_set']
+    values.colliders = (first, second, new)
+    with pytest.raises(RuntimeError, match='tripped'):
+        change(values, new)
+
+    assert list(values) == [first, second]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second)))
+
+    values.colliders = ()
+    for item in (first, second, new):
+        item.tripped = False
+
+    change(values, new)
+    expected: list[TrippingCollider] = leaves(first, second, new)
+    assert list(values) == expected
+    assert member_ids(values) == sorted(map(id, expected))
+
+
+def test_unique_list_assignment_whose_new_item_cannot_enter() -> None:
+    """Put the old item back in the list when the new one cannot enter."""
+    # The old item leaves the membership without a comparison, because it
+    # comes first among the items of its hash. The new one compares itself
+    # with `second` on its way in, which the write tripped. The list gets
+    # the old item back, which is no longer a member: an `__eq__` that
+    # answers otherwise than in the check for a duplicate is not
+    # supported (B15).
+    first: TrippingCollider = TrippingCollider()
+    second: TrippingCollider = TrippingCollider()
+    new: TrippingCollider = TrippingCollider()
+    values: TrippingWriteUniqueList = TrippingWriteUniqueList(first, second)
+    values.colliders = (first, second, new)
+    with pytest.raises(RuntimeError, match='tripped'):
+        values[0] = new
+
+    assert list(values) == [first, second]
+    assert member_ids(values) == [id(second)]
 
 
 class SecondComparisonTrap:
@@ -5343,27 +5537,26 @@ class SecondComparisonTrap:
 def test_unique_list_removal_that_stops_halfway(
     error: type[BaseException],
 ) -> None:
-    """Put the items back when taking them out of the membership raises."""
+    """Put the item back when taking it out of the membership raises."""
     # The check that the item is a member compares it once and succeeds.
-    # Taking it out compares it again and raises. An `Exception` builds the
-    # membership from the items, an interruption is passed on unwritten.
+    # Taking it out after the list compares it again and raises. The item
+    # goes back to its position, for an `Exception` and an interruption
+    # alike, where an `Exception` used to build the membership from the
+    # items (CONT-R6-01).
     first: SecondComparisonTrap = SecondComparisonTrap(error)
     second: SecondComparisonTrap = SecondComparisonTrap(error)
     values: containers.UniqueList[SecondComparisonTrap] = (
         containers.UniqueList(first, second)
     )
     first.watched = second
-    if error is Halt:
-        with pytest.raises(Halt):
-            del values[1]
-
-        assert list(values) == [first, second]
-        assert member_ids(values) == sorted(map(id, (first, second)))
-    else:
+    with pytest.raises(error, match='second comparison'):
         del values[1]
 
-        assert list(values) == [first]
-        assert member_ids(values) == [id(first)]
+    assert list(values) == [first, second]
+    assert member_ids(values) == sorted(map(id, (first, second)))
+    del values[1]
+    assert list(values) == [first]
+    assert member_ids(values) == [id(first)]
 
 
 class HaltingTrap(CollidingTrap):

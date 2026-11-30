@@ -109,13 +109,17 @@ strict = containers.UniqueList(1, 2, 3, on_duplicate='raise')
 strict.append(2)        # ValueError: Duplicate value: 2
 ```
 
-Item assignment, slice assignment, deletion, `insert`, `append`, `extend`,
-`pop` and `remove` update the internal `set` before the list. They hash an
-item once for that, and a write that fails takes the `set` back with the
-hashes it stored, without calling `__hash__` again. An item whose `__hash__`
-or `__eq__` method changes the list while one of them writes it is not
-supported. The list and its internal `set` can then disagree, and
-`UniqueList` does not detect it.
+Every write hashes the items it adds or removes before it changes the list.
+Item assignment, the deletion of one item, `insert`, `pop` and `remove`
+write the list first and change the internal `set` after it, with the hashes
+stored before. When that change raises, which only an `__eq__` called for
+two items of the same hash can do, the write of the list is taken back by
+position, without hashing or comparing anything, and the error is raised.
+Slice assignment and the deletion of a slice build the new `set` before the
+list is written. An item whose `__hash__` or `__eq__` method changes the
+list while one of them writes it, or answers otherwise during the write than
+before it, is not supported. The list and its internal `set` can then
+disagree, and `UniqueList` does not detect it.
 
 ## `SliceableDeque` — a deque you can slice
 
