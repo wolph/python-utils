@@ -181,7 +181,15 @@
   defines, because a float converts exactly: one that counts from `1e16` in
   steps of `1` towards a `stop` of `1e16 + 4` with an `__add__` of its own
   yielded `1e16` forever in 4.2.2 and now ends, and its values after the
-  first are plain floats. Another number whose class defines its own
+  first are plain floats. The count reads such a float by
+  `float.as_integer_ratio` itself, and an int subclass next to a float by
+  `int.as_integer_ratio`, as their sums do: a float subclass whose own
+  `as_integer_ratio` says that its value is zero was counted by its stored
+  value in 4.2.2, because adding the step never asks for the ratio, and so
+  it is here. The direction of the
+  count and the check for a step of zero go by the same exact value, and a
+  float or an int `stop` is nan by its value alone, not by its own `!=`.
+  Another number whose class defines its own
   `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of a class that
   is not built in, such as `numpy.float32`, is still counted by adding the
   step again and again, as in 4.2.2, with the new checks of the arguments,
