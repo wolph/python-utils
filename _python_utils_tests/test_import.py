@@ -1336,6 +1336,18 @@ def test_import_global_relative_import_hook_reads_a_changing_spec(
     assert scope['camel_to_underscore'] is formatters.camel_to_underscore
 
 
+class FixedSpec:
+    """A module spec whose parent may be read any number of times.
+
+    PyPy reads the parent of the spec once more for the message of its
+    warning, so the native import of ``native_warnings`` gets this spec.
+    """
+
+    def __init__(self, parent: str) -> None:
+        """Store the parent."""
+        self.parent: str = parent
+
+
 def native_warnings(
     scope: dict[str, types.Any],
 ) -> list[tuple[type[Warning], str]]:
@@ -1372,7 +1384,7 @@ def test_import_global_spec_that_differs_warns_once() -> None:
     import warnings
 
     expected: list[tuple[type[Warning], str]] = native_warnings(
-        {'__package__': 'python_utils', '__spec__': LocatedSpec('eggs')}
+        {'__package__': 'python_utils', '__spec__': FixedSpec('eggs')}
     )
     assert len(expected) == 1
     spec: LocatedSpec = LocatedSpec('eggs')
@@ -1403,7 +1415,7 @@ def test_import_global_spec_that_differs_under_warnings_as_errors() -> None:
     import warnings
 
     ((category, _),) = native_warnings(
-        {'__package__': 'python_utils', '__spec__': LocatedSpec('eggs')}
+        {'__package__': 'python_utils', '__spec__': FixedSpec('eggs')}
     )
     spec: LocatedSpec = LocatedSpec('eggs')
     scope: dict[str, types.Any] = {
@@ -1497,7 +1509,7 @@ def test_import_global_package_that_differs_from_the_spec() -> None:
     (PR4-R6-03).
     """
     ((category, _),) = native_warnings(
-        {'__package__': 'python_utils', '__spec__': ChangingSpec('eggs')}
+        {'__package__': 'python_utils', '__spec__': FixedSpec('eggs')}
     )
     spec: ChangingSpec = ChangingSpec('eggs')
     scope: dict[str, types.Any] = {
