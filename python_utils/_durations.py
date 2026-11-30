@@ -8,7 +8,7 @@ are settled here, in one place, for ``python_utils.time`` and
 
 import typing
 
-from python_utils import _aliases
+from python_utils import _aliases, _special
 
 #: Positive infinity, the duration that never ends.
 INFINITY: float = float('inf')
@@ -34,10 +34,13 @@ def saturating_float(value: typing.Any) -> float:
     >>> saturating_float(-(10**400))
     -inf
     """
+    # An int or a float of a subclass counts by the value it stores, as it
+    # does in the sums of 4.2.2, not by what its own `__float__` says.
+    number: typing.Any = _special.stored_number(value)
     try:
-        return float(value)
+        return float(number)
     except OverflowError:
-        return INFINITY if value > 0 else -INFINITY
+        return INFINITY if number > 0 else -INFINITY
 
 
 def to_seconds(seconds: _aliases.Number, name: str) -> float:

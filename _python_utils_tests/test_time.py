@@ -2718,6 +2718,92 @@ async def test_timeout_generators_multiplier_that_only_converts(
     assert fake_clock.sleeps == [1, 0.5, 0.25]
 
 
+class _FloatSaying(float):
+    """A float whose own ``__float__`` says something else than it stores.
+
+    Attributes:
+        said (float): What ``__float__`` returns.
+    """
+
+    said: float = float('inf')
+
+    def __float__(self) -> float:
+        """Return what this class says, whatever the value is."""
+        return self.said
+
+
+class _FloatSayingHalf(_FloatSaying):
+    """A float whose own ``__float__`` says that it is a half."""
+
+    said = 0.5
+
+
+class _FloatSayingFour(_FloatSaying):
+    """A float whose own ``__float__`` says that it is four."""
+
+    said = 4.0
+
+
+class _IntSayingInfinity(int):
+    """An int whose own ``__float__`` says that it is infinite."""
+
+    def __float__(self) -> float:
+        """Return infinity, whatever the value is."""
+        return float('inf')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'arguments,items,sleeps',
+    [
+        ({'timeout': _FloatSaying(2.0)}, [0, 1, 2], [1, 1]),
+        ({'timeout': _IntSayingInfinity(2)}, [0, 1, 2], [1, 1]),
+        ({'interval': _FloatSayingFour(1.0)}, [0, 1, 2, 3], [1, 1, 1]),
+        (
+            {'interval_multiplier': _FloatSayingHalf(2.0)},
+            [0, 1, 2, 3],
+            [1, 2, 4],
+        ),
+        (
+            {
+                'interval_multiplier': 2,
+                'maximum_interval': _FloatSayingFour(1.5),
+            },
+            [0, 1, 2, 3],
+            [1, 1.5, 1.5],
+        ),
+    ],
+    ids=['timeout', 'int_timeout', 'interval', 'multiplier', 'maximum'],
+)
+async def test_timeout_generators_read_the_stored_value_of_a_subclass(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: types.Dict[str, types.Any],
+    items: types.List[int],
+    sleeps: types.List[float],
+) -> None:
+    """Use the value a float or int subclass stores, as the sums of 4.2.2.
+
+    ``float()`` asks a subclass for its own ``__float__``, which says
+    something else here.
+    """
+    result: types.List[int] = await run_timeout_generator(
+        variant,
+        fake_clock,
+        monkeypatch,
+        arguments.get('timeout', 10),
+        arguments.get('interval', 1),
+        arguments.get('interval_multiplier', 1.0),
+        arguments.get('maximum_interval'),
+        limit=4,
+    )
+
+    assert result == items
+    assert fake_clock.sleeps == sleeps
+
+
 class _IndexOnly:
     """A multiplier that converts as an int and compares with nothing."""
 
