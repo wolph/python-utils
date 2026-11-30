@@ -239,14 +239,7 @@
   as the `1E+500000` and `1E-600000` calls, are repeated with the widest exponent range at the
   same precision instead, rounding every operation, which can round a
   subnormal result twice. The bound keeps a crafted operand from forcing a
-  computation with millions of digits. The roundings there before the
-  quotient, and the conversion of a `Fraction` for the exact computation,
-  set the flags of the context but raise none of its traps, so a trapped
-  `Inexact` raises for the quotient, the sum with `new_min` or the final
-  value only. With `prec=3`, `Emin=-2`, `Emax=2` and `Inexact` trapped,
-  `remap(d, 0, d, 0, 1)` for `d = decimal.Decimal('1.234E+1000')` raised
-  `decimal.Overflow` in 4.2.2 and now returns `Decimal('1')` with the
-  `Inexact` and `Rounded` flags. A zero keeps the sign that the 4.2.2
+  computation with millions of digits. A zero keeps the sign that the 4.2.2
   arithmetic gives it on both routes: with `prec=3`, `Emin=-2` and
   `Emax=2`, `remap(decimal.Decimal('-0'), 0, decimal.Decimal('1E+1000'),
   decimal.Decimal('-0'), 1)` raised `decimal.Overflow` in 4.2.2 and now

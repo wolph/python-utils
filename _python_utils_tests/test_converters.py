@@ -2285,117 +2285,6 @@ def test_remap_decimal_wide_pass_keeps_the_sign_of_a_zero(
     assert flags == {'Clamped', 'Rounded'}
 
 
-def _rounding_trapped() -> decimal.Context:
-    """Give the small context with ``Inexact`` trapped next to ``Overflow``."""
-    context: decimal.Context = _small_context()
-    context.traps[decimal.Inexact] = True
-    return context
-
-
-#: Overflows the small context and lies too far from the other numbers of
-#: the calls below for the exact recovery, so the wide pass answers.
-_FAR: decimal.Decimal = decimal.Decimal('1.234E+1000')
-
-
-def test_remap_decimal_wide_pass_rounds_its_terms_without_traps() -> None:
-    """Let a rounded term of the wide pass reach an exact result (CVF-R7-01).
-
-    The wide pass rounds the input range and the offset to ``1.23E+1000``
-    alike, so the quotient is exactly 1. The caller's ``Inexact`` trap
-    raised at the first of those roundings, before the value that it judges
-    existed. The terms before the quotient now run without traps, and their
-    flags still reach the caller. 4.2.2 raised ``decimal.Overflow`` at the
-    input range.
-    """
-    with decimal.localcontext(_rounding_trapped()) as context:
-        result: decimal.Decimal = converters.remap(_FAR, 0, _FAR, 0, 1)
-        flags: set[str] = _raised(context)
-
-    assert result == 1
-    assert flags == {'Inexact', 'Rounded'}
-
-
-def test_remap_decimal_wide_pass_finds_an_empty_range_after_rounding() -> None:
-    """Report an empty range of the wide pass under traps (CVF-R7-01).
-
-    The output range rounds on the way, which raised the caller's
-    ``Inexact`` trap before the empty input range was found. Without that
-    trap the call raised the ``ValueError`` for the empty range, with the
-    flags of the rounding, and it does so with the trap as well.
-    """
-    with decimal.localcontext(_rounding_trapped()) as context:
-        with pytest.raises(ValueError, match=r'^Input range \(5 to 5\) is'):
-            converters.remap(decimal.Decimal(1), 5, 5, 0, _FAR)
-
-        assert _raised(context) == {'Inexact', 'Rounded'}
-
-
-@pytest.mark.parametrize(
-    'arguments',
-    [
-        (_FAR, 0, decimal.Decimal('3.702E+1000'), 0, 1),
-        (_FAR, 0, _FAR, 0, decimal.Decimal('1E-5')),
-    ],
-    ids=['inexact quotient', 'subnormal result'],
-)
-def test_remap_decimal_wide_pass_judges_an_inexact_result(
-    arguments: tuple[object, ...],
-) -> None:
-    """Raise ``Inexact`` for a result that is inexact (C5, CVF-R7-01).
-
-    The quotient of the wide pass and the sum with ``new_min`` run with the
-    caller's traps, and so does the final value in the caller's context: a
-    third rounds in the quotient, and ``1E-5`` is below the smallest
-    subnormal of the context.
-    """
-    remap: typing.Any = converters.remap
-    with (
-        decimal.localcontext(_rounding_trapped()) as context,
-        pytest.raises(decimal.Inexact),
-    ):
-        remap(*arguments)
-
-    assert context.flags[decimal.Inexact]
-
-
-def test_remap_decimal_exact_recovery_converts_without_traps() -> None:
-    """Convert a Fraction for the exact recovery untrapped (CVF-R7-01).
-
-    The Fraction overflows the context, and the exact recovery divides it
-    out at the precision of the caller in the widest range, which rounds.
-    The caller's ``Inexact`` trap raised there, although the operands of
-    the exact arithmetic are what that rounding gives, and the result is
-    exactly 1. The flags of the conversion still reach the caller.
-    """
-    third: Fraction = Fraction(10**1000, 3)
-    remap: typing.Any = converters.remap
-    with decimal.localcontext(_rounding_trapped()) as context:
-        result: decimal.Decimal = remap(third, 0, third, 0, decimal.Decimal(1))
-        flags: set[str] = _raised(context)
-
-    assert result == 1
-    assert flags == {'Inexact', 'Rounded'}
-
-
-def test_remap_decimal_wide_pass_beyond_the_widest_keeps_its_traps() -> None:
-    """Raise the trapped signal of a term beyond the widest range (B7).
-
-    Without traps the product would overflow to infinity, and the final
-    value judges nothing about it. So a wide pass whose terms leave the
-    widest exponent range runs again with the caller's traps, as before,
-    and its ``Inexact`` raises with ``Overflow`` untrapped.
-    """
-    exponent: int = decimal.MAX_EMAX // 2 + 1
-    large: decimal.Decimal = decimal.Decimal((0, (1,), exponent))
-    with decimal.localcontext(
-        decimal.Context(Emax=exponent, traps=[decimal.Inexact])
-    ) as context:
-        with pytest.raises(decimal.Inexact):
-            converters.remap(large, 0, large, 0, large)
-
-        assert _raised(context) == {'Inexact', 'Overflow', 'Rounded'}
-
-
 def test_remap_decimal_exact_recovery_beyond_the_widest_range() -> None:
     """Leave an exact product beyond ``MAX_EMAX`` to the wide pass (C5).
 
@@ -2443,6 +2332,33 @@ def test_remap_decimal_exact_recovery_is_bounded(exponent: int) -> None:
         converters.remap(decimal.Decimal(1), near, far, 0, 1)
 
     assert time.perf_counter() - started < 5
+
+
+def test_remap_decimal_wide_pass_keeps_the_inexact_trap() -> None:
+    """Raise ``Inexact`` for a rounded wide pass when it is trapped (C5).
+
+    Beyond the digit bound the wide pass rounds every operation. With
+    ``Inexact`` trapped such a rounding raises, as it does for any decimal
+    operation, because a rounded term can change the result completely:
+    here the offset loses the 1 and the result would be a zero for a true
+    1. Review round 7 asked for an untrapped pass, which returned that
+    zero silently.
+    """
+    edge: decimal.Decimal = decimal.Decimal('9E+999999')
+    context: decimal.Context = decimal.Context(
+        traps=[decimal.Inexact, decimal.Overflow]
+    )
+    with (
+        decimal.localcontext(context),
+        pytest.raises(decimal.Inexact),
+    ):
+        converters.remap(decimal.Decimal(1), -edge, edge, -edge, edge)
+
+    small: decimal.Context = _small_context()
+    small.traps[decimal.Inexact] = True
+    value: decimal.Decimal = decimal.Decimal('1.234E+1000')
+    with decimal.localcontext(small), pytest.raises(decimal.Inexact):
+        converters.remap(value, 0, value, 0, 1)
 
 
 def test_remap_decimal_final_value_is_judged_by_the_caller() -> None:

@@ -1136,12 +1136,9 @@ def _remap_decimal_exact(
     the 4.2.2 arithmetic leaves the widest exponent range, and on PyPy also
     when one exceeds ``sys.get_int_max_str_digits()``.
     """
-    # A Fraction is divided out at the precision of the caller first. That
-    # rounding is no result, so no trap of the caller raises for it, and the
-    # caller judges the result alone (review CVF-R7-01).
+    # A Fraction is divided out at the precision of the caller first.
     convert: decimal.Context = wide.copy()
     convert.clear_flags()
-    convert.clear_traps()
     try:
         numbers_: tuple[decimal.Decimal, ...] = tuple(
             _in_context(convert, operand) for operand in operands
@@ -1207,70 +1204,6 @@ def _raise_flags(source: decimal.Context, target: decimal.Context) -> None:
     for signal, raised in source.flags.items():
         if raised:
             target.flags[signal] = True
-
-
-#: The signals of an operation that only rounds inside the widest exponent
-#: range. Every other signal of the wide pass means that a number left that
-#: range, or that the arithmetic broke down beyond it.
-_ROUNDING_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
-    decimal.Inexact,
-    decimal.Rounded,
-)
-
-
-def _left_the_widest_range(context: decimal.Context) -> bool:
-    """Tell whether ``context`` saw more than rounding inside its range."""
-    return any(
-        raised and signal not in _ROUNDING_SIGNALS
-        for signal, raised in context.flags.items()
-    )
-
-
-def _remap_decimal_wide(
-    caller: decimal.Context,
-    wide: decimal.Context,
-    probe: decimal.Context,
-    operands: tuple[_DecimalOperand, ...],
-) -> decimal.Decimal:
-    """Repeat the arithmetic of 4.2.2 in the widest exponent range.
-
-    ``wide`` has the precision and the traps of the caller. The terms
-    before the quotient are rounded without traps, because a trap there
-    raised for a rounding that the result may not show, such as an input
-    range and an offset that round alike to a quotient of exactly 1 (review
-    CVF-R7-01). Their flags reach the caller. The quotient and the sum with
-    ``new_min`` run with the caller's traps, and the caller's context judges
-    the final value. When a term leaves the widest range the whole pass runs
-    again with the caller's traps, so that the signal propagates as before
-    (B7).
-    """
-    quiet: decimal.Context = wide.copy()
-    quiet.clear_traps()
-    try:
-        product, old_range, minimum = _remap_decimal_terms(
-            quiet, probe, *operands
-        )
-    except ValueError:
-        # An empty range, with the flags of both subtractions.
-        _raise_flags(quiet, caller)
-        raise
-
-    result: decimal.Decimal
-    if _left_the_widest_range(quiet):
-        try:
-            result = _remap_decimal_arithmetic(wide, probe, *operands)
-        finally:
-            _raise_flags(wide, caller)
-
-        return _judged_by(caller, result)
-
-    _raise_flags(quiet, caller)
-    try:
-        result = wide.add(wide.divide(product, old_range), minimum)
-    finally:
-        _raise_flags(wide, caller)
-
-    return _judged_by(caller, result)
 
 
 def _judged_by(
@@ -1375,9 +1308,16 @@ def _remap_decimal(
 
     # The exact numbers are too long, or a term of the 4.2.2 arithmetic
     # leaves the widest exponent range.
-    return _remap_decimal_wide(
-        caller, wide, probe, (number, low, high, out_low, out_high)
-    )
+    # Repeat the arithmetic in the wide context, and let the caller's
+    # context judge the final value alone.
+    try:
+        result = _remap_decimal_arithmetic(
+            wide, probe, number, low, high, out_low, out_high
+        )
+    finally:
+        _raise_flags(wide, caller)
+
+    return _judged_by(caller, result)
 
 
 @typing.overload
@@ -1554,11 +1494,8 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Numbers whose exponents lie further apart, such as the ones above, are
     repeated with the widest exponent range at the precision of the context
     instead, rounding every operation, so a subnormal result can be rounded
-    twice there. Its roundings before the quotient, and the conversion of a
-    Fraction for the exact computation, set the flags of the context but
-    raise none of its traps, so a trapped ``decimal.Inexact`` raises for the
-    quotient, the sum with ``new_min`` or the final value only. A zero keeps
-    the sign that the 4.2.2 arithmetic gives it on both routes.
+    twice there. A zero keeps the sign that the 4.2.2 arithmetic gives it on
+    both routes.
 
     That works while every intermediate value of the 4.2.2 arithmetic fits
     the widest exponent range that ``decimal`` has, ``decimal.MAX_EMAX`` and
