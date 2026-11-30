@@ -2219,6 +2219,69 @@ def test_remap_decimal_intermediate_beyond_the_widest_underflows() -> None:
         assert context.flags[decimal.Underflow]
 
 
+def _decimal_of(
+    sign: int, digits: tuple[int, ...], exponent: int
+) -> decimal.Decimal:
+    """Build a Decimal from its parts, without a context that rounds it."""
+    return decimal.Decimal((sign, digits, exponent))
+
+
+def test_remap_decimal_exact_recovery_auxiliary_product_overflows() -> None:
+    """Round once when only ``new_min * old_range`` overflows (C5, CVF-R5-01).
+
+    The exact recovery adds ``new_min * old_range`` to the product of the
+    offset and the new range. That auxiliary product, ``9 * 10**(2 * E)``, is
+    no term of the 4.2.2 arithmetic and lies beyond the widest exponent
+    range, while the product of the formula, ``-0.09495 * 10**(2 * E)``,
+    fits. The exact result ``8.90505 * 10**E`` rounds once to ``8.91``.
+    Rounding every step gives ``8.90``. The exponent is taken from
+    ``decimal.MAX_EMAX``, so the numbers exist on a 32-bit build as well.
+    """
+    exponent: int = decimal.MAX_EMAX // 2 + 1
+    zero: decimal.Decimal = _decimal_of(0, (0,), exponent)
+    one: decimal.Decimal = _decimal_of(0, (1,), exponent)
+    value: decimal.Decimal = _decimal_of(0, (1, 8, 9, 9), exponent - 5)
+    low: decimal.Decimal = _decimal_of(0, (9,), exponent)
+    high: decimal.Decimal = _decimal_of(0, (4,), exponent)
+    with decimal.localcontext(
+        decimal.Context(
+            prec=3, Emax=exponent, rounding=decimal.ROUND_HALF_EVEN
+        )
+    ) as context:
+        result: decimal.Decimal = converters.remap(value, zero, one, low, high)
+        assert result.as_tuple() == (0, (8, 9, 1), exponent - 2)
+        assert _raised(context) == {'Inexact', 'Rounded'}
+
+        # A product of the formula itself beyond the widest range keeps the
+        # signal of 4.2.2 (B7).
+        with pytest.raises(decimal.Overflow):
+            converters.remap(one, zero, one, zero, one)
+
+
+def test_remap_decimal_exact_recovery_auxiliary_product_underflows() -> None:
+    """Round once when only ``new_min * old_range`` underflows (CVF-R5-01).
+
+    The mirror image of the overflow: ``9 * 10**(2 * G)`` lies below the
+    widest exponent range, while the product of the formula,
+    ``-947.5 * 10**(2 * G)``, fits. The exact result ``-938.5 * 10**G``
+    rounds once to ``-938``. Rounding every step gives ``-941``.
+    """
+    exponent: int = (decimal.MIN_EMIN - 1) // 2
+    zero: decimal.Decimal = _decimal_of(0, (0,), exponent)
+    one: decimal.Decimal = _decimal_of(0, (1,), exponent)
+    value: decimal.Decimal = _decimal_of(0, (1, 8, 9, 5), exponent - 1)
+    low: decimal.Decimal = _decimal_of(0, (9,), exponent)
+    high: decimal.Decimal = _decimal_of(0, (4,), exponent)
+    with decimal.localcontext(
+        decimal.Context(
+            prec=3, Emin=exponent, rounding=decimal.ROUND_HALF_EVEN
+        )
+    ) as context:
+        result: decimal.Decimal = converters.remap(value, zero, one, low, high)
+        assert result.as_tuple() == (1, (9, 3, 8), exponent)
+        assert _raised(context) == {'Inexact', 'Rounded'}
+
+
 def test_remap_decimal_untrapped_overflow() -> None:
     """Follow the flags when an untrapped overflow ends differently (C5)."""
     large: decimal.Decimal = decimal.Decimal('1E+500000')

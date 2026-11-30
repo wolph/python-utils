@@ -225,8 +225,15 @@
   as the `1E+500000` and `1E-600000` calls, are repeated with the widest exponent range at the
   same precision instead, rounding every operation, which can round a
   subnormal result twice. The bound keeps a crafted operand from forcing a
-  computation with millions of digits. Both work while every intermediate value fits the widest range
-  itself, `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. An intermediate value
+  computation with millions of digits. Both work while every intermediate
+  value of the 4.2.2 arithmetic fits the widest range itself,
+  `decimal.MAX_EMAX` and `decimal.MIN_EMIN`. The exact computation also
+  multiplies `new_min` by the input range, which 4.2.2 does not. It scales
+  that product by a power of ten, so it has no such limit. With `prec=3`
+  and `Emax` at `E = decimal.MAX_EMAX // 2 + 1`, `0.01899 * 10**E` mapped
+  from `0` and `10**E` to `9 * 10**E` and `4 * 10**E` raised
+  `decimal.Overflow` in 4.2.2 and now returns `8.91 * 10**E`, the exact
+  result rounded once. An intermediate value
   beyond it signals as it did in 4.2.2: with `Emax` at `decimal.MAX_EMAX // 2 + 1` the same call for the
   largest power of ten of that context still raises `decimal.Overflow`, or
   returns `Decimal('Infinity')` with the flag when the trap is off. Calls
