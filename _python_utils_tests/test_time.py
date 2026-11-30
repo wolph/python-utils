@@ -1,5 +1,6 @@
 """Tests for the timeout generators in ``python_utils.time``."""
 
+import array
 import asyncio
 import contextlib
 import contextvars
@@ -848,8 +849,26 @@ async def test_timeout_generators_multiply_by_exact_numbers_as_floats(
 @pytest.mark.parametrize('variant', VARIANTS)
 @pytest.mark.parametrize(
     'interval_multiplier',
-    ['2', b'2', bytearray(b'2'), None, 1j, [2]],
-    ids=repr,
+    [
+        '2',
+        b'2',
+        bytearray(b'2'),
+        memoryview(b'2'),
+        array.array('b', b'2'),
+        None,
+        1j,
+        [2],
+    ],
+    ids=[
+        'str',
+        'bytes',
+        'bytearray',
+        'memoryview',
+        'array',
+        'None',
+        '1j',
+        'list',
+    ],
 )
 async def test_timeout_generators_reject_multiplier_that_is_no_real_number(
     variant: str,
@@ -857,7 +876,7 @@ async def test_timeout_generators_reject_multiplier_that_is_no_real_number(
     monkeypatch: pytest.MonkeyPatch,
     interval_multiplier: types.Any,
 ) -> None:
-    """Raise ``TypeError`` for text, which ``float()`` would read as 2."""
+    """Refuse text and buffers, which ``float()`` would read as 2."""
     source: RecordingSource = RecordingSource()
     with pytest.raises(TypeError, match='interval_multiplier must be a num'):
         await request_first_item(
@@ -2697,3 +2716,25 @@ async def test_timeout_generators_multiplier_that_only_converts(
 
     assert items == [0, 1, 2, 3]
     assert fake_clock.sleeps == [1, 0.5, 0.25]
+
+
+class _IndexOnly:
+    """A multiplier that converts as an int and compares with nothing."""
+
+    def __index__(self) -> int:
+        """Return two."""
+        return 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+async def test_timeout_generators_multiplier_that_only_indexes(
+    variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use a multiplier that has an index and no order, by its index."""
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 100, 1, _IndexOnly(), limit=4
+    )
+
+    assert items == [0, 1, 2, 3]
+    assert fake_clock.sleeps == [1, 2, 4]

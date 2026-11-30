@@ -77,7 +77,10 @@
   10**400))` raised `OverflowError` after its first sleep in 4.2.2 and now
   raises the `ValueError` before the first item. A `decimal.Decimal`
   multiplier raised `TypeError` after the first sleep and is now used as
-  its float. Whether a multiplier is negative is decided by the number
+  its float. A multiplier whose type has neither `__float__` nor
+  `__index__`, such as text or a buffer like `memoryview(b'2')`, raises
+  `TypeError` before the first item, where 4.2.2 yielded one or two items
+  before the multiplication raised it. Whether a multiplier is negative is decided by the number
   itself, so `interval_multiplier=fractions.Fraction(-1, 10**400)`, whose
   float is `-0.0`, raises the `ValueError` as well. A multiplier of zero
   stays accepted, `-0.0` included.
