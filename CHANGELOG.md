@@ -92,15 +92,18 @@
   for `d = LazyCastedDict(None, float)` holding `'x': 'nan'`, where two
   reads give two NaN values that are not equal to each other.
   For a `CastedDict` the stored values are the cast values, so its results
-  do not change. Its items are read from the storage of the `dict` and not
-  through an `__iter__` or `__getitem__` of a subclass, in `==` and `!=` as
-  in 4.2.2. A union with a plain `dict` on the left reads them from the
-  storage as well, where 4.2.2 went through the `__getitem__` of a subclass
-  that overrides `__iter__`: with a `CastedDict` subclass whose
+  do not change. `==` and `!=` compare it through the comparison of `dict`
+  itself, as in 4.2.2, which reads the storage and not an `__iter__` or
+  `__getitem__` of a subclass, and finds every stored key by the hash it
+  was stored with, so a key whose `__hash__` raises by now compares like
+  any other. A union with a plain `dict` on the left reads the items from
+  the storage as well, where 4.2.2 went through the `__getitem__` of a
+  subclass that overrides `__iter__`: with a `CastedDict` subclass whose
   `__getitem__` returns ten times the stored value and that stores `1: 2`,
-  `{} | d` was `{1: 20}` and is now `{1: 2}`. Because the comparison and the union with a plain `dict` on
-  the left read every value, a stored value that the value cast refuses
-  raises there as it does in `list(d.values())`: after `d['2'] = 'spam'`,
+  `{} | d` was `{1: 20}` and is now `{1: 2}`. Because the comparison of a
+  `LazyCastedDict` and the union with a plain `dict` on the left read every
+  value, a stored value that the value cast refuses raises there as it
+  does in `list(d.values())`: after `d['2'] = 'spam'`,
   `d == {}` was `False` and `{} | d` returned the raw values, and both now
   raise `ValueError`. `d.copy()` does not cast and does not raise. In
   `d | other` the items of `d` are taken over as they are stored, and so
