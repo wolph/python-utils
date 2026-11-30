@@ -139,18 +139,49 @@ def test_timeout_generator(
 NAN_TIMEOUTS: types.List[types.Any] = [float('nan'), -float('nan')]
 
 
+class RecordingSource:
+    """A source for both variants that records every item taken from it.
+
+    Attributes:
+        taken (list[int]): The items handed out, counting from zero.
+    """
+
+    def __init__(self) -> None:
+        """Start without any item taken."""
+        self.taken: types.List[int] = []
+
+    def __iter__(self) -> 'RecordingSource':
+        """Iterate over the source itself."""
+        return self
+
+    def __next__(self) -> int:
+        """Hand out the next number and record it."""
+        self.taken.append(len(self.taken))
+        return self.taken[-1]
+
+    def __aiter__(self) -> 'RecordingSource':
+        """Iterate over the source itself, asynchronously."""
+        return self
+
+    async def __anext__(self) -> int:
+        """Hand out the next number and record it, without waiting."""
+        return next(self)
+
+
 @pytest.mark.parametrize('timeout', NAN_TIMEOUTS)
 def test_timeout_generator_rejects_nan_timeout(
     fake_clock: clock.FakeClock, timeout: float
 ) -> None:
     """Raise for a nan timeout before the first item."""
+    source: RecordingSource = RecordingSource()
     generator: types.Iterator[int] = iter(
-        python_utils.timeout_generator(timeout, 0.01, itertools.count())
+        python_utils.timeout_generator(timeout, 0.01, source)
     )
 
     with pytest.raises(ValueError, match='timeout must not be nan'):
         next(generator)
 
+    assert source.taken == []
     assert fake_clock.sleeps == []
 
 
@@ -163,13 +194,15 @@ async def test_aio_timeout_generator_rejects_nan_timeout(
 ) -> None:
     """Raise for a nan timeout before the first item, async variant."""
     monkeypatch.setattr(asyncio, 'sleep', fake_clock.async_sleep)
+    source: RecordingSource = RecordingSource()
     generator: types.AsyncGenerator[int, None] = (
-        python_utils.aio_timeout_generator(timeout, 0.01)
+        python_utils.aio_timeout_generator(timeout, 0.01, source)
     )
 
     with pytest.raises(ValueError, match='timeout must not be nan'):
         await generator.__anext__()
 
+    assert source.taken == []
     assert fake_clock.sleeps == []
 
 
@@ -335,6 +368,50 @@ async def run_timeout_generator(
     return items
 
 
+async def request_first_item(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    source: RecordingSource,
+    timeout: types.delta_type,
+    interval: types.delta_type,
+    interval_multiplier: types.Any = 1.0,
+    maximum_interval: types.Optional[types.delta_type] = None,
+) -> int:
+    """Request the first item of a timeout generator, once.
+
+    The arguments are checked on that request, so an error for them comes
+    from this one call, before ``source`` hands out an item.
+    """
+    if variant == 'sync':
+        return next(
+            iter(
+                python_utils.timeout_generator(
+                    timeout,
+                    interval,
+                    source,
+                    interval_multiplier=interval_multiplier,
+                    maximum_interval=maximum_interval,
+                )
+            )
+        )
+
+    monkeypatch.setattr(asyncio, 'sleep', fake_clock.async_sleep)
+    generator: types.AsyncGenerator[int, None] = (
+        python_utils.aio_timeout_generator(
+            timeout,
+            interval,
+            source,
+            interval_multiplier=interval_multiplier,
+            maximum_interval=maximum_interval,
+        )
+    )
+    try:
+        return await generator.__anext__()
+    finally:
+        await generator.aclose()
+
+
 @pytest.fixture
 def limited_clock(
     fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
@@ -419,16 +496,21 @@ async def test_timeout_generators_reject_unusable_intervals(
     message: str,
 ) -> None:
     """Raise ``ValueError`` on the first iteration, in both variants."""
+    source: RecordingSource = RecordingSource()
     with pytest.raises(ValueError, match=message):
-        await run_timeout_generator(
+        await request_first_item(
             variant,
             fake_clock,
             monkeypatch,
+            source,
             0.5,
             arguments.get('interval', 0.01),
             arguments.get('interval_multiplier', 1.0),
             arguments.get('maximum_interval'),
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     # Nothing was slept on, so the error came before the first item.
     assert fake_clock.sleeps == []
@@ -440,10 +522,14 @@ async def test_timeout_generators_reject_multiplier_of_wrong_type(
     variant: str, fake_clock: clock.FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Raise ``TypeError`` for a multiplier that is not a number."""
+    source: RecordingSource = RecordingSource()
     with pytest.raises(TypeError, match='interval_multiplier must be a num'):
-        await run_timeout_generator(
-            variant, fake_clock, monkeypatch, 0.5, 0.01, '2'
+        await request_first_item(
+            variant, fake_clock, monkeypatch, source, 0.5, 0.01, '2'
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     assert fake_clock.sleeps == []
 
@@ -700,16 +786,21 @@ async def test_timeout_generators_reject_multiplier_beyond_float(
     # Such a multiplier passed the check as the finite number it is. The
     # first multiplication of the float interval then raised the
     # `OverflowError` of its conversion, after the first sleep.
+    source: RecordingSource = RecordingSource()
     with pytest.raises(ValueError, match='interval_multiplier must be finite'):
-        await run_timeout_generator(
+        await request_first_item(
             variant,
             fake_clock,
             monkeypatch,
+            source,
             timeout,
             0.01,
             interval_multiplier,
             maximum_interval,
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     # Nothing was slept on, so the error came before the first item.
     assert fake_clock.sleeps == []
@@ -767,10 +858,20 @@ async def test_timeout_generators_reject_multiplier_that_is_no_real_number(
     interval_multiplier: types.Any,
 ) -> None:
     """Raise ``TypeError`` for text, which ``float()`` would read as 2."""
+    source: RecordingSource = RecordingSource()
     with pytest.raises(TypeError, match='interval_multiplier must be a num'):
-        await run_timeout_generator(
-            variant, fake_clock, monkeypatch, 0.5, 0.01, interval_multiplier
+        await request_first_item(
+            variant,
+            fake_clock,
+            monkeypatch,
+            source,
+            0.5,
+            0.01,
+            interval_multiplier,
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     assert fake_clock.sleeps == []
 
@@ -791,15 +892,20 @@ async def test_timeout_generators_reject_decimal_nan_multiplier(
     # signalling one has no float either.
     assert decimal.getcontext().traps[decimal.InvalidOperation]
 
+    source: RecordingSource = RecordingSource()
     with pytest.raises(ValueError, match='interval_multiplier must be finite'):
-        await run_timeout_generator(
+        await request_first_item(
             variant,
             fake_clock,
             monkeypatch,
+            source,
             0.5,
             0.01,
             decimal.Decimal(interval_multiplier),
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     assert fake_clock.sleeps == []
 
@@ -837,16 +943,21 @@ async def test_timeout_generators_name_argument_beyond_the_digit_limit(
     message: str,
 ) -> None:
     """Raise the ``ValueError`` of the argument, not one of its conversion."""
+    source: RecordingSource = RecordingSource()
     with pytest.raises(ValueError, match=message):
-        await run_timeout_generator(
+        await request_first_item(
             variant,
             fake_clock,
             monkeypatch,
+            source,
             0.5,
             arguments.get('interval', 0.01),
             arguments.get('interval_multiplier', 1.0),
             arguments.get('maximum_interval'),
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     assert fake_clock.sleeps == []
 
@@ -2204,10 +2315,20 @@ async def test_timeout_generators_reject_negative_multiplier_without_float(
     """Reject a negative multiplier whose float is a zero or an infinity."""
     # `float(Fraction(-1, 10**400))` is `-0.0`, which is not below zero.
     # The sign of the number itself decides.
+    source: RecordingSource = RecordingSource()
     with pytest.raises(ValueError, match='interval_multiplier must be finite'):
-        await run_timeout_generator(
-            variant, fake_clock, monkeypatch, 100, 1, interval_multiplier
+        await request_first_item(
+            variant,
+            fake_clock,
+            monkeypatch,
+            source,
+            100,
+            1,
+            interval_multiplier,
         )
+
+    # The one request raised, before the source handed out an item.
+    assert source.taken == []
 
     # Nothing was slept on, so the error came before the first item.
     assert fake_clock.sleeps == []
