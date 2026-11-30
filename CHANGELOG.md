@@ -155,10 +155,13 @@
   also when a metaclass reports the `__getitem__` of `SliceableDeque` for
   it. So does a deque base after `SliceableDeque` with a `__getitem__` of
   its own, which an index reaches through `super()`: every item of a slice
-  goes through it, as in 4.2.2. The parts of the slice are read before the length of the deque, so a part
-  whose `__index__` method changes the deque gives the slice of the deque
-  as it is after that, where 4.2.2 looked up positions of the old length
-  and could raise `IndexError`.
+  goes through it, as in 4.2.2. A subclass whose `__len__` reports another
+  length than the deque stores gets the positions of that length from the
+  stored items, as in 4.2.2, in both directions. A position past them is
+  looked up by position as in 4.2.2, which raises `IndexError` on CPython. The parts of the slice are read before the length of
+  the deque, so a part whose `__index__` method changes the deque gives the
+  slice of the deque as it is after that, where 4.2.2 looked up positions
+  of the old length and could raise `IndexError`.
 - Read the index of `SliceableDeque.pop` as an integer.
   `SliceableDeque([10, 20, 30]).pop(0.0)` returned `10` in 4.2.2 and
   `pop(None)` raised `IndexError`. Both now raise `TypeError`, as
