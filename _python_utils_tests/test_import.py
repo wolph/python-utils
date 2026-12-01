@@ -605,7 +605,8 @@ def test_import_global_relative_name_replaces_a_level_that_fits() -> None:
             globals_=globals_,
             level=level,
         )
-        assert globals_.pop('camel_to_underscore')
+        imported = globals_.pop('camel_to_underscore')
+        assert imported
 
 
 #: Levels of the wrong type, of every magnitude.
