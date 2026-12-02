@@ -559,8 +559,8 @@ def test_import_global_level_beyond_the_digit_limit(name: str) -> None:
 @pytest.mark.parametrize(
     ('value', 'shown'),
     [
-        ([HUGE], '<list that cannot be shown>'),
-        (Unshowable(), '<Unshowable that cannot be shown>'),
+        ([HUGE], '[<int of 16610 bits>]'),
+        (Unshowable(), '<Unshowable object>'),
     ],
     ids=['digits', 'repr'],
 )
@@ -571,7 +571,9 @@ def test_import_global_argument_that_cannot_be_shown(
 
     The messages hold the ``repr`` of the value. A list with an int of
     5,001 digits raised the ``ValueError`` of the digit limit instead, and
-    a ``__repr__`` that raises raised its own error.
+    a ``__repr__`` that raises raised its own error. The items of a list
+    are shown one by one now, and no ``repr`` of the caller is called
+    (R9-ERROR-01).
     """
     import_global: types.Any = import_.import_global
     with pytest.raises(TypeError) as caught:
@@ -1591,3 +1593,172 @@ def test_import_global_package_that_differs_from_the_spec() -> None:
 
     assert scope['camel_to_underscore'] is formatters.camel_to_underscore
     assert spec.reads == 1
+
+
+class LoudText(str):
+    """A text whose own conversions record and raise (R9-ERROR-01)."""
+
+    __slots__ = ()
+    calls: typing.ClassVar[list[str]] = []
+
+    def __format__(self, spec: str) -> str:
+        """Record the call and fail."""
+        LoudText.calls.append('__format__')
+        raise RuntimeError('__format__')
+
+    def __str__(self) -> str:
+        """Record the call and fail."""
+        LoudText.calls.append('__str__')
+        raise RuntimeError('__str__')
+
+    def __repr__(self) -> str:
+        """Record the call and fail."""
+        LoudText.calls.append('__repr__')
+        raise RuntimeError('__repr__')
+
+
+def test_import_global_messages_run_no_code_of_the_caller() -> None:
+    """Build every message from stored values only (R9-ERROR-01).
+
+    The type of a name or a level was named through an attribute lookup
+    that a metaclass intercepts, and a name that is a ``str`` subclass was
+    written through its own ``__format__``.
+    """
+    from _python_utils_tests.test_shown import Calls, hostile
+
+    calls: Calls = Calls()
+
+    class Meta(type):
+        """A metaclass whose lookups record and raise once armed."""
+
+        def __getattribute__(cls, name: str) -> typing.Any:
+            if calls.armed:
+                calls.names.append(name)
+                raise RuntimeError(name)
+            return super().__getattribute__(name)
+
+    odd: object = Meta('Odd', (), {})()
+    level: object = hostile(float, calls, 'Level')(1.5)
+    target: str = LoudText('collections.OrderedDict')
+    LoudText.calls.clear()
+    calls.armed = True
+    with pytest.raises(TypeError) as caught:
+        import_.import_global(typing.cast(str, odd), locals_={}, globals_={})
+    assert str(caught.value) == 'name must be a str, got Odd: <Odd object>'
+    with pytest.raises(TypeError) as caught:
+        import_.import_global(
+            'os', locals_={}, globals_={}, level=typing.cast(int, level)
+        )
+    assert str(caught.value) == 'level must be an int, got Level: 1.5'
+    calls.armed = False
+    with pytest.raises(ImportError) as not_a_module:
+        import_.import_global(target, locals_={}, globals_={})
+    assert str(not_a_module.value) == 'collections.OrderedDict is not a module'
+    assert calls.names == []
+    assert LoudText.calls == []
+
+
+def hostile_import_error(base: type[ImportError], calls: list[str]) -> type:
+    """Return a subclass of ``base`` whose ``name`` and ``__str__`` record.
+
+    They raise until ``calls`` holds ``'disarm'``, so that a failing test
+    can still be reported.
+
+    Args:
+        base: ``ImportError`` or ``ModuleNotFoundError``.
+        calls: Where the calls are recorded.
+
+    Returns:
+        The subclass.
+    """
+
+    def name(self: object) -> str:
+        if 'disarm' in calls:
+            return 'disarmed'
+        calls.append('name')
+        raise RuntimeError('name')
+
+    def text(self: object) -> str:
+        if 'disarm' in calls:
+            return 'disarmed'
+        calls.append('__str__')
+        raise RuntimeError('__str__')
+
+    return type(
+        'HookError', (base,), {'name': property(name), '__str__': text}
+    )
+
+
+@pytest.mark.parametrize(
+    ('stored', 'raised'),
+    [
+        ('os.python_utils_spam', ImportError),
+        (5, ModuleNotFoundError),
+    ],
+    ids=['submodule', 'not a text'],
+)
+def test_import_global_reads_a_missing_name_without_the_error_class(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: object,
+    raised: type[BaseException],
+) -> None:
+    """Read the missing module of an import hook's error safely (R9-ERROR-01).
+
+    The name was read through the error itself, so a property of the
+    error class of an import hook ran and its error replaced the answer.
+    A name that is not a text matches no submodule, and the error of the
+    hook is passed on.
+    """
+    import importlib
+
+    calls: list[str] = []
+    error_class: type = hostile_import_error(ModuleNotFoundError, calls)
+
+    def fail(name: str, package: str | None = None) -> typing.NoReturn:
+        raise error_class('missing', name=stored)
+
+    monkeypatch.setattr(importlib, 'import_module', fail)
+    try:
+        with pytest.raises(raised) as caught:
+            import_.import_global(
+                'os.python_utils_spam', locals_={}, globals_={}
+            )
+    finally:
+        calls.append('disarm')
+
+    assert issubclass(type(caught.value), raised)
+    assert calls == ['disarm']
+
+
+@pytest.mark.parametrize(
+    ('argument', 'message'),
+    [('beyond the top', 'beyond the top'), (5, '<HookError object>')],
+    ids=['text', 'not a text'],
+)
+def test_import_global_multi_dot_error_without_the_error_class(
+    monkeypatch: pytest.MonkeyPatch, argument: object, message: str
+) -> None:
+    """Pass on the message of an import hook's error safely (R9-ERROR-01).
+
+    A multi-dot name that failed with a plain ``ImportError`` was raised
+    again as ``ModuleNotFoundError`` with ``str(error)``, which ran the
+    ``__str__`` of the error class of an import hook.
+    """
+    calls: list[str] = []
+    error_class: type = hostile_import_error(ImportError, calls)
+
+    def fail(*args: object, **kwargs: object) -> typing.NoReturn:
+        raise error_class(argument)
+
+    monkeypatch.setattr(builtins, '__import__', fail)
+    try:
+        with pytest.raises(ModuleNotFoundError) as caught:
+            import_.import_global(
+                '..spam', locals_={}, globals_={'__package__': 'spam.eggs'}
+            )
+    finally:
+        monkeypatch.undo()
+        calls.append('disarm')
+
+    assert caught.value.msg == message
+    assert calls == ['disarm']

@@ -135,8 +135,9 @@
     `'_Logger__self'`, the name of its own first parameter after name
     mangling, is rejected: `l.info('x', extra={'_Logger__self': 1})` gave
     the record the extra `{'extra': {'_Logger__self': 1}}` in 4.2.2 and
-    raises `TypeError` naming the key now, before anything is logged, or
-    giving its type when the `repr` of the key fails.
+    raises `TypeError` naming the key now, before anything is logged. The
+    key is written by `str` itself, never by the `__repr__` of a `str`
+    subclass.
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
     `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`
@@ -153,9 +154,10 @@
     `l.log(20.0, 'x')` was passed on in 4.2.2, where `loguru` raised its
     own `TypeError` for it until level 20 had been logged once and logged
     the record under `'Level 20'` from then on, and did nothing at all
-    without a sink. A level whose `repr` fails, such as `[10**5000]`
-    beyond the digit limit of CPython, is given by its type in the
-    message, so the error stays the `TypeError` about the level.
+    without a sink. The message shows the level without running any code
+    of it: `[10**5000]`, beyond the digit limit of CPython, is
+    `[<int of 16610 bits>]` and an object of another class is
+    `<Name object>`, so the error stays the `TypeError` about the level.
   - `stack_info` and `stacklevel` are still ignored, which the class
     docstring states.
   - A call that needs none of these translations goes to the logger of
@@ -199,9 +201,10 @@
   `raise_exception(int, 5)` returned a callable in 4.2.2 that raised
   `TypeError: exceptions must derive from BaseException` when it fired. The
   call itself now raises `TypeError`, because the class must be a
-  `BaseException` subclass. A value whose `repr` fails, such as
-  `10**5000` beyond the digit limit of CPython, is given by its size or
-  its type in the message, so the error stays this `TypeError`. The
+  `BaseException` subclass. The message shows the value without running
+  any code of it, `10**5000` beyond the digit limit of CPython by its
+  size and an object of another class by its type, so the error stays
+  this `TypeError`. The
   arguments are still not checked early,
   since that would run the constructor of the exception one extra time:
   `raise_exception(ValueError, 'spam', a=1)` keeps returning a callable
@@ -219,14 +222,29 @@
   `import_global('.formatters', level=2**31)` raises `ValueError`. So
   does `import_global('os', level=10**5000)`, whose message gives the
   level as `<int of 16610 bits>`, because CPython writes no int of more
-  than 4,300 digits by default. A name or a level whose `repr` fails is
-  given by its type in the message of its `TypeError`. A
+  than 4,300 digits by default. The message of the `TypeError` for a
+  name or a level shows it without running any code of it. A
   `level` that is not an `int` raises `TypeError` for a name without
   leading dots, whatever its value and the scope of the call are, as it
   did in 4.2.2 for every such level but a negative one:
   `import_global('os', level=-1.5)` imported `os` in 4.2.2 and raises
   `TypeError` now. A requested name that the module does not export is
   still skipped without an error, which the docstring now states.
+- Show the value in the error messages of `raise_exception`,
+  `import_global` and `Logurud.log` without running code of the caller
+  (R9-ERROR-01). The messages are new in 5.0. A `__repr__`, a
+  `__getattribute__` or a property of a metaclass of the value is never
+  called, so its error cannot replace the one that is reported: a number,
+  a text or a `bytes` value is written by its builtin type, a `Decimal`, a
+  `Fraction` and a `datetime` value from what it stores, a class as
+  `<class 'module.Name'>`, a list, tuple or dict item by item up to two
+  levels, eight items and 200 characters, and every other object as
+  `<Name object>`. The type of a name or a level is checked by its real
+  class, so an object whose `__class__` attribute claims `str` or `int`
+  is rejected like any other object of its class. A plain `ImportError`
+  of a multi-dot `import_global` name is raised again as
+  `ModuleNotFoundError` with the stored message of the error, never its
+  own `__str__`.
 - Measure the terminal on standard input or standard error in
   `get_terminal_size` when standard output is redirected (S5). For
   `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2

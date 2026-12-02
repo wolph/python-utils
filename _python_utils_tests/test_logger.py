@@ -223,7 +223,9 @@ def test_logurud_extra_key_of_bind_that_cannot_be_shown(
 
     The message holds the ``repr`` of the key, so a ``str`` subclass with
     the name of the parameter of ``bind`` and a ``__repr__`` that raises
-    raised the error of its ``__repr__`` instead (PR4-R7-05).
+    raised the error of its ``__repr__`` instead (PR4-R7-05). The key is
+    written by ``str`` itself now, which never calls the ``__repr__`` of
+    the subclass (R9-ERROR-01).
     """
 
     class MyClass(loguru.Logurud):
@@ -234,7 +236,7 @@ def test_logurud_extra_key_of_bind_that_cannot_be_shown(
         MyClass.info('x', extra={key: 1})
 
     assert str(caught.value) == (
-        'extra key <UnshowableKey that cannot be shown> is the name of a '
+        f'extra key {BIND_PARAMETERS[0]!r} is the name of a '
         'parameter of the loguru bind method and cannot be bound'
     )
     assert records == []
@@ -1754,8 +1756,8 @@ class Unshowable:
 @pytest.mark.parametrize(
     ('level', 'shown'),
     [
-        ([10**5000], '<list that cannot be shown>'),
-        (Unshowable(), '<Unshowable that cannot be shown>'),
+        ([10**5000], '[<int of 16610 bits>]'),
+        (Unshowable(), '<Unshowable object>'),
     ],
     ids=['digits', 'repr'],
 )
@@ -1766,7 +1768,9 @@ def test_logurud_log_level_that_cannot_be_shown(
 
     The message holds the ``repr`` of the level. A list with an int of
     5,001 digits raised the ``ValueError`` of the digit limit instead, and
-    a ``__repr__`` that raises raised its own error.
+    a ``__repr__`` that raises raised its own error. The items of a list
+    are shown one by one now, and no ``repr`` of the caller is called
+    (R9-ERROR-01).
     """
     recorder: Recorder = Recorder()
     stand_in: typing.Any = recorder
@@ -2036,3 +2040,71 @@ def test_logurud_default_logger_after_an_assignment_is_deleted(
     assert Child().logger is Child.logger
     assert loguru.Logurud.logger is not Child.logger
     assert loguru.Logurud().logger is loguru.Logurud.logger
+
+
+def test_logurud_messages_run_no_code_of_the_caller() -> None:
+    """Show a level or a key without running code of it (R9-ERROR-01).
+
+    The type of the level was named through an attribute lookup that a
+    metaclass intercepts, and its value through its own ``repr``.
+    """
+    from _python_utils_tests.test_shown import Calls, hostile
+
+    calls: Calls = Calls()
+
+    class Meta(type):
+        """A metaclass whose lookups record and raise once armed."""
+
+        def __getattribute__(cls, name: str) -> typing.Any:
+            if calls.armed:
+                calls.names.append(name)
+                raise RuntimeError(name)
+            return super().__getattribute__(name)
+
+    recorder: Recorder = Recorder()
+    stand_in: typing.Any = recorder
+
+    class MyClass(loguru.Logurud):
+        logger = stand_in
+
+    my_class: typing.Any = MyClass
+    odd: object = Meta('Odd', (), {})()
+    level: object = hostile(float, calls, 'Level')(20.5)
+
+    def loud(self: object, *args: object) -> str:
+        calls.names.append('conversion')
+        raise RuntimeError('conversion')
+
+    # The key is hashed to be bound, so only its conversions are watched.
+    key_class: type = type(
+        'Key',
+        (str,),
+        {'__repr__': loud, '__str__': loud, '__format__': loud},
+    )
+    key: str = key_class(BIND_PARAMETERS[0])
+    calls.armed = True
+    with pytest.raises(TypeError) as by_type:
+        my_class.log(odd, 'spam')
+    with pytest.raises(TypeError) as by_value:
+        my_class.log(level, 'spam')
+
+    calls.armed = False
+    assert str(by_type.value) == (
+        'level must be an int or a str, got Odd: <Odd object>'
+    )
+    assert str(by_value.value) == (
+        'level must be an int or a str, got Level: 20.5'
+    )
+    assert calls.names == []
+    assert recorder.calls == []
+
+    class Plain(loguru.Logurud):
+        pass
+
+    calls.armed = True
+    with pytest.raises(TypeError) as by_key:
+        Plain.info('x', extra={key: 1})
+
+    calls.armed = False
+    assert str(by_key.value).startswith(f'extra key {BIND_PARAMETERS[0]!r} ')
+    assert calls.names == []

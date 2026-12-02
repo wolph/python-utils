@@ -20,7 +20,7 @@ import types
 import typing
 
 from python_utils import _aliases
-from python_utils._shown import shown
+from python_utils._shown import shown, type_name
 
 
 class DummyError(Exception):
@@ -80,12 +80,52 @@ def _get_attribute(
     try:
         return importlib.import_module(submodule)
     except ModuleNotFoundError as error:
-        missing: str = error.name or ''
+        missing: str = _missing_name(error)
         if missing != submodule and not submodule.startswith(f'{missing}.'):
             # The submodule exists and one of its own imports is missing.
             raise
 
         raise ImportError(f'No module named {name}') from error
+
+
+def _missing_name(error: ImportError) -> str:
+    """Return the name of the module that ``error`` reports as missing.
+
+    The name is read through the descriptor of ``ImportError`` itself, so
+    an error of an import hook cannot answer with a property of its own.
+
+    Args:
+        error: The error of the import.
+
+    Returns:
+        The name as a plain ``str``, empty when the error has none.
+    """
+    name: object = ImportError.__dict__['name'].__get__(error)
+    if not issubclass(type(name), str):
+        return ''
+
+    return str.__str__(typing.cast(str, name))
+
+
+def _import_error_text(error: ImportError) -> str:
+    """Return the message of ``error`` without running code of its class.
+
+    The message of an error that the import system raises is its ``msg``.
+    It is read through the descriptor of ``ImportError``, so the
+    ``__str__`` of an error class of an import hook does not run. An
+    error without a text message is shown by its type.
+
+    Args:
+        error: The error of the import.
+
+    Returns:
+        The message.
+    """
+    message: object = ImportError.__dict__['msg'].__get__(error)
+    if issubclass(type(message), str):
+        return str.__str__(typing.cast(str, message))
+
+    return shown(error)
 
 
 def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
@@ -359,11 +399,13 @@ def import_global(  # noqa: C901
             that is not a module.
     """
     # The annotation is a promise of the caller, the check is for the rest.
+    # The type of the value decides, not the `__class__` that it reports,
+    # which `isinstance` would ask the value for.
     candidate: object = typing.cast(object, name)
-    if not isinstance(candidate, str):
+    if not issubclass(type(candidate), str):
         raise TypeError(
-            f'name must be a str, got {type(candidate).__name__}: '
-            f'{shown(candidate, repr)}'
+            f'name must be a str, got {type_name(candidate)}: '
+            f'{shown(candidate)}'
         )
 
     frame = None
@@ -389,8 +431,8 @@ def import_global(  # noqa: C901
             # a level of another type under a relative name was never used,
             # and under an absolute name it is rejected below.
             supplied_level: object = typing.cast(object, level)
-            if isinstance(supplied_level, int):
-                _check_level_limit(supplied_level)
+            if issubclass(type(supplied_level), int):
+                _check_level_limit(typing.cast(int, supplied_level))
 
             # Relative imports are supported (from .spam import eggs). Each
             # leading dot counts as one level, so ``..spam`` goes up two.
@@ -411,11 +453,11 @@ def import_global(  # noqa: C901
             # The type comes before the value: a float is not a level,
             # however large it is and whatever scope the call has.
             effective_level: object = typing.cast(object, level)
-            if not isinstance(effective_level, int):
+            if not issubclass(type(effective_level), int):
                 raise TypeError(
                     'level must be an int, got '
-                    f'{type(effective_level).__name__}: '
-                    f'{shown(effective_level, repr)}'
+                    f'{type_name(effective_level)}: '
+                    f'{shown(effective_level)}'
                 )
 
             package: str = ''
@@ -453,7 +495,9 @@ def import_global(  # noqa: C901
                 # caught by both.
                 if not multi_dot or isinstance(error, ModuleNotFoundError):
                     raise
-                raise ModuleNotFoundError(str(error), name=name) from error
+                raise ModuleNotFoundError(
+                    _import_error_text(error), name=name
+                ) from error
 
             # A dotted name can end at a class, a function or a constant.
             # Importing "everything" from one of those would copy its
@@ -465,7 +509,7 @@ def import_global(  # noqa: C901
             ) and not _is_registered(
                 module, _absolute_name(name_parts, level, package)
             ):
-                raise ImportError(f'{name} is not a module')
+                raise ImportError(f'{str.__str__(name)} is not a module')
 
             # If no list of modules is given, autodetect from either __all__
             # or a dir() of the module

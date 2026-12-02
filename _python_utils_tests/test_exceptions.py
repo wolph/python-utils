@@ -95,7 +95,7 @@ class Unshowable:
     ('value', 'shown'),
     [
         (10**5000, '<int of 16610 bits>'),
-        (Unshowable(), '<Unshowable that cannot be shown>'),
+        (Unshowable(), '<Unshowable object>'),
     ],
     ids=['digits', 'repr'],
 )
@@ -106,7 +106,9 @@ def test_raise_exception_class_that_cannot_be_shown(
 
     The message holds the ``repr`` of the value. An int of 5,001 digits
     raised the ``ValueError`` of the digit limit instead, and a
-    ``__repr__`` that raises raised its own error.
+    ``__repr__`` that raises raised its own error. No ``repr`` of the
+    caller is called now, so such a value is shown by its type
+    (R9-ERROR-01).
     """
     raise_exception: typing.Any = exceptions.raise_exception
     with pytest.raises(TypeError) as caught:
@@ -146,12 +148,46 @@ def test_raise_exception_int_subclass_whose_methods_raise() -> None:
 
     The formatter caught the error of the ``repr``, then called the
     overridden ``bit_length`` and leaked that error instead of the
-    ``TypeError`` about the class.
+    ``TypeError`` about the class. The number is written by ``int``
+    itself now (R9-ERROR-01).
     """
     raise_exception: typing.Any = exceptions.raise_exception
     with pytest.raises(TypeError) as caught:
         raise_exception(HostileInt(5))
 
     assert str(caught.value) == (
-        'exception_class is not a BaseException subclass: <int of 3 bits>'
+        'exception_class is not a BaseException subclass: 5'
     )
+
+
+def test_raise_exception_message_runs_no_code_of_the_caller() -> None:
+    """Show a value whose metaclass intercepts lookups (R9-ERROR-01)."""
+    from _python_utils_tests.test_shown import Calls
+
+    calls: Calls = Calls()
+
+    class Meta(type):
+        """A metaclass whose lookups record and raise once armed."""
+
+        def __getattribute__(cls, name: str) -> typing.Any:
+            if calls.armed:
+                calls.names.append(name)
+                raise RuntimeError(name)
+            return super().__getattribute__(name)
+
+    odd: type = Meta('Odd', (), {'__module__': 'spam'})
+    calls.armed = True
+    raise_exception: typing.Any = exceptions.raise_exception
+    with pytest.raises(TypeError) as caught:
+        raise_exception(odd)
+    with pytest.raises(TypeError) as instance:
+        raise_exception(odd())
+
+    calls.armed = False
+    assert str(caught.value) == (
+        "exception_class is not a BaseException subclass: <class 'spam.Odd'>"
+    )
+    assert str(instance.value) == (
+        'exception_class is not a BaseException subclass: <Odd object>'
+    )
+    assert calls.names == []
