@@ -8,6 +8,7 @@ from unittest import mock
 
 import pytest
 
+from _python_utils_tests import loud
 from python_utils import decorators
 
 T = typing.TypeVar('T')
@@ -351,3 +352,27 @@ def test_wraps_classmethod_keeps_wrapper_annotations() -> None:
         'arg': int,
         'return': int,
     }
+
+
+def test_sample_type_error_writes_no_value_with_its_own_hooks() -> None:
+    """Write the rate and its class without their ``repr`` (R9-ERROR-01)."""
+    message: str = 'sample_rate must be a number between 0 and 1, not {cls}'
+    with pytest.raises(TypeError, match=loud.exactly(message + ': {value}')):
+        decorators.sample(loud.value())
+
+
+class _LoudCallable(loud.Loud):
+    """A function of a class that refuses to be written."""
+
+    def __call__(self) -> None:
+        """Return nothing."""
+
+
+def test_listify_error_writes_no_function_with_its_own_hooks() -> None:
+    """Write the function without its ``repr`` (R9-ERROR-01)."""
+    listified: typing.Callable[[], object] = decorators.listify(
+        allow_empty=False
+    )(_LoudCallable())
+    message: str = '<_LoudCallable object> returned `None` and `allow_empty`'
+    with pytest.raises(TypeError, match=loud.exactly(message + ' is `False`')):
+        listified()

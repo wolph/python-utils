@@ -32,7 +32,8 @@ def _wrong_batch_size_type(batch_size: typing.Any) -> TypeError:
     """Build the error for a batch size that is not a real number."""
     return TypeError(
         'batch_size must be an integer of at least 1, not '
-        f'{type(batch_size)}: {_special.describe(batch_size)}'
+        f'{_special.describe_class(batch_size)}: '
+        f'{_special.describe(batch_size)}'
     )
 
 

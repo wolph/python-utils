@@ -67,7 +67,8 @@ def _check_number(value: typing.Any, name: str) -> None:
         itertools.count(value)
     except TypeError:
         raise TypeError(
-            f'{name} must be a number, not {type(value)}: '
+            f'{name} must be a number, not '
+            f'{_special.describe_class(value)}: '
             f'{_special.describe(value)}'
         ) from None
 

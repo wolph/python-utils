@@ -288,6 +288,23 @@
   0, 999999), datetime.timedelta(microseconds=1))` returned
   `'2300-01-01 00:00:00.999998'` and now returns
   `'2300-01-01 00:00:00.999999'`.
+- Write the value in an error message of `time`, `generators`, `aio` and
+  `decorators` without running any code of its own, so the error that is
+  raised is always the one the message was built for. A `__repr__` of the
+  value, a `__repr__` of the metaclass of its class and the `__str__` of a
+  decorated function are no longer called: in 4.2.2 a value whose
+  `__repr__` raised replaced the `TypeError` of `format_time(value)` with
+  its own error. Built-in numbers, strings and bytes, a subclass of them
+  included, are written by the method of the built-in type, `Decimal` and
+  `Fraction` from the value they store, and dates, times and timedeltas as
+  their `repr` writes them, from their stored fields, with a `tzinfo` that
+  is never asked for its `repr` or its offset. A list, a tuple or a dict is
+  written item by item, two levels deep, eight items and 200 characters at
+  most, and a container that contains itself is written once. Any other
+  value is written by its class, `<Name object>`, so `listify(allow_empty=
+  False)` on a function that returns `None` now says `<function object>
+  returned None` where 4.2.2 wrote `<function name at 0x...>`. An int too
+  long to write is written as `<int of 16610 bits>`.
 
 ## 4.2.2 - 2026-11-13
 

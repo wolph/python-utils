@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import python_utils
-from _python_utils_tests import tasks
+from _python_utils_tests import loud, tasks
 from python_utils import types
 
 
@@ -1332,3 +1332,10 @@ def test_batcher_rejects_size_that_int_refuses() -> None:
         next(batcher)
 
     assert list(source) == [0, 1, 2]
+
+
+def test_batch_size_type_error_writes_no_value_with_its_own_hooks() -> None:
+    """Write the size and its class without their ``repr`` (R9-ERROR-01)."""
+    message: str = 'batch_size must be an integer of at least 1, not {cls}: '
+    with pytest.raises(TypeError, match=loud.exactly(message + '{value}')):
+        next(python_utils.batcher(range(3), loud.value()))

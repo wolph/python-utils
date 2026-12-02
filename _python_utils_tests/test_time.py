@@ -14,7 +14,7 @@ import time
 import pytest
 
 import python_utils
-from _python_utils_tests import clock, tasks
+from _python_utils_tests import clock, loud, tasks
 from python_utils import types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
@@ -2948,3 +2948,44 @@ async def test_timeout_generators_reject_index_beyond_float(
 
     assert source.taken == []
     assert fake_clock.sleeps == []
+
+
+def _loud_multiplier() -> object:
+    """Request the first item with a ``Loud`` multiplier."""
+    return next(
+        iter(
+            python_utils.timeout_generator(
+                1, 0, iterable=[0], interval_multiplier=loud.value()
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    'call,message',
+    [
+        (
+            lambda: python_utils.timedelta_to_seconds(loud.value()),
+            'delta must be a timedelta, not {cls}: {value}',
+        ),
+        (
+            lambda: python_utils.format_time(1, loud.value()),
+            'precision must be a timedelta, not {cls}: {value}',
+        ),
+        (
+            lambda: python_utils.format_time(loud.value()),
+            'Unknown type {cls}: {value}',
+        ),
+        (
+            _loud_multiplier,
+            'interval_multiplier must be a number, not {cls}: {value}',
+        ),
+    ],
+    ids=['timedelta_to_seconds', 'precision', 'timestamp', 'multiplier'],
+)
+def test_type_errors_write_no_value_with_its_own_hooks(
+    call: types.Callable[[], object], message: str
+) -> None:
+    """Write the value and its class without their ``repr`` (R9-ERROR-01)."""
+    with pytest.raises(TypeError, match=loud.exactly(message)):
+        call()
