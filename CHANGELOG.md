@@ -143,7 +143,10 @@
     the record the extra `{'extra': {'_Logger__self': 1}}` in 4.2.2 and
     raises `TypeError` naming the key now, before anything is logged. The
     key is written by `str` itself, never by the `__repr__` of a `str`
-    subclass.
+    subclass. Only the parameters that a keyword can reach are reserved
+    (PR4-R8-02): a class-body logger that wraps `loguru` with
+    `bind(self, /, **values)` binds `extra={'self': 1}`, where the branch
+    rejected the key `'self'`.
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
     `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`

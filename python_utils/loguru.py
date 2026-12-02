@@ -104,26 +104,31 @@ def _render(
     return text % operand
 
 
-def _bind_parameters(target: loguru.Logger) -> frozenset[str]:
-    """Return the names of the named parameters of ``target.bind``.
+def _bind_parameters(bind: object) -> frozenset[str]:
+    """Return the names that a keyword argument of ``bind`` would bind.
 
     ``bind`` takes the values to bind as ``**kwargs``, next to a parameter
     for the logger itself, which is ``_Logger__self`` after name mangling.
-    A key of that name cannot reach ``bind`` as a keyword argument.
+    A key of that name cannot reach ``bind`` as a keyword argument. A
+    positional-only parameter, such as a receiver before ``/``, takes no
+    keyword, so a key of its name lands in ``**kwargs`` and is not
+    reserved (PR4-R8-02).
 
     Args:
-        target: The `loguru` logger.
+        bind: The ``bind`` method of the logger, as it is called.
 
     Returns:
         The names that ``bind(**values)`` cannot take as keys. Empty when
-        ``bind`` is not a Python function.
+        ``bind`` is not a Python function or a bound method of one.
     """
-    code: object = getattr(type(target).bind, '__code__', None)
+    if isinstance(bind, types.MethodType):
+        bind = bind.__func__
+    code: object = getattr(bind, '__code__', None)
     if not isinstance(code, types.CodeType):
         return frozenset()
 
     count: int = code.co_argcount + code.co_kwonlyargcount
-    return frozenset(code.co_varnames[:count])
+    return frozenset(code.co_varnames[code.co_posonlyargcount : count])
 
 
 def _bind_extra(
@@ -149,7 +154,9 @@ def _bind_extra(
             ``bind``, before anything is logged.
     """
     values: dict[str, object] = dict(extra.items())
-    reserved: frozenset[str] = _bind_parameters(target)
+    # One lookup, so the names are those of the method that is called.
+    bind: collections.abc.Callable[..., loguru.Logger] = target.bind
+    reserved: frozenset[str] = _bind_parameters(bind)
     for key in values:
         if key in reserved:
             raise TypeError(
@@ -157,7 +164,7 @@ def _bind_extra(
                 'the loguru bind method and cannot be bound'
             )
 
-    return target.bind(**values)
+    return bind(**values)
 
 
 def _is_forwarded(
