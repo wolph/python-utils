@@ -9,6 +9,7 @@ import dataclasses
 import datetime
 import decimal
 import fractions
+import functools
 import operator
 import pickle
 import sys
@@ -4134,10 +4135,10 @@ def test_sliceable_deque_index_that_raises_overflow() -> None:
 class OverflowingDeque(collections.deque[int]):
     """A plain deque base whose lookup of an item raises `OverflowError`."""
 
-    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
-        """Create the error that every lookup raises."""
-        super().__init__(*args, **kwargs)
-        self.error: OverflowError = OverflowError('base lookup')
+    @functools.cached_property
+    def error(self) -> OverflowError:
+        """The error that every lookup raises, one per deque."""
+        return OverflowError('base lookup')
 
     def __getitem__(self, index: typing.Any) -> typing.Any:
         """Raise the stored error."""
