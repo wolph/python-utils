@@ -2759,12 +2759,11 @@ class UniqueList(list[HT]):
         # membership after the assignment is built here as well. A
         # `__hash__` or `__eq__` can raise, and after the assignment that
         # would leave the items that were replaced behind as members.
-        added: set[HT] = set(new_values)
-        # Only what really leaves the list. A value that the slice reuses
-        # stays a member the whole time.
-        members: set[HT] = self._set.union(added).difference(
-            replaced.difference(added)
-        )
+        # The replaced items leave first, so that a new value equal to one
+        # of them becomes the member that stands for it: the list stores
+        # the new value, and the old one can change once it has left.
+        members: set[HT] = self._set.difference(replaced)
+        members.update(new_values)
         # The new set is installed once the list holds the values, as for a
         # write of a single item.
         _LIST_SETITEM(self, indices, new_values)
@@ -2811,10 +2810,21 @@ class UniqueList(list[HT]):
             return
 
         assign: typing.Any = _LIST_SETITEM
-        if known:
-            # A known value replaces itself and stays a member the whole
-            # time.
+        if known and value is old_value:
+            # The item replaces itself and stays a member the whole time.
             assign(self, index, value)
+            return
+
+        if known:
+            # An equal object of its own becomes the member that stands for
+            # the item, because the list stores it and the old item can
+            # change once it has left. The new set is built before the
+            # write, as for a slice.
+            swapped: set[HT] = self._set.copy()
+            swapped.discard(value)
+            swapped.add(value)
+            assign(self, index, value)
+            self._set = swapped
             return
 
         leaving: set[HT] | None = self._leaving([old_value])

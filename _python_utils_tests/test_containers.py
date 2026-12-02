@@ -6845,3 +6845,62 @@ def test_unique_list_removal_leaves_out_survivors_that_cannot_hash(
     base: type[list[typing.Any]] = list
     assert list(base.__iter__(values)) == [first, third]
     assert member_ids(values) == [id(third)]
+
+
+class Labelled:
+    """An object of a fixed hash that equals others of the same label."""
+
+    def __init__(self, label: str) -> None:
+        """Store the label, which can change later."""
+        self.label: str = label
+
+    def __hash__(self) -> int:
+        """Return one hash for every label."""
+        return 7
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the labels."""
+        return isinstance(other, Labelled) and other.label == self.label
+
+
+#: An assignment that replaces the only item of a list with ``new``.
+EQUAL_REPLACEMENTS: dict[
+    str,
+    collections.abc.Callable[
+        [containers.UniqueList[Labelled], Labelled], None
+    ],
+] = {
+    'index': lambda values, new: values.__setitem__(0, new),
+    'slice': lambda values, new: values.__setitem__(slice(None, 1), [new]),
+    'extended slice': lambda values, new: values.__setitem__(
+        slice(None, None, -1), [new]
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    'assign', EQUAL_REPLACEMENTS.values(), ids=list(EQUAL_REPLACEMENTS)
+)
+def test_unique_list_equal_replacement_becomes_the_member(
+    assign: collections.abc.Callable[
+        [containers.UniqueList[Labelled], Labelled], None
+    ],
+) -> None:
+    """Make an equal object that replaces an item its member (CONT-R8-02)."""
+    # `new` equals `old`, so the assignment is allowed, and `new` is what
+    # the list stores. The membership kept `old`, so once `old` changed
+    # its label after it had left the list, `new` was no longer found and
+    # could be appended a second time (R9-CONTAINER-02 for the slices).
+    old: Labelled = Labelled('spam')
+    new: Labelled = Labelled('spam')
+    values: containers.UniqueList[Labelled] = containers.UniqueList(
+        old, on_duplicate='raise'
+    )
+    assign(values, new)
+    old.label = 'eggs'
+
+    assert list(values) == [new]
+    assert member_ids(values) == [id(new)]
+    assert new in values
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.append(new)
