@@ -198,6 +198,30 @@ def _abatcher_batch_size(
     return _checked_batch_size(batch_size, number)
 
 
+def _report_outcome(future: asyncio.Future[typing.Any]) -> None:
+    """Retrieve the outcome of a finished item and report a raised error.
+
+    The outcome is told by the state of the future itself: an item that
+    the source returned is no failure, also when it is an exception object,
+    and neither is a cancellation. A generator that returns when it is
+    cancelled ends its item with ``StopAsyncIteration``, which is no
+    failure either. Any other error that the source raised is reported to
+    the event loop, because raising it here would replace the cancellation
+    or the exit of the consumer.
+    """
+    if future.cancelled():
+        return
+    error: BaseException | None = future.exception()
+    if error is None or isinstance(error, StopAsyncIteration):
+        return
+    future.get_loop().call_exception_handler(
+        {
+            'message': 'abatcher source failed while being cancelled',
+            'exception': error,
+        }
+    )
+
+
 async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
     """Cancel the items that are still on their way and wait for them.
 
@@ -213,24 +237,11 @@ async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
         future.cancel()
 
     # Waiting lets the cancellation reach the generator. A cancelled item is
-    # of no use to anyone. An error that the generator raises while it is
-    # being cancelled is reported to the event loop, because raising it here
-    # would replace the cancellation of the consumer.
-    outcomes: list[_T | BaseException] = await asyncio.gather(
-        *pending, return_exceptions=True
-    )
-    for outcome in outcomes:
-        # A generator that returns when it is cancelled ends its item with
-        # `StopAsyncIteration`, which is no failure.
-        if isinstance(outcome, Exception) and not isinstance(
-            outcome, StopAsyncIteration
-        ):
-            asyncio.get_running_loop().call_exception_handler(
-                {
-                    'message': 'abatcher source failed while being cancelled',
-                    'exception': outcome,
-                }
-            )
+    # of no use to anyone. The outcomes that `gather` collects are not read:
+    # a returned exception object looks the same there as a raised one.
+    await asyncio.gather(*pending, return_exceptions=True)
+    for future in pending:
+        _report_outcome(future)
 
 
 def _interval_to_seconds(interval: _aliases.delta_type) -> float:
