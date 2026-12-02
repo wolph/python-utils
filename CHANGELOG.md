@@ -322,6 +322,21 @@
   namespaces of the class of the index and its bases, where the
   interpreter finds it, so a metaclass that hides it from `hasattr` does
   not make an assignment, a deletion, `pop` or a slice read it twice.
+- Keep the membership of a `UniqueList` in step with a list base after it
+  in the bases that does its own write. Such a base, a mixin between
+  `UniqueList` and `list` with an `insert` of its own, still gets the write
+  through `super()`. The membership now follows what really left and
+  entered the list, compared by identity, after the base returns and
+  after it raises. When that fails, because an item that entered cannot be
+  hashed or the list holds a duplicate, the list and the membership of
+  before the write are put back and the error is raised: the error of the
+  base when it raised one, with the failure as its context, or the failure
+  itself. With a base whose `insert` puts every value at the end, and a
+  value whose second hash raises, `l.insert(0, v)` on `UniqueList(1, 2)`
+  took back the item at position 0 and left `[2, v]` with 1 and 2 as
+  members. It now raises with `[1, 2]` left, as 4.2.2 did. A base that
+  inserts and then raises leaves the inserted item in the list and a
+  member, where the error used to leave it out of the membership.
 
 ## 4.2.2 - 2026-11-13
 
