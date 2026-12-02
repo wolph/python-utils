@@ -1685,11 +1685,23 @@ class _TruthyZeroFraction(fractions.Fraction):
 
 
 class _AlwaysNegative(float):
-    """A float that is below everything by its own ``<``."""
+    """A float that is below everything by its own ordering."""
 
     def __lt__(self, other: object) -> bool:
         """Claim to be smaller."""
         return True
+
+    def __le__(self, other: object) -> bool:
+        """Claim to be smaller."""
+        return True
+
+    def __gt__(self, other: object) -> bool:
+        """Claim to be smaller."""
+        return False
+
+    def __ge__(self, other: object) -> bool:
+        """Claim to be smaller."""
+        return False
 
 
 class _UnequalToItself(float):
@@ -2138,9 +2150,19 @@ class _Bound:
         """Show the exact bound."""
         return f'_Bound({self.value})'
 
+    def __lt__(self, other: types.Any) -> bool:
+        """Compare the exact bound."""
+        result: bool = self.value < other
+        return result
+
     def __le__(self, other: types.Any) -> bool:
         """Compare the exact bound."""
         result: bool = self.value <= other
+        return result
+
+    def __gt__(self, other: types.Any) -> bool:
+        """Compare the exact bound."""
+        result: bool = self.value > other
         return result
 
     def __ge__(self, other: types.Any) -> bool:
@@ -2179,7 +2201,19 @@ async def test_acount_float_start_past_other_stop_before_rounding(
 
 
 class _PastEverythingFraction(fractions.Fraction):
-    """A ``Fraction`` that is at or past everything by its own ``>=``."""
+    """A ``Fraction`` that is past everything by its own ordering."""
+
+    def __lt__(self, b: object) -> bool:
+        """Claim to be past anything."""
+        return False
+
+    def __le__(self, b: object) -> bool:
+        """Claim to be past anything."""
+        return False
+
+    def __gt__(self, b: object) -> bool:
+        """Claim to be past anything."""
+        return True
 
     def __ge__(self, b: object) -> bool:
         """Claim to be at least anything."""
