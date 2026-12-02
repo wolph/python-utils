@@ -45,7 +45,13 @@
   `functools.wraps` or with a `__signature__` of its own is judged by the
   parameters it really has. `LoggedInt(5)`, `LoggedInt('7', base=8)` and a
   base `__new__` written in Python without parameters under a class with
-  its own `__init__` keep their results.
+  its own `__init__` keep their results. An object whose class has a
+  `__call__` written in Python counts as written in Python, as a `__new__`
+  and as an `__init__` (PR4-R8-01): with
+  `__new__ = staticmethod(Allocator())` in a base, where
+  `Allocator.__call__(self, cls)` returns `object.__new__(cls)`, and
+  `__init__(self, value)` in the class, `Child(5)` creates the instance as
+  in 4.2.2, where the branch raised `TypeError` before.
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of

@@ -834,3 +834,144 @@ def test_logged_logger_of_a_mixin_after_it() -> None:
     assert '_python_utils_logger' not in vars(Other)
     del Configured.logger
     assert Child.logger is logging.getLogger(f'{__name__}.Child')
+
+
+class Allocator:
+    """An allocator object whose ``__call__`` is written in Python."""
+
+    def __call__(self, cls: type[object]) -> object:
+        """Create the instance without any constructor arguments."""
+        return object.__new__(cls)
+
+
+class Rejecting:
+    """An allocator object whose ``__call__`` raises from its body."""
+
+    def __call__(self, cls: type, *args: object) -> object:
+        """Take the arguments and fail from the body."""
+        raise TypeError('rejected in the body')
+
+
+class Forwarding:
+    """An allocator object whose ``__call__`` is another such object."""
+
+    __call__ = Allocator()
+
+
+class StaticCall:
+    """An allocator object whose ``__call__`` is a static method."""
+
+    @staticmethod
+    def __call__(kind: type[object]) -> object:
+        """Create the instance without any constructor arguments."""
+        return object.__new__(kind)
+
+
+class Initialiser:
+    """An ``__init__`` object whose ``__call__`` is written in Python."""
+
+    def __call__(self, value: object = None) -> None:
+        """Accept the value of the instance."""
+
+
+def store_value(self: typing.Any, value: int) -> None:
+    """Store the value on the instance, as an ``__init__``."""
+    self.value = value
+
+
+def logged_child(mixin: type, allocator: typing.Any) -> typing.Any:
+    """Return a class of ``mixin`` over a base with ``allocator`` as new.
+
+    Args:
+        mixin: ``Logged`` or ``Logurud``.
+        allocator: The object that creates the instance.
+
+    Returns:
+        The class, with an ``__init__`` that stores its value.
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(base, '__new__', staticmethod(allocator))
+    return type('Child', (mixin, base), {'__init__': store_value})
+
+
+@pytest.mark.parametrize(
+    'allocator',
+    [
+        Allocator(),
+        functools.partial(Allocator()),
+        Forwarding(),
+        StaticCall(),
+    ],
+    ids=['object', 'partial of an object', 'nested object', 'static'],
+)
+def test_new_falls_back_for_an_allocator_object(allocator: object) -> None:
+    """Retry without arguments for an allocator object (PR4-R8-01).
+
+    The ``__call__`` of the object is written in Python and rejects the
+    value at the call, before its body runs, as a ``__new__`` written in
+    Python does. Only a function with a code object of its own counted
+    as Python, so the ``TypeError`` was raised where 4.2.2 created the
+    instance and handed the value to ``__init__``.
+    """
+    child_class: typing.Any = logged_child(logger.Logged, allocator)
+    assert child_class(5).value == 5
+
+
+def test_new_keeps_the_error_from_the_body_of_an_allocator_object() -> None:
+    """Raise the ``TypeError`` that the body of ``__call__`` raises."""
+    child_class: typing.Any = logged_child(logger.Logged, Rejecting())
+    with pytest.raises(TypeError, match='rejected in the body'):
+        child_class(5)
+
+
+def test_new_falls_back_for_an_init_object() -> None:
+    """Retry without arguments for an ``__init__`` object (PR4-R8-01).
+
+    The same rule as for the allocator: an ``__init__`` whose ``__call__``
+    is written in Python can take the arguments that ``__new__`` refused.
+    """
+
+    class Plain:
+        def __new__(cls) -> 'Plain':
+            """Create the instance without any constructor arguments."""
+            return super().__new__(cls)
+
+    class Child(logger.Logged, Plain):
+        pass
+
+    type.__setattr__(Child, '__init__', Initialiser())
+    assert isinstance(Child(5), Child)
+
+
+class Inherited(Allocator):
+    """An allocator object that inherits its ``__call__``."""
+
+
+class Looping:
+    """An object whose ``__call__`` is an object that leads back to it."""
+
+
+class LoopingBack:
+    """The second object of the loop of ``Looping``."""
+
+
+type.__setattr__(Looping, '__call__', LoopingBack())
+type.__setattr__(LoopingBack, '__call__', Looping())
+
+
+@pytest.mark.parametrize(
+    ('function', 'expected'),
+    [
+        (Inherited(), True),
+        (Looping(), False),
+        (5, False),
+        (int.__new__, False),
+        (functools.partial(int), False),
+        (Allocator().__call__, True),
+    ],
+    ids=['inherited', 'loop', 'not callable', 'native', 'partial', 'bound'],
+)
+def test_runs_python_first(function: object, expected: bool) -> None:
+    """Follow ``__call__`` through its class up to a loop (PR4-R8-01)."""
+    runs_python_first: typing.Any = vars(logger)['_runs_python_first']
+    assert runs_python_first(function) is expected

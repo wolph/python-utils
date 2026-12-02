@@ -2108,3 +2108,19 @@ def test_logurud_messages_run_no_code_of_the_caller() -> None:
     calls.armed = False
     assert str(by_key.value).startswith(f'extra key {BIND_PARAMETERS[0]!r} ')
     assert calls.names == []
+
+
+@pytest.mark.parametrize('kind', ['object', 'body'])
+def test_logurud_new_with_an_allocator_object(kind: str) -> None:
+    """Retry without arguments for an allocator object (PR4-R8-01)."""
+    from _python_utils_tests.test_logged import (
+        Allocator,
+        Rejecting,
+        logged_child,
+    )
+
+    if kind == 'object':
+        assert logged_child(loguru.Logurud, Allocator())(5).value == 5
+    else:
+        with pytest.raises(TypeError, match='rejected in the body'):
+            logged_child(loguru.Logurud, Rejecting())(5)
