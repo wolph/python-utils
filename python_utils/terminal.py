@@ -47,8 +47,14 @@ _TPUT_OUTPUT_LIMIT: int = 64
 #: The bytes that are asked for at a time when a pipe is read.
 _READ_SIZE: int = 4096
 #: The number of random bytes that the parent writes into the pipe of
-#: ``tput`` once ``tput`` has ended, to end the reading of its output.
+#: ``tput`` once ``tput`` has ended, to end the reading of its output, where
+#: the end is signalled in that pipe itself.
 _TOKEN_SIZE: int = 16
+#: Whether the end of the reading is signalled in the output pipe itself.
+#: Windows cannot wait for two pipes at once, so it writes a token there.
+#: Elsewhere a separate control pipe carries the signal, and every byte of
+#: the output pipe counts as output (R9-PIPE-01).
+_SHARED_PIPE: bool = os.name == 'nt'
 
 
 def _has_ioctl() -> bool:
@@ -269,35 +275,49 @@ class _PipeReader:
     more than ``limit`` bytes arrive, the child is killed.
 
     The parent keeps the write end of the pipe open and ends the reading
-    by writing a token of random bytes once the child has ended. No end
-    of file is awaited, which a descendant that holds the write end could
-    put off for as long as it runs. The token is new for every reader, so
-    no output contains it by chance, and it is short enough to reach the
-    pipe in one piece.
+    with a signal once the child has ended. No end of file is awaited,
+    which a descendant that holds the write end could put off for as long
+    as it runs. Where ``shared`` is false, the signal is the closing of a
+    separate control pipe. The thread waits for both pipes at once and,
+    once the signal arrives, reads what the output pipe already holds
+    without waiting for more, so every byte that the child wrote before it
+    ended counts, and every byte of the output pipe is output: the limit
+    holds to the byte. Where ``shared`` is true, as on Windows, the signal
+    is a token of random bytes in the output pipe itself. The token is new
+    for every reader, so no output contains it by chance. The longest end
+    of the output that is a start of the token waits for the next bytes,
+    so the overflow check can lag by ``len(token) - 1`` bytes at most.
 
-    The descriptor of the read end is closed by the parent once the
+    The descriptors of the read ends are closed by the parent once the
     thread has ended, or by the thread itself when the parent gave up on
-    it, never while the thread may still read it: a descriptor that is
+    it, never while the thread may still read them: a descriptor that is
     closed under a read can be reused for another file.
     """
 
-    def __init__(self, descriptor: int, limit: int) -> None:
+    def __init__(self, descriptor: int, limit: int, shared: bool) -> None:
         """Prepare to read ``descriptor``, keeping ``limit`` bytes at most.
 
         Args:
             descriptor: The read end of the pipe, owned by the reader now.
             limit: The most bytes of output that are valid.
+            shared: Whether the signal travels in the output pipe itself.
         """
+        import math
         import threading
 
         self.descriptor: int = descriptor
         self.limit: int = limit
-        self.token: bytes = os.urandom(_TOKEN_SIZE)
+        self.shared: bool = shared
+        self.token: bytes = os.urandom(_TOKEN_SIZE) if shared else b''
         #: The bytes that may be the start of the token, not yet output.
         self.pending: bytes = b''
         self.data: bytearray = bytearray()
         self.total: int = 0
         self.failed: bool = False
+        #: Whether the deadline stopped the reading of queued output.
+        self.cut_short: bool = False
+        #: When the reading of queued output stops, set by ``finish``.
+        self.deadline: float = math.inf
         self.on_overflow: collections.abc.Callable[[], object] | None = None
         self.lock: threading.Lock = threading.Lock()
         self.done: bool = False
@@ -305,6 +325,9 @@ class _PipeReader:
         self.thread: threading.Thread = threading.Thread(
             target=self.run, name='python-utils-tput-reader', daemon=True
         )
+        # Last, so that nothing after it can fail and leave it open.
+        self.control: tuple[int, int] | None = None if shared else os.pipe()
+        self.signalled: bool = shared
 
     @property
     def overflow(self) -> bool:
@@ -321,23 +344,76 @@ class _PipeReader:
         self.thread.start()
 
     def run(self) -> None:
-        """Read up to the token or the end of the pipe, then hand back."""
+        """Read up to the signal or the end of the pipe, then hand back."""
         try:
-            while not self.read():
-                pass
+            if self.control is None:
+                while not self.read():
+                    pass
+            else:
+                self.select(self.control[0])
         except OSError:
             self.failed = True
         finally:
             with self.lock:
                 self.done = True
                 if self.abandoned:
-                    os.close(self.descriptor)
+                    self.close()
+
+    def select(self, control: int) -> None:
+        """Read the output pipe until its end or the signal on ``control``.
+
+        Args:
+            control: The read end of the control pipe.
+        """
+        import selectors
+
+        os.set_blocking(self.descriptor, False)
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.descriptor, selectors.EVENT_READ)
+            selector.register(control, selectors.EVENT_READ)
+            while True:
+                ready: set[int] = {key.fd for key, _ in selector.select()}
+                if control in ready:
+                    self.drain()
+                    return
+                if self.read_available():
+                    return
+
+    def read_available(self) -> bool:
+        """Read one chunk of the output pipe without waiting.
+
+        Returns:
+            ``True`` at the end of the pipe.
+        """
+        try:
+            chunk: bytes = os.read(self.descriptor, _READ_SIZE)
+        except BlockingIOError:
+            return False
+
+        self.keep(chunk)
+        return not chunk
+
+    def drain(self) -> None:
+        """Read what the output pipe holds, under the deadline and limit."""
+        import time
+
+        while not self.overflow:
+            if time.monotonic() >= self.deadline:
+                self.cut_short = True
+                return
+            try:
+                chunk: bytes = os.read(self.descriptor, _READ_SIZE)
+            except BlockingIOError:
+                return
+            if not chunk:
+                return
+            self.keep(chunk)
 
     def read(self) -> bool:
-        """Read one chunk of the pipe.
+        """Read one chunk of a pipe that carries the token as well.
 
-        The last bytes of a chunk wait for the next one when they can be
-        the start of the token.
+        The longest end of the bytes read that is a start of the token
+        waits for the next chunk. Every other byte is output.
 
         Returns:
             ``True`` once the token, or the end of the pipe, was read.
@@ -353,7 +429,7 @@ class _PipeReader:
             self.keep(buffer)
             return True
 
-        cut: int = max(len(buffer) - len(self.token) + 1, 0)
+        cut: int = len(buffer) - _token_start(buffer, self.token)
         self.keep(buffer[:cut])
         self.pending = buffer[cut:]
         return False
@@ -373,38 +449,128 @@ class _PipeReader:
                 self.on_overflow()
 
     def finish(self, writer: int) -> bool:
-        """End the reading, and close the read end or hand it over.
+        """End the reading, and close the read ends or hand them over.
+
+        One deadline of ``_TPUT_TIMEOUT`` seconds covers the signal and
+        the wait for the thread together.
 
         Args:
-            writer: The write end of the pipe, which the parent keeps.
+            writer: The write end of the output pipe, which the parent
+                keeps.
 
         Returns:
-            Whether the thread read up to the token, or the end of the
-            pipe, within ``_TPUT_TIMEOUT``.
+            Whether the thread read up to the signal, or the end of the
+            pipe, within the deadline.
         """
+        import time
+
+        self.deadline = time.monotonic() + _TPUT_TIMEOUT
         try:
             if self.thread.is_alive():
-                os.write(writer, self.token)
-                self.thread.join(timeout=_TPUT_TIMEOUT)
+                self.signal(writer)
+                self.thread.join(
+                    timeout=max(self.deadline - time.monotonic(), 0)
+                )
         finally:
             handed_over: bool = self.release()
 
-        return not handed_over and self.done and not self.failed
+        return (
+            not handed_over
+            and self.done
+            and not self.failed
+            and not self.cut_short
+        )
+
+    def signal(self, writer: int) -> None:
+        """Tell the thread that the child has ended.
+
+        The control pipe is closed, which never waits. The token is
+        written by a thread of its own on a copy of ``writer``, and waited
+        for until the deadline, so a pipe that does not take it cannot
+        hold the parent.
+
+        Args:
+            writer: The write end of the output pipe.
+        """
+        import threading
+        import time
+
+        if self.control is not None:
+            self.close_control_writer()
+            return
+
+        duplicate: int = os.dup(writer)
+
+        def write() -> None:
+            try:
+                with contextlib.suppress(OSError):
+                    os.write(duplicate, self.token)
+            finally:
+                os.close(duplicate)
+
+        try:
+            writing: threading.Thread = threading.Thread(
+                target=write, name='python-utils-tput-signal', daemon=True
+            )
+            writing.start()
+        except BaseException:
+            os.close(duplicate)
+            raise
+
+        writing.join(timeout=max(self.deadline - time.monotonic(), 0))
+
+    def close_control_writer(self) -> None:
+        """Close the write end of the control pipe, once."""
+        if not self.signalled and self.control is not None:
+            self.signalled = True
+            os.close(self.control[1])
+
+    def close(self) -> None:
+        """Close the read ends of the output and the control pipe."""
+        try:
+            os.close(self.descriptor)
+        finally:
+            if self.control is not None:
+                os.close(self.control[0])
 
     def release(self) -> bool:
-        """Close the read end, or hand it to a thread that may still read.
+        """Close the read ends, or hand them to a thread that may still read.
+
+        The write end of the control pipe is the parent's, and is closed
+        here in any case.
 
         Returns:
-            Whether the thread got the read end, which it closes once its
+            Whether the thread got the read ends, which it closes once its
             read returns.
         """
-        with self.lock:
-            if self.thread.is_alive() and not self.done:
-                self.abandoned = True
-                return True
+        try:
+            self.close_control_writer()
+        finally:
+            with self.lock:
+                handed_over: bool = self.thread.is_alive() and not self.done
+                self.abandoned = handed_over
 
-        os.close(self.descriptor)
-        return False
+            if not handed_over:
+                self.close()
+
+        return handed_over
+
+
+def _token_start(buffer: bytes, token: bytes) -> int:
+    """Return how long the longest end of ``buffer`` that starts ``token`` is.
+
+    Args:
+        buffer: The bytes read so far that are not output yet.
+        token: The token that ends the output.
+
+    Returns:
+        The length, shorter than ``token``.
+    """
+    for length in range(min(len(token) - 1, len(buffer)), 0, -1):
+        if buffer.endswith(token[:length]):
+            return length
+
+    return 0
 
 
 def _capture(command: list[str]) -> bytes:
@@ -438,7 +604,9 @@ def _capture(command: list[str]) -> bytes:
     reader_end, writer_end = os.pipe()
     try:
         try:
-            reader: _PipeReader = _PipeReader(reader_end, _TPUT_OUTPUT_LIMIT)
+            reader: _PipeReader = _PipeReader(
+                reader_end, _TPUT_OUTPUT_LIMIT, _SHARED_PIPE
+            )
         except BaseException:
             os.close(reader_end)
             raise
