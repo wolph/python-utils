@@ -303,7 +303,12 @@
   `UniqueList` that reads the membership while it writes sees the
   membership of before the assignment, for a slice as for a single item.
   4.2.2 counted the new values of a slice as members before the list held
-  them. `remove` searches the stored items once, as `list.remove` does,
+  them. A new value that equals the item it replaces, but is another
+  object, now becomes the member that stands for it, for a single item
+  and for a slice. 4.2.2 kept the old item as the member, so after
+  `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to `a` once it
+  had left the list made `b in l` false and let `l.append(b)` store `b`
+  a second time. `remove` searches the stored items once, as `list.remove` does,
   and deletes the item it finds by its position, so such a list base sees
   a deletion where 4.2.2 called its `remove`. The error of a comparison is
   raised as it is, a `StopIteration` included, and a value that is not in
