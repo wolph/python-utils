@@ -9,6 +9,7 @@ whether a value is nan, because a ``Decimal`` nan cannot be compared.
 import decimal
 import math
 import numbers
+import operator
 import sys
 import typing
 
@@ -439,11 +440,30 @@ def stored_number(value: typing.Any) -> typing.Any:
     >>> type(stored_number(True))
     <class 'int'>
     """
-    if isinstance(value, float):
+    if _is(value, float):
         return float.__float__(value)
-    if isinstance(value, int):
+    if _is(value, int):
         return int.__add__(value, 0)
     return value
+
+
+#: The descriptors of ``type`` itself for the bases and the namespace of a
+#: class. A metaclass cannot change what they read.
+_read_mro: typing.Any = type.__dict__['__mro__'].__get__
+_read_namespace: typing.Any = type.__dict__['__dict__'].__get__
+
+
+def type_has(cls: type, name: str) -> bool:
+    """Tell whether a class or one of its bases defines ``name``.
+
+    The namespaces of the classes are read directly, so neither a
+    ``__getattribute__`` nor a ``__getattr__`` of a metaclass takes part,
+    where ``hasattr`` on the class would run them.
+
+    >>> type_has(int, '__index__'), type_has(float, '__index__')
+    (True, False)
+    """
+    return any(name in _read_namespace(base) for base in _read_mro(cls))
 
 
 #: The methods that ``float()`` converts a number with, in the order it
@@ -459,7 +479,8 @@ def converts_as_number(value: object) -> bool:
     ``memoryview``, as a number. A value is a number here when its type has
     one of the two methods. Text never is, even of a subclass with such a
     method. Every int, float, ``Decimal`` and ``Fraction`` is a number,
-    and an object that only orders itself is not.
+    and an object that only orders itself is not. A complex number has
+    neither method, so it is not one either.
 
     >>> converts_as_number(decimal.Decimal('0.5'))
     True
@@ -467,22 +488,69 @@ def converts_as_number(value: object) -> bool:
     False
     >>> converts_as_number(memoryview(b'2'))
     False
+    >>> converts_as_number(1j)
+    False
     """
-    return not isinstance(value, (str, bytes, bytearray)) and any(
-        hasattr(type(value), method) for method in _NUMBER_METHODS
+    return not _is(value, (str, bytes, bytearray)) and any(
+        type_has(type(value), method) for method in _NUMBER_METHODS
     )
 
 
-def is_nan(value: typing.Any) -> bool:
-    """Tell whether a value is nan, without comparing a ``Decimal``.
+def snapshot(value: typing.Any) -> typing.Any:
+    """Return the number that a value stands for, read once and exactly.
 
-    A float nan is the one value that differs from itself. A ``Decimal``
-    is asked instead: in the default context an ordered comparison with a
-    nan raises ``decimal.InvalidOperation``, and for a signalling nan
-    ``==`` and ``!=`` raise it as well. A float is read by ``math.isnan``
-    and an int or a ``Fraction`` is never nan, so the comparison of a
-    subclass, which can ask its own numerator, plays no part for them. A
-    float is the one it stores, whatever its ``__float__`` says.
+    The checks of an argument and the arithmetic after them use this plain
+    value, so the comparisons, ``__float__`` or ``__bool__`` of a subclass
+    are not asked again and again, and cannot answer differently each time.
+    An int, a float or a complex number of any subclass is the plain one it
+    stores, a ``Decimal`` or a ``Fraction`` of a subclass a plain copy of
+    its stored value. A value of another type is converted once, as
+    ``float()`` would: through ``__index__`` when its type has only that
+    method, else through ``float()`` itself.
+
+    Raises:
+        TypeError: If ``float()`` does not take a value of another type.
+
+    >>> snapshot(True), snapshot(decimal.Decimal('1.50'))
+    (1, Decimal('1.50'))
+    """
+    if _is(value, (int, float)):
+        return stored_number(value)
+    if _is(value, complex):
+        return complex(
+            _field(complex, 'real', value), _field(complex, 'imag', value)
+        )
+    if _is(value, decimal.Decimal):
+        # An exact copy: unary plus would round in the context.
+        if type(value) is decimal.Decimal:
+            return value
+        return decimal.Decimal(value)
+    fractions: typing.Any = sys.modules.get('fractions')
+    if fractions is not None and _is(value, fractions.Fraction):
+        if type(value) is fractions.Fraction:
+            return value
+        return fractions.Fraction(
+            _field(fractions.Fraction, '_numerator', value),
+            _field(fractions.Fraction, '_denominator', value),
+        )
+    cls: type = type(typing.cast(object, value))
+    if type_has(cls, '__index__') and not type_has(cls, '__float__'):
+        return int.__add__(operator.index(value), 0)
+    return float(value)
+
+
+def is_nan(value: typing.Any) -> bool:
+    """Tell whether a number is nan, without comparing a ``Decimal``.
+
+    A ``Decimal`` is asked by its own method: in the default context an
+    ordered comparison with a nan raises ``decimal.InvalidOperation``, and
+    for a signalling nan ``==`` and ``!=`` raise it as well. A float is
+    read by ``math.isnan``, a complex number is nan when either part is, and
+    an int or a ``Fraction`` is never nan. A float is the one it stores,
+    whatever its ``__float__`` says. A value of another type that converts
+    as a number is converted once with ``snapshot``, so a numpy scalar is
+    read as the float it gives, and any other value is no number and so is
+    not nan.
 
     Args:
         value: The value to check, of any type.
@@ -493,13 +561,24 @@ def is_nan(value: typing.Any) -> bool:
     True
     >>> is_nan(decimal.Decimal('Infinity'))
     False
-    >>> is_nan(2)
-    False
+    >>> is_nan(complex(0, float('nan')))
+    True
+    >>> is_nan(2), is_nan('nan')
+    (False, False)
     """
-    if isinstance(value, decimal.Decimal):
-        return value.is_nan()
-    if isinstance(value, float):
+    if _is(value, decimal.Decimal):
+        return decimal.Decimal.is_nan(value)
+    if _is(value, float):
         return math.isnan(float.__float__(value))
-    if isinstance(value, numbers.Rational):
+    if _is(value, complex):
+        return math.isnan(_field(complex, 'real', value)) or math.isnan(
+            _field(complex, 'imag', value)
+        )
+    if _is(value, numbers.Rational) or not converts_as_number(value):
         return False
-    return bool(value != value)
+    try:
+        number: typing.Any = snapshot(value)
+    except (TypeError, ValueError):
+        # No number after all. The check that converts it raises.
+        return False
+    return is_nan(number)

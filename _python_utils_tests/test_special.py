@@ -442,3 +442,99 @@ class HookedLength(str):
 def test_describe_measures_a_string_by_its_own_length() -> None:
     """Never ask a string in a container for its own ``__len__``."""
     assert _special.describe([HookedLength('a' * 300)]) == '[...]'
+
+
+class _IndexOnly:
+    """A number that converts through ``__index__`` alone."""
+
+    def __index__(self) -> int:
+        """Return three."""
+        return 3
+
+
+class _FloatOnly:
+    """A number that converts through ``__float__``, here to nan."""
+
+    def __float__(self) -> float:
+        """Return nan."""
+        return float('nan')
+
+
+class _BadFloat:
+    """A number whose ``__float__`` refuses."""
+
+    def __float__(self) -> float:
+        """Refuse to convert."""
+        raise TypeError('no float')
+
+
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        (True, 1),
+        (HookedInt(2), 2),
+        (HookedFloat(2.5), 2.5),
+        (HookedComplex(1, 2), complex(1, 2)),
+        (decimal.Decimal('1.50'), decimal.Decimal('1.50')),
+        (HookedDecimal('1.50'), decimal.Decimal('1.50')),
+        (fractions.Fraction(1, 2), fractions.Fraction(1, 2)),
+        (HookedFraction(1, 2), fractions.Fraction(1, 2)),
+        (_IndexOnly(), 3),
+    ],
+)
+def test_snapshot_reads_the_stored_value(
+    value: object, expected: object
+) -> None:
+    """Read a number once, as the plain value of its built-in type."""
+    _Hooked.calls.clear()
+    number: object = _special.snapshot(value)
+
+    assert number == expected
+    assert type(number) is type(expected)
+    if not PURE_PYTHON:
+        # The pure Python `Decimal` of PyPy reads the instance to copy it.
+        assert _Hooked.calls == []
+
+
+def test_snapshot_converts_another_number_once() -> None:
+    """Convert a number of another type through ``float()``."""
+    assert _special.is_nan(_special.snapshot(_FloatOnly()))
+
+
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        (float('nan'), True),
+        (HookedFloat('nan'), True),
+        (decimal.Decimal('sNaN'), True),
+        (complex(float('nan'), 0), True),
+        (complex(0, float('nan')), True),
+        (complex(1, 0), False),
+        (fractions.Fraction(1, 2), False),
+        (_FloatOnly(), True),
+        (_IndexOnly(), False),
+        (_BadFloat(), False),
+        ('nan', False),
+    ],
+)
+def test_is_nan_by_type(value: object, expected: bool) -> None:
+    """Tell nan by the type of the value, never by comparing it."""
+    assert _special.is_nan(value) is expected
+
+
+def test_type_has_skips_the_metaclass() -> None:
+    """Look a method up in the namespaces, never through the metaclass."""
+
+    class Meta(type):
+        """A metaclass that pretends every class converts."""
+
+        def __getattr__(cls, name: str) -> object:
+            """Pretend to have every attribute."""
+            return None
+
+    class Plain(metaclass=Meta):
+        """A class without any conversion."""
+
+    assert hasattr(Plain, '__float__')
+    assert not _special.type_has(Plain, '__float__')
+    assert not _special.converts_as_number(Plain())

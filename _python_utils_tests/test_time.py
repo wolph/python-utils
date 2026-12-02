@@ -2999,3 +2999,113 @@ def test_type_errors_write_no_value_with_its_own_hooks(
     """Write the value and its class without their ``repr`` (R9-ERROR-01)."""
     with pytest.raises(TypeError, match=loud.exactly(message)):
         call()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    [
+        complex(float('nan'), 0),
+        complex(0, float('nan')),
+        complex(float('inf'), 0),
+        complex(2, 0),
+    ],
+    ids=['nan_real', 'nan_imag', 'inf_real', 'finite'],
+)
+async def test_timeout_generators_refuse_complex_multiplier_by_type(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: complex,
+) -> None:
+    """Raise the ``TypeError`` for any complex multiplier (TIME-R8-03)."""
+    # The type is checked before the value: a nan part is no reason for a
+    # `ValueError` when no complex multiplier is accepted at all.
+    source: RecordingSource = RecordingSource()
+    message: str = 'interval_multiplier must be a number'
+    with pytest.raises(TypeError, match=message):
+        await request_first_item(
+            variant, fake_clock, monkeypatch, source, 1, 1, interval_multiplier
+        )
+
+    assert source.taken == []
+
+
+#: The names of every comparison and conversion that a lying number below
+#: answers wrongly.
+LYING_METHODS: types.Tuple[str, ...] = (
+    '__lt__',
+    '__le__',
+    '__gt__',
+    '__ge__',
+    '__eq__',
+    '__ne__',
+    '__bool__',
+    '__float__',
+    '__int__',
+    '__index__',
+)
+
+
+def lying_number(base: type, calls: types.List[str]) -> type:
+    """Return a subclass of ``base`` whose comparisons and conversions lie.
+
+    Each of them records its name in ``calls``. A comparison says ``True``,
+    ``__bool__`` says ``False`` and a conversion says nan or ``-1``, so any
+    check that asks them goes wrong.
+    """
+
+    def method(name: str) -> types.Callable[..., object]:
+        """Return a method that records ``name`` and lies."""
+
+        def lie(self: object, *args: object) -> object:
+            """Record the call and give a wrong answer."""
+            calls.append(name)
+            if name == '__float__':
+                return float('nan')
+            if name in ('__int__', '__index__'):
+                return -1
+            return name != '__bool__'
+
+        return lie
+
+    namespace: types.Dict[str, object] = {
+        name: method(name) for name in LYING_METHODS
+    }
+    namespace['__hash__'] = base.__hash__
+    return type(f'Lying{base.__name__}', (base,), namespace)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'base,value',
+    [
+        (float, 2.0),
+        (int, 2),
+        (decimal.Decimal, '2'),
+        (fractions.Fraction, 2),
+    ],
+    ids=['float', 'int', 'decimal', 'fraction'],
+)
+async def test_timeout_generators_read_multiplier_by_its_stored_value(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    base: type,
+    value: object,
+) -> None:
+    """Never ask a multiplier subclass to compare or convert (TIME-R8-01)."""
+    calls: types.List[str] = []
+    multiplier: types.Any = lying_number(base, calls)(value)
+
+    items: types.List[int] = await run_timeout_generator(
+        variant, fake_clock, monkeypatch, 10, 1, multiplier
+    )
+
+    # Sleeps of 1, 2, 4 and 8 seconds, the last one past the deadline of 10,
+    # exactly as for the plain number.
+    assert items == [0, 1, 2, 3, 4]
+    assert fake_clock.sleeps == [1, 2, 4, 8]
+    assert calls == []
