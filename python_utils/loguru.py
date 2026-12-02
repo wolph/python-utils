@@ -29,7 +29,7 @@ from . import (
     logger as logger_module,
 )
 from ._class_logger import DefaultLogger
-from ._shown import shown
+from ._shown import shown, type_name
 
 __all__ = ['Logurud']
 
@@ -153,7 +153,7 @@ def _bind_extra(
     for key in values:
         if key in reserved:
             raise TypeError(
-                f'extra key {shown(key, repr)} is the name of a parameter of '
+                f'extra key {shown(key)} is the name of a parameter of '
                 'the loguru bind method and cannot be bound'
             )
 
@@ -590,17 +590,19 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """
         # The annotation is a promise of the caller, the check is for the
         # rest. A bool is an int here, as it is for `logging`, and `loguru`
-        # takes the name of a level as well.
+        # takes the name of a level as well. The type of the value decides,
+        # not the `__class__` that `isinstance` would ask the value for.
         supplied: object = typing.cast(object, level)
-        if not isinstance(supplied, (int, str)):
+        if not issubclass(type(supplied), (int, str)):
             raise TypeError(
                 'level must be an int or a str, got '
-                f'{type(supplied).__name__}: {shown(supplied, repr)}'
+                f'{type_name(supplied)}: {shown(supplied)}'
             )
 
-        name: int | str = supplied
-        if isinstance(supplied, int):
-            name = _LEVEL_NAMES.get(supplied, supplied)
+        name: int | str = typing.cast(int | str, supplied)
+        if issubclass(type(supplied), int):
+            number: int = typing.cast(int, supplied)
+            name = _LEVEL_NAMES.get(number, number)
 
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(

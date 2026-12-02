@@ -1,0 +1,430 @@
+"""Tests for ``python_utils._shown``, the label of a value in an error.
+
+The label is built without running code of the caller (R1, R9-ERROR-01).
+The hostile values below record every hook that is called on them and
+raise from it, and each test checks that the record stays empty.
+"""
+
+import datetime
+import decimal
+import fractions
+import sys
+import types
+import typing
+
+import pytest
+
+from python_utils import _shown
+
+shown = _shown.shown
+
+#: The hooks that a hostile value records and raises from.
+HOOKS: tuple[str, ...] = (
+    '__getattribute__',
+    '__getattr__',
+    '__repr__',
+    '__str__',
+    '__format__',
+    '__eq__',
+    '__hash__',
+    '__len__',
+    '__iter__',
+    '__getitem__',
+    '__float__',
+    '__index__',
+    '__int__',
+    '__bytes__',
+    'bit_length',
+    'items',
+    'keys',
+    'utcoffset',
+    'tzname',
+    'dst',
+)
+
+
+class Calls:
+    """The hooks that were called, and whether they raise yet.
+
+    A hostile value is created first and armed after, so that its own
+    construction may use its hooks.
+    """
+
+    def __init__(self) -> None:
+        """Start unarmed, with no calls."""
+        self.armed: bool = False
+        self.names: list[str] = []
+
+
+def hostile(
+    base: type, calls: Calls, name: str = 'Hostile', **extra: object
+) -> type:
+    """Return a subclass of ``base`` whose hooks record and raise.
+
+    Args:
+        base: The class to derive from.
+        calls: Where the calls are recorded.
+        name: The name of the new class.
+        **extra: More class attributes.
+
+    Returns:
+        The new class.
+    """
+
+    def hook(hook_name: str) -> typing.Any:
+        """Return a hook that records ``hook_name`` once armed."""
+        original: typing.Any = getattr(base, hook_name, None)
+
+        def run(self: object, *args: object, **kwargs: object) -> object:
+            if calls.armed:
+                calls.names.append(hook_name)
+                raise RuntimeError(f'hook {hook_name} was called')
+
+            if original is None:
+                raise AttributeError(hook_name)
+            return original(self, *args, **kwargs)
+
+        return run
+
+    namespace: dict[str, object] = {name: hook(name) for name in HOOKS}
+    namespace.update(extra)
+    return type(name, (base,), namespace)
+
+
+@pytest.fixture
+def calls() -> Calls:
+    """Return a fresh record of calls."""
+    return Calls()
+
+
+#: Builtin values whose label is their ``repr`` on every interpreter.
+TZ: datetime.timezone = datetime.timezone(datetime.timedelta(hours=1), 'X')
+PLAIN: list[object] = [
+    None,
+    True,
+    False,
+    5,
+    -3,
+    1.5,
+    float('nan'),
+    1j,
+    'x',
+    "a'b",
+    b'y',
+    bytearray(b'z'),
+    decimal.Decimal('1.5'),
+    decimal.Decimal('-sNaN'),
+    fractions.Fraction(-1, 3),
+    datetime.date(2000, 1, 2),
+    datetime.datetime(2000, 1, 2, 3, 4, 5, 6, tzinfo=TZ, fold=1),
+    datetime.datetime(2000, 1, 2, tzinfo=datetime.timezone.utc),
+    datetime.datetime(2000, 1, 2, 3, 4, 0, 7),
+    datetime.datetime(2000, 1, 2, 3, 4, 8),
+    datetime.time(1, 2),
+    datetime.time(
+        1,
+        2,
+        3,
+        4,
+        tzinfo=datetime.timezone(datetime.timedelta(hours=-1)),
+        fold=1,
+    ),
+    datetime.timedelta(0),
+    datetime.timedelta(-1, 5),
+    datetime.timedelta(microseconds=1),
+    int,
+    datetime.datetime,
+    Calls,
+    [1, [2]],
+    (1,),
+    (),
+    [],
+    {},
+    {1: 'a'},
+    ('a', 2.5, None),
+]
+
+
+@pytest.mark.parametrize('value', PLAIN, ids=repr)
+def test_builtin_values_keep_their_repr(value: object) -> None:
+    """Show a builtin value as its ``repr`` shows it (R1)."""
+    assert shown(value) == repr(value)
+
+
+def test_int_beyond_the_digit_limit() -> None:
+    """Describe an int with too many digits by its size."""
+    assert shown(10**5000) == '<int of 16610 bits>'
+
+
+def test_int_subclass_whose_hooks_raise(calls: Calls) -> None:
+    """Read an int subclass through ``int`` itself (PR4-R8-05).
+
+    The formatter caught the error of the ``repr``, then called the
+    overridden ``bit_length`` and leaked its error.
+    """
+    number: type = hostile(int, calls)
+    small: object = number(5)
+    huge: object = number(10**5000)
+    calls.armed = True
+    assert shown(small) == '5'
+    assert shown(huge) == '<int of 16610 bits>'
+    assert calls.names == []
+
+
+@pytest.mark.parametrize(
+    ('base', 'value', 'expected'),
+    [
+        (float, 2.5, '2.5'),
+        (complex, 1j, '1j'),
+        (str, 'spam', "'spam'"),
+        (bytes, b'spam', "b'spam'"),
+    ],
+)
+def test_scalar_subclass_whose_hooks_raise(
+    calls: Calls, base: type, value: object, expected: str
+) -> None:
+    """Show the stored value of a subclass of a builtin scalar (R1)."""
+    instance: object = hostile(base, calls)(value)
+    calls.armed = True
+    assert shown(instance) == expected
+    assert calls.names == []
+
+
+def test_bytearray_subclass_whose_hooks_raise(calls: Calls) -> None:
+    """Show a bytearray subclass as the builtin ``repr`` does (R1)."""
+    instance: object = hostile(bytearray, calls, 'Buffer')(b'spam')
+    calls.armed = True
+    assert shown(instance) == "Buffer(b'spam')"
+    assert calls.names == []
+
+
+def test_decimal_subclass_whose_hooks_raise(calls: Calls) -> None:
+    """Show a Decimal subclass only where ``Decimal`` is native (R1).
+
+    Where ``Decimal.__str__`` is written in Python, as on PyPy, it reads
+    the value through the instance, which the subclass intercepts, so the
+    value is shown by its type there.
+    """
+    instance: object = hostile(decimal.Decimal, calls, 'Money')('1.50')
+    calls.armed = True
+    python_level: bool = isinstance(
+        vars(decimal.Decimal)['__str__'], types.FunctionType
+    )
+    expected: str = "Decimal('1.50')"
+    if python_level:
+        expected = '<Money object>'
+    assert shown(instance) == expected
+    assert calls.names == []
+
+
+def test_decimal_of_a_caller_context() -> None:
+    """Write a plain Decimal without the letter case of the caller."""
+    with decimal.localcontext() as context:
+        context.capitals = 0
+        assert shown(decimal.Decimal('1E+5')) in (
+            "Decimal('1E+5')",
+            "Decimal('1e+5')",
+        )
+
+
+def test_fraction_subclass_whose_hooks_raise(calls: Calls) -> None:
+    """Read a Fraction subclass through its slots (R1)."""
+    instance: object = hostile(fractions.Fraction, calls)(-1, 3)
+    calls.armed = True
+    assert shown(instance) == 'Fraction(-1, 3)'
+    assert calls.names == []
+
+
+def test_fraction_without_its_slots() -> None:
+    """Show a Fraction whose slots were never set by its type."""
+    empty: object = object.__new__(
+        type('Empty', (fractions.Fraction,), {'__slots__': ()})
+    )
+    assert shown(empty) == '<Empty object>'
+
+
+@pytest.mark.parametrize(
+    ('base', 'arguments', 'native'),
+    [
+        (datetime.date, (2000, 1, 2), 'Stamp(2000, 1, 2)'),
+        (
+            datetime.datetime,
+            (2000, 1, 2, 3, 4, 5),
+            'Stamp(2000, 1, 2, 3, 4, 5)',
+        ),
+        (datetime.time, (3, 4), 'Stamp(3, 4)'),
+        (datetime.timedelta, (1,), 'Stamp(days=1)'),
+    ],
+)
+def test_datetime_subclass_whose_hooks_raise(
+    calls: Calls, base: type, arguments: tuple[int, ...], native: str
+) -> None:
+    """Read a datetime subclass only through native descriptors (R1).
+
+    Where the fields are properties written in Python, as on PyPy, they
+    read the instance, which the subclass intercepts, so the value is shown
+    by its type there. The hook is never called on any interpreter.
+    """
+    instance: object = hostile(base, calls, 'Stamp')(*arguments)
+    calls.armed = True
+    native_fields: bool = isinstance(
+        vars(datetime.date)['year'], types.GetSetDescriptorType
+    )
+    expected: str = native if native_fields else '<Stamp object>'
+    assert shown(instance) == expected
+    assert calls.names == []
+
+
+def test_tzinfo_whose_methods_raise(calls: Calls) -> None:
+    """Never ask an attached ``tzinfo`` for anything (R1)."""
+    zone: object = hostile(datetime.tzinfo, calls, 'Zone')()
+    stamp: datetime.datetime = datetime.datetime(
+        2000, 1, 2, tzinfo=typing.cast(datetime.tzinfo, zone)
+    )
+    moment: datetime.time = datetime.time(
+        3, 4, tzinfo=typing.cast(datetime.tzinfo, zone)
+    )
+    calls.armed = True
+    assert shown(stamp) == (
+        'datetime.datetime(2000, 1, 2, 0, 0, tzinfo=<Zone object>)'
+    )
+    assert shown(moment) == ('datetime.time(3, 4, tzinfo=<Zone object>)')
+    assert calls.names == []
+
+
+def test_timezone_with_subclassed_offset_and_name(calls: Calls) -> None:
+    """Write a timezone from its offset and name, asking neither (R1)."""
+    offset: datetime.timedelta = hostile(datetime.timedelta, calls, 'Offset')(
+        hours=1
+    )
+    name: str = hostile(str, calls, 'Name')('Spam')
+    zone: datetime.timezone = datetime.timezone(offset, name)
+    calls.armed = True
+    assert shown(datetime.datetime(2000, 1, 2, tzinfo=zone)) == (
+        'datetime.datetime(2000, 1, 2, 0, 0, '
+        "tzinfo=datetime.timezone(<Offset object>, 'Spam'))"
+    )
+    assert calls.names == []
+
+
+def test_metaclass_whose_lookups_raise(calls: Calls) -> None:
+    """Read the name of a class without its metaclass (R1)."""
+
+    class Meta(type):
+        """A metaclass whose attribute lookups record and raise."""
+
+        def __getattribute__(cls, name: str) -> typing.Any:
+            if calls.armed:
+                calls.names.append(name)
+                raise RuntimeError(name)
+            return super().__getattribute__(name)
+
+    special: type = Meta('Special', (), {'__module__': 'spam'})
+    instance: object = special()
+    calls.armed = True
+    assert shown(instance) == '<Special object>'
+    assert shown(special) == "<class 'spam.Special'>"
+    assert _shown.type_name(instance) == 'Special'
+    assert calls.names == []
+
+
+def test_type_label_without_a_qualified_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fall back to ``<object>`` when the type cannot be named."""
+
+    class Broken:
+        """A stand-in descriptor that raises."""
+
+        def __get__(self, instance: object, owner: object = None) -> str:
+            raise RuntimeError('no name')
+
+    monkeypatch.setattr(_shown, '_TYPE_QUALNAME', Broken())
+    monkeypatch.setattr(_shown, '_TYPE_NAME', Broken())
+    assert _shown.type_label(5) == '<object>'
+    assert _shown.type_name(5) == 'object'
+
+
+def test_other_objects_by_their_type(calls: Calls) -> None:
+    """Show any other object by its type, with no ``repr`` (R1)."""
+    instance: object = hostile(object, calls, 'Thing')()
+    calls.armed = True
+    assert shown(instance) == '<Thing object>'
+    assert calls.names == []
+
+
+def test_containers_label_each_item(calls: Calls) -> None:
+    """Show subclassed containers item by item, never by ``repr`` (R1)."""
+    items: list[object] = [hostile(int, calls)(1), 'two']
+    sequence: object = hostile(list, calls, 'Items')(items)
+    pair: object = hostile(tuple, calls, 'Pair')(items)
+    mapping: object = hostile(dict, calls, 'Mapping')({'key': items[0]})
+    calls.armed = True
+    assert shown(sequence) == "[1, 'two']"
+    assert shown(pair) == "(1, 'two')"
+    assert shown(mapping) == "{'key': 1}"
+    assert calls.names == []
+
+
+def test_cyclic_list() -> None:
+    """Show a list that contains itself once."""
+    cyclic: list[object] = []
+    cyclic.append(cyclic)
+    assert shown(cyclic) == '[[...]]'
+
+
+def test_chain_of_shared_lists() -> None:
+    """Visit a list that two items share only once.
+
+    Each level refers twice to the level below, so a walk that does not
+    stop at a shared list visits two to the power of the depth lists.
+    """
+    chain: list[object] = []
+    for _ in range(200):
+        chain = [chain, chain]
+    assert shown(chain) == '[[[...], [...]], [...]]'
+
+
+def test_shared_tuple_and_dict() -> None:
+    """Mark a tuple and a dict that were shown once already."""
+    pair: tuple[int, int] = (1, 2)
+    mapping: dict[int, int] = {1: 2}
+    assert shown([pair, pair, mapping, mapping]) == (
+        '[(1, 2), (...), {1: 2}, {...}]'
+    )
+
+
+def test_depth_limit() -> None:
+    """Open two levels of containers and no more."""
+    assert shown([1, [2, [3, [4]]]]) == '[1, [2, [...]]]'
+
+
+def test_item_limit() -> None:
+    """Show eight items of a container and ``...`` for the rest."""
+    assert shown(list(range(100))) == '[0, 1, 2, 3, 4, 5, 6, 7, ...]'
+    assert shown(dict.fromkeys(range(100), 0)) == (
+        '{0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, ...}'
+    )
+
+
+def test_length_limit() -> None:
+    """Cut the label so that it has at most 200 characters."""
+    long_text: str = shown('a' * 1000)
+    assert long_text == "'" + 'a' * 179 + '...'
+    nested: str = shown(['b' * 150, 'c' * 150, 'd' * 150])
+    assert nested == "['" + 'b' * 150 + "', '" + 'c' * 24 + '..., ...]'
+    distinct: list[list[str]] = [[f'{row}' * 150] * 8 for row in range(8)]
+    assert len(shown(distinct)) <= 200
+
+
+def test_class_without_a_text_module() -> None:
+    """Leave out a module that is not a string, as ``type.__repr__`` does."""
+    odd: type = type('Odd', (), {'__module__': 5})
+    assert shown(odd) == "<class 'Odd'>"
+
+
+def test_module_that_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import nothing for a module that is not loaded."""
+    monkeypatch.setitem(sys.modules, 'decimal', None)
+    monkeypatch.setitem(sys.modules, 'fractions', types.ModuleType('spam'))
+    assert shown(object.__new__(Calls)) == '<Calls object>'

@@ -55,13 +55,16 @@ def raise_exception(
             subclass.
     """
     # The annotation is a promise of the caller, the check is for the rest.
+    # The type of the value decides, not the `__class__` that it reports,
+    # which `isinstance` would ask the value for.
     candidate: object = typing.cast(object, exception_class)
     if not (
-        isinstance(candidate, type) and issubclass(candidate, BaseException)
+        issubclass(type(candidate), type)
+        and issubclass(typing.cast(type, candidate), BaseException)
     ):
         raise TypeError(
             'exception_class is not a BaseException subclass: '
-            f'{shown(exception_class, repr)}'
+            f'{shown(exception_class)}'
         )
 
     def raise_(*args_: typing.Any, **kwargs_: typing.Any) -> typing.Any:
