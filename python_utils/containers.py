@@ -187,8 +187,14 @@ def _put_back(
     The error of the cast is the one that the caller raises. An error of
     the step, which can come from the `__hash__` of a key that the cast
     broke, is attached to it as its `__context__`, in front of the context
-    it had. The item is lost in that case: a `dict` cannot store an item
-    without hashing its key.
+    it had, see `_chain`. The item is lost in that case: a `dict` cannot
+    store an item without hashing its key.
+
+    Every error of the step is caught, an interruption such as
+    `KeyboardInterrupt` included, because the caller raises the error of
+    the cast right after this, as the cast's own error is the one that
+    `pop` and `popitem` raise. The interruption is not lost: it travels
+    as the context of that error.
 
     Args:
         error (BaseException): The error of the cast, which the caller
@@ -198,8 +204,44 @@ def _put_back(
     try:
         step()
     except BaseException as failure:
-        failure.__context__ = error.__context__
-        error.__context__ = failure
+        _chain(error, failure)
+
+
+#: The descriptor that stores the context of an exception. Read and written
+#: through it, a `__getattribute__` or `__setattr__` of an exception class
+#: cannot refuse or change the context.
+_CONTEXT: types.GetSetDescriptorType = vars(BaseException)['__context__']
+
+
+def _chain(error: BaseException, failure: BaseException) -> None:
+    """
+    Attaches a later failure to an error as its context, in front of it.
+
+    The failure gets the context that the error had, and the error gets the
+    failure. Both are written through the descriptor of `BaseException`,
+    so the error that the caller raises stays the same object whatever
+    the exception classes do. A failure that is the error itself, or that
+    the context of the error already holds, is not attached, because that
+    would make an exception its own context.
+
+    Args:
+        error (BaseException): The error that the caller raises.
+        failure (BaseException): The error that happened after it.
+    """
+    context: BaseException | None = _CONTEXT.__get__(error)
+    # The identities of the chain, which a context set by hand can turn
+    # into a loop.
+    visited: set[int] = {id(error)}
+    seen: BaseException | None = context
+    while seen is not None and id(seen) not in visited:
+        visited.add(id(seen))
+        seen = _CONTEXT.__get__(seen)
+
+    if id(failure) in visited:
+        return
+
+    _CONTEXT.__set__(failure, context)
+    _CONTEXT.__set__(error, failure)
 
 
 def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
