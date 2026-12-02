@@ -104,7 +104,7 @@ def _missing_name(error: ImportError) -> str:
     if not issubclass(type(name), str):
         return ''
 
-    return str.__str__(typing.cast(str, name))
+    return str.__add__(typing.cast(str, name), '')
 
 
 def _import_error_text(error: ImportError) -> str:
@@ -123,7 +123,7 @@ def _import_error_text(error: ImportError) -> str:
     """
     message: object = ImportError.__dict__['msg'].__get__(error)
     if issubclass(type(message), str):
-        return str.__str__(typing.cast(str, message))
+        return str.__add__(typing.cast(str, message), '')
 
     return shown(error)
 
@@ -157,20 +157,24 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
 
     package: object = globals_.get('__package__')
     spec: typing.Any = globals_.get('__spec__')
+    # The type decides, and a `str` subclass counts by its stored text, so
+    # no method of it runs (PR4-R9-5).
     if package is not None:
-        if not isinstance(package, str):
+        if not issubclass(type(package), str):
             raise TypeError('package must be a string')
 
+        text: str = str.__add__(typing.cast(str, package), '')
         # The import system compares the two and warns, with the category
         # and the message of the running interpreter.
-        return package, package if spec is None else spec.parent
+        return text, text if spec is None else spec.parent
 
     if spec is not None:
         parent: object = spec.parent
-        if not isinstance(parent, str):
+        if not issubclass(type(parent), str):
             raise TypeError('__spec__.parent must be a string')
 
-        return parent, parent
+        text = str.__add__(typing.cast(str, parent), '')
+        return text, text
 
     # The warning of the import system, from the frame of `import_global`,
     # which called `__import__` and got this warning from it in 4.2.2.
@@ -181,10 +185,11 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
         stacklevel=2,
     )
     name: object = globals_['__name__']
-    if not isinstance(name, str):
+    if not issubclass(type(name), str):
         raise TypeError('__name__ must be a string')
 
-    package = name if '__path__' in globals_ else name.rpartition('.')[0]
+    text = str.__add__(typing.cast(str, name), '')
+    package = text if '__path__' in globals_ else text.rpartition('.')[0]
     return package, package
 
 
@@ -408,7 +413,9 @@ def import_global(  # noqa: C901
         globals_: the `globals()` method (in case you need a different scope)
         level (int): the level to import from, this can be used for
             relative imports. An ``int`` subclass counts by the number it
-            stores, none of its methods is called.
+            stores, none of its methods is called. The same goes for the
+            text of a ``str`` subclass in ``name``, in ``modules`` and in
+            the package names of the scope.
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
@@ -435,6 +442,11 @@ def import_global(  # noqa: C901
             f'{shown(candidate)}'
         )
 
+    # The stored text, so no method of a `str` subclass decides what is
+    # imported (PR4-R9-5). `str.__add__` copies it on PyPy too, where
+    # `str.__str__` of a subclass gives a `str` whose length is the one
+    # that the `__len__` of the subclass reports.
+    name = str.__add__(candidate, '')
     frame = None
     name_parts: list[str] = name.split('.')
     modules_set: set[object] = set()
@@ -540,7 +552,7 @@ def import_global(  # noqa: C901
             ) and not _is_registered(
                 module, _absolute_name(name_parts, level, package)
             ):
-                raise ImportError(f'{str.__str__(name)} is not a module')
+                raise ImportError(f'{name} is not a module')
 
             # If no list of modules is given, autodetect from either __all__
             # or a dir() of the module
@@ -557,8 +569,14 @@ def import_global(  # noqa: C901
             # any other name that it does not export (PR4-R8-04).
             listed: set[str] = _listed_names(module)
             exported: set[object] = set(getattr(module, '__all__', ()))
-            for k in modules_set:
-                if not isinstance(k, str) or not k or k[0] == '_':
+            for requested in modules_set:
+                # The type decides, not the `__class__` that `isinstance`
+                # would ask for, and the stored text is used (PR4-R9-5).
+                if not issubclass(type(requested), str):
+                    continue
+
+                k: str = str.__add__(typing.cast(str, requested), '')
+                if not k or k[0] == '_':
                     continue
                 if k in listed:
                     try:
