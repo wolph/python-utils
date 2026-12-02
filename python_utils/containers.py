@@ -978,6 +978,13 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     Raises:
         ValueError: If the policy is neither `'ignore'` nor `'raise'`.
     """
+    # The literals themselves, such as the default of `UniqueList`.
+    if on_duplicate is _IGNORE:
+        return _IGNORE
+
+    if on_duplicate is _RAISE:
+        return _RAISE
+
     if isinstance(on_duplicate, str):
         # Compared as plain text, without the `__eq__` of a subclass.
         if str.__eq__(on_duplicate, _IGNORE):
@@ -1157,6 +1164,7 @@ _LIST_CLEAR: typing.Any = vars(list)['clear']
 _LIST_REVERSE: typing.Any = vars(list)['reverse']
 _LIST_SORT: typing.Any = vars(list)['sort']
 _LIST_ITER: typing.Any = vars(list)['__iter__']
+_LIST_INIT: typing.Any = vars(list)['__init__']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
 _DEQUE_LEN: typing.Any = vars(collections.deque)['__len__']
@@ -2490,7 +2498,7 @@ class UniqueList(list[HT]):
             ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
         """
         self.on_duplicate = _checked_on_duplicate(on_duplicate)
-        if self._base_defines('__init__'):
+        if type(self) is not UniqueList and self._base_defines('__init__'):
             # The `__init__` of a base can store items of its own, and the
             # membership follows it as for any write, see `_through_base`.
             # Written out, so that the call of the base is plain to see.
@@ -2505,7 +2513,7 @@ class UniqueList(list[HT]):
 
             self._settle_base(before, members, saved, False, None)
         else:
-            vars(list)['__init__'](self)
+            _LIST_INIT(self)
             self._set = set()
 
         for arg in args:
