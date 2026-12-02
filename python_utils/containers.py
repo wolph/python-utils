@@ -308,77 +308,35 @@ def _strict_members(items: list[HT]) -> set[HT]:
     return members
 
 
-def _lenient_members(
+def _survivor_members(
     items: list[HT],
 ) -> tuple[set[HT] | None, BaseException | None]:
     """
     Builds the membership of the items that stay after a removal.
 
-    A removal keeps its result whatever happens here, as in 4.2.2. An
-    item whose `__hash__` raises is left out: every lookup of it hashes it
-    and raises the same way, so leaving it out cannot be seen. An item
-    whose hash works but whose comparison with another item of the same
-    hash raises cannot be left out that way, because a lookup of it would
-    not raise. The build stops then and the caller keeps the membership
-    as it was, as in 4.2.2.
+    A removal keeps its result whatever happens here, as in 4.2.2. When
+    the `__hash__` or `__eq__` of an item raises, there is no membership:
+    the caller keeps the one of before the removal, as 4.2.2 did. Leaving
+    such an item out would make a lookup of it answer False once its hash
+    works again, while the list still holds it.
 
     An interruption that is not an `Exception`, such as
-    `KeyboardInterrupt`, is returned, so that the caller installs the
-    membership before it passes it on.
+    `KeyboardInterrupt`, is returned, so that the caller puts the
+    membership in place before it passes it on.
 
     Args:
         items (list[HT]): The stored items.
 
     Returns:
-        tuple[set[HT] | None, BaseException | None]: A new set of the items
-            whose hash works, or None when a comparison raised, and the
-            first interruption, if any.
-    """
-    members: set[HT] = set()
-    interrupt: BaseException | None = None
-    item: HT
-    for item in items:
-        going_on: bool
-        found: BaseException | None
-        going_on, found = _added(members, item)
-        if interrupt is None:
-            interrupt = found
-
-        if not going_on:
-            return None, interrupt
-
-    return members, interrupt
-
-
-def _added(members: set[HT], item: HT) -> tuple[bool, BaseException | None]:
-    """
-    Adds an item to a set unless its `__hash__` raises.
-
-    Args:
-        members (set[HT]): The set to add to.
-        item (HT): The item to add.
-
-    Returns:
-        tuple[bool, BaseException | None]: False when the item could be
-            hashed but adding it raised, which ends the build, and an
-            interruption that is not an `Exception`, which the caller
-            passes on later, or None.
+        tuple[set[HT] | None, BaseException | None]: A new set of the items,
+            or None when one of them raised, and the interruption, if any.
     """
     try:
-        hash(item)
+        return set(items), None
     except Exception:
-        return True, None
+        return None, None
     except BaseException as interrupt:
-        return True, interrupt
-
-    try:
-        members.add(item)
-    except Exception:
-        return False, None
-    except BaseException as interrupt:
-        return False, interrupt
-
-    return True, None
+        return None, interrupt
 
 
 def _reconciled(
@@ -387,7 +345,7 @@ def _reconciled(
     entered: list[HT],
     after: list[HT],
     removal: bool,
-) -> tuple[set[HT], BaseException | None]:
+) -> tuple[set[HT] | None, BaseException | None]:
     """
     Derives the membership after a write from the change of the storage.
 
@@ -397,8 +355,8 @@ def _reconciled(
 
     When an object that left cannot be taken out, because its hash raises
     or changed after it was added, the membership is built from the
-    stored items instead: leniently for a removal, see
-    `_lenient_members`, and strictly otherwise, see `_strict_members`.
+    stored items instead: for a removal, see `_survivor_members`, and
+    otherwise with a check for duplicates, see `_strict_members`.
 
     Args:
         saved (set[HT]): The members before the write.
@@ -408,8 +366,10 @@ def _reconciled(
         removal (bool): True for a removal, see `UniqueList._through_base`.
 
     Returns:
-        tuple[set[HT], BaseException | None]: The new membership, and an
-            interruption to pass on once it is installed.
+        tuple[set[HT] | None, BaseException | None]: The new membership, or
+            None for a removal whose survivors cannot be members, which
+            keeps the membership of before the write, and an interruption
+            to pass on once the membership is in place.
 
     Raises:
         ValueError: If an object that entered is a duplicate.
@@ -425,17 +385,16 @@ def _reconciled(
 
         rebuilt: set[HT] | None
         interrupt: BaseException | None
-        rebuilt, interrupt = _lenient_members(after)
+        rebuilt, interrupt = _survivor_members(after)
         if not isinstance(error, Exception):
             interrupt = error
 
-        return saved if rebuilt is None else rebuilt, interrupt
+        return rebuilt, interrupt
 
     if len(members) != len(saved) - len(left):
         # An object that left was not found, because its hash changed.
         if removal:
-            rebuilt, interrupt = _lenient_members(after)
-            return saved if rebuilt is None else rebuilt, interrupt
+            return _survivor_members(after)
 
         return _strict_members(after), None
 
@@ -1824,11 +1783,9 @@ class UniqueList(list[HT]):
       does after the write, as in 4.2.2. The items are hashed before the
       write and taken out after it with those stored hashes. When that
       raises or does not find them, the membership is built again from
-      the items the list keeps whose `__hash__` works. An item whose
-      `__hash__` raises is left out, which cannot be seen, because every
-      lookup of it raises the same way. When the `__eq__` of two items of
-      the same hash raises during that build, the membership stays as it
-      was, see `_released` and `_lenient_members`.
+      the items the list keeps, and when that raises as well it stays as
+      it was, see `_released`. A removal through a list base after this
+      class follows the same rule, see `_through_base`.
 
     A list base after this class, a mixin between it and `list`, that
     defines the method of a write gets that write through `super()`, as
@@ -2093,14 +2050,14 @@ class UniqueList(list[HT]):
 
         The items are read through the `__iter__` of `list` itself, so an
         `__iter__` of a subclass or of a list base after this class does
-        not change them. A removal does not raise for the build, as in
-        4.2.2: an item whose `__hash__` or `__eq__` raises is left out of
-        the membership, see `_lenient_members`, and an interruption that
-        is not an `Exception` is passed on once the membership is in place.
+        not change them. When the build fails the membership stays as it
+        is, as in 4.2.2: a removal does not raise for it, see
+        `_survivor_members`. An interruption that is not an `Exception` is
+        passed on.
         """
         members: set[HT] | None
         interrupt: BaseException | None
-        members, interrupt = _lenient_members(_LIST_COPY(self))
+        members, interrupt = _survivor_members(_LIST_COPY(self))
         if members is not None:
             self._set = members
 
@@ -2212,7 +2169,10 @@ class UniqueList(list[HT]):
         holds a duplicate, the storage of before is put back by position
         with the methods of `list`, and so is the membership set of before.
         The error of the write is then raised with the failure as its
-        context, see `_chain`, or the failure itself without one.
+        context, see `_chain`, or the failure itself without one. A removal
+        is not put back: when the items it keeps cannot be members, it
+        keeps the membership set of before and raises nothing for it, as
+        in 4.2.2.
 
         Args:
             before (list[HT]): The stored items before the write.
@@ -2229,7 +2189,7 @@ class UniqueList(list[HT]):
             self._reinstate(members, saved)
             return
 
-        reconciled: set[HT]
+        reconciled: set[HT] | None
         interrupt: BaseException | None
         try:
             reconciled, interrupt = _reconciled(
@@ -2244,7 +2204,13 @@ class UniqueList(list[HT]):
             _chain(error, failure)
             return
 
-        self._set = reconciled
+        if reconciled is None:
+            # A removal whose survivors cannot be members keeps its result
+            # and the membership of before, see `_survivor_members`.
+            self._reinstate(members, saved)
+        else:
+            self._set = reconciled
+
         if interrupt is not None:
             if error is None:
                 raise interrupt
