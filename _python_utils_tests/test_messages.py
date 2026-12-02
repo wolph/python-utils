@@ -1,0 +1,623 @@
+"""Tests for the value labels of the error messages (R9-ERROR-01, R1).
+
+A label is written per type, through the builtin class that holds the
+state, so no code of the caller runs while an error message is built. The
+hooks below record every call and the tests check that none was made.
+"""
+
+import datetime
+import decimal
+import fractions
+import importlib
+import importlib.util
+import sys
+import types
+import typing
+
+import pytest
+
+from _python_utils_tests import int_digits
+from python_utils import _messages, converters, formatters
+
+#: Every call that a hook of the caller received.
+_Calls: typing.TypeAlias = list[str]
+
+#: The decimal module of PyPy is written in Python, so its ``__str__``
+#: reads the digits through attribute lookup on the value.
+_PURE_DECIMAL: bool = hasattr(decimal.Decimal.__dict__['__str__'], '__code__')
+
+#: The datetime module of PyPy has properties for its fields.
+_PURE_DATETIME: bool = type(datetime.date.__dict__['year']).__name__ not in (
+    'getset_descriptor',
+    'member_descriptor',
+)
+
+_UTC5: datetime.timezone = datetime.timezone(datetime.timedelta(hours=5))
+_NAMED: datetime.timezone = datetime.timezone(
+    datetime.timedelta(hours=-5, minutes=-30), 'X'
+)
+
+#: Values whose label is their builtin ``repr``, on every interpreter.
+_LIKE_REPR: list[object] = [
+    None,
+    True,
+    False,
+    0,
+    -5,
+    2**70,
+    1.5,
+    float('nan'),
+    -0.0,
+    float('-inf'),
+    1 + 2j,
+    'a\'b"',
+    b'\x00a',
+    bytearray(b'ab'),
+    decimal.Decimal('-5.0'),
+    decimal.Decimal('NaN'),
+    decimal.Decimal('sNaN'),
+    decimal.Decimal('-Infinity'),
+    decimal.Decimal('1E+5'),
+    fractions.Fraction(1, 2),
+    fractions.Fraction(-3),
+    datetime.date(2024, 1, 2),
+    datetime.datetime(2024, 1, 2),
+    datetime.datetime(2024, 1, 2, 3, 4, 0, 7),
+    datetime.datetime(
+        2024, 1, 2, 3, 4, 5, 6, tzinfo=datetime.timezone.utc, fold=1
+    ),
+    datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=_UTC5),
+    datetime.datetime.min,
+    datetime.datetime.max,
+    datetime.time(0, 0),
+    datetime.time(1, 2, 3, fold=1),
+    datetime.time(1, 2, 0, 5, tzinfo=_NAMED),
+    datetime.time(
+        23, 59, 59, tzinfo=datetime.timezone(datetime.timedelta(0), 'UTC')
+    ),
+    datetime.timedelta(0),
+    datetime.timedelta(-1, 5, 7),
+    datetime.timedelta(seconds=3),
+    datetime.timedelta(microseconds=1),
+    [1, 'a', (2,)],
+    [],
+    (),
+    (1,),
+    (1, 2),
+    {},
+    {'a': [1, 2], 3: None},
+]
+
+
+@pytest.mark.parametrize('value', _LIKE_REPR, ids=repr)
+def test_label_of_a_builtin_value_is_its_repr(value: object) -> None:
+    """Write builtin values exactly as their ``repr`` does."""
+    assert _messages.shown(value) == repr(value)
+
+
+def _hooks(base: type, calls: _Calls) -> dict[str, object]:
+    """Return hooks that record every call, for a class made from ``base``.
+
+    ``__getattribute__`` records and then reads the attribute, the others
+    record and raise.
+    """
+
+    def getattribute(self: object, name: str) -> object:
+        calls.append(f'__getattribute__ {name}')
+        return object.__getattribute__(self, name)
+
+    def refuse(hook: str) -> typing.Callable[..., typing.NoReturn]:
+        def refused(*arguments: object) -> typing.NoReturn:
+            calls.append(hook)
+            raise RuntimeError(f'no {hook}')
+
+        return refused
+
+    hooks: dict[str, object] = {'__getattribute__': getattribute}
+    for hook in ('__repr__', '__str__', '__eq__', '__hash__', '__format__'):
+        hooks[hook] = refuse(hook)
+
+    return hooks
+
+
+def _recording(base: type, calls: _Calls) -> type:
+    """Return a subclass of ``base`` whose hooks record every call."""
+    return type(
+        f'Recording{base.__name__.title()}', (base,), _hooks(base, calls)
+    )
+
+
+@pytest.mark.parametrize(
+    ('base', 'argument', 'label'),
+    [
+        (int, 5, '5'),
+        (float, 2.5, '2.5'),
+        (complex, 1j, '1j'),
+        (str, 'abc', "'abc'"),
+        (bytes, b'ab', "b'ab'"),
+        (bytearray, b'ab', "RecordingBytearray(b'ab')"),
+        (list, [1, 2], '[1, 2]'),
+        (tuple, (1,), '(1,)'),
+        (dict, {1: 2}, '{1: 2}'),
+    ],
+    ids=lambda value: getattr(value, '__name__', None),
+)
+def test_label_never_calls_a_hook_of_a_builtin_subclass(
+    base: type, argument: object, label: str
+) -> None:
+    """Read builtin subclasses with the methods of the builtin class."""
+    calls: _Calls = []
+    value: object = _recording(base, calls)(argument)
+    calls.clear()
+    assert _messages.shown(value) == label
+    assert calls == []
+
+
+def test_label_never_calls_a_hook_of_a_container_subclass() -> None:
+    """Read the items with the methods of ``list`` and ``dict`` (R1)."""
+    calls: _Calls = []
+
+    class Listing(list[int]):
+        def __len__(self) -> int:
+            calls.append('__len__')
+            return 0
+
+        def __iter__(self) -> typing.Iterator[int]:
+            calls.append('__iter__')
+            return iter(())
+
+        def __getitem__(self, index: typing.Any) -> typing.Any:
+            calls.append('__getitem__')
+            raise RuntimeError('no item')
+
+    class Mapping(dict[int, int]):
+        def __len__(self) -> int:
+            calls.append('__len__')
+            return 0
+
+        def __iter__(self) -> typing.Iterator[int]:
+            calls.append('__iter__')
+            return iter(())
+
+        def items(self) -> typing.Any:
+            calls.append('items')
+            return ()
+
+    assert _messages.shown(Listing([1, 2])) == '[1, 2]'
+    assert _messages.shown(Mapping({1: 2})) == '{1: 2}'
+    assert calls == []
+
+
+def test_label_never_asks_a_value_for_its_class() -> None:
+    """Find the type with ``type()``, not ``isinstance`` (R1).
+
+    ``isinstance`` reads ``__class__`` through the attribute lookup of the
+    value when its type is not the class asked for.
+    """
+    calls: _Calls = []
+
+    def disguise(self: object) -> type:
+        calls.append('__class__')
+        return int
+
+    # A property named ``__class__`` in the class body.
+    disguised: type = type('Disguised', (), {'__class__': property(disguise)})
+    assert _messages.shown(disguised()) == '<Disguised object>'
+    assert calls == []
+
+
+def test_label_of_a_decimal_subclass() -> None:
+    """Write a Decimal subclass with ``Decimal.__str__`` where it is C (R1).
+
+    The pure Python ``Decimal.__str__`` of PyPy reads the digits through
+    attribute lookup on the value, so there a subclass is labelled by its
+    type.
+    """
+    calls: _Calls = []
+    value: object = _recording(decimal.Decimal, calls)('1.5')
+    calls.clear()
+    expected: str = (
+        '<RecordingDecimal object>' if _PURE_DECIMAL else "Decimal('1.5')"
+    )
+    assert _messages.shown(value) == expected
+    assert _messages.shown_number(value) == (
+        expected if _PURE_DECIMAL else '1.5'
+    )
+    assert calls == []
+
+
+class _RaisingFraction(fractions.Fraction):
+    """A Fraction whose attribute lookup raises for every name."""
+
+    def __getattribute__(self, name: str) -> typing.NoReturn:
+        raise RuntimeError(f'no attribute {name}')
+
+
+def test_label_of_a_fraction_subclass_whose_lookup_raises() -> None:
+    """Read a Fraction through the slots of ``Fraction`` itself (R1)."""
+    value: _RaisingFraction = _RaisingFraction(-3, 6)
+    assert _messages.shown(value) == '_RaisingFraction(-1, 2)'
+    assert _messages.shown_number(value) == '-1/2'
+    assert _messages.shown_number(_RaisingFraction(4)) == '4'
+
+
+def test_label_of_a_fraction_with_a_part_that_is_no_int() -> None:
+    """Label a Fraction whose slot holds no int by its type (R1)."""
+    value: fractions.Fraction = fractions.Fraction(1, 2)
+    slot: typing.Any = fractions.Fraction.__dict__['_numerator']
+    slot.__set__(value, 'spam')
+    assert _messages.shown(value) == '<Fraction object>'
+    assert _messages.shown_number(value) == '<Fraction object>'
+
+
+def test_label_of_a_fraction_beyond_the_int_digit_limit() -> None:
+    """Label a Fraction that CPython cannot write by its type (R1)."""
+    value: fractions.Fraction = fractions.Fraction(10**5000, 3)
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        expected: str = (
+            '<Fraction object>' if limited else f'Fraction({10**5000}, 3)'
+        )
+        assert _messages.shown(value) == expected
+
+
+@pytest.mark.parametrize(
+    ('base', 'arguments', 'written'),
+    [
+        (datetime.date, (2024, 1, 2), '(2024, 1, 2)'),
+        (datetime.datetime, (2024, 1, 2, 3, 4), '(2024, 1, 2, 3, 4)'),
+        (datetime.time, (3, 4, 5), '(3, 4, 5)'),
+        (datetime.timedelta, (1, 2), '(days=1, seconds=2)'),
+    ],
+    ids=['date', 'datetime', 'time', 'timedelta'],
+)
+def test_label_of_a_datetime_subclass_never_calls_its_hooks(
+    base: type, arguments: tuple[int, ...], written: str
+) -> None:
+    """Read the fields of a datetime subclass without its hooks (R1).
+
+    The C module of CPython has descriptors that read the stored fields, so
+    the subclass is written like its builtin ``repr``. The properties of
+    the pure Python module of PyPy read attributes of the value, so there
+    the subclass is labelled by its type.
+    """
+    calls: _Calls = []
+    kind: type = _recording(base, calls)
+    value: object = kind(*arguments)
+    calls.clear()
+    name: str = kind.__name__
+    expected: str = (
+        f'<{name} object>' if _PURE_DATETIME else f'{name}{written}'
+    )
+    assert _messages.shown(value) == expected
+    assert calls == []
+
+
+class _RaisingZone(datetime.tzinfo):
+    """A ``tzinfo`` whose every method raises."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError('no repr')
+
+    def utcoffset(self, moment: datetime.datetime | None) -> typing.NoReturn:
+        raise RuntimeError('no offset')
+
+    def tzname(self, moment: datetime.datetime | None) -> typing.NoReturn:
+        raise RuntimeError('no name')
+
+    def dst(self, moment: datetime.datetime | None) -> typing.NoReturn:
+        raise RuntimeError('no dst')
+
+
+def test_label_of_a_datetime_with_a_tzinfo_that_raises() -> None:
+    """Label a ``tzinfo`` by its type, without asking it anything (R1)."""
+    value: datetime.datetime = datetime.datetime(
+        2024, 1, 2, 3, 4, tzinfo=_RaisingZone()
+    )
+    assert _messages.shown(value) == (
+        'datetime.datetime(2024, 1, 2, 3, 4, tzinfo=<_RaisingZone object>)'
+    )
+    assert _messages.shown(datetime.time(5, 6, tzinfo=_RaisingZone())) == (
+        'datetime.time(5, 6, tzinfo=<_RaisingZone object>)'
+    )
+
+
+def test_label_of_a_timezone_with_a_subclass_name_and_offset() -> None:
+    """Write a timezone without the hooks of its name and offset (R1).
+
+    The name is written with ``str.__repr__`` and an offset that is a
+    subclass of ``timedelta`` is labelled by its type.
+    """
+    calls: _Calls = []
+    offset: datetime.timedelta = _recording(datetime.timedelta, calls)(hours=2)
+    name: str = _recording(str, calls)('zone')
+    zone: datetime.timezone = datetime.timezone(offset, name)
+    value: datetime.time = datetime.time(1, 2, tzinfo=zone)
+    calls.clear()
+    assert _messages.shown(value) == (
+        'datetime.time(1, 2, tzinfo=datetime.timezone('
+        "<RecordingTimedelta object>, 'zone'))"
+    )
+    assert calls == []
+
+
+class _RaisingNames(type):
+    """A metaclass whose names, order and ``==`` cannot be read.
+
+    A ``__qualname__`` property cannot be written in a class body, because
+    the body sets the qualified name of the metaclass itself, so the lookup
+    of the metaclass refuses the names instead.
+    """
+
+    def __getattribute__(cls, name: str) -> object:
+        if name in ('__qualname__', '__name__', '__mro__'):
+            raise RuntimeError(f'no {name}')
+        return super().__getattribute__(name)
+
+    def __eq__(cls, other: object) -> bool:
+        raise RuntimeError('no eq')
+
+    def __hash__(cls) -> int:
+        return id(cls)
+
+
+def _named() -> object:
+    """Return an object of a class whose metaclass refuses its names.
+
+    The class is made here, because pytest reads the names of the classes
+    of a test module while it collects the tests.
+    """
+
+    class _Named(metaclass=_RaisingNames):
+        """A class whose metaclass refuses to give its names."""
+
+    return _Named()
+
+
+def test_label_reads_names_without_the_metaclass() -> None:
+    """Read the names of a class with the descriptors of ``type`` (R1)."""
+    assert _messages.shown(_named()) == '<_named.<locals>._Named object>'
+    assert _messages.type_name(_named()) == '_Named'
+    with pytest.raises(TypeError) as exc_info:
+        formatters.camel_to_underscore(typing.cast(str, _named()))
+
+    assert str(exc_info.value) == 'expected str, got _Named'
+
+
+def test_label_when_the_qualified_name_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fall back to ``<object>`` when even the type has no name (R1)."""
+
+    class Refusing:
+        def __get__(self, instance: object, owner: object = None) -> str:
+            raise RuntimeError('no qualname')
+
+    monkeypatch.setattr(_messages, '_QUALNAME', Refusing())
+    assert _messages.shown(object()) == '<object>'
+
+
+def test_label_without_the_modules_of_the_library(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skip the recipes of modules that are not loaded (R1).
+
+    A value of a class cannot exist before the module of the class is
+    loaded, so the label never imports one.
+    """
+    for module in ('decimal', 'fractions', 'datetime'):
+        monkeypatch.delitem(sys.modules, module)
+
+    assert _messages.shown(object()) == '<object object>'
+    assert _messages.shown_number(2.5) == '2.5'
+
+
+def test_label_of_a_cycle_and_of_shared_containers() -> None:
+    """Open a container once, also in a cycle (R1)."""
+    cyclic: list[object] = [1]
+    cyclic.append(cyclic)
+    assert _messages.shown(cyclic) == '[1, [...]]'
+
+    mapping: dict[str, object] = {}
+    mapping['self'] = mapping
+    assert _messages.shown(mapping) == "{'self': {...}}"
+
+    # Every level refers twice to the level below it, so a walk of every
+    # reference doubles with each level. Sixteen levels keep the ``repr``
+    # of 4.2.2 within a second, so the test fails by assertion there.
+    chain: list[object] = []
+    for _ in range(16):
+        chain = [chain, chain]
+
+    assert _messages.shown(chain) == '[[[...], [...]], [...]]'
+
+
+def test_label_of_a_container_has_a_budget() -> None:
+    """Label at most 2 levels, 8 items and 200 characters (R1)."""
+    assert _messages.shown([[[1]]]) == '[[[...]]]'
+    assert _messages.shown(tuple(range(9))) == '(0, 1, 2, 3, 4, 5, 6, 7, ...)'
+    assert _messages.shown(dict.fromkeys(range(9), 0)) == (
+        '{0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, ...}'
+    )
+    assert _messages.shown(('x' * 300,)) == '(...)'
+    assert _messages.shown(['spam']) == "['spam']"
+
+    item: object
+    for item in ('x' * 300, b'x' * 300, bytearray(300), 10**300):
+        assert _messages.shown([1, item]) == '[1, ...]'
+
+    long: decimal.Decimal = decimal.Decimal('1' * 300)
+    assert _messages.shown([long]) == '[...]'
+    assert _messages.shown({'x' * 300: 1}) == '{...}'
+    assert _messages.shown({1: 'x' * 300}) == '{...}'
+    assert _messages.shown(['x' * 192, [1]]) == '[...]'
+
+
+@pytest.mark.parametrize('size', range(0, 260, 7))
+def test_label_of_a_container_never_exceeds_the_budget(size: int) -> None:
+    """Keep every container label within 200 characters (R1)."""
+    text: str = 'y' * size
+    for value in (
+        [text] * 9,
+        [[text, text], (text,), {text: text}],
+        {text: [text, text], 'k': (text,)},
+        ([1, text], [2, [3, text]]),
+    ):
+        assert len(_messages.shown(value)) <= 200
+
+
+def test_messages_of_the_public_functions_run_no_hooks() -> None:
+    """Build the errors of the converters without code of the caller (R1)."""
+    calls: _Calls = []
+    hooked_text: object = _recording(str, calls)('abc')
+    # Text that can be a key, for the name that every key converts to.
+    loud_text: object = type(
+        'LoudText',
+        (str,),
+        {
+            hook: _hooks(str, calls)[hook]
+            for hook in ('__repr__', '__str__', '__format__')
+        },
+    )('abc')
+    hooked_list: object = _recording(list, calls)([hooked_text])
+    calls.clear()
+
+    scale: typing.Any = converters.scale_1024
+    with pytest.raises(TypeError) as exc_info:
+        scale(hooked_list, 3)
+
+    assert str(exc_info.value) == "x must be a number, got ['abc']"
+
+    with pytest.raises(TypeError) as exc_info:
+        scale(1, hooked_text)
+
+    assert str(exc_info.value) == "n_prefixes must be an integer, got 'abc'"
+
+    to_int: typing.Any = converters.to_int
+    with pytest.raises(TypeError) as exc_info:
+        to_int('abc', regexp=_named())
+
+    assert str(exc_info.value) == (
+        'unknown argument for regexp parameter: '
+        '<_named.<locals>._Named object>'
+    )
+
+    def same(key: object) -> object:
+        return loud_text
+
+    apply: typing.Any = formatters.apply_recursive
+    with pytest.raises(ValueError) as collision:
+        apply(same, {_named(): 1, 'b': 2})
+
+    assert str(collision.value) == (
+        "keys <_named.<locals>._Named object> and 'b' both convert to 'abc'"
+    )
+    assert calls == []
+
+
+class _Unwritable(fractions.Fraction):
+    """A Fraction whose ``repr``, ``str`` and ``format`` raise."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError('no repr')
+
+    def __str__(self) -> str:
+        raise RuntimeError('no str')
+
+    def __format__(self, spec: str) -> str:
+        raise RuntimeError('no format')
+
+
+def test_remap_empty_range_of_a_fraction_subclass() -> None:
+    """Write the bounds of an empty range without their hooks (R1)."""
+    half: _Unwritable = _Unwritable(1, 2)
+    remap: typing.Any = converters.remap
+    arguments: tuple[object, ...]
+    for arguments in (
+        (0.5, half, half, 0, 1),
+        (decimal.Decimal(1), half, half, 0, 1),
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            remap(*arguments)
+
+        assert str(exc_info.value) == 'Input range (1/2 to 1/2) is empty'
+
+
+def _pure_datetime() -> types.ModuleType:
+    """Return the pure Python ``datetime`` module of this interpreter.
+
+    PyPy has only that one. CPython 3.12 and later ship it as
+    ``_pydatetime``, and before that ``datetime.py`` holds it and replaces
+    it by the C module at its end, which an import of ``_datetime`` that
+    fails prevents.
+    """
+    if _PURE_DATETIME:
+        return datetime
+
+    try:
+        return importlib.import_module('_pydatetime')
+    except ImportError:
+        pass
+
+    spec: typing.Any = importlib.util.spec_from_file_location(
+        '_pure_datetime', datetime.__file__
+    )
+    module: types.ModuleType = importlib.util.module_from_spec(spec)
+    blocked: object = sys.modules.get('_datetime')
+    sys.modules['_datetime'] = typing.cast(types.ModuleType, None)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules['_datetime'] = typing.cast(types.ModuleType, blocked)
+
+    return module
+
+
+def test_label_with_the_pure_python_datetime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read only the exact classes of a pure Python ``datetime`` (R1).
+
+    Its fields are properties that read attributes of the value, which a
+    subclass can intercept, so a subclass is labelled by its type. The
+    pure module writes ``tzinfo`` before ``fold``.
+    """
+    pure: typing.Any = _pure_datetime()
+    monkeypatch.setitem(sys.modules, 'datetime', pure)
+    calls: _Calls = []
+    kind: type = _recording(pure.date, calls)
+    value: object = kind(2024, 1, 2)
+    calls.clear()
+    assert _messages.shown(value) == f'<{kind.__qualname__} object>'
+    assert calls == []
+
+    moment: object = pure.datetime(
+        2024, 1, 2, 3, 4, 5, 6, tzinfo=pure.timezone.utc, fold=1
+    )
+    assert _messages.shown(moment) == (
+        'datetime.datetime(2024, 1, 2, 3, 4, 5, 6, '
+        'tzinfo=datetime.timezone.utc, fold=1)'
+    )
+    zone: object = pure.timezone(pure.timedelta(hours=1), 'A')
+    assert _messages.shown(pure.time(1, 2, tzinfo=zone, fold=1)) == (
+        'datetime.time(1, 2, tzinfo=datetime.timezone('
+        "datetime.timedelta(seconds=3600), 'A'), fold=1)"
+    )
+
+
+def test_label_with_the_pure_python_decimal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Write only an exact Decimal of the pure Python ``decimal`` (R1).
+
+    Its ``__str__`` reads the digits through attribute lookup on the
+    value, which a subclass can intercept.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    calls: _Calls = []
+    value: object = _recording(pure.Decimal, calls)('1.5')
+    calls.clear()
+    assert _messages.shown(value) == '<RecordingDecimal object>'
+    assert _messages.shown_number(value) == '<RecordingDecimal object>'
+    assert calls == []
+    assert _messages.shown(pure.Decimal('-2.5')) == "Decimal('-2.5')"

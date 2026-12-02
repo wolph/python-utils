@@ -181,10 +181,8 @@ def to_int(
     elif hasattr(regexp, 'search'):
         pass
     elif regexp is not None:
-        raise TypeError(
-            'unknown argument for regexp parameter: '
-            f'{_messages.shown(regexp, repr)}'
-        )
+        shown: str = _messages.shown(regexp)
+        raise TypeError(f'unknown argument for regexp parameter: {shown}')
 
     try:
         # An empty string is searched like any other, and other empty input
@@ -506,7 +504,7 @@ def scale_1024(
     # ``__float__`` or ``__index__``.
     kind: type[object] = typing.cast('type[object]', type(x))
     if not (hasattr(kind, '__float__') or hasattr(kind, '__index__')):
-        raise TypeError(f'x must be a number, got {_messages.shown(x, repr)}')
+        raise TypeError(f'x must be a number, got {_messages.shown(x)}')
 
     # A float here would leak into the returned power, which indexes a list
     # of prefixes.
@@ -514,8 +512,7 @@ def scale_1024(
         n_prefixes = operator.index(n_prefixes)
     except TypeError as error:
         raise TypeError(
-            'n_prefixes must be an integer, got '
-            f'{_messages.shown(n_prefixes, repr)}'
+            f'n_prefixes must be an integer, got {_messages.shown(n_prefixes)}'
         ) from error
 
     exact: int | float
@@ -636,7 +633,8 @@ def _is_inexact_real(number: object) -> bool:
 def _empty_range(kind: str, low: object, high: object) -> ValueError:
     """Return the error for an input or output range without a width."""
     return ValueError(
-        f'{kind} range ({_messages.shown(low)} to {_messages.shown(high)}) '
+        f'{kind} range ({_messages.shown_number(low)} to '
+        f'{_messages.shown_number(high)}) '
         'is empty'
     )
 
@@ -793,7 +791,9 @@ def _remap_float(
         _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
     ):
         if isinstance(bound, float) and not math.isfinite(bound):
-            raise ValueError(f'{name} must be finite, got {bound!r}')
+            raise ValueError(
+                f'{name} must be finite, got {_messages.shown(bound)}'
+            )
 
     # The bounds are compared before anything is rounded: distinct ints that
     # share a float are a range, and '0' next to 0 is an empty one.
@@ -876,7 +876,7 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
         # when it reads the text itself.
         decimal.getcontext().flags[decimal.InvalidOperation] = True
         raise ValueError(
-            f'{name} must be a number, got {_messages.shown(argument, repr)}'
+            f'{name} must be a number, got {_messages.shown(argument)}'
         ) from exception
 
 
@@ -1247,7 +1247,9 @@ def _remap_decimal(
         _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
     ):
         if isinstance(bound, decimal.Decimal) and not bound.is_finite():
-            raise ValueError(f'{name} must be finite, got {bound!r}')
+            raise ValueError(
+                f'{name} must be finite, got {_messages.shown(bound)}'
+            )
 
     caller: decimal.Context = decimal.getcontext()
     if isinstance(number, decimal.Decimal) and not number.is_finite():

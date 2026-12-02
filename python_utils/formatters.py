@@ -43,7 +43,7 @@ def camel_to_underscore(name: str) -> str:
     TypeError: expected str, got bytes
     """
     if not isinstance(name, str):
-        raise TypeError(f'expected str, got {type(name).__name__}')
+        raise TypeError(f'expected str, got {_messages.type_name(name)}')
 
     output: list[str] = []
     for i, c in enumerate(name):
@@ -202,9 +202,9 @@ def _apply_to_dict(
         name: str = function(key, **kwargs)
         if name in output:
             raise ValueError(
-                f'keys {_messages.shown(sources[name], repr)} and '
-                f'{_messages.shown(key, repr)} both convert to '
-                f'{_messages.shown(name, repr)}'
+                f'keys {_messages.shown(sources[name])} and '
+                f'{_messages.shown(key)} both convert to '
+                f'{_messages.shown(name)}'
             )
 
         sources[name] = key

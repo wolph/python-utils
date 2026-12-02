@@ -1257,7 +1257,9 @@ def test_remap_decimal_rejects_text_that_cannot_be_shown(
     """Raise the ``ValueError`` for text without a repr (C16, CVF-R7-02).
 
     Writing the text for the message raised an error of its own, which took
-    the place of the ``ValueError`` about the argument.
+    the place of the ``ValueError`` about the argument. The text is written
+    with ``str.__repr__``, so the ``__repr__`` of the subclass plays no part
+    (R9-ERROR-01).
     """
     name: str = _REMAP_PARAMETERS[position]
     arguments: list[typing.Any] = [
@@ -1267,9 +1269,7 @@ def test_remap_decimal_rejects_text_that_cannot_be_shown(
     with pytest.raises(ValueError) as exc_info:
         _remap(*arguments)
 
-    assert str(exc_info.value) == (
-        f'{name} must be a number, got <_UnshowableText that cannot be shown>'
-    )
+    assert str(exc_info.value) == f"{name} must be a number, got 'abc'"
     assert isinstance(exc_info.value.__cause__, decimal.InvalidOperation)
 
 
@@ -1518,7 +1518,9 @@ def test_remap_exact_bounds_decide_an_empty_range(
 #: The text that an error message has for ``10**5000``, an int that CPython
 #: refuses to write with its default limit of 4300 digits.
 _HUGE: str = f'<int of {(10**5000).bit_length()} bits>'
-_HUGE_FRACTION: str = '<Fraction with too many digits to show>'
+#: A Fraction is written from its numerator and denominator, and one that
+#: CPython cannot write is labelled by its type (R9-ERROR-01).
+_HUGE_FRACTION: str = '<Fraction object>'
 
 
 @pytest.fixture(params=int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
@@ -1698,13 +1700,13 @@ def test_remap_empty_range_writes_every_int_it_can() -> None:
 def test_messages_with_a_value_beyond_the_int_digit_limit(
     int_digit_limit: bool,
 ) -> None:
-    """Name the wrong argument when CPython cannot write it (R10, R3-06)."""
+    """Name the wrong argument when CPython cannot write it (R10, R3-06).
+
+    An item of a list is labelled only when it fits the 200 characters of
+    the label, which an int of 5001 digits never does (R9-ERROR-01).
+    """
     huge: str = _HUGE if int_digit_limit else str(10**5000)
-    listed: str = (
-        '<list with too many digits to show>'
-        if int_digit_limit
-        else f'[{10**5000}]'
-    )
+    listed: str = '[...]'
     to_int: typing.Any = converters.to_int
     with pytest.raises(TypeError) as exc_info:
         to_int('abc', regexp=10**5000)
@@ -1741,25 +1743,27 @@ class _Unshowable:
         raise RuntimeError('no text for this value')
 
 
-_CANNOT_SHOW: dict[str, typing.Callable[[], object]] = {
-    'too deep': _too_deep_to_show,
-    'repr raises': _Unshowable,
+#: Values that ``repr`` cannot write, with the label of each: a list is
+#: labelled two levels deep and an object by its type (R9-ERROR-01).
+_CANNOT_SHOW: dict[str, tuple[typing.Callable[[], object], str]] = {
+    'too deep': (_too_deep_to_show, '[[[...]]]'),
+    'repr raises': (_Unshowable, '<_Unshowable object>'),
 }
 
 
 @pytest.mark.parametrize(
-    'make', list(_CANNOT_SHOW.values()), ids=list(_CANNOT_SHOW)
+    ('make', 'shown'), list(_CANNOT_SHOW.values()), ids=list(_CANNOT_SHOW)
 )
 def test_messages_with_a_value_that_cannot_be_shown(
-    make: typing.Callable[[], object],
+    make: typing.Callable[[], object], shown: str
 ) -> None:
     """Raise the intended error when a value has no text (CVF-R7-02).
 
     Writing the value for the message raised an error of its own, such as
     ``RecursionError``, which took the place of the error being reported.
+    The value is labelled without its ``repr`` (R9-ERROR-01).
     """
     value: object = make()
-    shown: str = f'<{type(value).__name__} that cannot be shown>'
     scale: typing.Any = converters.scale_1024
     to_int: typing.Any = converters.to_int
     calls: list[tuple[typing.Callable[[], object], str]] = [
