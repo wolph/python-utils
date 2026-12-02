@@ -207,10 +207,13 @@ def _is_forwarded(
     Returns:
         ``True`` when the call needs no translation.
     """
-    if exc_info is not None or extra:
-        return False
-
-    return _is_loguru_message(msg, args)
+    # The test of `_is_loguru_message`, written out because this runs on
+    # every log call and a call costs as much as the test.
+    return (
+        exc_info is None
+        and not extra
+        and (not args or (isinstance(msg, str) and '{' in msg))
+    )
 
 
 def _is_loguru_message(msg: object, args: tuple[object, ...]) -> bool:
@@ -614,16 +617,17 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         # rest. A bool is an int here, as it is for `logging`, and `loguru`
         # takes the name of a level as well. The type of the value decides,
         # not the `__class__` that `isinstance` would ask the value for.
-        supplied: object = typing.cast(object, level)
+        # `Any` instead of casts, which would cost calls on every use.
+        supplied: typing.Any = level
         if not issubclass(type(supplied), (int, str)):
             raise TypeError(
                 'level must be an int or a str, got '
                 f'{type_name(supplied)}: {shown(supplied)}'
             )
 
-        name: int | str = typing.cast(int | str, supplied)
+        name: int | str = supplied
         if issubclass(type(supplied), int):
-            number: int = typing.cast(int, supplied)
+            number: int = supplied
             name = _LEVEL_NAMES.get(number, number)
 
         target: loguru.Logger = cls.logger
