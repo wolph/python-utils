@@ -21,6 +21,7 @@ import contextlib
 import datetime
 import functools
 import itertools
+import math
 import time
 import typing
 
@@ -158,45 +159,46 @@ def _duration_to_seconds_or_none(
 
 
 def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
-    """Convert the interval multiplier to a float, as a duration is.
+    """Check the interval multiplier and convert it to a float.
 
-    A finite multiplier beyond the float range, such as ``10**400`` or
-    ``Fraction(10**400)``, becomes infinity with its sign. Left as it is,
-    it overflows in the first multiplication with the float interval,
-    after the first sleep.
+    The type is checked first, then the number is read once, exactly, with
+    ``_special.snapshot``, and that plain number is checked for nan and for
+    its sign, so a ``Fraction(-1, 10**400)`` that becomes ``-0.0`` as a
+    float is still negative. Only then is it converted to a float, where a
+    finite multiplier beyond the float range, such as ``10**400`` or
+    ``Fraction(10**400)``, becomes infinity. Left as it is, it would
+    overflow in the first multiplication with the float interval. The
+    comparisons and the ``__float__`` of a subclass take no part.
 
     Raises:
-        TypeError: If the multiplier is not a real number.
+        TypeError: If the multiplier is not a real number, a complex one
+            included.
+        ValueError: If the multiplier is nan, negative or infinite.
     """
-    if _special.is_nan(interval_multiplier):
-        # Any nan fails the check that follows. A signalling `Decimal` nan
-        # has no float to fail it with.
-        return float('nan')
+    number: typing.Any = None
     # `float()` reads text and other buffers, such as a `memoryview`, as a
     # number. Only a value whose type converts as a number gets that far,
     # and text never does, even of a subclass with such a method.
     if _special.converts_as_number(interval_multiplier):
         with contextlib.suppress(TypeError):
-            return _durations.saturating_float(interval_multiplier)
-    raise TypeError(
-        'interval_multiplier must be a number, not '
-        f'{_special.describe_class(interval_multiplier)}: '
-        f'{_special.describe(interval_multiplier)}'
-    )
-
-
-def _is_negative(value: typing.Any) -> bool:
-    """Tell whether a number that is not nan is below zero, by itself.
-
-    The float of a number can lose its sign: ``Fraction(-1, 10**400)`` and
-    ``Decimal('-1e-400')`` both become ``-0.0``, which is not below zero.
-    A value that compares with nothing is not negative here, and its float
-    decides.
-    """
-    try:
-        return bool(value < 0)
-    except TypeError:
-        return False
+            number = _special.snapshot(interval_multiplier)
+    if number is None:
+        raise TypeError(
+            'interval_multiplier must be a number, not '
+            f'{_special.describe_class(interval_multiplier)}: '
+            f'{_special.describe(interval_multiplier)}'
+        )
+    multiplier: float = float('nan')
+    # A nan is asked for first: comparing a `Decimal` nan raises.
+    if not _special.is_nan(number) and number >= 0:
+        multiplier = _durations.saturating_float(number)
+    # False for nan as well, which compares false with everything.
+    if not 0 <= multiplier < _durations.INFINITY:
+        raise ValueError(
+            'interval_multiplier must be finite and not negative: '
+            f'{_special.describe(interval_multiplier)}'
+        )
+    return multiplier
 
 
 def _backoff_arguments(
@@ -224,16 +226,6 @@ def _backoff_arguments(
         )
 
     multiplier: float = _multiplier_to_float(interval_multiplier)
-    # False for nan as well, which compares false with everything. The
-    # sign is that of the number itself and is only asked for a float that
-    # passed, so a nan is never compared.
-    if not 0 <= multiplier < _durations.INFINITY or _is_negative(
-        interval_multiplier
-    ):
-        raise ValueError(
-            'interval_multiplier must be finite and not negative: '
-            f'{_special.describe(interval_multiplier)}'
-        )
 
     float_maximum: float | None = _duration_to_seconds_or_none(
         maximum_interval, 'maximum_interval'
@@ -257,7 +249,7 @@ def _next_interval(
 ) -> float:
     """Return the interval after a sleep: multiplied first, capped second."""
     interval *= multiplier
-    if interval != interval:
+    if math.isnan(interval):
         # An infinite interval times a multiplier of zero. Any finite
         # interval times zero is zero, so this one counts as zero as well.
         interval = 0.0

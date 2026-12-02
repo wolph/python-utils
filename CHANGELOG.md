@@ -90,7 +90,14 @@
   before the multiplication raised it. Whether a multiplier is negative is decided by the number
   itself, so `interval_multiplier=fractions.Fraction(-1, 10**400)`, whose
   float is `-0.0`, raises the `ValueError` as well. A multiplier of zero
-  stays accepted, `-0.0` included.
+  stays accepted, `-0.0` included. The type is checked first, so a complex
+  multiplier always raises the `TypeError`, also
+  `complex(float('nan'), 0)`, which raised the `ValueError` for nan in
+  earlier 5.0 work. The number is then read once, by the value it stores,
+  and every check uses that value: a subclass of `float`, `int`, `Decimal`
+  or `Fraction` is never asked for its own comparisons, `__bool__` or
+  `__float__`, so a float subclass holding `2.0` whose `<` always says
+  `True` doubles the interval as `2.0` does.
 - Never sleep more than `2**31 - 1` seconds in `timeout_generator` and
   `aio_timeout_generator`. A longer sleep, an infinite one included,
   becomes a sleep until the timeout. `timeout_generator(0.5, float('inf'))`
