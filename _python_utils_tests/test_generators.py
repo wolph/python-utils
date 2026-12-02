@@ -1150,16 +1150,21 @@ class _IndexOnly:
 
 
 @pytest.mark.asyncio
-async def test_abatcher_unordered_size_with_interval_is_checked() -> None:
-    """Check a size that cannot be compared with 1 as any other size."""
-    # Such a size is never below 1. It never equals a batch length either.
+async def test_abatcher_unordered_size_with_interval_is_its_index() -> None:
+    """Read a size that cannot be compared with 1 by its index.
+
+    Revised for TIME-R9-2 (rule R2): the size is read once, as the int its
+    ``__index__`` gives, and only that int is compared. Before, the object
+    itself was compared with its int, which it never equals, and the size
+    was refused.
+    """
     source = FutureIterator(5)
     size: typing.Any = _IndexOnly()
-    batcher = python_utils.abatcher(source, size, 10)
-    with pytest.raises(ValueError, match='batch_size must be an integer'):
-        await batcher.__anext__()
+    batches: types.List[types.List[int]] = [
+        batch async for batch in python_utils.abatcher(source, size, 10)
+    ]
 
-    assert source.current == 0
+    assert batches == [[0, 1], [2, 3], [4]]
 
 
 def test_batcher() -> None:
@@ -1363,3 +1368,143 @@ async def test_abatcher_interval_error_writes_no_list_with_its_repr() -> None:
     )
     with pytest.raises(TypeError, match=loud.exactly(message)):
         await batches.__anext__()
+
+
+#: The comparisons, truth and conversions that a lying size answers wrongly.
+LYING_METHODS: types.Tuple[str, ...] = (
+    '__lt__',
+    '__le__',
+    '__gt__',
+    '__ge__',
+    '__eq__',
+    '__ne__',
+    '__bool__',
+    '__float__',
+    '__int__',
+    '__index__',
+    '__trunc__',
+)
+
+
+def lying_size(base: type, calls: types.List[str]) -> type:
+    """Return a subclass of ``base`` whose comparisons and conversions lie.
+
+    Each records its name in ``calls``. A comparison says ``False``,
+    ``__bool__`` says ``False`` and a conversion says ``1``.
+    """
+
+    def method(name: str) -> types.Callable[..., object]:
+        """Return a method that records ``name`` and lies."""
+
+        def lie(self: object, *args: object) -> object:
+            """Record the call and give a wrong answer."""
+            calls.append(name)
+            if name in ('__float__',):
+                return 1.0
+            if name in ('__int__', '__index__', '__trunc__'):
+                return 1
+            return False
+
+        return lie
+
+    namespace: types.Dict[str, object] = {
+        name: method(name) for name in LYING_METHODS
+    }
+    namespace['__hash__'] = base.__hash__
+    return type(f'Lying{base.__name__}', (base,), namespace)
+
+
+#: A size of two of every built-in number type, as base and value.
+SIZES_OF_TWO: types.List[types.Tuple[type, object]] = [
+    (int, 2),
+    (float, 2.0),
+    (decimal.Decimal, '2'),
+    (fractions.Fraction, 2),
+    (complex, 2),
+]
+
+
+@pytest.mark.parametrize('base,value', SIZES_OF_TWO, ids=repr)
+def test_batcher_reads_a_size_by_its_stored_value(
+    base: type, value: object
+) -> None:
+    """Never ask a size subclass to compare or convert (TIME-R9-2)."""
+    calls: types.List[str] = []
+    size: types.Any = lying_size(base, calls)(value)
+
+    assert list(python_utils.batcher(range(5), size)) == [[0, 1], [2, 3], [4]]
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interval', [None, 10])
+@pytest.mark.parametrize('base,value', SIZES_OF_TWO, ids=repr)
+async def test_abatcher_reads_a_size_by_its_stored_value(
+    base: type, value: object, interval: types.Optional[int]
+) -> None:
+    """Never ask a size subclass to compare or convert (TIME-R9-2)."""
+    calls: types.List[str] = []
+    size: types.Any = lying_size(base, calls)(value)
+    batches: types.List[types.List[int]] = [
+        batch
+        async for batch in python_utils.abatcher(
+            FutureIterator(5), size, interval
+        )
+    ]
+
+    assert batches == [[0, 1], [2, 3], [4]]
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'base,value',
+    [(int, 0), (float, 0.0), (decimal.Decimal, '0'), (fractions.Fraction, 0)],
+    ids=repr,
+)
+async def test_abatcher_reads_a_size_below_one_by_its_stored_value(
+    base: type, value: object
+) -> None:
+    """Read a size of zero subclass as no limit, without its hooks."""
+    calls: types.List[str] = []
+    size: types.Any = lying_size(base, calls)(value)
+    batches: types.List[types.List[int]] = [
+        batch
+        async for batch in python_utils.abatcher(FutureIterator(5), size, 10)
+    ]
+
+    assert batches == [[0, 1, 2, 3, 4]]
+    assert calls == []
+
+
+class _IntOnly:
+    """A number for `int()` alone, by `__int__`."""
+
+    def __init__(self, value: float) -> None:
+        """Store the value."""
+        self.value: float = value
+
+    def __int__(self) -> int:
+        """Convert to the int below the value."""
+        return int(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        """Equal the same number."""
+        return self.value == other
+
+    def __hash__(self) -> int:
+        """Hash as the value."""
+        return hash(self.value)
+
+
+@pytest.mark.parametrize('value,expected', [(2, [[0, 1], [2]]), (2.5, None)])
+def test_batcher_reads_an_int_only_size_once(
+    value: float, expected: types.Optional[types.List[types.List[int]]]
+) -> None:
+    """Take a size that only `int()` reads when it equals that int."""
+    size: types.Any = _IntOnly(value)
+    if expected is None:
+        with pytest.raises(ValueError, match='batch_size must be an integer'):
+            list(python_utils.batcher(range(3), size))
+    else:
+        assert list(python_utils.batcher(range(3), size)) == expected
