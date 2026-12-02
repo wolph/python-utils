@@ -147,12 +147,20 @@ def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
 class _AlwaysInRange:
     """Not a number, but between 0 and 1 by its own ordering."""
 
-    def __ge__(self, other: object) -> bool:
-        """Claim to be at least anything."""
-        return True
+    def __lt__(self, other: object) -> bool:
+        """Claim to be below nothing."""
+        return False
 
     def __le__(self, other: object) -> bool:
         """Claim to be at most anything."""
+        return True
+
+    def __gt__(self, other: object) -> bool:
+        """Claim to be above nothing."""
+        return False
+
+    def __ge__(self, other: object) -> bool:
+        """Claim to be at least anything."""
         return True
 
 
