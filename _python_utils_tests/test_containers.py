@@ -334,17 +334,19 @@ def test_sliceable_deque_pop() -> None:
     """Pop by index and raise ``IndexError`` when out of range."""
     d: containers.SliceableDeque[int] = containers.SliceableDeque(range(10))
 
-    assert d.pop() == 9 == 9
-    assert d.pop(0) == 0
+    popped: object = d.pop()
+    assert popped == 9 == 9
+    popped = d.pop(0)
+    assert popped == 0
 
     with pytest.raises(IndexError):
-        assert d.pop(100)
+        d.pop(100)
 
     with pytest.raises(IndexError):
-        assert d.pop(2)
+        d.pop(2)
 
     with pytest.raises(IndexError):
-        assert d.pop(-2)
+        d.pop(-2)
 
 
 def test_sliceable_deque_eq() -> None:
@@ -1698,10 +1700,14 @@ def test_lazy_casted_dict_pop_casts() -> None:
     """Cast the key and the value of ``pop`` like an indexed read."""
     values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
 
-    assert values.pop(2) == 20
-    assert values.pop('1') == 10
-    assert values.pop('5', 'missing') == 'missing'
-    assert values.pop('spam', 'missing') == 'missing'
+    popped: object = values.pop(2)
+    assert popped == 20
+    popped = values.pop('1')
+    assert popped == 10
+    popped = values.pop('5', 'missing')
+    assert popped == 'missing'
+    popped = values.pop('spam', 'missing')
+    assert popped == 'missing'
     assert raw_items(values) == {3: '30'}
 
 
@@ -1733,8 +1739,10 @@ def test_lazy_casted_dict_popitem_casts() -> None:
     values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
     values.setdefault('4')
 
-    assert values.popitem() == (4, None)
-    assert values.popitem() == (3, 30)
+    popped: object = values.popitem()
+    assert popped == (4, None)
+    popped = values.popitem()
+    assert popped == (3, 30)
     assert raw_items(values) == {1: '10', 2: '20'}
 
 
@@ -1947,9 +1955,12 @@ def test_lazy_casted_dict_setdefault_returns_cast_value() -> None:
     """Return what indexing returns, for a found and for a new key."""
     values: containers.LazyCastedDict[typing.Any, typing.Any] = lazy_numbers()
 
-    assert values.setdefault('1', '99') == 10
-    assert values.setdefault('5', '50') == 50
-    assert values.setdefault('6') is None
+    stored: object = values.setdefault('1', '99')
+    assert stored == 10
+    stored = values.setdefault('5', '50')
+    assert stored == 50
+    stored = values.setdefault('6')
+    assert stored is None
     assert raw_items(values) == {
         1: '10',
         2: '20',
@@ -2007,7 +2018,8 @@ def test_lazy_casted_dict_key_reads_without_key_cast() -> None:
 
     assert '1' in values
     assert 1 not in values
-    assert values.pop('1') == 10
+    popped: object = values.pop('1')
+    assert popped == 10
     del values['2']
     assert raw_items(values) == {}
 
@@ -2023,7 +2035,8 @@ def test_lazy_casted_dict_non_idempotent_key_cast() -> None:
     assert raw_items(values) == {2: 'spam', 6: 'eggs'}
     assert 1 in values
     assert 2 not in values
-    assert values.pop(1) == 'spam'
+    popped: object = values.pop(1)
+    assert popped == 'spam'
     del values[5]
     assert raw_items(values) == {}
 
@@ -3220,9 +3233,12 @@ def test_sliceable_deque_pop_first_by_negative_index() -> None:
         [10, 20, 30]
     )
 
-    assert values.pop(-3) == 10
-    assert values.pop(-2) == 20
-    assert values.pop(-1) == 30
+    popped: object = values.pop(-3)
+    assert popped == 10
+    popped = values.pop(-2)
+    assert popped == 20
+    popped = values.pop(-1)
+    assert popped == 30
     with pytest.raises(IndexError):
         values.pop(0)
     with pytest.raises(IndexError):
@@ -3237,9 +3253,12 @@ def test_sliceable_deque_pop_index_protocol() -> None:
     )
     first: typing.Any = ShiftingIndex()
 
-    assert values.pop(first) == 10
-    assert values.pop(True) == 30
-    assert values.pop(False) == 20
+    popped: object = values.pop(first)
+    assert popped == 10
+    popped = values.pop(True)
+    assert popped == 30
+    popped = values.pop(False)
+    assert popped == 20
     for middle in (1, -2, 3, -4, 2**70):
         refilled: containers.SliceableDeque[int] = containers.SliceableDeque(
             [10, 20, 30]
@@ -3740,9 +3759,11 @@ def test_lazy_casted_dict_pop_keeps_replacement_by_cast() -> None:
 
     values = lazy_with_cast(replacing)
 
-    assert values.pop('1') == 10
+    popped: object = values.pop('1')
+    assert popped == 10
     assert raw_items(values) == {1: '99', 2: '20', 3: '30'}
-    assert values.pop('1') == 99
+    popped = values.pop('1')
+    assert popped == 99
     assert raw_items(values) == {2: '20', 3: '30'}
 
 
@@ -3757,10 +3778,12 @@ def test_lazy_casted_dict_pop_entry_removed_by_cast() -> None:
 
     values = lazy_with_cast(removing)
 
-    assert values.pop('1') == 10
+    popped: object = values.pop('1')
+    assert popped == 10
     assert raw_items(values) == {}
     values.update({'1': '10', '2': '20'})
-    assert values.popitem() == (2, 20)
+    popped = values.popitem()
+    assert popped == (2, 20)
     assert raw_items(values) == {}
 
 
@@ -3803,7 +3826,8 @@ def test_lazy_casted_dict_removal_hashes_the_key_once(remove: str) -> None:
     if remove == 'del':
         del values[key]
     else:
-        assert values.pop(key) == 10
+        popped: object = values.pop(key)
+        assert popped == 10
 
     assert raw_items(values) == {'first': '1'}
 
@@ -3827,7 +3851,8 @@ def test_lazy_casted_dict_pop_with_a_hash_armed_by_cast() -> None:
     values[key] = '10'
     before: int = key.hashes
 
-    assert values.pop(key) == 10
+    popped: object = values.pop(key)
+    assert popped == 10
     assert key.hashes == before + 1
     assert key.target is values
     assert list(dict[typing.Any, typing.Any].items(values)) == [('first', '1')]
@@ -3888,11 +3913,14 @@ def test_lazy_casted_dict_popitem_keeps_replacement_by_cast() -> None:
 
     values = lazy_with_cast(replacing)
 
-    assert values.popitem() == (3, 30)
+    popped: object = values.popitem()
+    assert popped == (3, 30)
     assert raw_items(values) == {1: '10', 2: '20', 3: '99'}
-    assert values.popitem() == (3, 99)
+    popped = values.popitem()
+    assert popped == (3, 99)
     # The entry that was read is removed, not the one the cast added.
-    assert values.popitem() == (2, 20)
+    popped = values.popitem()
+    assert popped == (2, 20)
     assert raw_items(values) == {1: '10', 4: '40'}
 
 
@@ -3915,10 +3943,13 @@ def test_casted_dict_setdefault_keeps_entry_added_by_cast(
 
     values = dict_type(int, storing)
 
-    assert values.setdefault('5', '50') == 70
+    returned: object = values.setdefault('5', '50')
+    assert returned == 70
     assert raw_items(values) == {5: stored}
-    assert values.setdefault('5', '60') == 70
-    assert values.setdefault('6', '60') == 60
+    returned = values.setdefault('5', '60')
+    assert returned == 70
+    returned = values.setdefault('6', '60')
+    assert returned == 60
 
 
 def decimal_text(key: str) -> int:
@@ -3965,14 +3996,17 @@ def test_lazy_casted_dict_pop_rejected_key() -> None:
     values: containers.LazyCastedDict[typing.Any, typing.Any] = text_keyed()
     unhashable: typing.Any = [1]
 
-    assert values.pop(1, 'missing') == 'missing'
-    assert values.pop(unhashable, 'missing') == 'missing'
+    popped: object = values.pop(1, 'missing')
+    assert popped == 'missing'
+    popped = values.pop(unhashable, 'missing')
+    assert popped == 'missing'
     with pytest.raises(KeyError) as popped:
         values.pop(1)
 
     assert popped.value.args == (1,)
     assert raw_items(values) == {1: '10'}
-    assert values.pop('1') == 10
+    popped = values.pop('1')
+    assert popped == 10
 
 
 def test_lazy_casted_dict_delitem_rejected_key() -> None:
@@ -4778,13 +4812,15 @@ def test_lazy_casted_dict_pop_keeps_same_object_stored_again() -> None:
 
     # `pop` removes the item before the cast, so the entry that the cast
     # stores again is a new one and stays (CONT-R5-03).
-    assert values.pop('1') == 10
+    popped: object = values.pop('1')
+    assert popped == 10
     assert raw_items(values) == {1: stored}
 
     # `popitem` removes the item before the cast as well (CONT-R4-01).
     values.clear()
     values.update({'2': '20', '1': stored})
-    assert values.popitem() == (1, 10)
+    popped = values.popitem()
+    assert popped == (1, 10)
     assert raw_items(values) == {1: stored}
 
 
@@ -4837,7 +4873,8 @@ def assert_in_step(
 
     values.append(1000)
     assert list(values) == [*expected, 1000]
-    assert values.pop() == 1000
+    popped: object = values.pop()
+    assert popped == 1000
 
 
 def test_unique_list_assignment_reads_the_index_once() -> None:
@@ -5083,7 +5120,8 @@ def test_unique_list_rebuild_reads_stored_items(how: str) -> None:
         values[1] = new
         expected = [hidden, new, last]
     elif how == 'pop':
-        assert values.pop(1) is changed
+        popped: object = values.pop(1)
+        assert popped is changed
     else:
         values.remove(changed)
 
@@ -6165,7 +6203,8 @@ def test_unique_list_pop_releases_what_a_list_base_pops() -> None:
         1, 2, 3, on_duplicate='raise'
     )
 
-    assert values.pop(0) == 3
+    popped: object = values.pop(0)
+    assert popped == 3
     assert list(base.__iter__(values)) == [1, 2]
     assert sorted(vars(values)['_set']) == [1, 2]
     assert 1 in values
@@ -6182,9 +6221,12 @@ def test_unique_list_pop_passes_the_index_to_a_list_base() -> None:
     index: SteppingIndex = SteppingIndex()
     values: TailPopUniqueList = TailPopUniqueList(1, 2, 3, 4)
 
-    assert values.pop(-4) == 4
-    assert values.pop(index) == 3
-    assert values.pop() == 2
+    popped: object = values.pop(-4)
+    assert popped == 4
+    popped = values.pop(index)
+    assert popped == 3
+    popped = values.pop()
+    assert popped == 2
     assert index.uses == 1
     assert vars(values)['indexes'] == [-4, 0, -1]
     assert [type(seen) for seen in vars(values)['indexes']] == [int] * 3
@@ -6200,7 +6242,8 @@ def test_unique_list_pop_out_of_range_through_a_list_base(index: int) -> None:
         1, 2, 3, on_duplicate='raise'
     )
 
-    assert values.pop(index) == 3
+    popped: object = values.pop(index)
+    assert popped == 3
     assert vars(values)['indexes'] == [index]
     assert list(base.__iter__(values)) == [1, 2]
     assert sorted(vars(values)['_set']) == [1, 2]
@@ -6239,7 +6282,8 @@ def test_unique_list_pop_through_a_list_base_with_a_broken_hash(
     last.error = error
 
     if isinstance(error, Exception):
-        assert values.pop(0) is last
+        popped: object = values.pop(0)
+        assert popped is last
     else:
         with pytest.raises(Halt):
             values.pop(0)
@@ -6957,7 +7001,8 @@ def test_unique_list_base_pop_of_an_item_whose_hash_shifted() -> None:
     values: TailPopUniqueList = TailPopUniqueList(first, last)
     last.shift = 1
 
-    assert values.pop(0) is last
+    popped: object = values.pop(0)
+    assert popped is last
     assert member_ids(values) == [id(first)]
 
 
