@@ -3470,3 +3470,36 @@ async def test_aio_generator_timeout_detector_finite_timeout_cancels() -> None:
 
     assert asyncio.all_tasks() == before
     assert closed == ['closed']
+
+
+class _OtherSeconds(datetime.timedelta):
+    """A timedelta whose own fields say something else than it stores."""
+
+    @property
+    def days(self) -> int:
+        """Claim a day."""
+        return 1
+
+    @property
+    def seconds(self) -> int:
+        """Claim seven seconds."""
+        return 7
+
+    @property
+    def microseconds(self) -> int:
+        """Claim a microsecond."""
+        return 1
+
+
+@pytest.mark.parametrize(
+    'convert',
+    [python_utils.timedelta_to_seconds, python_utils.delta_to_seconds],
+)
+def test_timedelta_to_seconds_reads_stored_fields(
+    convert: types.Callable[[datetime.timedelta], types.Any],
+) -> None:
+    """Count a timedelta subclass by the fields it stores (TIME-R9-4)."""
+    delta: datetime.timedelta = _OtherSeconds(seconds=2)
+
+    assert delta == datetime.timedelta(seconds=2)
+    assert convert(delta) == 2

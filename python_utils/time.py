@@ -65,7 +65,8 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
     '0.000001'
 
     Anything that is not a timedelta raises ``TypeError``. For a value that
-    may be a number of seconds already, use `delta_to_seconds`.
+    may be a number of seconds already, use `delta_to_seconds`. A subclass
+    is read by the days, seconds and microseconds it stores.
     """
     if not isinstance(delta, datetime.timedelta):
         raise TypeError(
@@ -74,6 +75,10 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
             f'{_special.describe(delta)}'
         )
 
+    if type(delta) is not datetime.timedelta:
+        # The fields that a subclass stores, which its sums use, and not
+        # what its own `days`, `seconds` or `microseconds` say.
+        delta = _plain_timedelta(delta)
     seconds: int = delta.seconds + delta.days * 60 * 60 * 24
 
     # Only convert to float if needed
