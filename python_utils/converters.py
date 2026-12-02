@@ -691,23 +691,21 @@ def scale_1024(
     # ``bytes``. Those are not numbers: a number converts itself, through
     # ``__float__`` or ``__index__``.
     kind: type[object] = type(x)
-    if (
-        (kind is int or kind is float)
-        and type(n_prefixes) is int
-        and 0 <= x < _INFINITY
-    ):
+    if (kind is int or kind is float) and type(n_prefixes) is int:
         # The common case, a plain int or float that is not negative and
         # not infinite, needs none of the checks of ``_scale_checked``. The
         # steps of ``_scale_magnitude`` are repeated here, because a call
         # costs more than this case takes.
-        if not x:
+        if 0 <= x < 1024:
+            # Below the first prefix the power is 0, whatever the logarithm
+            # and ``n_prefixes`` say.
             return float(x), 0
+        elif 1024 <= x < _INFINITY:
+            power: int = max(min(int(math.log(x, 2) / 10), n_prefixes - 1), 0)
+            if power and x < 1 << 10 * power:
+                power -= 1
 
-        power: int = max(min(int(math.log(x, 2) / 10), n_prefixes - 1), 0)
-        if power and x < 1 << 10 * power:
-            power -= 1
-
-        return x / (1 << 10 * power), power
+            return x / (1 << 10 * power), power
 
     return _scale_checked(x, n_prefixes)
 
@@ -1841,10 +1839,54 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
         passed parameters are a `float` or another real number that is not
         an integer, otherwise the returned type will be `int`.
     """
-    # One common type for the arithmetic: Decimal if any argument is a
-    # Decimal, otherwise float if any is a real number that is not an integer,
-    # otherwise int. This preserves the caller's precision (see above) instead
-    # of silently downcasting.
+    # Plain ints and floats, the common case, are told apart by their exact
+    # types alone, which is much cheaper than the checks of
+    # ``_remap_checked``. The types are compared by identity, because
+    # hashing a type, as a set lookup would, runs the code of its metaclass
+    # (review CVF-R9-3).
+    value_kind: type[object] = type(value)
+    old_min_kind: type[object] = type(old_min)
+    old_max_kind: type[object] = type(old_max)
+    new_min_kind: type[object] = type(new_min)
+    new_max_kind: type[object] = type(new_max)
+    result: _aliases.DecimalNumber
+    if (
+        value_kind is int
+        and old_min_kind is int
+        and old_max_kind is int
+        and new_min_kind is int
+        and new_max_kind is int
+    ):
+        result = _remap_int(value, old_min, old_max, new_min, new_max)
+    elif (
+        (value_kind is float or value_kind is int)
+        and (old_min_kind is float or old_min_kind is int)
+        and (old_max_kind is float or old_max_kind is int)
+        and (new_min_kind is float or new_min_kind is int)
+        and (new_max_kind is float or new_max_kind is int)
+    ):
+        # Not all of them are ints, so at least one is a float.
+        result = _remap_plain_float(value, old_min, old_max, new_min, new_max)
+    else:
+        result = _remap_checked(value, old_min, old_max, new_min, new_max)
+
+    return typing.cast(_TN, result)
+
+
+def _remap_checked(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> _aliases.DecimalNumber:
+    """Remap arguments that are not all plain ints and floats.
+
+    One common type for the arithmetic: Decimal if any argument is a
+    Decimal, otherwise float if any is a real number that is not an integer,
+    otherwise int. This preserves the caller's precision instead of silently
+    downcasting.
+    """
     arguments: tuple[typing.Any, ...] = (
         value,
         old_min,
@@ -1852,36 +1894,9 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
         new_min,
         new_max,
     )
-    result: _aliases.DecimalNumber
-    # Plain ints and floats, the common case, are told apart by their exact
-    # types alone, which is much cheaper than the checks below. The types
-    # are compared by identity, because hashing a type runs the code of its
-    # metaclass (review CVF-R9-3).
-    plain: bool = True
-    has_float: bool = False
-    kind: type[object]
-    for kind in (
-        type(value),
-        type(old_min),
-        type(old_max),
-        type(new_min),
-        type(new_max),
-    ):
-        if kind is float:
-            has_float = True
-        elif kind is not int and kind is not bool:
-            plain = False
-            break
-
-    if plain and not has_float:
-        result = _remap_int(value, old_min, old_max, new_min, new_max)
-    elif plain:
-        result = _remap_plain_float(value, old_min, old_max, new_min, new_max)
-    elif any(isinstance(argument, decimal.Decimal) for argument in arguments):
-        result = _remap_decimal(value, old_min, old_max, new_min, new_max)
+    if any(isinstance(argument, decimal.Decimal) for argument in arguments):
+        return _remap_decimal(value, old_min, old_max, new_min, new_max)
     elif any(_is_inexact_real(argument) for argument in arguments):
-        result = _remap_float(value, old_min, old_max, new_min, new_max)
+        return _remap_float(value, old_min, old_max, new_min, new_max)
     else:
-        result = _remap_int(value, old_min, old_max, new_min, new_max)
-
-    return typing.cast(_TN, result)
+        return _remap_int(value, old_min, old_max, new_min, new_max)
