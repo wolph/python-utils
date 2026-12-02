@@ -362,6 +362,21 @@
   item that cannot be hashed, the items and the membership of before the
   call are put back and the error is raised, where a duplicate used to
   stay in the list with one member for both.
+- Write the value in an error message of `UniqueList`, `CastedDict` and
+  `LazyCastedDict` without calling a method of the value. The duplicate
+  messages called `str` on the value, or `repr` on the set of duplicates,
+  and the `on_duplicate` and cast messages called `repr`, so a `__str__`
+  or `__repr__` that raised replaced the `ValueError` or `TypeError` with
+  its own error. The value is now written per type from what it stores:
+  builtin scalars, `Decimal`, `Fraction`, the `datetime` classes and
+  classes as their `repr` writes them, containers item by item with at
+  most 200 characters, and any other value by its type, as
+  `<QualifiedName object>`. The messages for a `str`, a number, a
+  `Decimal` and a `Fraction` are the ones of 4.2.2, so
+  `Duplicate value: spam` keeps its text. A duplicate of another type
+  that 4.2.2 wrote with `str`, such as a `datetime.date`, is now written
+  as its `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where
+  4.2.2 wrote `Duplicate value: 2000-01-02`.
 
 ## 4.2.2 - 2026-11-13
 

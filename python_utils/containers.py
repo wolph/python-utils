@@ -63,6 +63,7 @@ import collections
 import collections.abc
 import itertools
 import operator
+import sys
 import types
 import typing
 
@@ -109,6 +110,552 @@ OnDuplicate = typing.Literal['ignore', 'raise']
 #: Marks the state that ``CastedDictBase.__reduce_ex__`` writes, to tell it
 #: apart from the default state of an instance with slots.
 _CASTED_DICT_STATE: str = 'python_utils.containers.CastedDictBase'
+
+
+# The label of a caller's value in an error message of this module. Building
+# that text runs no code of the caller: a `__repr__`, a `__str__`, a
+# `__getattribute__`, a property of a metaclass or a method of a `tzinfo` can
+# raise, block or change state, and its error would replace the one that is
+# reported. The label is built per type from the stored state, read with the
+# builtin methods of the type and the descriptors of the class that defines
+# them, never through an attribute lookup on the value:
+#
+# - `None`, `bool`, `int`, `float`, `complex`, `str`, `bytes` and
+#   `bytearray`, subclasses included, through the method of the builtin type,
+#   such as `int.__repr__(value)`. An int with more digits than
+#   `sys.get_int_max_str_digits()` allows is described by its size.
+# - `decimal.Decimal` through `Decimal.__str__` as `Decimal('...')`. Where
+#   that method is written in Python, as on PyPy, only an instance of
+#   `Decimal` itself is shown that way.
+# - `fractions.Fraction` from its stored numerator and denominator.
+# - `datetime.date`, `time`, `datetime` and `timedelta` from their fields,
+#   read through the descriptors of the builtin classes and written as the
+#   builtin `repr` writes them. Where those descriptors are properties
+#   written in Python, as on PyPy, only an instance of the builtin class
+#   itself is shown that way. An attached `tzinfo` is never asked anything:
+#   it is shown by its type, except `datetime.timezone.utc` and the other
+#   `datetime.timezone` instances, written from their stored offset and name.
+# - A class as `<class 'module.name'>`.
+# - A list, tuple, dict, set or frozenset, subclasses included, item by item
+#   with these rules, under one budget: two levels deep, eight items per
+#   container and 200 characters in total. A container that is already being
+#   shown, or was shown once before, is `[...]`, `(...)` or `{...}`.
+# - Anything else, and any of the above whose rule fails, as
+#   `<QualifiedName object>`, with the qualified name of its type read through
+#   the descriptor of `type`, and `<object>` when even that fails.
+#
+# No module is imported to show a value: a class of a module that was never
+# loaded has no instances to show. The rules are the ones of the helpers of
+# the other modules of this package, which are folded into one after 5.0.
+
+#: The most levels of containers that a label opens.
+_LABEL_DEPTH: int = 2
+#: The most items of one container that a label shows before `...`.
+_LABEL_ITEMS: int = 8
+#: The most characters of a label.
+_LABEL_LENGTH: int = 200
+#: The characters kept free for the closing brackets and the `...` marks of
+#: the containers that are open when the text is cut.
+_LABEL_RESERVE: int = 20
+#: What stands for the rest of a container or a text that is left out.
+_LABEL_MORE: str = '...'
+#: The descriptors of `type` that read a class without its metaclass.
+_TYPE_NAME: typing.Any = type.__dict__['__name__']
+_TYPE_QUALNAME: typing.Any = type.__dict__['__qualname__']
+_TYPE_MODULE: typing.Any = type.__dict__['__module__']
+
+
+def _is_subclass(kind: type, base: type | None) -> bool:
+    """
+    Returns whether `kind` is `base` or a subclass of it.
+
+    `type.__subclasscheck__` walks the method resolution order of `kind` and
+    asks no `__subclasscheck__` of a metaclass, such as the one of
+    `abc.ABCMeta` that `fractions.Fraction` has.
+    """
+    return base is not None and type.__subclasscheck__(base, kind)
+
+
+def _loaded_class(module_name: str, class_name: str) -> type | None:
+    """
+    Returns a class of a standard module that is loaded already, or None.
+
+    No module is imported, which could run an import hook.
+    """
+    module: object = sys.modules.get(module_name)
+    if type(module) is not types.ModuleType:
+        return None
+
+    namespace: dict[str, object] = types.ModuleType.__getattribute__(
+        module, '__dict__'
+    )
+    found: object = namespace.get(class_name)
+    return found if isinstance(found, type) else None
+
+
+def _type_text(kind: type, descriptor: typing.Any) -> str:
+    """Returns a name of `kind` through a descriptor of `type`, as a str."""
+    return str.__str__(descriptor.__get__(kind))
+
+
+def _type_label(value: object) -> str:
+    """
+    Returns the label of a value by its type alone.
+
+    >>> _type_label(5)
+    '<int object>'
+    """
+    try:
+        return f'<{_type_text(type(value), _TYPE_QUALNAME)} object>'
+    except Exception:
+        return '<object>'
+
+
+def _int_text(value: int) -> str:
+    """Returns the digits of an int, or its size when it has too many."""
+    try:
+        return int.__repr__(value)
+    except ValueError:
+        return f'<int of {int.bit_length(value)} bits>'
+
+
+#: The builtin scalar types and how each writes a value it stores, in the
+#: order in which they are tried. `bool` comes before `int`.
+_SCALARS: tuple[tuple[type, collections.abc.Callable[[typing.Any], str]], ...]
+_SCALARS = (
+    (bool, bool.__repr__),
+    (int, _int_text),
+    (float, float.__repr__),
+    (complex, complex.__repr__),
+    (str, str.__repr__),
+    (bytes, bytes.__repr__),
+    (bytearray, bytearray.__repr__),
+)
+
+
+def _class_text(value: type) -> str:
+    """Returns `<class 'module.name'>` from the stored names of a class."""
+    qualname: str = _type_text(value, _TYPE_QUALNAME)
+    module: object = _TYPE_MODULE.__get__(value)
+    if isinstance(module, str) and str.__str__(module) != 'builtins':
+        qualname = f'{str.__str__(module)}.{qualname}'
+
+    return f"<class '{qualname}'>"
+
+
+def _decimal_digits(value: object, kind: type, decimal_class: type) -> str:
+    """
+    Returns the text of `Decimal.__str__` for a `Decimal`.
+
+    Raises:
+        TypeError: When `Decimal.__str__` is written in Python and `value`
+            is of a subclass, which could intercept it.
+    """
+    write: typing.Any = decimal_class.__dict__['__str__']
+    if not isinstance(write, types.FunctionType):
+        return str.__str__(write(value))
+
+    # The Python implementation reads the context for its letter case. A
+    # fresh context is the one of the library, not one of the caller.
+    if kind is not decimal_class:
+        raise TypeError('a Decimal subclass can intercept __str__')
+
+    context_class: type = typing.cast(
+        type, _loaded_class('decimal', 'Context')
+    )
+    return str.__str__(write(value, False, context_class()))
+
+
+def _fraction_parts(value: object, fraction_class: type) -> tuple[str, str]:
+    """Returns the stored numerator and denominator of a `Fraction`."""
+    numerator: int = fraction_class.__dict__['_numerator'].__get__(value)
+    denominator: int = fraction_class.__dict__['_denominator'].__get__(value)
+    return _int_text(numerator), _int_text(denominator)
+
+
+#: The `datetime` classes that are written from their fields, a subclass
+#: before its base, and a field of each.
+_DATETIME_CLASSES: dict[str, str] = {
+    'datetime': 'year',
+    'date': 'year',
+    'time': 'hour',
+    'timedelta': 'days',
+}
+
+
+def _datetime_descriptor(base: type, name: str) -> typing.Any:
+    """Returns the descriptor of a field of a `datetime` class."""
+    return next(
+        owner.__dict__[name]
+        for owner in base.__mro__
+        if name in owner.__dict__
+    )
+
+
+def _datetime_field(base: type, value: object, name: str) -> object:
+    """Reads a field through the descriptor of a `datetime` class."""
+    return _datetime_descriptor(base, name).__get__(value, base)
+
+
+def _numbers(values: list[object]) -> str:
+    """Returns ints as `int.__repr__` writes them, separated by commas."""
+    return ', '.join(_int_text(typing.cast(int, item)) for item in values)
+
+
+def _tzinfo_text(tzinfo: object) -> str:
+    """
+    Returns the text of an attached `tzinfo`, without asking it anything.
+
+    `datetime.timezone.utc` and the other exact `datetime.timezone`
+    instances are written from their stored offset and name, any other
+    `tzinfo` by its type.
+    """
+    timezone_class: type | None = _loaded_class('datetime', 'timezone')
+    if type(tzinfo) is not timezone_class:
+        return _type_label(tzinfo)
+    exact: type = typing.cast(type, timezone_class)
+    if tzinfo is exact.__dict__['utc']:
+        return 'datetime.timezone.utc'
+
+    # The offset and the name as they were given, of which the name is left
+    # out when there was none. The exact class asks no subclass.
+    stored: tuple[object, ...] = exact.__dict__['__getinitargs__'](tzinfo)
+    offset: object = stored[0]
+    texts: list[str] = [_type_label(offset)]
+    if type(offset) is _loaded_class('datetime', 'timedelta'):
+        texts[0] = typing.cast(str, _datetime_text(offset, type(offset)))
+
+    texts += [str.__repr__(typing.cast(str, name)) for name in stored[1:]]
+    return f'datetime.timezone({", ".join(texts)})'
+
+
+def _time_fields(
+    base: type, value: object, fold_first: bool
+) -> tuple[list[object], str]:
+    """
+    Returns the shown time fields and the keywords of a time or datetime.
+
+    The hour and minute, with the second when it or the microsecond is not
+    0 and the microsecond when it is not 0, and the `tzinfo` and `fold`
+    keywords where they apply. `fold` comes first in the `repr` of a
+    `datetime` written in C.
+    """
+    second: object = _datetime_field(base, value, 'second')
+    microsecond: object = _datetime_field(base, value, 'microsecond')
+    fields: list[object] = [
+        _datetime_field(base, value, 'hour'),
+        _datetime_field(base, value, 'minute'),
+    ]
+    if microsecond:
+        fields += [second, microsecond]
+    elif second:
+        fields.append(second)
+
+    keywords: list[str] = []
+    tzinfo: object = _datetime_field(base, value, 'tzinfo')
+    if tzinfo is not None:
+        keywords.append(f', tzinfo={_tzinfo_text(tzinfo)}')
+    if _datetime_field(base, value, 'fold'):
+        keywords.insert(0 if fold_first else len(keywords), ', fold=1')
+
+    return fields, ''.join(keywords)
+
+
+def _timedelta_arguments(base: type, value: object) -> str:
+    """Returns `days=`, `seconds=` and `microseconds=` that are not 0."""
+    arguments: list[str] = []
+    for name in ('days', 'seconds', 'microseconds'):
+        amount: object = _datetime_field(base, value, name)
+        if amount:
+            arguments.append(f'{name}={_numbers([amount])}')
+
+    return ', '.join(arguments) or '0'
+
+
+def _datetime_text(value: object, kind: type) -> str | None:
+    """
+    Returns the text of a `datetime` value as the builtin `repr` has it.
+
+    None when the value is not a `date`, `time`, `datetime` or `timedelta`.
+
+    Raises:
+        TypeError: When the fields are properties written in Python and
+            `value` is of a subclass, which could intercept them.
+    """
+    base: type | None = None
+    name: str = ''
+    for name in _DATETIME_CLASSES:
+        base = _loaded_class('datetime', name)
+        if _is_subclass(kind, base):
+            break
+    else:
+        return None
+
+    base = typing.cast(type, base)
+    # Native descriptors read the stored field. A property written in
+    # Python reads it through the instance, which a subclass can intercept.
+    native: bool = isinstance(
+        _datetime_descriptor(base, _DATETIME_CLASSES[name]),
+        (types.GetSetDescriptorType, types.MemberDescriptorType),
+    )
+    if not native and kind is not base:
+        raise TypeError('a datetime subclass can intercept its fields')
+
+    prefix: str = (
+        f'datetime.{name}' if kind is base else _type_text(kind, _TYPE_NAME)
+    )
+    if name == 'timedelta':
+        return f'{prefix}({_timedelta_arguments(base, value)})'
+
+    fields: list[object] = []
+    keywords: str = ''
+    if name != 'time':
+        fields = [
+            _datetime_field(base, value, field)
+            for field in ('year', 'month', 'day')
+        ]
+    if name != 'date':
+        time_fields: list[object]
+        time_fields, keywords = _time_fields(
+            base, value, native and name == 'datetime'
+        )
+        fields += time_fields
+
+    return f'{prefix}({_numbers(fields)}{keywords})'
+
+
+class _Labeller:
+    """
+    Builds one label, under one budget for its length and depth.
+
+    Attributes:
+        used (int): The characters of the label so far.
+        seen (set[int]): The `id` of every container that was opened.
+    """
+
+    def __init__(self) -> None:
+        """Starts with an empty budget."""
+        self.used: int = 0
+        self.seen: set[int] = set()
+
+    def take(self, text: str) -> str:
+        """Counts a text against the budget, cut to what is left of it."""
+        left: int = max(_LABEL_LENGTH - _LABEL_RESERVE - self.used, 0)
+        if len(text) > left:
+            text = text[:left] + _LABEL_MORE
+
+        self.used += len(text)
+        return text
+
+    def label(self, value: object, depth: int) -> str:
+        """Returns the label of a value, or its label by type on a failure."""
+        try:
+            text: str | None = self.container(value, depth)
+            if text is not None:
+                return text
+
+            return self.take(self.scalar(value))
+        except Exception:
+            return self.take(_type_label(value))
+
+    def scalar(self, value: object) -> str:
+        """Returns the label of a value that is not a container."""
+        kind: type = type(value)
+        if value is None:
+            return 'None'
+
+        base: type
+        write: collections.abc.Callable[[typing.Any], str]
+        for base, write in _SCALARS:
+            if _is_subclass(kind, base):
+                return write(value)
+
+        if _is_subclass(kind, type):
+            return _class_text(typing.cast(type, value))
+
+        decimal_class: type | None = _loaded_class('decimal', 'Decimal')
+        if _is_subclass(kind, decimal_class):
+            digits: str = _decimal_digits(
+                value, kind, typing.cast(type, decimal_class)
+            )
+            return f"Decimal('{digits}')"
+
+        fraction_class: type | None = _loaded_class('fractions', 'Fraction')
+        if _is_subclass(kind, fraction_class):
+            numerator: str
+            denominator: str
+            numerator, denominator = _fraction_parts(
+                value, typing.cast(type, fraction_class)
+            )
+            return f'Fraction({numerator}, {denominator})'
+
+        text: str | None = _datetime_text(value, kind)
+        if text is not None:
+            return text
+
+        return _type_label(value)
+
+    def container(self, value: object, depth: int) -> str | None:
+        """
+        Returns the label of a list, tuple, dict, set or frozenset.
+
+        None when the value is not such a container.
+        """
+        kind: type = type(value)
+        brackets: str
+        prefix: str = ''
+        if _is_subclass(kind, dict):
+            brackets = '{}'
+        elif _is_subclass(kind, list):
+            brackets = '[]'
+        elif _is_subclass(kind, tuple):
+            brackets = '()'
+        elif _is_subclass(kind, set):
+            brackets = '{}'
+        elif _is_subclass(kind, frozenset):
+            brackets = '{}'
+            prefix = 'frozenset('
+        else:
+            return None
+
+        marker: str = brackets[0] + _LABEL_MORE + brackets[1]
+        if (
+            depth >= _LABEL_DEPTH
+            or id(value) in self.seen
+            or self.used >= _LABEL_LENGTH - _LABEL_RESERVE
+        ):
+            return self.take(marker)
+
+        self.seen.add(id(value))
+        self.used += 1 + len(prefix) * 2
+        items: list[str]
+        if _is_subclass(kind, dict):
+            items = self.pairs(typing.cast(dict[object, object], value), depth)
+        else:
+            items = self.sequence(self.members(value, kind), depth)
+
+        text: str = brackets[0] + ', '.join(items)
+        if brackets == '()' and len(items) == 1:
+            text += ','
+
+        self.used += 1
+        text += brackets[1]
+        return f'{prefix}{text})' if prefix else text
+
+    def members(
+        self, value: object, kind: type
+    ) -> collections.abc.Iterator[object]:
+        """
+        Returns an iterator over the items of a list, tuple or set.
+
+        The iterator of the builtin type, not a method of `kind`.
+        """
+        base: type = next(
+            builtin
+            for builtin in (list, tuple, set, frozenset)
+            if _is_subclass(kind, builtin)
+        )
+        iterate: typing.Any = base.__dict__['__iter__']
+        found: collections.abc.Iterator[object] = iterate(value)
+        return found
+
+    def has_room(self, index: int) -> bool:
+        """Returns whether the item at `index` of a container is shown."""
+        return (
+            index < _LABEL_ITEMS and self.used < _LABEL_LENGTH - _LABEL_RESERVE
+        )
+
+    def sequence(
+        self, items: collections.abc.Iterator[object], depth: int
+    ) -> list[str]:
+        """Returns the labels of the items of a container that fit."""
+        texts: list[str] = []
+        index: int
+        item: object
+        for index, item in enumerate(items):
+            if not self.has_room(index):
+                texts.append(_LABEL_MORE)
+                break
+
+            texts.append(self.label(item, depth + 1))
+            self.used += 2
+
+        return texts
+
+    def pairs(self, value: dict[object, object], depth: int) -> list[str]:
+        """Returns the labels of the items of a dict, as `key: value`."""
+        entries: collections.abc.Iterable[tuple[object, object]] = (
+            dict.__dict__['items'](value)
+        )
+        texts: list[str] = []
+        index: int
+        key: object
+        item: object
+        for index, (key, item) in enumerate(entries):
+            if not self.has_room(index):
+                texts.append(_LABEL_MORE)
+                break
+
+            key_text: str = self.label(key, depth + 1)
+            self.used += 2
+            texts.append(f'{key_text}: {self.label(item, depth + 1)}')
+            self.used += 2
+
+        return texts
+
+
+def _label(value: object) -> str:
+    """
+    Returns the label of a value for an error message, as `repr` writes it.
+
+    No code of the caller runs, see the rules above `_LABEL_DEPTH`.
+
+    >>> _label(5), _label('5'), _label([1, '2']), _label({3})
+    ('5', "'5'", "[1, '2']", '{3}')
+    >>> _label(10**5000)
+    '<int of 16610 bits>'
+    """
+    return _Labeller().label(value, 0)
+
+
+def _text(value: object) -> str:
+    """
+    Returns the label of a value for an error message, as `str` writes it.
+
+    A `str` is the text itself, a `Decimal` its digits and a `Fraction`
+    `n/d`, or `n` for a whole number, as `str` writes them, and every other
+    value is written as `_label` writes it. No code of the caller runs.
+
+    >>> _text('spam'), _text(5)
+    ('spam', '5')
+    """
+    kind: type = type(value)
+    try:
+        if _is_subclass(kind, str):
+            return _Labeller().take(str.__str__(typing.cast(str, value)))
+
+        decimal_class: type | None = _loaded_class('decimal', 'Decimal')
+        if _is_subclass(kind, decimal_class):
+            return _decimal_digits(
+                value, kind, typing.cast(type, decimal_class)
+            )
+
+        fraction_class: type | None = _loaded_class('fractions', 'Fraction')
+        if _is_subclass(kind, fraction_class):
+            numerator: str
+            denominator: str
+            numerator, denominator = _fraction_parts(
+                value, typing.cast(type, fraction_class)
+            )
+            return (
+                numerator
+                if denominator == '1'
+                else (f'{numerator}/{denominator}')
+            )
+    except Exception:
+        return _type_label(value)
+
+    return _label(value)
 
 
 def _restore_attributes(
@@ -300,7 +847,7 @@ def _strict_members(items: list[HT]) -> set[HT]:
     item: HT
     for item in items:
         if item in members:
-            raise ValueError(f'Duplicate value: {item}')
+            raise ValueError(f'Duplicate value: {_text(item)}')
 
         members.add(item)
 
@@ -400,7 +947,7 @@ def _reconciled(
 
     for item in entered:
         if item in members:
-            raise ValueError(f'Duplicate value: {item}')
+            raise ValueError(f'Duplicate value: {_text(item)}')
 
         members.add(item)
 
@@ -437,7 +984,7 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
             return 'raise'
 
     raise ValueError(
-        f"on_duplicate must be 'ignore' or 'raise', got {on_duplicate!r}"
+        f"on_duplicate must be 'ignore' or 'raise', got {_label(on_duplicate)}"
     )
 
 
@@ -873,7 +1420,7 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         for name, cast in (('key_cast', key_cast), ('value_cast', value_cast)):
             if cast is not None and not callable(cast):
                 raise TypeError(
-                    f'{name} must be callable or None, got {cast!r}'
+                    f'{name} must be callable or None, got {_label(cast)}'
                 )
 
         self._value_cast = value_cast
@@ -2253,7 +2800,7 @@ class UniqueList(list[HT]):
         index = _resolved_index(index)
         if value in self._set:
             if self._duplicate_policy() == 'raise':
-                raise ValueError(f'Duplicate value: {value}')
+                raise ValueError(f'Duplicate value: {_text(value)}')
             else:
                 return
 
@@ -2287,7 +2834,7 @@ class UniqueList(list[HT]):
         """
         if value in self._set:
             if self._duplicate_policy() == 'raise':
-                raise ValueError(f'Duplicate value: {value}')
+                raise ValueError(f'Duplicate value: {_text(value)}')
             else:
                 return
 
@@ -2323,7 +2870,7 @@ class UniqueList(list[HT]):
         if self._duplicate_policy() == 'raise':
             duplicates: set[HT] = self._find_duplicates(new_values)
             if duplicates:
-                raise ValueError(f'Duplicate values: {duplicates}')
+                raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
         for value in new_values:
             self.append(value)
@@ -2714,7 +3261,7 @@ class UniqueList(list[HT]):
             new_values, replaced=replaced
         )
         if duplicates:
-            raise ValueError(f'Duplicate values: {duplicates}')
+            raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
         if self._base_defines('__setitem__'):
             parent: typing.Any = super()
@@ -2766,7 +3313,7 @@ class UniqueList(list[HT]):
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
             if self._duplicate_policy() == 'raise':
-                raise ValueError(f'Duplicate value: {value}')
+                raise ValueError(f'Duplicate value: {_text(value)}')
             else:
                 return
 
