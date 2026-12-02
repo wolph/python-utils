@@ -1156,6 +1156,7 @@ _LIST_POP: typing.Any = vars(list)['pop']
 _LIST_CLEAR: typing.Any = vars(list)['clear']
 _LIST_REVERSE: typing.Any = vars(list)['reverse']
 _LIST_SORT: typing.Any = vars(list)['sort']
+_LIST_ITER: typing.Any = vars(list)['__iter__']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
 _DEQUE_LEN: typing.Any = vars(collections.deque)['__len__']
@@ -2727,10 +2728,25 @@ class UniqueList(list[HT]):
                 that `super()` reaches from this class.
         """
         klass: type = type(self)
-        return (
-            klass is not UniqueList
-            and _defining_class(klass, name, UniqueList) is not list
-        )
+        if klass is UniqueList:
+            return False
+
+        # As `_defining_class(klass, name, UniqueList)`, written out because
+        # every write of a subclass asks. `list` follows this class in the
+        # method resolution order of every subclass, so the walk ends there
+        # at the latest.
+        chain: tuple[type, ...] = _CLASS_MRO.__get__(klass, type)
+        namespace: typing.Any = _CLASS_NAMESPACE.__get__
+        position: int = 1
+        while chain[position - 1] is not UniqueList:
+            position += 1
+
+        base: type = chain[position]
+        while base is not list and name not in namespace(base, type):
+            position += 1
+            base = chain[position]
+
+        return base is not list
 
     def _base_call(
         self, name: str, *args: typing.Any, removal: bool = False
@@ -3087,17 +3103,16 @@ class UniqueList(list[HT]):
         Raises:
             ValueError: If the value is not in the list.
         """
-        base: type[list[HT]] = list
-        found: tuple[int, HT] | None = None
         # An ordinary loop and no generator, which would turn a
         # `StopIteration` of a comparison into a `RuntimeError`.
-        entry: tuple[int, HT]
-        for entry in enumerate(base.__iter__(self)):
-            if entry[1] is value or entry[1] == value:
-                found = entry
+        position: int
+        index: int
+        item: HT
+        for index, item in enumerate(_LIST_ITER(self)):
+            if item is value or item == value:
+                position = index
                 break
-
-        if found is None:
+        else:
             # An empty list raises the error of a miss and compares nothing.
             # Its `remove` always raises here, which the type says.
             empty: list[HT] = []
@@ -3109,9 +3124,6 @@ class UniqueList(list[HT]):
             )
             missing(value)
 
-        position: int
-        item: HT
-        position, item = found
         if self._base_defines('__delitem__'):
             parent: typing.Any = super()
             self._through_base(
