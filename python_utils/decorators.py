@@ -14,6 +14,7 @@ Each decorator is designed to enhance the functionality of Python
 functions and methods in a simple and reusable manner.
 """
 
+import abc
 import collections.abc
 import contextlib
 import functools
@@ -222,13 +223,17 @@ class _ClassMethod(typing.Protocol[_P, _T_co]):
     on the class and for a call on an instance.
     """
 
+    @abc.abstractmethod
     def __call__(
         self, cls: typing.Any, /, *args: _P.args, **kwargs: _P.kwargs
-    ) -> _T_co: ...
+    ) -> _T_co:
+        """Call the wrapped function with ``cls`` and the arguments."""
 
+    @abc.abstractmethod
     def __get__(
         self, instance: object, owner: type | None = None, /
-    ) -> collections.abc.Callable[_P, _T_co]: ...
+    ) -> collections.abc.Callable[_P, _T_co]:
+        """Return the wrapped function with the class bound to it."""
 
 
 def wraps_classmethod(
