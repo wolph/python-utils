@@ -314,6 +314,14 @@
   The window size of a redirected
   terminal is read as the unsigned numbers it consists of, so a terminal
   of 40,000 columns by 50 rows on standard error gives `(39999, 50)`.
+- Stop importing `IPython` in `get_terminal_size`. 4.2.2 imported it on
+  every call to look for a notebook, which loaded `IPython` on the first
+  call wherever it was installed and cost a failed import on every call
+  where it was not. A notebook has imported `IPython` already, so only a
+  loaded `IPython` is asked now, with the same answer. Without `IPython`
+  loaded, a call with `COLUMNS` and `LINES` set took 11 microseconds with
+  4.2.2 on CPython 3.13 and takes 1.1 now, on the machine it was measured
+  on.
 - Never return a width or height of zero or less from `get_terminal_size`
   (S6). With `COLUMNS=1 LINES=24` the result was `(0, 24)` in 4.2.2 and is
   `(1, 24)` now, because the last column is only taken off when the width

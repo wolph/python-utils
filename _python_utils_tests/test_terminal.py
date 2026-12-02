@@ -2317,3 +2317,58 @@ def test_windows_console_of_redirected_outputs_in_get_terminal_size(
     assert terminal.get_terminal_size() == (119, 30)
     assert fake.tput_calls == []
     assert stub.closed == [CONOUT_HANDLE]
+
+
+class ImportRecorder:
+    """A finder that records the modules that are imported, finding none."""
+
+    def __init__(self) -> None:
+        """Start without any import."""
+        self.names: list[str] = []
+
+    def find_spec(
+        self, name: str, path: object = None, target: object = None
+    ) -> None:
+        """Record ``name`` and leave it to the other finders."""
+        self.names.append(name)
+
+
+def test_terminal_size_imports_no_ipython(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ask a notebook only when ``IPython`` was imported already.
+
+    4.2.2 imported ``IPython`` on every call, which cost a failed import
+    each time without it and loaded it with it. A notebook always has it
+    imported, so ``sys.modules`` tells the same answer without an import.
+    """
+    recorder: ImportRecorder = ImportRecorder()
+    monkeypatch.delitem(sys.modules, 'IPython')
+    monkeypatch.setattr(sys, 'meta_path', [recorder, *sys.meta_path])
+    fake.stdout = (132, 50)
+    assert terminal.get_terminal_size() == (131, 50)
+    assert 'IPython' not in recorder.names
+
+
+@pytest.mark.parametrize('notebook', [True, False])
+def test_terminal_size_in_a_notebook(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, notebook: bool
+) -> None:
+    """Report 79 by 24 columns in a notebook of an imported ``IPython``."""
+
+    class ZMQInteractiveShell:
+        """The shell of a notebook kernel."""
+
+    ipython: types.ModuleType = types.ModuleType('IPython')
+    shell: object = ZMQInteractiveShell() if notebook else object()
+    ipython.__dict__['get_ipython'] = lambda: shell
+    ipykernel: types.ModuleType = types.ModuleType('ipykernel')
+    zmqshell: types.ModuleType = types.ModuleType('ipykernel.zmqshell')
+    zmqshell.__dict__['ZMQInteractiveShell'] = ZMQInteractiveShell
+    ipykernel.__dict__['zmqshell'] = zmqshell
+    monkeypatch.setitem(sys.modules, 'IPython', ipython)
+    monkeypatch.setitem(sys.modules, 'ipykernel', ipykernel)
+    monkeypatch.setitem(sys.modules, 'ipykernel.zmqshell', zmqshell)
+    fake.stdout = (132, 50)
+    expected: tuple[int, int] = (79, 24) if notebook else (131, 50)
+    assert terminal.get_terminal_size() == expected

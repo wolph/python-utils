@@ -769,6 +769,28 @@ def _measured(
     return _without_last_column(width), height
 
 
+def _in_notebook() -> bool:
+    """Return whether this process is the kernel of an IPython notebook.
+
+    A notebook has imported ``IPython`` already, so a module that is not
+    loaded means no notebook, without the cost of a failed import on every
+    call of ``get_terminal_size``. 4.2.2 imported ``IPython`` here, which
+    also loaded it on the first call wherever it was installed.
+
+    Returns:
+        ``True`` when the shell of ``IPython`` is a notebook kernel.
+    """
+    loaded: typing.Any = sys.modules.get('IPython')
+    if loaded is None:
+        return False
+
+    import importlib
+
+    shell: object = loaded.get_ipython()
+    zmqshell: typing.Any = importlib.import_module('ipykernel.zmqshell')
+    return isinstance(shell, zmqshell.ZMQInteractiveShell)
+
+
 def get_terminal_size() -> Dimensions:  # pragma: no cover
     """Get the current size of your terminal.
 
@@ -812,12 +834,7 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
 
     with contextlib.suppress(Exception):
         # Default to 79 characters for IPython notebooks
-        import IPython  # type: ignore[import-not-found]
-
-        ipython = IPython.get_ipython()  # type: ignore[no-untyped-call]
-        from ipykernel import zmqshell  # type: ignore[import-not-found]
-
-        if isinstance(ipython, zmqshell.ZMQInteractiveShell):
+        if _in_notebook():
             return 79, 24
     with contextlib.suppress(Exception):
         # This works for Python 3, but not Pypy3. Probably the best method if
