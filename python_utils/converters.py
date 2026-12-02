@@ -387,10 +387,11 @@ def to_float(
         return default
 
 
-#: The exact types of the numbers that ``to_unicode`` and ``to_str`` write
-#: with ``str()`` without checking for bytes-like input. The annotation of
-#: their input names text, but any object arrives there.
-_PLAIN_NUMBERS: frozenset[type[object]] = frozenset((int, float))
+#: The numbers that ``to_unicode`` and ``to_str`` write with ``str()``
+#: without checking for bytes-like input, which no ``int`` or ``float`` is.
+#: An ``isinstance`` test never hashes the type of the input, which a set
+#: lookup would (review CVF-R9-3).
+_PLAIN_NUMBERS: tuple[type[int], type[float]] = (int, float)
 
 
 def to_unicode(
@@ -427,8 +428,7 @@ def to_unicode(
         return input_
     elif type(input_) is bytes:
         return input_.decode(encoding, errors)
-
-    if type(input_) in _PLAIN_NUMBERS:
+    elif isinstance(input_, _PLAIN_NUMBERS):
         return str(input_)
     elif isinstance(input_, bytes):
         input_ = input_.decode(encoding, errors)
@@ -472,8 +472,7 @@ def to_str(
         return input_
     elif type(input_) is str:
         return input_.encode(encoding, errors)
-
-    if type(input_) in _PLAIN_NUMBERS:
+    elif isinstance(input_, _PLAIN_NUMBERS):
         return str(input_).encode(encoding, errors)
     elif isinstance(input_, (bytearray, memoryview)):
         return bytes(input_)
@@ -764,14 +763,6 @@ def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
         return typing.cast(numbers.Rational, number)
 
     return Fraction(number)
-
-
-#: The exact types that ``remap`` sends to its int path without more checks.
-_INT_TYPES: frozenset[type[object]] = frozenset((int, bool))
-
-#: The exact types that ``remap`` sends to its float path when one of them
-#: is a ``float``, without more checks.
-_PLAIN_REAL_TYPES: frozenset[type[object]] = frozenset((int, bool, float))
 
 
 def _is_inexact_real(number: object) -> bool:
@@ -1825,17 +1816,28 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     )
     result: _aliases.DecimalNumber
     # Plain ints and floats, the common case, are told apart by their exact
-    # types alone, which is much cheaper than the checks below.
-    kinds: set[type[object]] = {
+    # types alone, which is much cheaper than the checks below. The types
+    # are compared by identity, because hashing a type runs the code of its
+    # metaclass (review CVF-R9-3).
+    plain: bool = True
+    has_float: bool = False
+    kind: type[object]
+    for kind in (
         type(value),
         type(old_min),
         type(old_max),
         type(new_min),
         type(new_max),
-    }
-    if kinds <= _INT_TYPES:
+    ):
+        if kind is float:
+            has_float = True
+        elif kind is not int and kind is not bool:
+            plain = False
+            break
+
+    if plain and not has_float:
         result = _remap_int(value, old_min, old_max, new_min, new_max)
-    elif kinds <= _PLAIN_REAL_TYPES:
+    elif plain:
         result = _remap_plain_float(value, old_min, old_max, new_min, new_max)
     elif any(isinstance(argument, decimal.Decimal) for argument in arguments):
         result = _remap_decimal(value, old_min, old_max, new_min, new_max)
