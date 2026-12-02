@@ -6382,3 +6382,23 @@ def test_sliceable_deque_pop_reads_the_stored_length(
         assert item == popped
 
     assert stored_items(values) == left
+
+
+@pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)
+@pytest.mark.parametrize('kind', [TenfoldDeque, containers.SliceableDeque])
+def test_sliceable_deque_slice_ignores_an_instance_lookup(
+    bounds: slice, kind: type[containers.SliceableDeque[int]]
+) -> None:
+    """Read a slice through the lookup of the class (CONT-R8-04)."""
+    # The slice of a subclass with its own `__getitem__` bound the lookup
+    # through ordinary attribute lookup, so a `__getitem__` stored on the
+    # instance answered for every item, while an index ignores it, as
+    # Python itself ignores it for subscription.
+    values: containers.SliceableDeque[int] = kind(range(5))
+    vars(values)['__getitem__'] = lambda index: 99
+    factor: int = 10 if kind is TenfoldDeque else 1
+    part: containers.SliceableDeque[int] = values[bounds]
+    expected: list[int] = [value * factor for value in list(range(5))[bounds]]
+
+    assert values[1] == factor
+    assert stored_items(part) == expected
