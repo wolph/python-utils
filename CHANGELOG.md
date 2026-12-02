@@ -153,7 +153,9 @@
   stop and step, as before. A subclass that overrides `__getitem__` keeps
   the lookup per item, so its slices hold what its own lookup returns,
   also when a metaclass reports the `__getitem__` of `SliceableDeque` for
-  it. So does a deque base after `SliceableDeque` with a `__getitem__` of
+  it. That lookup is subscription, as for an index, so a `__getitem__`
+  stored on the instance is ignored by a slice as it is by an index, where
+  4.2.2 called it for every item of a slice. So does a deque base after `SliceableDeque` with a `__getitem__` of
   its own, which an index reaches through `super()`: every item of a slice
   goes through it, as in 4.2.2. A subclass whose `__len__` reports another
   length than the deque stores gets the positions of that length from the

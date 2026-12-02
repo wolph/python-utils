@@ -2490,9 +2490,11 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         in 4.2.2, and on CPython that lookup raises `IndexError`. A
         subclass that overrides `__getitem__` decides what the item at a
         position is. Its slices are read through that method, one lookup
-        per item. So does a base after this class with a `__getitem__` of
-        its own, which an index reaches as well: its slices are read one
-        lookup per item, as an index reads them.
+        per item, by subscription as an index is read, so a `__getitem__`
+        stored on the instance changes a slice as little as an index. So
+        does a base after this class with a `__getitem__` of its own, which
+        an index reaches as well: its slices are read one lookup per item,
+        as an index reads them.
 
         Args:
             start (int): The first position, as `slice.indices` returns it.
@@ -2503,12 +2505,13 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             Iterable[T]: The selected items in the order of the slice.
         """
         positions: range = range(start, stop, step)
-        lookup: collections.abc.Callable[[int], T]
         # Read from the namespaces on every call, so that neither a
         # metaclass nor a lookup assigned to the class later can hide it.
         if _defining_class(type(self), '__getitem__') is not SliceableDeque:
-            lookup = self.__getitem__
-            return map(lookup, positions)
+            # Subscription, which finds `__getitem__` on the class as an
+            # index does. A `__getitem__` stored on the instance does not
+            # answer for an index, so it does not answer for a slice either.
+            return map(operator.getitem, itertools.repeat(self), positions)
 
         base: type[collections.deque[T]] = collections.deque
         # The positions come from the length that `__len__` reports, the
@@ -2524,7 +2527,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             # is too large for `itertools.islice`, which can never select a
             # second item. A position past the stored items raises the
             # error of that lookup, as it did in 4.2.2.
-            lookup = super().__getitem__
+            lookup: collections.abc.Callable[[int], T] = super().__getitem__
             return [lookup(position) for position in positions]
 
         if step > 0:
