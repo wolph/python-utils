@@ -616,8 +616,8 @@ _REMAP_BOUNDS: tuple[str, str, str, str] = (
 )
 
 #: An argument of the float path of ``remap`` after normalisation: an ``int``
-#: for every integer type, a ``fractions.Fraction`` as it came in and a
-#: ``float`` for everything else.
+#: for every integer type, a plain ``fractions.Fraction`` for every Fraction
+#: and a ``float`` for everything else.
 _ExactReal: typing.TypeAlias = int | float | numbers.Rational
 
 #: An argument of the Decimal path of ``remap``: a ``Decimal``, or a
@@ -643,6 +643,21 @@ def _is_fraction(number: object) -> bool:
         sys.modules.get('fractions'), 'Fraction', None
     )
     return fraction is not None and isinstance(number, fraction)
+
+
+def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
+    """Return a Fraction as a plain ``fractions.Fraction``.
+
+    A subclass is read once, through its ``numerator`` and ``denominator``,
+    so every later comparison and conversion works on the snapshot instead
+    of calling the methods of the caller's object again (review CVF-R9-1).
+    """
+    from fractions import Fraction
+
+    if type(number) is Fraction:
+        return typing.cast(numbers.Rational, number)
+
+    return Fraction(number)
 
 
 def _is_inexact_real(number: object) -> bool:
@@ -703,7 +718,7 @@ def _exact_real(number: typing.Any) -> _ExactReal:
     if isinstance(number, numbers.Integral):
         return operator.index(number)
     elif _is_fraction(number):
-        return typing.cast(numbers.Rational, number)
+        return _fraction_snapshot(number)
     else:
         return float(number)
 
@@ -871,7 +886,7 @@ def _remap_float(
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     """Convert one argument of the Decimal path of ``remap``."""
     if _is_fraction(argument):
-        return typing.cast(numbers.Rational, argument)
+        return _fraction_snapshot(argument)
 
     if (
         name != 'value'
@@ -1542,8 +1557,10 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     current decimal context.
 
     A real number that is not an integer selects float arithmetic, whatever
-    its type, so a ``fractions.Fraction`` is not cut to an ``int``. Next to a
-    ``Decimal`` a Fraction is divided out at the precision of the context:
+    its type, so a ``fractions.Fraction`` is not cut to an ``int``. A
+    subclass of ``Fraction`` is read once, as the plain Fraction of its
+    ``numerator`` and ``denominator``. Next to a ``Decimal`` a Fraction is
+    divided out at the precision of the context:
 
     >>> import fractions
     >>> remap(fractions.Fraction(1, 2), 0, 1, 0, 100)
