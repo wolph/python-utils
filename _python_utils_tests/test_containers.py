@@ -174,6 +174,10 @@ class BrokenHash:
 
         return id(self)
 
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
+
 
 class Reconnecting:
     """A mixin that drops a live handle from the state and reopens it."""
@@ -356,7 +360,8 @@ def test_sliceable_deque_eq() -> None:
     assert d == [1, 2, 3]
     assert d == (1, 2, 3)
     assert d == {1, 2, 3}
-    assert d == d
+    same: containers.SliceableDeque[int] = d
+    assert d == same
     assert d == containers.SliceableDeque([1, 2, 3])
 
 
@@ -1831,6 +1836,10 @@ class ArmedHash:
 
         return id(self)
 
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
+
 
 def test_lazy_casted_dict_popitem_with_a_hash_armed_by_cast() -> None:
     """Remove the item that was returned when the cast arms its hash."""
@@ -2269,11 +2278,13 @@ def test_casted_dict_union_needs_a_dict(dict_type: CastedDictType) -> None:
     assert values.__or__(pairs) is NotImplemented
     assert values.__ror__(pairs) is NotImplemented
     merged: typing.Any = None
+    reflected: typing.Any = None
     with pytest.raises(TypeError):
         merged = values | pairs
     with pytest.raises(TypeError):
-        merged = pairs | values
+        reflected = pairs | values
     assert merged is None
+    assert reflected is None
 
 
 def test_casted_dict_reflected_union() -> None:
@@ -2394,15 +2405,17 @@ def test_lazy_casted_dict_eq_raises_cast_errors() -> None:
     lazy['1'] = 'spam'
     plain: dict[int, int] = {}
     equal: bool = False
+    unequal: bool = False
     merged: dict[int, int] = {}
 
     with pytest.raises(ValueError):
         equal = lazy == plain
     with pytest.raises(ValueError):
-        equal = plain != lazy
+        unequal = plain != lazy
     with pytest.raises(ValueError):
         merged = plain | lazy
     assert not equal
+    assert not unequal
     assert merged == plain == {}
     assert raw_items(lazy) == {1: 'spam'}
     assert raw_items(lazy.copy()) == {1: 'spam'}
@@ -3024,7 +3037,7 @@ def test_sliceable_deque_slice_with_a_reported_length(
             looked_up = [lookup(values, i) for i in positions]
         except IndexError:
             with pytest.raises(IndexError):
-                values[bounds]
+                _ = values[bounds]
         else:
             part = values[bounds]
             assert stored_items(part) == looked_up
@@ -3276,9 +3289,9 @@ def test_sliceable_deque_index_beyond_index_size(index: int) -> None:
     plain: collections.deque[int] = collections.deque([1])
     # CPython raises ``IndexError`` here and PyPy ``OverflowError``.
     with pytest.raises((IndexError, OverflowError)) as expected:
-        plain[index]
+        _ = plain[index]
     with pytest.raises(IndexError) as raised:
-        values[index]
+        _ = values[index]
 
     assert str(raised.value) == str(expected.value)
 
@@ -3811,6 +3824,10 @@ class CountedHash:
 
         return id(self)
 
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
+
 
 @pytest.mark.parametrize('remove', ['del', 'pop'])
 def test_lazy_casted_dict_removal_hashes_the_key_once(remove: str) -> None:
@@ -3966,7 +3983,7 @@ def text_keyed() -> containers.LazyCastedDict[typing.Any, typing.Any]:
     values['1'] = '10'
     assert raw_items(values) == {1: '10'}
     with pytest.raises(TypeError):
-        values[1]
+        _ = values[1]
 
     return values
 
@@ -4126,7 +4143,7 @@ def test_sliceable_deque_index_that_raises_overflow() -> None:
     error: OverflowError = OverflowError('spam')
     index: typing.Any = FixedIndex(error)
     with pytest.raises(OverflowError) as raised:
-        values[index]
+        _ = values[index]
 
     assert raised.value is error
     assert index.uses == 1
@@ -4164,7 +4181,7 @@ def test_sliceable_deque_passes_on_the_overflow_of_a_deque_base(
         [1, 2, 3]
     )
     with pytest.raises(OverflowError) as raised:
-        values[index]
+        _ = values[index]
 
     assert raised.value is values.error
 
@@ -4178,9 +4195,9 @@ def test_sliceable_deque_index_object_beyond_index_size(position: int) -> None:
     # CPython raises ``IndexError`` here and PyPy ``OverflowError``. The
     # message names the type of the index, which is read as an integer.
     with pytest.raises((IndexError, OverflowError)) as expected:
-        plain[position]
+        _ = plain[position]
     with pytest.raises(IndexError) as raised:
-        values[index]
+        _ = values[index]
 
     assert str(raised.value) == str(expected.value)
     assert index.uses == 1
@@ -4194,7 +4211,7 @@ def test_sliceable_deque_index_needs_an_integer(index: typing.Any) -> None:
     with pytest.raises(TypeError) as expected:
         operator.index(index)
     with pytest.raises(TypeError) as raised:
-        values[index]
+        _ = values[index]
 
     assert str(raised.value) == str(expected.value)
 
@@ -4405,10 +4422,10 @@ def test_slice_zero_step_is_refused_before_start_and_stop() -> None:
 
     events.clear()
     with pytest.raises(ValueError):
-        queue[recording_slice(0, events)]
+        _ = queue[recording_slice(0, events)]
     assert events == ['step']
     with pytest.raises(ValueError):
-        queue[twice_bad]
+        _ = queue[twice_bad]
 
     assert values == plain == [1, 2, 3]
 
@@ -4421,16 +4438,16 @@ def test_slice_parts_are_read_in_the_order_of_a_list() -> None:
     )
     queue: containers.SliceableDeque[int] = containers.SliceableDeque(plain)
     order: list[str] = ['step', 'start', 'stop']
-    events: list[str] = []
+    plain_events: list[str] = []
+    queue_events: list[str] = []
+    values_events: list[str] = []
 
-    assert plain[recording_slice(1, events)] == [1]
-    assert events == order
-    events.clear()
-    assert list(queue[recording_slice(1, events)]) == [1]
-    assert events == order
-    events.clear()
-    values[recording_slice(1, events)] = [7]
-    assert events == order
+    assert plain[recording_slice(1, plain_events)] == [1]
+    assert plain_events == order
+    assert list(queue[recording_slice(1, queue_events)]) == [1]
+    assert queue_events == order
+    values[recording_slice(1, values_events)] = [7]
+    assert values_events == order
     assert values == [7, 2, 3]
 
 
@@ -4468,7 +4485,7 @@ def test_slice_errors_are_raised_by_a_list(
     with pytest.raises(RefusalError):
         values[bad] = [9]
     with pytest.raises(RefusalError):
-        queue[bad]
+        _ = queue[bad]
 
     assert len(refused) == 2
     assert values == [1, 2, 3]
@@ -4689,8 +4706,9 @@ def test_casted_dict_eq_with_a_key_that_can_no_longer_be_hashed(
         lambda: other == reference
     )
     same: typing.Any = values
+    same_reference: typing.Any = reference
     assert outcome(lambda: values == same) == outcome(
-        lambda: reference == reference
+        lambda: reference == same_reference
     )
 
 
@@ -4790,12 +4808,14 @@ def test_lazy_casted_dict_compared_with_itself_raises_cast_errors() -> None:
     lazy['1'] = 'spam'
     same: typing.Any = lazy
     equal: bool = True
+    unequal: bool = False
 
     with pytest.raises(ValueError):
         equal = lazy == same
     with pytest.raises(ValueError):
-        equal = lazy != same
+        unequal = lazy != same
     assert equal
+    assert not unequal
 
 
 def test_lazy_casted_dict_pop_keeps_same_object_stored_again() -> None:
@@ -5156,6 +5176,10 @@ class FailingHash:
 
         return self.number
 
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
+
 
 @pytest.mark.parametrize('failing', [0, 1, 3, 4])
 @pytest.mark.parametrize('calls', range(10))
@@ -5304,13 +5328,17 @@ def test_unique_list_index_assignment_with_a_late_comparison() -> None:
 class RefusingRemovalMixin(list[typing.Any]):
     """A list base after `UniqueList` that refuses to remove an item."""
 
+    def refuse(self) -> typing.NoReturn:
+        """Raise the error of a refused removal."""
+        raise OSError('refused')
+
     def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
         """Refuse the removal."""
-        raise OSError('refused')
+        self.refuse()
 
     def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
         """Refuse the removal."""
-        raise OSError('refused')
+        self.refuse()
 
 
 class RefusingRemovalUniqueList(
@@ -5385,6 +5413,10 @@ class LimitedHash:
             raise ValueError('hash used up')
 
         return id(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
 
     def limit(self, more: int) -> None:
         """Allow that many hashes from now on."""
@@ -6166,6 +6198,10 @@ class HashingOnce:
         self.hashes_left -= 1
         return id(self)
 
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
+
 
 def test_unique_list_index_assignment_with_a_hash_that_stops() -> None:
     """Keep the membership when the new value cannot be added to it."""
@@ -6266,6 +6302,10 @@ class ErrorArmedHash:
             raise self.error
 
         return id(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
 
 
 @pytest.mark.parametrize(
@@ -6969,6 +7009,10 @@ class ShiftingHash:
     def __hash__(self) -> int:
         """Return the identity plus the shift."""
         return id(self) + self.shift
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity, as `object` does."""
+        return True if other is self else NotImplemented
 
 
 def test_unique_list_removal_passes_on_an_interrupt_of_the_rebuild() -> None:
