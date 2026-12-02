@@ -276,7 +276,9 @@ async def abatcher(
     A source with nothing on its way stays usable. The cleanup waits at
     most five seconds for that cancellation. A source that delays or
     ignores it longer is left running, and an error it raises when it ends
-    after all is reported to the event loop.
+    after all is reported to the event loop. An item that the source
+    returns while it is cancelled is no error, also when it is an exception
+    object.
 
     Items arriving within an interval share its deadline. Waiting for the
     next item does not restart the interval of a nonempty batch.

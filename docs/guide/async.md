@@ -50,7 +50,9 @@ async for batch in generators.abatcher(source(), interval=0.1):
 ```
 
 After each yield the interval timer resets from the current time, so a slow,
-blocking loop never causes a runaway burst.
+blocking loop never causes a runaway burst. When you stop early while an item
+is still on its way, `abatcher` cancels that request and waits at most five
+seconds for the source to take the cancellation.
 
 A `batch_size` has to equal an integer of at least 1, so `2`, `2.0` and
 `Decimal(2)` are fine and `0`, `2.5` or `float('inf')` raise `ValueError`
@@ -110,7 +112,10 @@ read that never returns: only a finite `timeout` does that. By default the under
 For both timeouts `None` and `0` mean that there is no such timeout, and nan
 raises `ValueError`. Without a `timeout`, and with an infinite one, the
 generator is awaited in the task of the consumer, so a `ContextVar` that it
-sets is set for the consumer as well.
+sets is set for the consumer as well. With a finite `timeout` each item is
+read in a task of its own, so such a variable stays with that task, and once
+the timeout fires the detector waits at most five seconds for the generator
+to take its cancellation.
 
 ```python
 from python_utils import time

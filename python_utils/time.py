@@ -581,7 +581,10 @@ def timeout_generator(
     `timeout`, `interval` and `maximum_interval`. The `interval_multiplier`
     is converted to a float in the same way, so a finite one beyond the
     float range, `fractions.Fraction(10**400)` included, is refused as
-    infinite. One that is not a number raises `TypeError`.
+    infinite. One that is not a number raises `TypeError`, and so does a
+    complex one, before any other check. The multiplier is read once, as
+    the value it stores, and every check uses that value, so the
+    comparisons and `__float__` of a subclass are never asked.
 
     A sleep is not shortened to the timeout, so the generator can run past
     it by one interval. The exception is a sleep of more than `2**31 - 1`
@@ -674,7 +677,10 @@ async def aio_timeout_generator(
     `timeout`, `interval` and `maximum_interval`. The `interval_multiplier`
     is converted to a float in the same way, so a finite one beyond the
     float range, `fractions.Fraction(10**400)` included, is refused as
-    infinite. One that is not a number raises `TypeError`.
+    infinite. One that is not a number raises `TypeError`, and so does a
+    complex one, before any other check. The multiplier is read once, as
+    the value it stores, and every check uses that value, so the
+    comparisons and `__float__` of a subclass are never asked.
 
     A sleep is not shortened to the timeout, so the generator can run past
     it by one interval. The exception is a sleep of more than `2**31 - 1`
