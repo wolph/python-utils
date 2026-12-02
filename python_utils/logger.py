@@ -173,26 +173,64 @@ def _is_python_function(function: object) -> bool:
     return isinstance(getattr(function, '__code__', None), types.CodeType)
 
 
-def _is_python_allocator(new: collections.abc.Callable[..., object]) -> bool:
-    """Return whether calling ``new`` first runs a function written in Python.
+def _class_attribute(kind: type, name: str) -> object:
+    """Return the attribute ``name`` as the namespace of a class holds it.
 
-    That is a ``__new__`` defined in Python, also behind one or more
-    ``functools.partial`` objects. Python checks the arguments of such a
-    function at the call, before its body runs. A native allocator such as
-    ``int.__new__`` checks them in native code, together with their
+    It is looked up along the method resolution order of ``kind``, as
+    Python looks up a special method, without binding it and without
+    asking the metaclass.
+
+    Args:
+        kind: The class.
+        name: The name of the attribute, such as ``__call__``.
+
+    Returns:
+        The attribute, or ``None`` when no class defines it.
+    """
+    order: tuple[type, ...] = type.__dict__['__mro__'].__get__(kind)
+    for owner in order:
+        namespace: types.MappingProxyType[str, object] = type.__dict__[
+            '__dict__'
+        ].__get__(owner)
+        if name in namespace:
+            return namespace[name]
+
+    return None
+
+
+def _runs_python_first(function: object) -> bool:
+    """Return whether calling ``function`` first runs a function in Python.
+
+    That is a function defined in Python, also behind one or more
+    ``functools.partial`` objects, a bound method of one, or an object
+    whose class has a ``__call__`` that is one, as the ``__call__`` of a
+    class written in Python is (PR4-R8-01). Python checks the arguments of
+    such a function at the call, before its body runs. A native function
+    such as ``int.__new__`` checks them in native code, together with their
     values.
 
     Args:
-        new: The ``__new__`` that is called.
+        function: The ``__new__`` or ``__init__`` that is called.
 
     Returns:
         ``True`` when the first code that the call runs is Python code.
+        ``False`` as well for a chain of ``__call__`` objects that comes
+        back to an object it passed, such as the ``__call__`` of a native
+        method, which is a native method itself.
     """
-    function: object = new
-    while isinstance(function, functools.partial):
-        function = typing.cast(object, function.func)
+    seen: set[int] = set()
+    while id(function) not in seen:
+        seen.add(id(function))
+        if isinstance(function, functools.partial):
+            function = typing.cast(object, function.func)
+        elif _is_python_function(function):
+            return True
+        else:
+            function = _class_attribute(type(function), '__call__')
+            if isinstance(function, (staticmethod, classmethod)):
+                function = typing.cast(object, function.__func__)
 
-    return _is_python_function(function)
+    return False
 
 
 def _arguments_can_be_for_init(
@@ -203,7 +241,8 @@ def _arguments_can_be_for_init(
     """Return whether arguments that ``new`` rejected can be for ``__init__``.
 
     They can when the class has an ``__init__`` that is written in Python,
-    ``new`` is a ``__new__`` written in Python, and the ``TypeError``
+    ``new`` is a ``__new__`` written in Python, both as
+    ``_runs_python_first`` decides, and the ``TypeError``
     itself shows that ``new`` did not take them. Python raises it at the
     call when the arguments do not fit the parameters, before the function
     runs, so the traceback ends at the caller. An error from the body of
@@ -226,15 +265,18 @@ def _arguments_can_be_for_init(
     Returns:
         ``True`` when ``new`` may be called again without the arguments.
     """
-    if not _is_python_function(type.__getattribute__(cls, '__init__')):
+    if not _runs_python_first(type.__getattribute__(cls, '__init__')):
         return False
 
-    if not _is_python_allocator(new):
+    if not _runs_python_first(new):
         return False
 
     # The first entry is the frame that caught the error, which is the
-    # frame that called `new`.
-    traceback: types.TracebackType | None = error.__traceback__
+    # frame that called `new`. It is read through the descriptor of
+    # `BaseException`, which a subclass of `TypeError` cannot override.
+    traceback: types.TracebackType | None = BaseException.__dict__[
+        '__traceback__'
+    ].__get__(error)
     return traceback is not None and traceback.tb_next is None
 
 
@@ -251,7 +293,9 @@ def _create_instance(
     that does not take them is called without, the way it always was, but
     only when the arguments can belong to an ``__init__``: the class has an
     ``__init__`` that is written in Python, the ``__new__`` is written in
-    Python, and it raised its ``TypeError`` at the call, before any of its
+    Python, where an object whose class has a ``__call__`` written in
+    Python counts as both, and it raised its ``TypeError`` at the call,
+    before any of its
     code ran, so the second call repeats nothing. In every other case the
     ``TypeError`` is the answer, so ``int`` keeps rejecting a list instead
     of returning ``0``, also under a class with an ``__init__`` of its own.
