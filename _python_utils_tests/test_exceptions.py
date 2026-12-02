@@ -127,3 +127,31 @@ def test_reraise() -> None:
 
     with pytest.raises(RuntimeError, match='No active exception'):
         exceptions.reraise()
+
+
+class HostileInt(int):
+    """An int whose ``repr`` and ``bit_length`` raise."""
+
+    def __repr__(self) -> str:
+        """Fail as a ``__repr__`` of its own can."""
+        raise RuntimeError('no repr')
+
+    def bit_length(self) -> int:
+        """Fail as an overridden method can."""
+        raise RuntimeError('no bit_length')
+
+
+def test_raise_exception_int_subclass_whose_methods_raise() -> None:
+    """Describe an int subclass by the number it stores (PR4-R8-05).
+
+    The formatter caught the error of the ``repr``, then called the
+    overridden ``bit_length`` and leaked that error instead of the
+    ``TypeError`` about the class.
+    """
+    raise_exception: typing.Any = exceptions.raise_exception
+    with pytest.raises(TypeError) as caught:
+        raise_exception(HostileInt(5))
+
+    assert str(caught.value) == (
+        'exception_class is not a BaseException subclass: <int of 3 bits>'
+    )

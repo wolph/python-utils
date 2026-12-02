@@ -30,6 +30,8 @@ def shown(
         return convert(value)
     except Exception:
         if isinstance(value, int):
-            return f'<int of {value.bit_length()} bits>'
+            # The method of `int` itself, never one that a subclass
+            # overrides, reads the stored number (PR4-R8-05).
+            return f'<int of {int.bit_length(value)} bits>'
 
         return f'<{type(value).__name__} that cannot be shown>'
