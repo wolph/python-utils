@@ -710,6 +710,90 @@ def test_import_global_level_that_is_an_int(level: int) -> None:
     assert len(globals_) == 2
 
 
+class _ComparingLevel(int):
+    """An ``int`` level whose comparisons and conversions are recorded.
+
+    Every comparison answers as the opposite of the stored number would,
+    so a check that asks the level itself goes the wrong way.
+    """
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __gt__(self, other: int) -> bool:
+        _ComparingLevel.calls.append('gt')
+        return not int.__gt__(self, other)
+
+    def __ge__(self, other: int) -> bool:
+        _ComparingLevel.calls.append('ge')
+        return not int.__ge__(self, other)
+
+    def __lt__(self, other: int) -> bool:
+        _ComparingLevel.calls.append('lt')
+        return not int.__lt__(self, other)
+
+    def __le__(self, other: int) -> bool:
+        _ComparingLevel.calls.append('le')
+        return not int.__le__(self, other)
+
+    def __int__(self) -> int:
+        _ComparingLevel.calls.append('int')
+        return 0
+
+    def __index__(self) -> int:
+        _ComparingLevel.calls.append('index')
+        return 0
+
+    __hash__ = int.__hash__
+
+
+@pytest.mark.parametrize(
+    ('level', 'name', 'expected'),
+    [
+        (0, 'os', ['sep']),
+        (-1, 'os', ['sep']),
+        (1, 'formatters', ['camel_to_underscore']),
+    ],
+)
+def test_import_global_reads_an_int_subclass_level_once(
+    level: int, name: str, expected: list[str]
+) -> None:
+    """Import with the number an ``int`` subclass stores (PR4-R9-2).
+
+    The level is copied to a plain ``int`` once it is known to be an
+    ``int``, and the checks and the import use the copy, so no comparison
+    or conversion of the subclass runs.
+    """
+    _ComparingLevel.calls.clear()
+    globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
+    import_.import_global(
+        name,
+        ['sep', 'camel_to_underscore'],
+        locals_={},
+        globals_=globals_,
+        level=_ComparingLevel(level),
+    )
+    assert sorted(k for k in globals_ if k != '__package__') == expected
+    assert _ComparingLevel.calls == []
+
+
+def test_import_global_rejects_a_large_int_subclass_level() -> None:
+    """Check the limit on the stored number of an ``int`` subclass (PR4-R9-2).
+
+    The subclass answers ``>`` with ``False`` for a level above the
+    limit, which must not let it through to ``__import__``.
+    """
+    _ComparingLevel.calls.clear()
+    with pytest.raises(ValueError, match='level must be at most 2147483647'):
+        import_.import_global(
+            'os',
+            ['sep'],
+            locals_={},
+            globals_={'__package__': 'python_utils'},
+            level=_ComparingLevel(2**40),
+        )
+    assert _ComparingLevel.calls == []
+
+
 def test_import_global_largest_level_is_passed_on() -> None:
     """Leave a level that fits to the import system."""
     globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
