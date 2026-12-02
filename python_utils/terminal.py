@@ -813,13 +813,15 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     mintty terminal that hands the process pipes. A process with neither
     gets the default. A ``tput`` that does not answer within a second
     counts as no answer, and so does one that prints more than 64 bytes,
-    which is killed as soon as they arrive. ``tput`` is started by its
+    which is killed once those bytes are read. ``tput`` is started by its
     absolute path, found only in the absolute directories of ``PATH``, with
     the bare extensions of ``PATHEXT`` on Windows.
 
-    An IPython notebook gets ``(79, 24)``. It is only looked for when
-    ``IPython`` was imported already, as it is in a notebook, so the call
-    imports nothing.
+    An IPython notebook gets ``(79, 24)`` before any other source is asked.
+    The notebook is only looked for when ``IPython`` was imported already,
+    as it is in a notebook, so a process without ``IPython`` imports
+    nothing for it. With ``IPython`` loaded, ``ipykernel.zmqshell`` is
+    imported to tell a notebook kernel from another shell, as in 4.2.2.
 
     A size counts only when its width and its height are both positive,
     whichever source it comes from. The column is taken off only when
