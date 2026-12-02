@@ -7847,3 +7847,68 @@ def test_unique_list_sort_with_a_key_that_replaces_the_membership() -> None:
     assert values == [1, 2, 3]
     assert vars(values)['_set'] is members
     assert sorted(members) == [1, 2, 3]
+
+
+@pytest.mark.parametrize('index', [0, 1, 2, 10, -1, -10])
+def test_unique_list_insert_takes_back_a_value_that_cannot_enter(
+    index: int,
+) -> None:
+    """Take an inserted value back from where the list put it."""
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(1, 2)
+    members: set[typing.Any] = vars(values)['_set']
+    with pytest.raises(RuntimeError, match='after the first'):
+        values.insert(index, HashingOnce())
+
+    assert list(values) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2]
+
+
+@pytest.mark.parametrize('policy', ['ignore', 'raise'])
+def test_unique_list_policy_of_a_text_built_at_run_time(policy: str) -> None:
+    """Check a policy that equals a literal without being that object."""
+    values: containers.UniqueList[int] = containers.UniqueList(1)
+    built: str = ''.join(list(policy))
+    assert built is not policy
+    values.on_duplicate = typing.cast(containers.OnDuplicate, built)
+    if policy == 'raise':
+        with pytest.raises(ValueError, match='Duplicate value: 1'):
+            values.append(1)
+    else:
+        values.append(1)
+
+    assert values == [1]
+
+
+@pytest.mark.parametrize(
+    'bounds',
+    [
+        slice(1, 3),
+        slice(True, 3),
+        slice(1, None, True),
+        slice(None, -1, -1),
+        slice(-2, None),
+    ],
+)
+def test_deque_slice_of_plain_and_index_parts(bounds: slice) -> None:
+    """Select the items a list selects, whether the parts are int or not."""
+    plain: list[int] = list(range(6))
+    queue: containers.SliceableDeque[int] = containers.SliceableDeque(
+        range(6), maxlen=8
+    )
+    sliced: containers.SliceableDeque[int] = queue[bounds]
+    assert list(sliced) == plain[bounds]
+    assert sliced.maxlen == 8
+    assert type(sliced) is containers.SliceableDeque
+
+
+def test_deque_slice_step_zero_is_refused_as_by_a_list() -> None:
+    """Refuse an int step of zero with the error of a list."""
+    plain: list[int] = [1, 2, 3]
+    queue: containers.SliceableDeque[int] = containers.SliceableDeque(plain)
+    with pytest.raises(ValueError) as expected:
+        operator.getitem(plain, slice(None, None, 0))
+    with pytest.raises(ValueError) as refused:
+        operator.getitem(queue, slice(None, None, 0))
+
+    assert str(refused.value) == str(expected.value)
