@@ -414,6 +414,8 @@ def import_global(  # noqa: C901
             before anything else and ``exceptions`` does not catch it. Also
             when ``level`` is not an ``int`` and ``name`` has no leading
             dots to replace it, whatever the number and the scope are.
+            The types are those of the real class, and the message shows
+            the value without running any code of it.
         ValueError: When ``level`` is above ``2**31 - 1``, also when
             ``name`` has leading dots that replace the level.
         ImportError: When the module cannot be imported, which includes a
