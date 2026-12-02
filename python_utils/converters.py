@@ -9,6 +9,13 @@ Functions::
     to_str: Convert objects to byte strings.
     scale_1024: Scale a number down to a suitable size (powers of 1024).
     remap: Remap a value from one range to another.
+
+An error message writes the value it is about without running code of the
+caller: builtin numbers, text and bytes as their ``repr`` writes them, a
+``Decimal``, a ``Fraction`` and the ``datetime`` types from their stored
+fields, a list, tuple or dict at most two levels deep, eight items per
+level and 200 characters in all, and anything else as
+``<QualName object>``.
 """
 
 # Ignoring all mypy errors because mypy doesn't understand many modern typing

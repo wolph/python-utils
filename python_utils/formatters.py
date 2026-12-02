@@ -6,6 +6,9 @@ Functions::
     camel_to_underscore: Convert camel case naming to underscore/snake case.
     apply_recursive: Apply a function to all keys in a scope recursively.
     timesince: Return a string representing 'time since', e.g. 3 days ago.
+
+An error message writes the keys and values it is about without running
+code of the caller, as the error messages of ``converters`` do.
 """
 
 # pyright: reportUnnecessaryIsInstance=false

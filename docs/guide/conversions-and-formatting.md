@@ -35,7 +35,11 @@ converters.to_float('12', regexp=r'(a)?\d+')            # 12.0
 A string in which the pattern finds nothing gives the `default`, even when the
 string as a whole is a number. That holds for `str` and `bytes`. Other input
 that a `bytes` pattern can search, such as a `bytearray`, is converted as a
-whole when the pattern is not in it, as in 4.2.2.
+whole when the pattern is not in it, as in 4.2.2. Empty input that the
+pattern cannot search, such as `b''` with a pattern of text, is converted
+as it is, as in 4.2.2. The search itself decides that by raising
+`TypeError`, so a search object of your own that accepts `bytes` is asked,
+whatever its `pattern` attribute says.
 
 ## Text and bytes
 
@@ -63,6 +67,12 @@ converters.scale_1024(2048, 3)    # (2.0, 1)   -> 2 KiB
 converters.scale_1024(-2048, 3)   # (-2.0, 1)  -> -2 KiB
 ```
 
+A number too large for a `float` counts as infinity with its sign, and
+infinity takes the largest prefix. A number with `__index__` gets its sign
+from the int it stands for, anything else from `<=`. A subclass of `Decimal`
+is read as the plain `Decimal` it holds, so its own `is_nan` and `__float__`
+are not called.
+
 ## `remap` — move a value between ranges
 
 Linearly remap a value from one range to another. Pass a `decimal.Decimal`
@@ -80,6 +90,10 @@ converters.remap(46.0, 0.0, 100.0, -80.0, 10.0)       # -38.6  (46% volume -> dB
 converters.remap(decimal.Decimal('250.0'), 0.0, 1000.0, 0.0, 100.0)
 # Decimal('25.0')
 ```
+
+A subclass of `Fraction` is read once, as the plain Fraction of its
+`numerator` and `denominator`, and `remap` compares and converts that plain
+Fraction from then on, so its own `__eq__` or `__float__` is not called.
 
 On the `Decimal` path an intermediate value may leave the exponent range of
 the current decimal context, as long as the result fits in it. That recovery
@@ -116,6 +130,21 @@ formatters.apply_recursive(
     formatters.camel_to_underscore,
     {'SpamEggs': {'FooBar': 1}},
 )                                                    # {'spam_eggs': {'foo_bar': 1}}
+```
+
+## Error messages
+
+The error messages of these functions write the value they are about without
+running code of yours, so a broken `__repr__` cannot replace the error being
+reported. Builtin numbers, text and bytes look as their `repr` writes them, a
+`Decimal`, a `Fraction` and the `datetime` types are written from their
+stored fields, and a list, tuple or dict is written item by item, at most two
+levels deep, eight items per level and 200 characters in all, with `...` for
+the rest. Anything else is written as `<QualName object>`:
+
+```python
+converters.to_int('abc', regexp=spam)
+# TypeError: unknown argument for regexp parameter: <Spam object>
 ```
 
 ## `timesince` & `format_time`
