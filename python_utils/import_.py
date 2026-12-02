@@ -402,7 +402,8 @@ def import_global(  # noqa: C901
     # The annotation is a promise of the caller, the check is for the rest.
     # The type of the value decides, not the `__class__` that it reports,
     # which `isinstance` would ask the value for.
-    candidate: object = typing.cast(object, name)
+    # `Any` instead of a cast, which would cost a call on every use.
+    candidate: typing.Any = name
     if not issubclass(type(candidate), str):
         raise TypeError(
             f'name must be a str, got {type_name(candidate)}: '
@@ -431,9 +432,9 @@ def import_global(  # noqa: C901
             # a relative name replace it. Only an int can be compared here:
             # a level of another type under a relative name was never used,
             # and under an absolute name it is rejected below.
-            supplied_level: object = typing.cast(object, level)
+            supplied_level: typing.Any = level
             if issubclass(type(supplied_level), int):
-                _check_level_limit(typing.cast(int, supplied_level))
+                _check_level_limit(supplied_level)
 
             # Relative imports are supported (from .spam import eggs). Each
             # leading dot counts as one level, so ``..spam`` goes up two.
@@ -453,7 +454,7 @@ def import_global(  # noqa: C901
 
             # The type comes before the value: a float is not a level,
             # however large it is and whatever scope the call has.
-            effective_level: object = typing.cast(object, level)
+            effective_level: typing.Any = level
             if not issubclass(type(effective_level), int):
                 raise TypeError(
                     'level must be an int, got '
