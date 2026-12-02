@@ -296,7 +296,11 @@
   working directory that printed `777`, the `tput` lookup gave
   `(777, 777)`. `tput` is now started by its absolute path, found in the
   absolute directories of `PATH` only (with the extensions of `PATHEXT` on
-  Windows), and without one the size is the default.
+  Windows), and without one the size is the default. An entry of
+  `PATHEXT` counts only as a bare extension, a `.` and more characters
+  without a separator, a drive marker or `..`, and the file must lie
+  directly in the directory that is searched (R9-SECURITY-01), so
+  `PATHEXT=\..\Temp\evil.EXE` cannot lead out of a `PATH` directory.
   The window size of a redirected
   terminal is read as the unsigned numbers it consists of, so a terminal
   of 40,000 columns by 50 rows on standard error gives `(39999, 50)`.
