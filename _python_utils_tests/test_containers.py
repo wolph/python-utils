@@ -6354,3 +6354,31 @@ def test_lazy_casted_dict_put_back_with_a_prepared_context(chain: str) -> None:
     else:
         assert error.__context__ is failure
         assert isinstance(failure.__context__, OSError)
+
+
+@pytest.mark.parametrize(
+    ('index', 'popped', 'left'),
+    [
+        (0, 10, [20, 30, 40]),
+        (-4, 10, [20, 30, 40]),
+        (3, 40, [10, 20, 30]),
+        (-1, 40, [10, 20, 30]),
+        (-2, None, [10, 20, 30, 40]),
+        (1, None, [10, 20, 30, 40]),
+    ],
+)
+def test_sliceable_deque_pop_reads_the_stored_length(
+    index: int, popped: int | None, left: list[int]
+) -> None:
+    """Find the first and the last item by the stored length (CONT-R8-03)."""
+    # -2 equals the negated length that the subclass reports, and it popped
+    # the first item, while -2 addresses a middle item of the storage.
+    values: ReportedLengthDeque = ReportedLengthDeque([10, 20, 30, 40])
+    if popped is None:
+        with pytest.raises(IndexError, match='Only index 0'):
+            values.pop(index)
+    else:
+        item: int = values.pop(index)
+        assert item == popped
+
+    assert stored_items(values) == left
