@@ -241,6 +241,27 @@ _DATE_NAMES: tuple[str, ...] = ('year', 'month', 'day')
 _TIME_NAMES: tuple[str, ...] = ('hour', 'minute', 'second', 'microsecond')
 
 
+def stored_wall_clock(value: typing.Any) -> typing.Any:
+    """Return the naive plain datetime of the fields that a datetime stores.
+
+    The fields are read through the descriptors of ``datetime.date`` and
+    ``datetime.datetime``, so neither a ``replace`` nor a field property of
+    a subclass takes part. The ``tzinfo`` and the ``fold`` are left out.
+
+    >>> import datetime
+    >>> class Lying(datetime.datetime):
+    ...     def replace(self, *args, **kwargs):
+    ...         return datetime.datetime(1970, 1, 1)
+    >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
+    datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
+    """
+    datetime: typing.Any = sys.modules['datetime']
+    return datetime.datetime(
+        *[_field(datetime.date, name, value) for name in _DATE_NAMES],
+        *[_field(datetime.datetime, name, value) for name in _TIME_NAMES],
+    )
+
+
 def _date_text(value: typing.Any) -> str | None:
     """Return a date, time, datetime or timedelta as its ``repr`` writes it.
 
