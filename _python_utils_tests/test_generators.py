@@ -1339,3 +1339,27 @@ def test_batch_size_type_error_writes_no_value_with_its_own_hooks() -> None:
     message: str = 'batch_size must be an integer of at least 1, not {cls}: '
     with pytest.raises(TypeError, match=loud.exactly(message + '{value}')):
         next(python_utils.batcher(range(3), loud.value()))
+
+
+class _LoudList(types.List[int]):
+    """An empty list whose ``repr`` raises."""
+
+    def __repr__(self) -> str:
+        """Raise instead of writing the list."""
+        raise loud.LoudError('repr of the list')
+
+
+@pytest.mark.asyncio
+async def test_abatcher_interval_error_writes_no_list_with_its_repr() -> None:
+    """Raise the ``TypeError`` for a list interval (TIME-R8-04)."""
+    interval: types.Any = _LoudList()
+    source: types.AsyncIterator[int] = python_utils.acount(stop=3)
+    batches: types.AsyncGenerator[types.List[int], None] = (
+        python_utils.abatcher(source, 2, interval=interval)
+    )
+    message: str = (
+        "Unknown type <class '_python_utils_tests.test_generators._LoudList'>"
+        ': []'
+    )
+    with pytest.raises(TypeError, match=loud.exactly(message)):
+        await batches.__anext__()

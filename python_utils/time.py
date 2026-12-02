@@ -104,7 +104,10 @@ def delta_to_seconds(interval: _aliases.delta_type) -> _aliases.Number:
     elif isinstance(interval, (int, float)):
         return interval
     else:
-        raise TypeError(f'Unknown type {type(interval)}: {interval!r}')
+        raise TypeError(
+            f'Unknown type {_special.describe_class(interval)}: '
+            f'{_special.describe(interval)}'
+        )
 
 
 def delta_to_seconds_or_none(
