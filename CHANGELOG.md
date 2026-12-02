@@ -304,7 +304,10 @@
   value is written by its class, `<Name object>`, so `listify(allow_empty=
   False)` on a function that returns `None` now says `<function object>
   returned None` where 4.2.2 wrote `<function name at 0x...>`. An int too
-  long to write is written as `<int of 16610 bits>`.
+  long to write is written as `<int of 16610 bits>`. `abatcher(source, 2,
+  interval=value)` with a list subclass whose `__repr__` raises now raises
+  the `TypeError` for the type of the interval, where 4.2.2 raised the
+  error of that `__repr__`.
 
 ## 4.2.2 - 2026-11-13
 

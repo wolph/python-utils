@@ -2977,11 +2977,21 @@ def _loud_multiplier() -> object:
             'Unknown type {cls}: {value}',
         ),
         (
+            lambda: python_utils.delta_to_seconds(loud.value()),
+            'Unknown type {cls}: {value}',
+        ),
+        (
             _loud_multiplier,
             'interval_multiplier must be a number, not {cls}: {value}',
         ),
     ],
-    ids=['timedelta_to_seconds', 'precision', 'timestamp', 'multiplier'],
+    ids=[
+        'timedelta_to_seconds',
+        'precision',
+        'timestamp',
+        'delta_to_seconds',
+        'multiplier',
+    ],
 )
 def test_type_errors_write_no_value_with_its_own_hooks(
     call: types.Callable[[], object], message: str
