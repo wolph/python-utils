@@ -7621,9 +7621,15 @@ def test_text_of_subclasses_whose_hooks_raise(calls: Calls) -> None:
     name: object = hostile(str, calls, 'Name')('spam')
     money: object = hostile(decimal.Decimal, calls, 'Money')('1.50')
     part: object = hostile(fractions.Fraction, calls, 'Part')(1, 3)
+    # The Decimal written in Python, as on PyPy, reads the instance, which
+    # a subclass intercepts, so the subclass is written by its type, see
+    # test_label_with_the_python_decimal.
+    python_written: bool = isinstance(
+        vars(decimal.Decimal)['__str__'], types.FunctionType
+    )
     calls.armed = True
     assert text(name) == 'spam'
-    assert text(money) == '1.50'
+    assert text(money) == ('<Money object>' if python_written else '1.50')
     assert text(part) == '1/3'
     assert calls.names == []
 

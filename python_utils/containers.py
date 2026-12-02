@@ -196,9 +196,31 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     return found if isinstance(found, type) else None
 
 
+#: Every position of a sequence, see `_plain_text`.
+_WHOLE: slice = slice(None)
+
+
+def _plain_text(value: str) -> str:
+    """
+    Returns the characters of a `str`, or of a subclass, as a plain `str`.
+
+    `str.__getitem__` reads the stored characters on CPython and PyPy
+    alike. `str.__str__` calls the `__len__` of a subclass on PyPy, which
+    can raise or answer otherwise.
+
+    Args:
+        value (str): The text, of `str` or of a subclass.
+
+    Returns:
+        str: The same characters, as a `str`.
+    """
+    plain: str = str.__getitem__(value, _WHOLE)
+    return plain
+
+
 def _type_text(kind: type, descriptor: typing.Any) -> str:
     """Returns a name of `kind` through a descriptor of `type`, as a str."""
-    return str.__str__(descriptor.__get__(kind))
+    return _plain_text(descriptor.__get__(kind))
 
 
 def _type_label(value: object) -> str:
@@ -239,8 +261,8 @@ def _class_text(value: type) -> str:
     """Returns `<class 'module.name'>` from the stored names of a class."""
     qualname: str = _type_text(value, _TYPE_QUALNAME)
     module: object = _TYPE_MODULE.__get__(value)
-    if isinstance(module, str) and str.__str__(module) != 'builtins':
-        qualname = f'{str.__str__(module)}.{qualname}'
+    if isinstance(module, str) and _plain_text(module) != 'builtins':
+        qualname = f'{_plain_text(module)}.{qualname}'
 
     return f"<class '{qualname}'>"
 
@@ -255,7 +277,7 @@ def _decimal_digits(value: object, kind: type, decimal_class: type) -> str:
     """
     write: typing.Any = decimal_class.__dict__['__str__']
     if not isinstance(write, types.FunctionType):
-        return str.__str__(write(value))
+        return _plain_text(write(value))
 
     # The Python implementation reads the context for its letter case. A
     # fresh context is the one of the library, not one of the caller.
@@ -265,7 +287,7 @@ def _decimal_digits(value: object, kind: type, decimal_class: type) -> str:
     context_class: type = typing.cast(
         type, _loaded_class('decimal', 'Context')
     )
-    return str.__str__(write(value, False, context_class()))
+    return _plain_text(write(value, False, context_class()))
 
 
 def _fraction_parts(value: object, fraction_class: type) -> tuple[str, str]:
@@ -635,7 +657,7 @@ def _text(value: object) -> str:
     kind: type = type(value)
     try:
         if _is_subclass(kind, str):
-            return _Labeller().take(str.__str__(typing.cast(str, value)))
+            return _Labeller().take(_plain_text(typing.cast(str, value)))
 
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
         if _is_subclass(kind, decimal_class):
