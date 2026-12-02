@@ -61,7 +61,6 @@ Examples:
 import abc
 import collections
 import collections.abc
-import contextlib
 import itertools
 import operator
 import types
@@ -311,56 +310,75 @@ def _strict_members(items: list[HT]) -> set[HT]:
 
 def _lenient_members(
     items: list[HT],
-) -> tuple[set[HT], BaseException | None]:
+) -> tuple[set[HT] | None, BaseException | None]:
     """
     Builds the membership of the items that stay after a removal.
 
     A removal keeps its result whatever happens here, as in 4.2.2. An
-    item whose `__hash__` or `__eq__` raises is left out: every lookup of
-    it hashes it and raises the same way, so leaving it out cannot be
-    seen. An interruption that is not an `Exception`, such as
-    `KeyboardInterrupt`, leaves its item out as well and is returned, so
-    that the caller installs the membership before it passes it on.
+    item whose `__hash__` raises is left out: every lookup of it hashes it
+    and raises the same way, so leaving it out cannot be seen. An item
+    whose hash works but whose comparison with another item of the same
+    hash raises cannot be left out that way, because a lookup of it would
+    not raise. The build stops then and the caller keeps the membership
+    as it was, as in 4.2.2.
+
+    An interruption that is not an `Exception`, such as
+    `KeyboardInterrupt`, is returned, so that the caller installs the
+    membership before it passes it on.
 
     Args:
         items (list[HT]): The stored items.
 
     Returns:
-        tuple[set[HT], BaseException | None]: A new set of the items that
-            could be added, and the first interruption, if any.
+        tuple[set[HT] | None, BaseException | None]: A new set of the items
+            whose hash works, or None when a comparison raised, and the
+            first interruption, if any.
     """
     members: set[HT] = set()
     interrupt: BaseException | None = None
     item: HT
     for item in items:
-        found: BaseException | None = _added(members, item)
+        going_on: bool
+        found: BaseException | None
+        going_on, found = _added(members, item)
         if interrupt is None:
             interrupt = found
+
+        if not going_on:
+            return None, interrupt
 
     return members, interrupt
 
 
-def _added(members: set[HT], item: HT) -> BaseException | None:
+def _added(members: set[HT], item: HT) -> tuple[bool, BaseException | None]:
     """
-    Adds an item to a set unless its `__hash__` or `__eq__` raises.
+    Adds an item to a set unless its `__hash__` raises.
 
     Args:
         members (set[HT]): The set to add to.
         item (HT): The item to add.
 
     Returns:
-        BaseException | None: An interruption that is not an `Exception`,
-            which the caller passes on later, or None. The error of an
-            `Exception` only leaves the item out.
+        tuple[bool, BaseException | None]: False when the item could be
+            hashed but adding it raised, which ends the build, and an
+            interruption that is not an `Exception`, which the caller
+            passes on later, or None.
     """
+    try:
+        hash(item)
+    except Exception:
+        return True, None
+    except BaseException as interrupt:
+        return True, interrupt
+
     try:
         members.add(item)
     except Exception:
-        return None
+        return False, None
     except BaseException as interrupt:
-        return interrupt
+        return False, interrupt
 
-    return None
+    return True, None
 
 
 def _reconciled(
@@ -405,18 +423,19 @@ def _reconciled(
         if not removal:
             raise
 
-        rebuilt: set[HT]
+        rebuilt: set[HT] | None
         interrupt: BaseException | None
         rebuilt, interrupt = _lenient_members(after)
         if not isinstance(error, Exception):
             interrupt = error
 
-        return rebuilt, interrupt
+        return saved if rebuilt is None else rebuilt, interrupt
 
     if len(members) != len(saved) - len(left):
         # An object that left was not found, because its hash changed.
         if removal:
-            return _lenient_members(after)
+            rebuilt, interrupt = _lenient_members(after)
+            return saved if rebuilt is None else rebuilt, interrupt
 
         return _strict_members(after), None
 
@@ -1805,8 +1824,11 @@ class UniqueList(list[HT]):
       does after the write, as in 4.2.2. The items are hashed before the
       write and taken out after it with those stored hashes. When that
       raises or does not find them, the membership is built again from
-      the items the list keeps, and when that raises as well it stays as
-      it was, see `_released`.
+      the items the list keeps whose `__hash__` works. An item whose
+      `__hash__` raises is left out, which cannot be seen, because every
+      lookup of it raises the same way. When the `__eq__` of two items of
+      the same hash raises during that build, the membership stays as it
+      was, see `_released` and `_lenient_members`.
 
     A list base after this class, a mixin between it and `list`, that
     defines the method of a write gets that write through `super()`, as
@@ -2071,12 +2093,19 @@ class UniqueList(list[HT]):
 
         The items are read through the `__iter__` of `list` itself, so an
         `__iter__` of a subclass or of a list base after this class does
-        not change them. When the build fails the membership stays as it
-        is, as in 4.2.2: a removal does not raise for it.
+        not change them. A removal does not raise for the build, as in
+        4.2.2: an item whose `__hash__` or `__eq__` raises is left out of
+        the membership, see `_lenient_members`, and an interruption that
+        is not an `Exception` is passed on once the membership is in place.
         """
-        base: type[list[HT]] = list
-        with contextlib.suppress(Exception):
-            self._set = set(base.__iter__(self))
+        members: set[HT] | None
+        interrupt: BaseException | None
+        members, interrupt = _lenient_members(_LIST_COPY(self))
+        if members is not None:
+            self._set = members
+
+        if interrupt is not None:
+            raise interrupt
 
     def _remove_at(
         self,
