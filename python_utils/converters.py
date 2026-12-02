@@ -592,8 +592,9 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
     exact: int | float
     if kind is int or kind is float:
         # A plain number is told by its exact type, which is much cheaper
-        # than the checks for other numbers.
-        if x != x:
+        # than the checks for other numbers. Only a float can be nan, and
+        # ``math.isnan`` of a large int would overflow.
+        if kind is float and math.isnan(x):
             raise ValueError('cannot scale nan')
 
         exact = x
