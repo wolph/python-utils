@@ -15,7 +15,7 @@ import pytest
 
 import python_utils
 from _python_utils_tests import clock, loud, tasks
-from python_utils import types
+from python_utils import _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
 #: this long is always interrupted first.
@@ -3283,3 +3283,190 @@ def test_format_time_offsets_without_a_transition_stay(
         expected
     )
     assert str(value.replace(minute=0, second=0, microsecond=0)) == expected
+
+
+class _StubbornElements:
+    """A generator function whose second element ignores cancellation.
+
+    The first element comes at once. The second one catches every
+    cancellation and waits again until ``release`` is set, and then raises
+    ``RuntimeError('late failure')``, or hands over ``'late'`` when
+    ``give_up`` is set.
+    """
+
+    def __init__(self, give_up: bool = False) -> None:
+        """Start with nothing released."""
+        self.release: asyncio.Event = asyncio.Event()
+        self.holding: asyncio.Event = asyncio.Event()
+        self.give_up: bool = give_up
+        self.cancellations: int = 0
+
+    async def _wait_for_release(self) -> None:
+        """Wait for the release, and count a cancellation instead of it."""
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancellations += 1
+            if self.give_up:
+                self.release.set()
+
+    async def __call__(self) -> types.AsyncGenerator[object, None]:
+        """Yield one element, then hold on to the next one."""
+        yield 0
+        self.holding.set()
+        while not self.release.is_set():
+            await self._wait_for_release()
+        if self.give_up:
+            yield 'late'
+            return
+        raise RuntimeError('late failure')
+
+
+async def _detector_reports_late_failure(
+    source: _StubbornElements,
+    reported: types.List[types.Dict[str, types.Any]],
+) -> None:
+    """Release the source and wait until its abandoned request ended."""
+    assert len(_tasks.ABANDONED) == 1
+    source.release.set()
+    for _ in range(100):
+        if not _tasks.ABANDONED:
+            break
+        await asyncio.sleep(0)
+    assert not _tasks.ABANDONED
+    assert [str(context['exception']) for context in reported] == [
+        'late failure'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_decorator_bounded_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fire the timeout for a source that ignores cancellation (R9B-R5-01).
+
+    The request stays referenced and its error is reported once the
+    source ends after all.
+    """
+    monkeypatch.setattr(_tasks, 'CANCEL_TIMEOUT', 0.01)
+    reported: types.List[types.Dict[str, types.Any]] = []
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: reported.append(context))
+    source: _StubbornElements = _StubbornElements()
+    detector: types.AsyncGenerator[object, None] = (
+        python_utils.aio_generator_timeout_detector_decorator(timeout=0.01)(
+            source
+        )()
+    )
+    try:
+        assert await detector.__anext__() == 0
+        # Bounded by the test as well, without cancelling: `wait_for` waits
+        # for the cancellation of a source that never lets it end.
+        reading: asyncio.Task[object] = asyncio.ensure_future(
+            detector.__anext__()
+        )
+        done, _ = await asyncio.wait({reading}, timeout=1)
+        assert done == {reading}
+        with pytest.raises(asyncio.TimeoutError):
+            reading.result()
+        assert source.cancellations == 1
+        await _detector_reports_late_failure(source, reported)
+    finally:
+        source.release.set()
+        loop.set_exception_handler(None)
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_decorator_bounded_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel a consumer whose source ignores cancellation (R9B-R5-01)."""
+    monkeypatch.setattr(_tasks, 'CANCEL_TIMEOUT', 0.01)
+    reported: types.List[types.Dict[str, types.Any]] = []
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: reported.append(context))
+    source: _StubbornElements = _StubbornElements()
+    detector: types.AsyncGenerator[object, None] = (
+        python_utils.aio_generator_timeout_detector_decorator(timeout=60)(
+            source
+        )()
+    )
+    try:
+        assert await detector.__anext__() == 0
+        reading: asyncio.Task[object] = asyncio.ensure_future(
+            detector.__anext__()
+        )
+        await source.holding.wait()
+        reading.cancel()
+        done, _ = await asyncio.wait({reading}, timeout=1)
+        assert done == {reading}
+        assert reading.cancelled()
+        assert source.cancellations == 1
+        await _detector_reports_late_failure(source, reported)
+    finally:
+        source.release.set()
+        loop.set_exception_handler(None)
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_element_after_its_timeout() -> (
+    None
+):
+    """Yield an element that the source hands over when it is cancelled.
+
+    ``asyncio.wait_for`` returns such an element too, so the detector
+    keeps doing that.
+    """
+    source: _StubbornElements = _StubbornElements(give_up=True)
+    detector: types.AsyncGenerator[object, None] = (
+        python_utils.aio_generator_timeout_detector(source(), timeout=0.01)
+    )
+
+    assert [element async for element in detector] == [0, 'late']
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_finite_timeout_own_task() -> (
+    None
+):
+    """Read each element in a task of its own with a finite timeout.
+
+    On Python 3.12 and later `asyncio.wait_for` awaited the source in the
+    task of the consumer. The detector owns that task now on every version
+    (R9B-R5-01), so the consumer does not see what the source sets.
+    """
+    assert await context_after_read(60, None) == 'consumer'
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_finite_timeout_cancels() -> None:
+    """Cancel the request of a cancelled consumer, and leave no task."""
+    started: asyncio.Event = asyncio.Event()
+    closed: types.List[str] = []
+
+    async def blocked() -> types.AsyncGenerator[int, None]:
+        """Yield one item and then wait for an event that never comes."""
+        try:
+            yield 0
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.append('closed')
+
+    before: types.Set[asyncio.Task[types.Any]] = asyncio.all_tasks()
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(blocked(), timeout=60)
+    )
+    assert await detector.__anext__() == 0
+    consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
+    try:
+        await tasks.wait_until_started(started, consumer)
+        consumer.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+    finally:
+        await tasks.finish(consumer)
+
+    assert asyncio.all_tasks() == before
+    assert closed == ['closed']

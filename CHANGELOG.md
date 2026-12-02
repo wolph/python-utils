@@ -352,6 +352,19 @@
   wait forever in 4.2.2. Such a source is now left running, its request
   stays referenced until it ends, and an error it raises then is reported
   to the event loop instead of being lost.
+- Read each element in a task of its own in `aio_generator_timeout_detector`
+  and its decorator when the `timeout` is finite, and wait at most five
+  seconds for that task once the timeout fires or the consumer is
+  cancelled. A generator that caught the cancellation and kept waiting
+  held the timeout off forever in 4.2.2, through `asyncio.wait_for`. Such
+  a generator is now left running, its request stays referenced until it
+  ends, and an error it raises then is reported to the event loop. On
+  Python 3.12 and later `asyncio.wait_for` awaited the generator in the
+  task of the consumer, so a `contextvars.ContextVar` that the generator
+  set was set for the consumer as well. With a finite `timeout` that is no
+  longer so on any version, as it already was on 3.10 and 3.11. Without a
+  timeout, or with an infinite one, the generator still runs in the task
+  of the consumer.
 
 ## 4.2.2 - 2026-11-13
 

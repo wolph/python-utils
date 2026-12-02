@@ -724,6 +724,57 @@ async def aio_timeout_generator(
         )
 
 
+#: The message under which an error of the generator during cleanup of the
+#: timeout detector is reported to the event loop.
+_DETECTOR_SOURCE_FAILED: str = (
+    'aio_generator_timeout_detector source failed while being cancelled'
+)
+
+
+async def _next_within(
+    generator: collections.abc.AsyncGenerator[_T, None], timeout_s: float
+) -> _T:
+    """Return the next element, or raise ``TimeoutError`` after a timeout.
+
+    The element is requested in a task of its own, which this function
+    owns. When ``timeout_s`` passes first, or is below zero, the task is
+    cancelled and waited for at most ``_tasks.CANCEL_TIMEOUT`` seconds. An
+    element or an error that the generator still hands over in that time is
+    returned or raised, as ``asyncio.wait_for`` does. A generator that
+    delays or ignores its cancellation longer is left running, referenced
+    until it ends, and an error it raises then is reported to the event
+    loop. A cancellation of the consumer cancels the task the same way and
+    is raised.
+
+    Raises:
+        asyncio.TimeoutError: If the element did not arrive in time.
+    """
+    # Imported lazily so importing `python_utils.time` stays asyncio-free.
+    import asyncio
+
+    from python_utils import _tasks
+
+    task: asyncio.Future[_T] = asyncio.ensure_future(generator.__anext__())
+    try:
+        if timeout_s > 0:
+            await _tasks.wait_at_most({task}, timeout_s)
+    except BaseException:
+        # The consumer was cancelled while it waited for the element.
+        future: asyncio.Future[typing.Any]
+        for future in await _tasks.cancel_within(
+            {task}, _DETECTOR_SOURCE_FAILED
+        ):
+            _tasks.report_outcome(future, _DETECTOR_SOURCE_FAILED)
+        raise
+    if not task.done():
+        finished: set[asyncio.Future[typing.Any]] = await _tasks.cancel_within(
+            {task}, _DETECTOR_SOURCE_FAILED
+        )
+        if not finished or task.cancelled():
+            raise asyncio.TimeoutError
+    return task.result()
+
+
 async def aio_generator_timeout_detector(
     generator: collections.abc.AsyncGenerator[_T, None],
     timeout: _aliases.delta_type | None = None,  # noqa: ASYNC109
@@ -757,9 +808,20 @@ async def aio_generator_timeout_detector(
 
     Without a `timeout`, and with an infinite one, the generator is awaited
     in the task of the consumer. A `contextvars.ContextVar` that the
-    generator sets is then set for the consumer as well. A finite `timeout`
-    goes through `asyncio.wait_for`, which runs the generator in a task of
-    its own on Python 3.10 and 3.11.
+    generator sets is then set for the consumer as well. A cancellation of
+    the consumer reaches the generator directly there, and a generator that
+    ignores it keeps the consumer waiting: the bounded wait below does not
+    cover that path.
+
+    With a finite `timeout`, each element is requested in a task of its own
+    that the detector owns, on every Python version, so a
+    `contextvars.ContextVar` that the generator sets is not set for the
+    consumer. When the timeout fires, or the consumer is cancelled, that
+    task is cancelled and waited for at most five seconds. An element or an
+    error that the generator still hands over in that time is returned or
+    raised, as `asyncio.wait_for` does. A generator that delays or ignores
+    its cancellation longer is left running, referenced until it ends, and
+    an error it raises then is reported to the event loop.
 
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
@@ -792,7 +854,7 @@ async def aio_generator_timeout_detector(
 
             # An infinite timeout never fires, so it needs no timer.
             if timeout_s and timeout_s != _durations.INFINITY:
-                yield await asyncio.wait_for(generator.__anext__(), timeout_s)
+                yield await _next_within(generator, timeout_s)
             else:
                 yield await generator.__anext__()
 
@@ -838,7 +900,9 @@ def aio_generator_timeout_detector_decorator(
     Args:
         timeout: Per-item timeout. If a single yield takes longer,
             ``on_timeout`` fires. ``None`` or ``0`` disables the per-item
-            check.
+            check. A finite one reads each item in a task of its own and
+            waits at most five seconds for its cancellation, as
+            ``aio_generator_timeout_detector`` describes.
         total_timeout: Overall timeout across the whole generator. It is
             checked between items, so a read that never returns needs a
             finite ``timeout``. ``None`` or ``0`` disables it.
