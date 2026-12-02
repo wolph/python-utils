@@ -434,6 +434,20 @@ def to_str(
     return input_
 
 
+def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
+    """Return ``-1.0`` or ``1.0`` for a number that ``float()`` cannot hold.
+
+    Such a number is not zero. A number with ``__index__`` is an integer,
+    and the int it stands for tells its sign without any comparison of the
+    number itself (review CVF-R8-01). Anything else is asked with ``<=``,
+    the one comparison that 4.2.2 asked of a number.
+    """
+    if hasattr(kind, '__index__'):
+        return -1.0 if operator.index(number) < 0 else 1.0
+
+    return -1.0 if number <= 0 else 1.0
+
+
 def scale_1024(
     x: _aliases.Number,
     n_prefixes: int,
@@ -454,7 +468,9 @@ def scale_1024(
     Every ``numbers.Integral`` counts as an integer input, which includes the
     integer scalars of numpy. Any other number is converted to ``float``
     first. Infinity takes the largest prefix, a positive number that rounds
-    to ``0.0`` is not scaled, and nan raises ``ValueError``:
+    to ``0.0`` is not scaled, and nan raises ``ValueError``. A number too
+    large for a ``float`` counts as infinity with its sign, which the int of
+    its ``__index__`` gives where it has one, and ``<=`` otherwise:
 
     >>> scale_1024(float('inf'), 9)
     (inf, 8)
@@ -542,10 +558,7 @@ def scale_1024(
         except OverflowError:
             # A number that is too large for a float, such as
             # ``Fraction(10**400)``, counts as infinity with its own sign.
-            # It is not zero, so ``<=`` tells the sign, which is the one
-            # comparison that 4.2.2 asked of a number, and the int of an
-            # index-only number has it as well.
-            exact = -math.inf if number <= 0 else math.inf
+            exact = math.copysign(math.inf, _overflow_sign(number, kind))
 
         if math.isnan(exact):
             raise ValueError('cannot scale nan')
