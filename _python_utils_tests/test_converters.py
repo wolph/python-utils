@@ -1,5 +1,6 @@
 """Tests for the conversion helpers in ``python_utils.converters``."""
 
+import abc
 import array
 import contextlib
 import decimal
@@ -3008,3 +3009,115 @@ def test_converters_accept_an_object_of_an_unhashable_type() -> None:
     assert formatters.apply_recursive(
         formatters.camel_to_underscore, {'aB': [spam]}
     ) == {'a_b': [spam]}
+
+
+class _UnhashableABCMeta(abc.ABCMeta):
+    """An ``abc.ABCMeta`` with ``__eq__``, so its classes are unhashable."""
+
+    def __eq__(cls, other: object) -> bool:
+        return cls is other
+
+
+class _UnhashableInt(int, metaclass=_UnhashableMeta):
+    """An int, a ``numbers.Integral`` only through ``int``."""
+
+
+class _UnhashableFloat(float, metaclass=_UnhashableMeta):
+    """A float, a ``numbers.Real`` only through ``float``."""
+
+
+class _UnhashableFraction(Fraction, metaclass=_UnhashableABCMeta):
+    """A Fraction whose class cannot be hashed."""
+
+
+class _UnhashableNumber(metaclass=_UnhashableMeta):
+    """A number of no abstract number class, with an unhashable class."""
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __float__(self) -> float:
+        return float(self.value)
+
+    def __int__(self) -> int:
+        return self.value
+
+    def __index__(self) -> int:
+        return self.value
+
+    def __le__(self, other: int) -> bool:
+        return self.value <= other
+
+    def __lt__(self, other: int) -> bool:
+        return self.value < other
+
+
+@pytest.mark.parametrize(
+    ('call', 'expected'),
+    [
+        pytest.param(
+            lambda: _remap(_UnhashableInt(5), 0, 10, 0, 100),
+            50,
+            id='remap int subclass',
+        ),
+        pytest.param(
+            lambda: _remap(_UnhashableInt(5), 0.0, 10, 0, 100),
+            50.0,
+            id='remap int subclass, float bound',
+        ),
+        pytest.param(
+            lambda: _remap(_UnhashableFloat(0.5), 0, 1, 0, 100),
+            50.0,
+            id='remap float subclass',
+        ),
+        pytest.param(
+            lambda: _remap(_UnhashableFraction(1, 2), 0, 1, 0, 100),
+            50.0,
+            id='remap Fraction subclass',
+        ),
+        pytest.param(
+            lambda: _remap(0.5, 0, _UnhashableFraction(1), 0, 100),
+            50.0,
+            id='remap Fraction subclass bound',
+        ),
+        pytest.param(
+            lambda: _remap(_UnhashableNumber(5), 0, 10, 0, 100),
+            50,
+            id='remap other number',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_UnhashableInt(2048), 9),
+            (2.0, 1),
+            id='scale_1024 int subclass',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_UnhashableFloat(2048.0), 9),
+            (2.0, 1),
+            id='scale_1024 float subclass',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_UnhashableFraction(2048), 9),
+            (2.0, 1),
+            id='scale_1024 Fraction subclass',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_UnhashableNumber(2048), 9),
+            (2.0, 1),
+            id='scale_1024 other number',
+        ),
+    ],
+)
+def test_numbers_of_an_unhashable_class(
+    call: typing.Callable[[], object], expected: object
+) -> None:
+    """Test numbers against abstract classes without hashing (CVF-R9-4).
+
+    ``isinstance`` against ``numbers.Integral``, ``numbers.Real`` or
+    ``fractions.Fraction`` hashes the class of the value, which raises for
+    a class whose metaclass has an ``__eq__`` of its own. 4.2.2 did not test
+    against these classes and gave these results, except that it sent a
+    Fraction to the int path (C2).
+    """
+    result: object = call()
+    assert result == expected
+    assert type(result) is type(expected)

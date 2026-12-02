@@ -597,7 +597,7 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
             raise ValueError('cannot scale nan')
 
         exact = x
-    elif isinstance(x, numbers.Integral):
+    elif _is_instance(x, numbers.Integral):
         # An integer type that is not an ``int``, such as ``numpy.int64``,
         # is as exact as an ``int`` and takes the same path.
         exact = operator.index(x)
@@ -730,6 +730,41 @@ _ExactReal: typing.TypeAlias = int | float | numbers.Rational
 _DecimalOperand: typing.TypeAlias = decimal.Decimal | numbers.Rational
 
 
+def _is_instance(value: object, class_: type[object]) -> bool:
+    """Tell whether ``value`` is an instance of an abstract number class.
+
+    ``numbers.Real`` and ``fractions.Fraction`` have ``abc.ABCMeta`` as their
+    metaclass, which remembers every class it has checked in a weak set and
+    so hashes the class of ``value``. A metaclass with an ``__eq__`` of its
+    own makes its classes unhashable, and ``isinstance`` then raises
+    ``TypeError``. Such a class cannot be registered with an abstract class
+    either, which hashes it too, so it is an instance only through one of
+    its bases, such as ``int`` for ``numbers.Integral``. Every base that can
+    be hashed is asked in turn (review CVF-R9-4).
+    """
+    try:
+        return isinstance(value, class_)
+    except TypeError:
+        base: type[object]
+        for base in type(value).__mro__:
+            if _is_hashable_subclass(base, class_):
+                return True
+
+        return False
+
+
+def _is_hashable_subclass(base: type[object], class_: type[object]) -> bool:
+    """Tell whether a base is a subclass, and ``False`` when it is unhashable.
+
+    An unhashable base was not registered with ``class_``, so it is a
+    subclass only through a base of its own, which the caller asks next.
+    """
+    try:
+        return issubclass(base, class_)
+    except TypeError:
+        return False
+
+
 def _is_fraction(number: object) -> bool:
     """Tell whether a number is a ``fractions.Fraction``.
 
@@ -741,13 +776,13 @@ def _is_fraction(number: object) -> bool:
     """
     # A Fraction is a ``numbers.Rational``, so anything else, such as a
     # ``float`` or a ``Decimal``, needs no lookup.
-    if not isinstance(number, numbers.Rational):
+    if not _is_instance(number, numbers.Rational):
         return False
 
     fraction: type[object] | None = getattr(
         sys.modules.get('fractions'), 'Fraction', None
     )
-    return fraction is not None and isinstance(number, fraction)
+    return fraction is not None and _is_instance(number, fraction)
 
 
 def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
@@ -762,7 +797,10 @@ def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
     if type(number) is Fraction:
         return typing.cast(numbers.Rational, number)
 
-    return Fraction(number)
+    # ``Fraction(number)`` would test ``number`` against ``numbers.Rational``
+    # with ``isinstance``, which raises for a class that cannot be hashed
+    # (review CVF-R9-4). Two parts that are plain ints take no such test.
+    return Fraction(number.numerator, number.denominator)
 
 
 def _is_inexact_real(number: object) -> bool:
@@ -773,8 +811,8 @@ def _is_inexact_real(number: object) -> bool:
     subclasses of ``float``.
     """
     return isinstance(number, float) or (
-        isinstance(number, numbers.Real)
-        and not isinstance(number, numbers.Integral)
+        _is_instance(number, numbers.Real)
+        and not _is_instance(number, numbers.Integral)
     )
 
 
@@ -822,7 +860,7 @@ def _exact_real(number: typing.Any) -> _ExactReal:
     """
     if type(number) is float or type(number) is int:
         return number
-    elif isinstance(number, numbers.Integral):
+    elif _is_instance(number, numbers.Integral):
         return operator.index(number)
     elif _is_fraction(number):
         return _fraction_snapshot(number)
