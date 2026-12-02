@@ -1337,12 +1337,25 @@ def test_batcher() -> None:
     assert len(batch) == 1
 
 
+#: The sizes that ``_NoInt`` was asked to write out as an int.
+_INT_CALLS: list[str] = []
+
+
 class _NoInt(decimal.Decimal):
-    """A ``Decimal`` that refuses to be written out as an int."""
+    """A ``Decimal`` that records being written out as an int."""
 
     def __int__(self) -> int:
-        """Fail, where an exponent of a billion would take all memory."""
-        raise AssertionError('the size was converted to an int')
+        """Record the call and give 0, where a billion digits would not fit."""
+        _INT_CALLS.append(decimal.Decimal.__str__(self))
+        return 0
+
+
+@pytest.fixture
+def _no_int_calls() -> types.Iterator[None]:
+    """Fail a test that wrote a ``_NoInt`` size out as an int."""
+    _INT_CALLS.clear()
+    yield
+    assert _INT_CALLS == []
 
 
 #: Sizes below one whose int has up to a billion digits, or is zero.
@@ -1357,6 +1370,7 @@ COMPACT_SIZES_BELOW_ONE: list[str] = [
 ]
 
 
+@pytest.mark.usefixtures('_no_int_calls')
 @pytest.mark.asyncio
 @pytest.mark.parametrize('batch_size', COMPACT_SIZES_BELOW_ONE)
 async def test_abatcher_size_below_one_is_not_converted(
@@ -1387,6 +1401,7 @@ SIZES_BEYOND_EVERY_LENGTH: list[str] = [
 ]
 
 
+@pytest.mark.usefixtures('_no_int_calls')
 @pytest.mark.parametrize('batch_size', SIZES_BEYOND_EVERY_LENGTH)
 def test_batcher_size_beyond_every_length_is_not_converted(
     batch_size: str,
@@ -1399,6 +1414,7 @@ def test_batcher_size_beyond_every_length_is_not_converted(
     assert list(python_utils.batcher(range(5), size)) == [[0, 1, 2, 3, 4]]
 
 
+@pytest.mark.usefixtures('_no_int_calls')
 @pytest.mark.asyncio
 @pytest.mark.parametrize('batch_size', SIZES_BEYOND_EVERY_LENGTH)
 @pytest.mark.parametrize('interval', [None, 10])
@@ -1418,6 +1434,7 @@ async def test_abatcher_size_beyond_every_length_is_not_converted(
     assert batches == [[0, 1, 2, 3, 4]]
 
 
+@pytest.mark.usefixtures('_no_int_calls')
 @pytest.mark.parametrize(
     'batch_size',
     [

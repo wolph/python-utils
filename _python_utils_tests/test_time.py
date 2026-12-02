@@ -1823,12 +1823,16 @@ class _NoTimestamp(datetime.datetime):
         raise OSError('timestamp out of range')
 
 
+class _SubtractionError(ArithmeticError):
+    """The error of a subtraction of a test subclass, passed on unchanged."""
+
+
 class _NoArithmetic(datetime.datetime):
     """A datetime that refuses to be subtracted from."""
 
     def __sub__(self, other: types.Any) -> types.Any:
         """Fail with an error of its own."""
-        raise RuntimeError('no arithmetic')
+        raise _SubtractionError('no arithmetic')
 
 
 def test_format_time_clamps_any_precision_to_minimum() -> None:
@@ -1841,7 +1845,7 @@ def test_format_time_clamps_any_precision_to_minimum() -> None:
 
 def test_format_time_subclass_errors_propagate() -> None:
     """Hand over what the operators of a datetime subclass raise."""
-    with pytest.raises(RuntimeError, match='no arithmetic'):
+    with pytest.raises(_SubtractionError, match='no arithmetic'):
         python_utils.format_time(_NoArithmetic(2000, 1, 2, 3, 4, 5))
 
 
@@ -2298,15 +2302,15 @@ class _DatetimeRefusingDelta(datetime.datetime):
                 self, other
             )
             return difference
-        raise RuntimeError('the subtraction of the subclass')
+        raise _SubtractionError('the subtraction of the subclass')
 
 
 class _RefusedByReflection(datetime.timedelta):
-    """A timedelta whose own reflected ``-`` raises ``RuntimeError``."""
+    """A timedelta whose own reflected ``-`` raises an error of its own."""
 
     def __rsub__(self, other: types.Any) -> types.Any:
         """Fail the way a reflected operator of a subclass can."""
-        raise RuntimeError('the reflected subtraction of the subclass')
+        raise _SubtractionError('the reflected subtraction of the subclass')
 
 
 class _RemainderOfOneDay(datetime.timedelta):
@@ -2345,7 +2349,7 @@ def test_format_time_minimum_of_inherited_reflected_subtraction() -> None:
         (
             _DatetimeRefusingDelta(1, 1, 1),
             datetime.timedelta.max,
-            RuntimeError,
+            _SubtractionError,
             'the subtraction of',
         ),
         (
@@ -2357,7 +2361,7 @@ def test_format_time_minimum_of_inherited_reflected_subtraction() -> None:
         (
             datetime.timedelta.min,
             _RemainderOfOneDay(days=7),
-            RuntimeError,
+            _SubtractionError,
             'the reflected subtraction of',
         ),
     ],
