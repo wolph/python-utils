@@ -174,7 +174,7 @@ def _bind_extra(target: loguru.Logger, extra: object) -> loguru.Logger:
             raise TypeError(f'extra key {shown(key)} is not a str')
         # The stored text, so the check and `bind` see the same name and
         # no `__hash__` or `__eq__` of a `str` subclass runs.
-        name: str = str.__str__(typing.cast(str, key))
+        name: str = str.__add__(typing.cast(str, key), '')
         if name in reserved:
             raise TypeError(
                 f'extra key {shown(name)} is the name of a parameter of '
@@ -634,14 +634,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
 
         # A plain copy of the stored level, so neither the lookup below
         # nor `loguru` runs a method of an `int` or `str` subclass.
-        # `int.__add__` and `str.__str__` read the stored value on PyPy
-        # too, where `int.__int__` calls the subclass.
+        # `int.__add__` and `str.__add__` read the stored value on PyPy
+        # too, where `int.__int__` calls the subclass and `str.__str__`
+        # gives a `str` with the length that the subclass reports.
         name: int | str
         if issubclass(type(supplied), int):
             number: int = int.__add__(supplied, 0)
             name = _LEVEL_NAMES.get(number, number)
         else:
-            name = str.__str__(supplied)
+            name = str.__add__(supplied, '')
 
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(

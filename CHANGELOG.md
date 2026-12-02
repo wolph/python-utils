@@ -241,7 +241,13 @@
   level as `<int of 16610 bits>`, because CPython writes no int of more
   than 4,300 digits by default. A level of an `int` subclass is used by
   the number it stores, so the limit holds for a subclass whose `>` says
-  otherwise, which 4.2.2 asked in `max(level, 0)`. The message of the
+  otherwise, which 4.2.2 asked in `max(level, 0)`. In the same way a
+  name, a requested name and the `__package__`, `__spec__.parent` or
+  `__name__` of the scope that is a `str` subclass count by the text they
+  store: 4.2.2 called the `split` of a name, so one whose `split` lies
+  imported another module. A requested name that only claims `str` as its
+  `__class__` is skipped like any other name that is not a string, where
+  4.2.2 passed it to `getattr`, which raised `TypeError`. The message of the
   `TypeError` for a name or a level shows it without running any code of
   it. A
   `level` that is not an `int` raises `TypeError` for a name without

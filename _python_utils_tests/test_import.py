@@ -794,6 +794,120 @@ def test_import_global_rejects_a_large_int_subclass_level() -> None:
     assert _ComparingLevel.calls == []
 
 
+class _HookedName(str):
+    """A ``str`` whose methods lie about its text and are recorded.
+
+    The hash is that of the text, so a set or dict built by the caller
+    finds it, and building one is not counted.
+    """
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def split(self, *args: typing.Any, **kwargs: typing.Any) -> list[str]:
+        _HookedName.calls.append('split')
+        return ['nope']
+
+    def lstrip(self, *args: typing.Any, **kwargs: typing.Any) -> str:
+        _HookedName.calls.append('lstrip')
+        return 'nope'
+
+    def rsplit(self, *args: typing.Any, **kwargs: typing.Any) -> list[str]:
+        _HookedName.calls.append('rsplit')
+        return ['nope']
+
+    def rpartition(self, *args: typing.Any) -> tuple[str, str, str]:
+        _HookedName.calls.append('rpartition')
+        return ('nope', '.', 'nope')
+
+    def __len__(self) -> int:
+        _HookedName.calls.append('len')
+        return 0
+
+    def __getitem__(self, *args: typing.Any) -> str:
+        _HookedName.calls.append('getitem')
+        return '_'
+
+    def __eq__(self, other: object) -> bool:
+        _HookedName.calls.append('eq')
+        return False
+
+    def __str__(self) -> str:
+        _HookedName.calls.append('str')
+        return 'nope'
+
+    __hash__ = str.__hash__
+
+
+#: A class whose objects claim ``str`` as their ``__class__``.
+_ClaimsStr: type = type(
+    '_ClaimsStr', (), {'__class__': str, '__hash__': object.__hash__}
+)
+
+
+def test_import_global_reads_the_text_of_a_str_subclass() -> None:
+    """Import by the text a ``str`` subclass stores (PR4-R9-5).
+
+    The name, the requested names and the package of the scope are copied
+    to plain strings once they are known to be strings, so a method of
+    the subclass neither decides what is imported nor runs.
+    """
+    _HookedName.calls.clear()
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    import_.import_global(
+        _HookedName('os.path'),
+        [_HookedName('sep'), _HookedName('curdir')],
+        locals_={},
+        globals_=globals_,
+    )
+    assert globals_ == {
+        '__name__': __name__,
+        'sep': os.sep,
+        'curdir': os.curdir,
+    }
+    assert [type(key) for key in globals_] == [str, str, str]
+
+    scope: types.Dict[str, types.Any] = {
+        '__name__': 'python_utils.spam',
+        '__package__': _HookedName('python_utils'),
+    }
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+    )
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+
+    spec: types.Any = ModuleType('spec')
+    spec.parent = _HookedName('python_utils')
+    scope = {'__name__': 'python_utils.spam', '__spec__': spec}
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+    )
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+
+    scope = {'__name__': _HookedName('python_utils.spam')}
+    with pytest.warns(ImportWarning):
+        import_.import_global(
+            '.formatters',
+            ['camel_to_underscore'],
+            locals_={},
+            globals_=scope,
+        )
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
+    assert _HookedName.calls == []
+
+
+def test_import_global_skips_a_name_that_claims_to_be_a_str() -> None:
+    """Skip a requested name that is no ``str`` by its type (PR4-R9-5).
+
+    4.2.2 asked ``isinstance``, which believes ``__class__``, and passed
+    the object to ``getattr``, which raised ``TypeError``.
+    """
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    requested: list[types.Any] = [_ClaimsStr(), 'sep']
+    assert isinstance(requested[0], str)
+    import_.import_global('os.path', requested, locals_={}, globals_=globals_)
+    assert globals_ == {'__name__': __name__, 'sep': os.sep}
+
+
 def test_import_global_largest_level_is_passed_on() -> None:
     """Leave a level that fits to the import system."""
     globals_: types.Dict[str, types.Any] = {'__package__': 'python_utils'}
