@@ -2124,3 +2124,49 @@ def test_logurud_new_with_an_allocator_object(kind: str) -> None:
     else:
         with pytest.raises(TypeError, match='rejected in the body'):
             logged_child(loguru.Logurud, Rejecting())(5)
+
+
+class BindWrapper:
+    """A logger wrapper whose ``bind`` takes its receiver positionally only.
+
+    Every other attribute is the one of the loguru logger it wraps.
+    """
+
+    def __init__(self, wrapped: typing.Any) -> None:
+        """Wrap a loguru logger."""
+        self.wrapped: typing.Any = wrapped
+
+    def bind(self, /, prefix: str = '', **values: object) -> typing.Any:
+        """Bind ``values`` on the wrapped logger, after ``prefix``."""
+        prefixed: dict[str, object] = {
+            prefix + key: value for key, value in values.items()
+        }
+        return self.wrapped.bind(**prefixed)
+
+    def __getattr__(self, name: str) -> typing.Any:
+        """Return the attribute of the wrapped logger."""
+        return getattr(self.wrapped, name)
+
+
+@pytest.mark.parametrize('key', ['self', 'values', 'wrapped'])
+def test_logurud_extra_with_a_positional_only_receiver_of_bind(
+    records: list[typing.Any], key: str
+) -> None:
+    """Bind a key named like a positional-only parameter (PR4-R8-02).
+
+    The names of every parameter of ``bind`` were reserved, also the ones
+    that a keyword argument cannot reach, such as a receiver ``self``
+    before ``/``, so ``extra={'self': 1}`` raised the reserved-key
+    ``TypeError``. Only the parameters that a keyword can bind are reserved
+    now, which here is ``prefix``.
+    """
+    stand_in: typing.Any = BindWrapper(loguru_lib.logger)
+
+    class Child(loguru.Logurud):
+        logger = stand_in
+
+    Child.info('x', extra={key: 1})
+    assert [dict(record['extra']) for record in records] == [{key: 1}]
+    with pytest.raises(TypeError, match="extra key 'prefix'"):
+        Child.info('x', extra={'prefix': 2})
+    assert len(records) == 1
