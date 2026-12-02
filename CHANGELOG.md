@@ -228,7 +228,15 @@
   `__add__`, `__radd__`, `__mul__` or `__rmul__`, and one of a class that
   is not built in, such as `numpy.float32`, is still counted by adding the
   step again and again, as in 4.2.2, with the new checks of the arguments,
-  so such a count can still miss its `stop`.
+  so such a count can still miss its `stop`. Every argument of a built-in
+  number type, a subclass included, is read once, as the plain value it
+  stores: the checks, the direction of the count, the comparisons with
+  `stop` and the sums of the built-in arithmetic use that value and never
+  the comparisons, `__bool__`, `__float__` or `is_finite` of the subclass.
+  `acount(0, 1, stop=s)`, with `s` an int subclass holding 3 whose `<=`
+  always says `True`, yielded nothing in 4.2.2 and now yields `0`, `1` and
+  `2`. A count in the arithmetic of a caller's class compares each of its
+  values with `stop` the same way, as the plain number that value stores.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
