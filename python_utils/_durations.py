@@ -6,21 +6,13 @@ are settled here, in one place, for ``python_utils.time`` and
 ``python_utils.generators``.
 """
 
-import operator
+import math
 import typing
 
 from python_utils import _aliases, _special
 
 #: Positive infinity, the duration that never ends.
 INFINITY: float = float('inf')
-
-
-def _only_indexes(value: object) -> bool:
-    """Tell whether ``float()`` converts the value through ``__index__``."""
-    value_type: type[object] = type(value)
-    return not hasattr(value_type, '__float__') and hasattr(
-        value_type, '__index__'
-    )
 
 
 def saturating_float(value: typing.Any) -> float:
@@ -48,9 +40,7 @@ def saturating_float(value: typing.Any) -> float:
     """
     # An int or a float of a subclass counts by the value it stores, as it
     # does in the sums of 4.2.2, not by what its own `__float__` says.
-    number: typing.Any = _special.stored_number(value)
-    if _only_indexes(number):
-        number = _special.stored_number(operator.index(number))
+    number: typing.Any = _special.snapshot(value)
     try:
         return float(number)
     except OverflowError:
@@ -86,6 +76,7 @@ def to_seconds(seconds: _aliases.Number, name: str) -> float:
     ValueError: interval must not be nan
     """
     float_seconds: float = saturating_float(seconds)
-    if float_seconds != float_seconds:
+    # A plain float now, which `math.isnan` reads as `!=` would.
+    if math.isnan(float_seconds):
         raise ValueError(f'{name} must not be nan')
     return float_seconds
