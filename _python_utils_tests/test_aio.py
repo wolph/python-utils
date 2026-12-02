@@ -2180,13 +2180,20 @@ class _PastEverythingFraction(fractions.Fraction):
 
 
 @pytest.mark.asyncio
-async def test_acount_fraction_start_is_compared_with_stop_itself() -> None:
-    """Yield nothing for a start whose own ordering puts it past ``stop``."""
-    # 4.2.2 compared `start` itself with `stop` before it yielded it. The sum
-    # of the formula is a plain `Fraction` without that ordering.
-    start: fractions.Fraction = _PastEverythingFraction(0)
+async def test_acount_fraction_start_is_compared_by_its_stored_value() -> None:
+    """Compare a start whose own ordering lies by the value it stores.
 
-    assert await count(start, fractions.Fraction(1), 2) == []
+    Revised for TIME-R9-3 (rule R2): every comparison with ``stop`` uses
+    the plain value that a number of a built-in type stores, never its own
+    ordering, so the ``__ge__`` of ``_PastEverythingFraction`` is not
+    asked. Round 7 compared ``start`` itself, as 4.2.2 did, and yielded
+    nothing.
+    """
+    start: fractions.Fraction = _PastEverythingFraction(0)
+    items: types.List[types.Any] = await count(start, fractions.Fraction(1), 2)
+
+    assert items == [0, 1]
+    assert items[0] is start
 
 
 @pytest.mark.asyncio
@@ -2224,3 +2231,136 @@ async def test_acount_type_error_writes_no_value_with_its_own_hooks() -> None:
     message: str = 'start must be a number, not {cls}: {value}'
     with pytest.raises(TypeError, match=loud.exactly(message)):
         await aio.acount(loud.value()).__anext__()
+
+
+#: The comparisons, truth and conversions that a lying number answers
+#: wrongly. Its sums and products are those of its built-in type.
+LYING_METHODS: types.Tuple[str, ...] = (
+    '__lt__',
+    '__le__',
+    '__gt__',
+    '__ge__',
+    '__eq__',
+    '__ne__',
+    '__bool__',
+    '__float__',
+    'is_finite',
+    'is_nan',
+    'is_zero',
+)
+
+
+def lying_number(base: type, calls: types.List[str]) -> type:
+    """Return a subclass of ``base`` whose comparisons and checks lie.
+
+    Each records its name in ``calls``. A comparison or a check says
+    ``True``, ``__bool__`` says ``False`` and ``__float__`` says nan.
+    """
+
+    def method(name: str) -> types.Callable[..., object]:
+        """Return a method that records ``name`` and lies."""
+
+        def lie(self: object, *args: object) -> object:
+            """Record the call and give a wrong answer."""
+            calls.append(name)
+            if name == '__float__':
+                return float('nan')
+            return name != '__bool__'
+
+        return lie
+
+    namespace: types.Dict[str, object] = {
+        name: method(name) for name in LYING_METHODS if hasattr(base, name)
+    }
+    namespace['__hash__'] = base.__hash__
+    return type(f'Lying{base.__name__}', (base,), namespace)
+
+
+#: Counts of every built-in number type: the base of the lying argument,
+#: the start, step and stop, and the values of the count.
+COUNTS: types.List[types.Tuple[type, types.Any, types.Any, types.Any]] = [
+    (int, 0, 1, 3),
+    (int, 3, -1, 0),
+    (float, 0.0, 0.5, 1.5),
+    (float, 1.5, -0.5, 0.0),
+    (decimal.Decimal, decimal.Decimal(0), decimal.Decimal('0.5'), 1),
+    (fractions.Fraction, fractions.Fraction(0), fractions.Fraction(1, 2), 1),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('argument', ['start', 'step', 'stop'])
+@pytest.mark.parametrize('base,start,step,stop', COUNTS, ids=repr)
+async def test_acount_reads_its_arguments_by_their_stored_value(
+    base: type,
+    start: types.Any,
+    step: types.Any,
+    stop: types.Any,
+    argument: str,
+) -> None:
+    """Never ask a number subclass to compare or check itself (TIME-R9-3)."""
+    expected: types.List[types.Any] = await count(start, step, stop)
+    calls: types.List[str] = []
+    arguments: types.Dict[str, types.Any] = dict(
+        start=start, step=step, stop=stop
+    )
+    arguments[argument] = lying_number(base, calls)(arguments[argument])
+    items: types.List[types.Any] = await count(**arguments)
+    # Taken before the lying first value is compared below.
+    seen: types.List[str] = list(calls)
+
+    assert items == expected
+    assert seen == []
+
+
+#: The comparisons that ``_LyingAccumulating`` was asked for.
+_LYING_CALLS: types.List[str] = []
+
+
+class _LyingAccumulating(decimal.Decimal):
+    """An ``_Accumulating`` sum whose ordering says ``True`` and records."""
+
+    def __add__(self, other: types.Any) -> '_LyingAccumulating':
+        """Add, and then add 100 on top, so the bias adds up."""
+        return _LyingAccumulating(decimal.Decimal.__add__(self, other) + 100)
+
+    def __lt__(self, other: types.Any) -> bool:
+        """Record the call and lie."""
+        _LYING_CALLS.append('__lt__')
+        return True
+
+    def __le__(self, other: types.Any) -> bool:
+        """Record the call and lie."""
+        _LYING_CALLS.append('__le__')
+        return True
+
+    def __gt__(self, other: types.Any) -> bool:
+        """Record the call and lie."""
+        _LYING_CALLS.append('__gt__')
+        return True
+
+    def __ge__(self, other: types.Any) -> bool:
+        """Record the call and lie."""
+        _LYING_CALLS.append('__ge__')
+        return True
+
+
+@pytest.mark.asyncio
+async def test_acount_own_arithmetic_compares_its_values_plain() -> None:
+    """Compare each value of a caller's arithmetic by its plain value.
+
+    The ``_Accumulating`` sum is kept, and each of its values is compared
+    with the bound as the ``Decimal`` it stores (TIME-R9-3).
+    """
+    _LYING_CALLS.clear()
+    items: types.List[types.Any] = await count(
+        _LyingAccumulating(1), decimal.Decimal(1), decimal.Decimal(250)
+    )
+
+    assert [decimal.Decimal.__str__(item) for item in items] == [
+        '1',
+        '102',
+        '203',
+    ]
+    assert [type(item) for item in items] == [_LyingAccumulating] * 3
+    assert _LYING_CALLS == []

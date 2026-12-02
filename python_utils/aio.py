@@ -29,17 +29,18 @@ _C = typing.TypeVar('_C', bound=collections.abc.Collection[typing.Any])
 def _is_finite(value: typing.Any) -> bool:
     """Tell whether a counter argument is neither nan nor infinite.
 
-    An int or a float is judged by the value it stores, which is the one
-    that the count adds up, whatever the ``__float__`` of a subclass says.
+    A number of a built-in type is judged by the plain value it stores,
+    which is the one that the count adds up, whatever the ``__float__``,
+    ``is_finite`` or ordering of a subclass says.
     """
-    value = _special.stored_number(value)
+    value = _special.plain_number(value)
     if isinstance(value, int):
         # An int is always finite, and it can be too large for `isfinite`.
         return True
     if isinstance(value, decimal.Decimal):
         # Asked without a float in between: `Decimal('1e400')` is finite
         # where its float is infinity, and a signalling nan has no float.
-        return value.is_finite()
+        return decimal.Decimal.is_finite(value)
     if isinstance(value, complex):
         # Finite only when both parts are: `complex(inf, 0)` is infinite.
         # The float check refuses a complex number with `TypeError`.
@@ -98,22 +99,28 @@ def _is_zero(step: typing.Any) -> bool:
     """Tell whether a step is zero by the value it stores, not its truth.
 
     ``bool()`` asks a subclass for its own ``__bool__``, which can call a
-    step of one false. The truth of the built-in type itself reads the
-    value that its sums add up. A number of any other type is asked as it
+    step of one false. The plain value of a built-in number type is the
+    one that its sums add up. A number of any other type is asked as it
     is. The exact float count does not ask here: it reads the step by its
     exact ratio.
     """
-    # Imported lazily, only a count with a `Fraction` needs it.
-    import fractions
+    return not _special.plain_number(step)
 
-    number: typing.Any = _special.stored_number(step)
-    if isinstance(number, decimal.Decimal):
-        return decimal.Decimal.is_zero(number)
-    if isinstance(number, fractions.Fraction):
-        return not fractions.Fraction.__bool__(number)
-    if isinstance(number, complex):
-        return not complex.__bool__(number)
-    return not number
+
+def _descending(step: typing.Any, stop: typing.Any) -> bool:
+    """Tell once whether a count with a ``stop`` counts down.
+
+    The sign of a step of a built-in number type is read from its plain
+    value, so the ordering of a subclass is never asked. A number of
+    another type is compared with 0 once, here, and not again for every
+    value. A complex step raises the ``TypeError`` of that comparison, as
+    it always did with a ``stop``. Without a ``stop`` the direction is not
+    needed and nothing is compared.
+    """
+    if stop is None:
+        return False
+    descending: bool = _special.plain_number(step) < 0
+    return descending
 
 
 def _refuse_zero_step(step: typing.Any) -> typing.NoReturn:
@@ -123,12 +130,22 @@ def _refuse_zero_step(step: typing.Any) -> typing.NoReturn:
     )
 
 
-def _reached(value: typing.Any, step: typing.Any, stop: typing.Any) -> bool:
-    """Tell whether ``value`` is at or past ``stop`` in counting direction."""
+def _reached(value: typing.Any, descending: bool, stop: typing.Any) -> bool:
+    """Tell whether ``value`` is at or past ``stop`` in counting direction.
+
+    Args:
+        value: The value of the count, a ``start`` as it was passed in or
+            a value of the arithmetic of a caller's class included. One of
+            a built-in number type is compared as the plain value it
+            stores, read once here.
+        descending: Whether the count goes down, from ``_descending``.
+        stop: The bound as ``_count`` read it once, or None.
+    """
     if stop is None:
         return False
-    # A negative step counts down, so `stop` is the lower bound there.
-    reached: bool = value <= stop if step < 0 else value >= stop
+    value = _special.plain_number(value)
+    # A count down has `stop` as its lower bound.
+    reached: bool = value <= stop if descending else value >= stop
     return reached
 
 
@@ -207,11 +224,12 @@ def _float_count(
     exact_step: fractions.Fraction = _exact_fraction(step)
     if stop is not None and not exact_step:
         _refuse_zero_step(step)
+    descending: bool = exact_step < 0
     exact_stop: typing.Any = _exact_stop(stop)
     index: int = 0
     while True:
         exact: fractions.Fraction = exact_start + index * exact_step
-        if _reached(exact, exact_step, exact_stop):
+        if _reached(exact, descending, exact_stop):
             return
         item: float
         try:
@@ -225,14 +243,14 @@ def _float_count(
                 ) from None
             return
         # Rounding can lift a value below `stop` onto it.
-        if _reached(item, exact_step, stop):
+        if _reached(item, descending, stop):
             return
         if not index:
             # The first value is `start` as it was passed in: an int stays
             # an int and `-0.0` keeps its sign, as for `itertools.count`.
             # A stop that is only compared with the float can lie between
             # that float and `start`, so `start` itself is compared too.
-            if _reached(start, exact_step, stop):
+            if _reached(start, descending, stop):
                 return
             item = start
         yield item
@@ -310,8 +328,11 @@ def _decimal_digits(value: typing.Any) -> tuple[int, int] | None:
     Returns:
         For a finite ``Decimal`` its ``adjusted()`` and its exponent. For
         an int an upper bound of the first, from its bits, and 0. None for
-        every other value, which adds no digits to the exact value.
+        every other value, which adds no digits to the exact value. A
+        subclass is read as the plain value it stores, so its own methods
+        are not asked.
     """
+    value = _special.plain_number(value)
     if isinstance(value, decimal.Decimal):
         if not value.is_finite():
             return None
@@ -373,7 +394,7 @@ def _exact_decimal_item(
 
 
 def _decimal_count(
-    start: typing.Any, step: typing.Any, stop: typing.Any
+    start: typing.Any, step: typing.Any, stop: typing.Any, descending: bool
 ) -> collections.abc.Iterator[typing.Any]:
     """Count with a ``Decimal`` ``start`` or ``step``, in its arithmetic.
 
@@ -386,7 +407,7 @@ def _decimal_count(
     # caller, so that a float or a `Fraction` next to a `Decimal` is refused
     # by the operators before the first value, as it always was.
     _decimal_item(_wide_context(decimal.getcontext()), start, step, 0)
-    if _reached(start, step, stop):
+    if _reached(start, descending, stop):
         return
     yield start
     index: int = 1
@@ -400,7 +421,7 @@ def _decimal_count(
             bound: typing.Any = _exact_decimal_item(start, step, stop, index)
             if bound is None:
                 bound = _rounded_decimal_item(start, step, index)
-            if _reached(bound, step, stop):
+            if _reached(bound, descending, stop):
                 return
         # Rounded once, in the context of the caller, with its exponent
         # range, its traps and its flags. An underflow can round a value
@@ -408,38 +429,47 @@ def _decimal_count(
         item: typing.Any = _decimal_item(
             decimal.getcontext(), start, step, index
         )
-        if _reached(item, step, stop):
+        if _reached(item, descending, stop):
             return
         yield item
         index += 1
 
 
 def _generic_count(
-    start: typing.Any, step: typing.Any, stop: typing.Any
+    start: typing.Any, step: typing.Any, stop: typing.Any, descending: bool
 ) -> collections.abc.Iterator[typing.Any]:
     """Count in the arithmetic of the arguments, a ``Fraction`` for one.
 
-    The first value is computed and checked like every other one, and then
-    yielded as ``start`` itself.
+    ``start`` and ``step`` are plain ints and ``Fraction`` values here, so
+    the first value of the formula equals ``start`` exactly and is checked
+    like every other one.
     """
     index: int = 0
     while True:
         item: typing.Any = start + index * step
-        if _reached(item, step, stop):
+        if _reached(item, descending, stop):
             return
-        if not index:
-            # The first value is `start` as it was passed in, and not the
-            # sum that has the type of `step`. That sum can lie on the other
-            # side of `stop`, so `start` itself is compared as well.
-            if _reached(start, step, stop):
-                return
-            item = start
         yield item
         index += 1
 
 
+def _first_as_passed(
+    start: typing.Any, values: collections.abc.Iterator[typing.Any]
+) -> collections.abc.Iterator[typing.Any]:
+    """Yield ``start`` as it was passed in for the first of ``values``.
+
+    A count in the plain values of its arguments yields the first value as
+    ``start`` itself, as ``itertools.count`` does: an int stays an int, and
+    a subclass stays that subclass.
+    """
+    for _first in values:
+        yield start
+        break
+    yield from values
+
+
 def _additive_count(
-    start: typing.Any, step: typing.Any, stop: typing.Any
+    start: typing.Any, step: typing.Any, stop: typing.Any, descending: bool
 ) -> collections.abc.Iterator[typing.Any]:
     """Count by adding ``step`` again and again, as ``itertools.count`` does.
 
@@ -452,7 +482,7 @@ def _additive_count(
     counter: itertools.count[typing.Any] = itertools.count(start, step)
     while True:
         item: typing.Any = next(counter)
-        if _reached(item, step, stop):
+        if _reached(item, descending, stop):
             return
         yield item
 
@@ -497,8 +527,14 @@ def _has_builtin_arithmetic(value: object) -> bool:
 def _count(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[typing.Any]:
-    """Yield the values of ``acount``, in the arithmetic that fits them."""
+    """Yield the values of ``acount``, in the arithmetic that fits them.
+
+    The checks, the direction and the bound are read once, here: a
+    ``stop`` of a built-in number type is the plain value it stores, and
+    every value of the count is compared with that.
+    """
     _check_count_arguments(start, step, stop)
+    stop = _special.plain_number(stop)
     arithmetic: bool = _has_builtin_arithmetic(
         start
     ) and _has_builtin_arithmetic(step)
@@ -507,20 +543,28 @@ def _count(
         return _float_count(start, step, stop)
     if stop is not None and _is_zero(step):
         _refuse_zero_step(step)
+    descending: bool = _descending(step, stop)
     if not arithmetic:
-        return _additive_count(start, step, stop)
+        return _additive_count(start, step, stop, descending)
     if isinstance(start, int) and isinstance(step, int):
-        return _additive_count(start, step, stop)
+        return _additive_count(start, step, stop, descending)
     if isinstance(start, complex) or isinstance(step, complex):
         # Counted as `itertools.count` counts it, once both parts of `start`
         # and `step` are known to be finite. The product of the formula
         # leaves the float range where the sum does not: `2 * step` is
         # infinite for a step of `complex(1e308, 0)`, while `-1e308` plus
         # that step twice is `1e308`.
-        return _additive_count(start, step, stop)
+        return _additive_count(start, step, stop, descending)
+    # The built-in arithmetic in the plain values that the arguments
+    # store, so a subclass is never asked for its own methods.
+    plain_start: typing.Any = _special.plain_number(start)
+    plain_step: typing.Any = _special.plain_number(step)
+    values: collections.abc.Iterator[typing.Any]
     if isinstance(start, decimal.Decimal) or isinstance(step, decimal.Decimal):
-        return _decimal_count(start, step, stop)
-    return _generic_count(start, step, stop)
+        values = _decimal_count(plain_start, plain_step, stop, descending)
+    else:
+        values = _generic_count(plain_start, plain_step, stop, descending)
+    return _first_as_passed(start, values)
 
 
 def _counts_in_floats(start: typing.Any, step: typing.Any) -> bool:
@@ -591,7 +635,11 @@ async def acount(
     subclass gives of itself changes neither the values, nor the direction
     of the count, nor the check for a step of zero. A ``Fraction`` step
     next to a float is zero by its ratio, and any other step by the value
-    it stores, whatever its own ``__bool__`` says.
+    it stores, whatever its own ``__bool__`` says. Every argument of a
+    built-in number type, a subclass included, is read once, as the plain
+    value it stores, and the checks, the direction of the count, the
+    comparisons with ``stop`` and the sums of the built-in arithmetic use
+    that value, never the methods of the subclass.
 
     Another number whose class defines its own sums or products, a
     subclass of ``Decimal`` with an ``__add__`` of its own for one, and a

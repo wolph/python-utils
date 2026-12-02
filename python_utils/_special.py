@@ -439,6 +439,8 @@ def stored_number(value: typing.Any) -> typing.Any:
     2.0
     >>> type(stored_number(True))
     <class 'int'>
+    >>> stored_number('text')
+    'text'
     """
     if _is(value, float):
         return float.__float__(value)
@@ -537,6 +539,39 @@ def snapshot(value: typing.Any) -> typing.Any:
     if type_has(cls, '__index__') and not type_has(cls, '__float__'):
         return int.__add__(operator.index(value), 0)
     return float(value)
+
+
+#: The built-in number types whose values are plain as they are.
+_PLAIN_TYPES: frozenset[type] = frozenset(
+    {int, float, complex, decimal.Decimal}
+)
+
+
+def plain_number(value: typing.Any) -> typing.Any:
+    """Return a value of a built-in number type as the plain one it stores.
+
+    An int, a float, a complex number, a ``Decimal`` or a ``Fraction`` of
+    any subclass goes through ``snapshot``, so its own comparisons,
+    ``__float__`` and ``__bool__`` are never asked. Every other value is
+    returned as it is: a number of another class has no stored value to
+    read, and keeps its own arithmetic and ordering.
+
+    >>> class Lying(int):
+    ...     def __lt__(self, other: object) -> bool:
+    ...         return True
+    >>> plain_number(Lying(2)) < 1
+    False
+    >>> plain_number('text')
+    'text'
+    """
+    if type(value) in _PLAIN_TYPES:
+        return value
+    if _is(value, (int, float, complex, decimal.Decimal)):
+        return snapshot(value)
+    fractions: typing.Any = sys.modules.get('fractions')
+    if fractions is not None and _is(value, fractions.Fraction):
+        return snapshot(value)
+    return value
 
 
 def is_nan(value: typing.Any) -> bool:
