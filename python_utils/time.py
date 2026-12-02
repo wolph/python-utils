@@ -349,27 +349,36 @@ def _truncate_wall_clock(
     The distance to the naive epoch is counted in whole microseconds, so
     the result is exact for every datetime, in every local zone and on
     every platform. A result before the first datetime becomes that first
-    datetime. The ``fold`` of the input is put back on both, because it
-    selects the offset of an aware datetime in a repeated hour. Whether
-    the result is before the first datetime is settled with the operators
-    of the base classes, on plain values, and only where the subtraction of
-    the base class is the one that runs. A subtraction of a subclass is
-    called, and its result or its error stands.
+    datetime. Whether it is before the first datetime is settled with the
+    operators of the base classes, on plain values, and only where the
+    subtraction of the base class is the one that runs. A subtraction of a
+    subclass is called, and its result or its error stands.
+
+    An aware result keeps the UTC offset of the input, as a fixed zone,
+    also where its truncated wall time falls in a gap or a repeated hour of
+    the zone of the input, or on the other side of a transition. Where the
+    input has no offset, the result keeps its ``tzinfo``. The ``fold`` of
+    the input is put back on the result either way.
     """
     # Read from the fields the datetime stores: the `replace` of a subclass
     # can give another wall clock than the one its own sums use.
     wall_clock: datetime.datetime = _special.stored_wall_clock(timestamp)
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
+    result: datetime.datetime
     if (
         isinstance(remainder, datetime.timedelta)
         and _subtracts_as(datetime.datetime, timestamp, remainder)
         and _plain_timedelta(remainder)
         > datetime.datetime.__sub__(wall_clock, datetime.datetime.min)
     ):
-        return datetime.datetime.min.replace(
-            tzinfo=timestamp.tzinfo, fold=timestamp.fold
-        )
-    return (timestamp - remainder).replace(fold=timestamp.fold)
+        result = datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
+    else:
+        result = timestamp - remainder
+    offset: datetime.timedelta | None = datetime.datetime.utcoffset(timestamp)
+    if offset is None:
+        return result.replace(fold=timestamp.fold)
+    zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
+    return result.replace(tzinfo=zone, fold=timestamp.fold)
 
 
 def _check_precision(precision: datetime.timedelta) -> None:
@@ -460,7 +469,9 @@ def format_time(
 
     A datetime is truncated to ``precision`` on the wall clock it shows,
     whatever the local time zone is, read from the fields it stores. An
-    aware datetime keeps its offset:
+    aware datetime keeps its own UTC offset, also where the truncated wall
+    time falls in a gap or a repeated hour of its zone, or before a
+    transition of it:
 
     >>> hour = datetime.timedelta(hours=1)
     >>> format_time(datetime.datetime(2024, 6, 15, 13, 45, 30), hour)

@@ -25,8 +25,14 @@
   `'0001-01-01 00:00:00+00:00'`. Both occurrences of a repeated hour keep
   their own offset: for 02:45 on 2024-10-27 in `Europe/Amsterdam` a precision
   of one hour gives `'2024-10-27 02:00:00+02:00'` with `fold=0` and
-  `'2024-10-27 02:00:00+01:00'` with `fold=1`. The offset is the one the
-  `tzinfo` gives for the truncated wall time. Code that relied on the
+  `'2024-10-27 02:00:00+01:00'` with `fold=1`. The offset is the UTC
+  offset of the input, also where the truncated wall time falls in a gap
+  or a repeated hour of its zone or before a transition: 03:30 on
+  2024-10-27 in `Europe/Amsterdam`, which is `+01:00`, gives
+  `'2024-10-27 00:00:00+01:00'` for a precision of one day, and so the
+  result keeps the offset that the input was written with. A naive
+  datetime, one whose `tzinfo` gives no offset and one with a fixed offset
+  are written as before. Code that relied on the
   conversion to local time needs to call `astimezone()` first. A `datetime`
   subclass goes through the same arithmetic, so `format_time` no longer
   calls `timestamp()` or `fromtimestamp()` and an error from the operators
