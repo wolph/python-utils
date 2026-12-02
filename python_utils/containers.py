@@ -2407,6 +2407,18 @@ class UniqueList(list[HT]):
     The list and its membership can then disagree, and the list does not
     detect it.
 
+    An item or slice assignment of a value that equals the item it
+    replaces, but is another object, makes the new object the member. The
+    old item can change once it has left the list, and the stored object
+    is still found.
+
+    An error message writes the refused value without calling a method of
+    it. A `str` or a number reads as in 4.2.2, cut after 180 characters,
+    and a set of duplicates shows its first 8 items. Other builtin
+    scalars, `Decimal`, `Fraction`, the `datetime` classes and classes
+    read as their `repr`, containers item by item in at most 200
+    characters, and any other value by its type, as `<Spam object>`.
+
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
     >>> l.append(4)
