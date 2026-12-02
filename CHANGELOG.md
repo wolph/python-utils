@@ -137,7 +137,9 @@
     added `{'extra': {}}`. The test `test_logurud_keeps_explicit_extra`
     pinned the nested form and changes with it. Because the values are
     bound, a patcher of the core or of a class-body logger sees every one
-    of them and can redact it. The one key that `bind` cannot take,
+    of them and can redact it. A key of a `str` subclass is bound by the
+    text it stores, so the record holds a plain `str` key and the check
+    below holds for a key whose `__hash__` or `__eq__` lies. The one key that `bind` cannot take,
     `'_Logger__self'`, the name of its own first parameter after name
     mangling, is rejected: `l.info('x', extra={'_Logger__self': 1})` gave
     the record the extra `{'extra': {'_Logger__self': 1}}` in 4.2.2 and

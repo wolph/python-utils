@@ -2295,3 +2295,52 @@ def test_logurud_extra_that_cannot_be_bound(
         assert str(caught.value) == message
 
     assert records == []
+
+
+class _HookedKey(str):
+    """An ``extra`` key whose hash and comparisons lie and are recorded."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __hash__(self) -> int:
+        _HookedKey.calls.append('hash')
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        _HookedKey.calls.append('eq')
+        return False
+
+    def __str__(self) -> str:
+        _HookedKey.calls.append('str')
+        return 'spam'
+
+
+def test_logurud_extra_key_of_a_str_subclass(
+    records: list[typing.Any],
+) -> None:
+    """Bind an ``extra`` key by the text it stores (PR4-R9-4).
+
+    The key is copied to a plain ``str`` before the check for the reserved
+    names of ``bind``, so a key that hashes and compares as no other
+    string is still recognised, and no method of the key runs.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    # Building the two dictionaries hashes their keys, outside the call.
+    tenant: dict[str, int] = {_HookedKey('tenant'): 1}
+    reserved: dict[str, int] = {_HookedKey('_Logger__self'): 1}
+    _HookedKey.calls.clear()
+    MyClass.info('x', extra=tenant)
+    assert [record['extra'] for record in records] == [{'tenant': 1}]
+    assert [type(key) for key in records[0]['extra']] == [str]
+
+    with pytest.raises(TypeError) as caught:
+        MyClass.info('x', extra=reserved)
+    assert str(caught.value) == (
+        "extra key '_Logger__self' is the name of a parameter of the "
+        'loguru bind method and cannot be bound'
+    )
+    assert len(records) == 1
+    assert _HookedKey.calls == []
