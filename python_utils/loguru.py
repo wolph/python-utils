@@ -608,7 +608,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         The level is checked here, because `loguru` looks a level up among
         the ones it has seen before it checks the type: once level 20 has
         been logged it takes ``20.0`` as well. Only an ``int`` is looked
-        up among the `logging` levels.
+        up among the `logging` levels. An ``int`` or ``str`` subclass
+        counts by the value it stores, and none of its methods is called.
 
         Raises:
             TypeError: When ``level`` is not an ``int`` or a ``str``, also
@@ -627,10 +628,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 f'{type_name(supplied)}: {shown(supplied)}'
             )
 
-        name: int | str = supplied
+        # A plain copy of the stored level, so neither the lookup below
+        # nor `loguru` runs a method of an `int` or `str` subclass.
+        # `int.__add__` and `str.__str__` read the stored value on PyPy
+        # too, where `int.__int__` calls the subclass.
+        name: int | str
         if issubclass(type(supplied), int):
-            number: int = supplied
+            number: int = int.__add__(supplied, 0)
             name = _LEVEL_NAMES.get(number, number)
+        else:
+            name = str.__str__(supplied)
 
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(

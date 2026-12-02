@@ -1615,6 +1615,83 @@ def test_logurud_log_names_the_logging_levels(
     assert records[0]['level'].no == level
 
 
+class _HookedInt(int):
+    """An ``int`` level that records every method of it that runs."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __hash__(self) -> int:
+        _HookedInt.calls.append('hash')
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        _HookedInt.calls.append('eq')
+        return True
+
+    def __index__(self) -> int:
+        _HookedInt.calls.append('index')
+        return 40
+
+    def __int__(self) -> int:
+        _HookedInt.calls.append('int')
+        return 40
+
+    def __format__(self, spec: str) -> str:
+        _HookedInt.calls.append('format')
+        return 'hooked'
+
+
+class _HookedStr(str):
+    """A ``str`` level that records every method of it that runs."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __hash__(self) -> int:
+        _HookedStr.calls.append('hash')
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        _HookedStr.calls.append('eq')
+        return True
+
+    def __str__(self) -> str:
+        _HookedStr.calls.append('str')
+        return 'ERROR'
+
+
+@pytest.mark.parametrize(
+    ('level', 'name', 'number'),
+    [
+        (_HookedInt(20), 'INFO', 20),
+        (_HookedInt(25), 'Level 25', 25),
+        (_HookedStr('INFO'), 'INFO', 20),
+        (_HookedStr('WARNING'), 'WARNING', 30),
+    ],
+    ids=['int 20', 'int 25', 'str INFO', 'str WARNING'],
+)
+def test_logurud_log_uses_the_stored_level(
+    records: list[typing.Any], level: typing.Any, name: str, number: int
+) -> None:
+    """Log at the level that an ``int`` or ``str`` subclass stores (PR4-R9-3).
+
+    The level is copied to a plain ``int`` or ``str`` after its type is
+    checked, so neither the lookup of the ``logging`` level name nor
+    `loguru` runs a method of the subclass.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    _HookedInt.calls.clear()
+    _HookedStr.calls.clear()
+    MyClass().log(level, 'spam')
+    assert [(r['level'].name, r['level'].no) for r in records] == [
+        (name, number)
+    ]
+    assert _HookedInt.calls == []
+    assert _HookedStr.calls == []
+
+
 def test_logurud_log_keeps_the_level_errors_of_loguru() -> None:
     """Leave an ``int`` or ``str`` level that loguru rejects to loguru."""
 

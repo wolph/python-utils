@@ -161,8 +161,11 @@
   - `l.log(logging.INFO, 'x')` had the level name `'Level 20'` in 4.2.2 and
     has `'INFO'` now. The same goes for `DEBUG`, `WARNING`, `ERROR` and
     `CRITICAL`. Other numbers keep their anonymous `loguru` level, and the
-    name of a level is passed on as before. A level that is not an `int`
-    or a `str` now raises `TypeError` before `loguru` is called.
+    name of a level is passed on as before. A level of an `int` or `str`
+    subclass counts by the value it stores, where 4.2.2 let `loguru` look
+    it up through the `__hash__` and `__eq__` of the subclass, which could
+    find another level. A level that is not an `int` or a `str` now raises
+    `TypeError` before `loguru` is called.
     `l.log(20.0, 'x')` was passed on in 4.2.2, where `loguru` raised its
     own `TypeError` for it until level 20 had been logged once and logged
     the record under `'Level 20'` from then on, and did nothing at all
