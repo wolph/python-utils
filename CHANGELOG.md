@@ -113,7 +113,11 @@
     message that is not a string goes to `loguru` as the object it is, as
     before. A message object that comes with positional arguments raised
     the `ValueError` of `loguru` in 4.2.2, which cannot format an object,
-    and is now formatted under the same two rules from its `str()`. What
+    and is now formatted under the same two rules from its `str()`. The
+    type of the message decides and a string is looked at by its stored
+    text, so an object that only claims `str` as its `__class__` is such a
+    message object, and the `__contains__` of a `str` subclass does not
+    run. What
     the log method formats itself is converted with `str()` once, and
     formatted, only when `loguru` emits the record: with
     every sink at `INFO`, `l.debug('%s', value)` does not call

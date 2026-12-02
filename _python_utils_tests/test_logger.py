@@ -799,6 +799,56 @@ def test_logurud_formats_a_message_that_is_not_a_string(
     ]
 
 
+def _spam_template(self: object) -> str:
+    """Return a ``%`` template."""
+    return 'spam %s'
+
+
+#: A message class whose objects claim ``str`` as their ``__class__``.
+_ClaimsStr: type = type(
+    '_ClaimsStr', (), {'__class__': str, '__str__': _spam_template}
+)
+
+
+class _HookedMessage(str):
+    """A ``str`` message whose ``in`` lies and is recorded."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __contains__(self, item: object) -> bool:
+        _HookedMessage.calls.append('contains')
+        return False
+
+
+def test_logurud_message_kind_by_its_type(
+    records: list[typing.Any],
+) -> None:
+    """Choose the format of a message by its type and text (PR4-R9-6).
+
+    An object that claims ``str`` as its ``__class__`` is a message object,
+    formatted from its ``str()``. 4.2.2 forwarded it to `loguru`, which
+    raised ``ValueError``, and the check for a ``{`` then raised the
+    ``TypeError`` of ``in`` for it. A ``str`` subclass is looked at by its
+    stored text, without its ``__contains__``.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    message: typing.Any = _ClaimsStr()
+    assert isinstance(message, str)
+    _HookedMessage.calls.clear()
+    MyClass.info(message, 'eggs')
+    MyClass.info(_HookedMessage('{} and {}'), 'spam', 'eggs')
+    MyClass.info(_HookedMessage('{} and {}'), 'spam', 'eggs', extra={'a': 1})
+    assert [record['message'] for record in records] == [
+        'spam eggs',
+        'spam and eggs',
+        'spam and eggs',
+    ]
+    assert _HookedMessage.calls == []
+
+
 @pytest.mark.parametrize(
     ('message', 'args'),
     [

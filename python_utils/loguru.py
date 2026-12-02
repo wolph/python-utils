@@ -213,11 +213,16 @@ def _is_forwarded(
     """
     # The test of `_is_loguru_message`, written out because this runs on
     # every log call and a call costs as much as the test.
-    return (
-        exc_info is None
-        and not extra
-        and (not args or (isinstance(msg, str) and '{' in msg))
-    )
+    # The type and the stored text decide, not the `__class__` that
+    # `isinstance` asks for or the `__contains__` of a subclass (PR4-R9-6).
+    if exc_info is not None or extra:
+        return False
+
+    if not args:
+        return True
+
+    text: typing.Any = msg
+    return issubclass(type(text), str) and str.__contains__(text, '{')
 
 
 def _is_loguru_message(msg: object, args: tuple[object, ...]) -> bool:
@@ -235,7 +240,13 @@ def _is_loguru_message(msg: object, args: tuple[object, ...]) -> bool:
     Returns:
         ``True`` when the message and its arguments are for `loguru`.
     """
-    return not args or (isinstance(msg, str) and '{' in msg)
+    # The type and the stored text decide, not the `__class__` that
+    # `isinstance` asks for or the `__contains__` of a subclass (PR4-R9-6).
+    if not args:
+        return True
+
+    text: typing.Any = msg
+    return issubclass(type(text), str) and str.__contains__(text, '{')
 
 
 def _as_is(value: object) -> collections.abc.Callable[[], object]:
@@ -267,6 +278,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
 
     - A message with a ``{`` in it is a `loguru` message. Positional
       arguments are formatted into it with ``str.format``, by `loguru`.
+      A message counts as a string by its type, not by the ``__class__``
+      that it reports, and a ``str`` subclass by its stored text.
     - Any other message that comes with positional arguments is a `logging`
       message and is formatted with ``%``. As in `logging`, a single
       non-empty mapping is the operand itself, so
