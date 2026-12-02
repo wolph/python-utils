@@ -199,7 +199,11 @@ def sample(
 
     The rate is checked when the decorator is created. A number outside 0
     to 1, such as a percentage, raises ``ValueError`` and so does nan.
-    Anything that is not a number raises ``TypeError``.
+    Anything that is not a number raises ``TypeError``. The rate is read
+    once, as the plain number it stores, or as the float that its
+    ``__float__`` gives for a number of another type, and that number is
+    what each call is compared with. The comparisons of the rate itself are
+    never asked.
 
     >>> sample(50)
     Traceback (most recent call last):
@@ -207,18 +211,19 @@ def sample(
     ValueError: sample_rate must be a fraction between 0 and 1: 50
     """
     # An object that is no number can still order itself between 0 and 1,
-    # so its type is asked before the range.
-    if not _special.converts_as_number(sample_rate):
+    # so its type is asked before the range. The rate is then read once, as
+    # the plain number it stores or converts to, and the range check and
+    # every call compare that number: the ordering of the rate itself is
+    # never asked.
+    rate: typing.Any = None
+    if _special.converts_as_number(sample_rate):
+        with contextlib.suppress(TypeError, ValueError):
+            rate = _special.snapshot(sample_rate)
+    if rate is None:
         raise _rate_type_error(sample_rate)
-    try:
-        # A nan is asked for first: comparing a `Decimal` nan raises
-        # `decimal.InvalidOperation` in the default context.
-        usable: bool = (
-            not _special.is_nan(sample_rate) and 0 <= sample_rate <= 1
-        )
-    except TypeError:
-        raise _rate_type_error(sample_rate) from None
-    if not usable:
+    # A nan is asked for first: comparing a `Decimal` nan raises
+    # `decimal.InvalidOperation` in the default context.
+    if _special.is_nan(rate) or not 0 <= rate <= 1:
         raise ValueError(
             'sample_rate must be a fraction between 0 and 1: '
             f'{_special.describe(sample_rate)}'
@@ -232,7 +237,7 @@ def sample(
         @functools.wraps(function)
         def __sample(*args: _P.args, **kwargs: _P.kwargs) -> _T | None:
             """Run ``function`` with probability ``sample_rate``, else skip."""
-            if random.random() < sample_rate:
+            if random.random() < rate:
                 return function(*args, **kwargs)
             else:
                 _logger.debug(
