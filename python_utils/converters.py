@@ -71,39 +71,41 @@ def _is_text(input_: object) -> bool:
     return isinstance(input_, (str, bytes))
 
 
-#: What ``_int_input`` returns for text that the pattern does not match.
-_NO_MATCH: object = object()
+#: What ``to_int`` picks from text that the pattern does not match.
+_NO_MATCH: typing.Any = object()
 
 
-def _int_input(regexp: typing.Any, input_: object) -> object:
-    """Return the part of ``input_`` that ``to_int`` converts.
+def _match_value(match: typing.Any) -> typing.Any:
+    """Return the part of a match that ``to_int`` converts.
 
     That is the last group of the match, or the whole match without groups
-    or when the last group took no part, which is ``None``. Text that the
-    pattern does not match gives ``_NO_MATCH``. Everything else is converted
-    as it is: empty input that is no text or that the pattern cannot
-    search (4.2.2 did not search empty input, so the
-    conversion decided), and input that is no text without a match, such as
-    a ``bytearray``, as in 4.2.2.
+    or when the last group took no part, which is ``None``. ``to_int``
+    repeats these steps for non-empty input, because a call costs more
+    than they take.
     """
-    match: typing.Any
-    if input_:
-        match = regexp.search(input_)
-    elif _is_text(input_):
-        match = _search_empty(regexp, input_)
-        if match is _NOT_SEARCHED:
-            return input_
-    else:
-        return input_
-
-    # Any falsy result is a miss, as in 4.2.2, so a search object may
-    # report one with ``False`` as well as with ``None``.
-    if not match:
-        return _NO_MATCH if _is_text(input_) else input_
-
     groups: tuple[str | None, ...] = match.groups()
     last: str | None = groups[-1] if groups else None
     return match.group(0) if last is None else last
+
+
+def _int_empty_input(regexp: typing.Any, input_: object) -> typing.Any:
+    """Return what ``to_int`` converts for empty input.
+
+    Empty text is searched, and gives ``_NO_MATCH`` without a match. Empty
+    input that is no text or that the pattern cannot search is converted
+    as it is, because 4.2.2 did not search empty input, so the conversion
+    decided.
+    """
+    if not _is_text(input_):
+        return input_
+
+    match: object = _search_empty(regexp, input_)
+    if match is _NOT_SEARCHED:
+        return input_
+    elif not match:
+        return _NO_MATCH
+    else:
+        return _match_value(match)
 
 
 def to_int(
@@ -238,7 +240,24 @@ def to_int(
         raise TypeError(f'unknown argument for regexp parameter: {shown}')
 
     try:
-        picked: typing.Any = _int_input(regexp, input_) if regexp else input_
+        picked: typing.Any
+        match: typing.Any
+        if not regexp:
+            picked = input_
+        elif not input_:
+            picked = _int_empty_input(regexp, input_)
+        elif match := regexp.search(input_):
+            # The steps of ``_match_value``, inlined for the common case.
+            groups: tuple[str | None, ...] = match.groups()
+            last: str | None = groups[-1] if groups else None
+            picked = match.group(0) if last is None else last
+        else:
+            # Any falsy result is a miss, as in 4.2.2, so a search object
+            # may report one with ``False`` as well as with ``None``. Input
+            # that is no text, such as a ``bytearray``, is converted as it
+            # is, as in 4.2.2.
+            picked = _NO_MATCH if _is_text(input_) else input_
+
         if picked is _NO_MATCH or picked is None:
             return default
         else:
@@ -387,13 +406,6 @@ def to_float(
         return default
 
 
-#: The numbers that ``to_unicode`` and ``to_str`` write with ``str()``
-#: without checking for bytes-like input, which no ``int`` or ``float`` is.
-#: An ``isinstance`` test never hashes the type of the input, which a set
-#: lookup would (review CVF-R9-3).
-_PLAIN_NUMBERS: tuple[type[int], type[float]] = (int, float)
-
-
 def to_unicode(
     input_: _aliases.StringTypes,
     encoding: str = 'utf-8',
@@ -423,13 +435,17 @@ def to_unicode(
     '12'
     """
     # The common cases skip the checks below: ``str()`` of a plain ``str``
-    # is the same object, and a plain number is never bytes-like.
+    # is the same object, and a plain number is never bytes-like. The
+    # annotation names text, but any object arrives here. The types are
+    # compared by identity, because hashing a type, as a set lookup would,
+    # runs the code of its metaclass (review CVF-R9-3).
+    value: typing.Any = input_
     if type(input_) is str:
         return input_
     elif type(input_) is bytes:
         return input_.decode(encoding, errors)
-    elif isinstance(input_, _PLAIN_NUMBERS):
-        return str(input_)
+    elif type(value) is int or type(value) is float:
+        return str(value)
     elif isinstance(input_, bytes):
         input_ = input_.decode(encoding, errors)
     elif isinstance(input_, (bytearray, memoryview)):
@@ -467,13 +483,15 @@ def to_str(
     b'12'
     """
     # The common cases skip the checks below: a plain ``bytes`` is returned
-    # as it is, and a plain ``str`` or number is encoded as text.
+    # as it is, and a plain ``str`` or number is encoded as text. The types
+    # are compared by identity, as in ``to_unicode``.
+    value: typing.Any = input_
     if type(input_) is bytes:
         return input_
     elif type(input_) is str:
         return input_.encode(encoding, errors)
-    elif isinstance(input_, _PLAIN_NUMBERS):
-        return str(input_).encode(encoding, errors)
+    elif type(value) is int or type(value) is float:
+        return str(value).encode(encoding, errors)
     elif isinstance(input_, (bytearray, memoryview)):
         return bytes(input_)
 

@@ -3121,3 +3121,22 @@ def test_numbers_of_an_unhashable_class(
     result: object = call()
     assert result == expected
     assert type(result) is type(expected)
+
+
+@pytest.mark.parametrize(
+    ('regexp', 'expected'),
+    [
+        pytest.param(r'(\d*)', 5, id='empty group'),
+        pytest.param(r'x?', 5, id='empty match without groups'),
+        pytest.param(r'(x)?', 5, id='group that took no part'),
+    ],
+)
+def test_to_int_empty_text_that_the_pattern_matches(
+    regexp: str, expected: int
+) -> None:
+    """Test a pattern that matches empty text.
+
+    The match of empty text is empty, which ``int()`` rejects, so the
+    default comes back, as in 4.2.2, which did not search empty text.
+    """
+    assert converters.to_int('', 5, regexp=regexp) == expected
