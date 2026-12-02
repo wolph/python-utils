@@ -1864,12 +1864,17 @@ def test_logurud_new_keeps_the_error_of_int_with_init() -> None:
         Number([1])
 
 
+def refuse_int() -> int:
+    """Raise the ``TypeError`` of a value that is no number."""
+    raise TypeError('no int for you')
+
+
 class Unconvertible:
     """An object whose conversion to ``int`` raises ``TypeError``."""
 
     def __int__(self) -> int:
-        """Refuse the conversion from Python code."""
-        raise TypeError('no int for you')
+        """Refuse the conversion from Python code, in a frame of its own."""
+        return refuse_int()
 
 
 def test_logurud_new_keeps_the_error_of_a_conversion_method() -> None:
