@@ -365,6 +365,10 @@
   longer so on any version, as it already was on 3.10 and 3.11. Without a
   timeout, or with an infinite one, the generator still runs in the task
   of the consumer.
+- Count a `timedelta` subclass in `timedelta_to_seconds` and
+  `delta_to_seconds` by the days, seconds and microseconds it stores, the
+  fields its own sums use. A subclass whose `seconds` property said `7`
+  for `timedelta(seconds=2)` gave `7` in 4.2.2 and now gives `2`.
 
 ## 4.2.2 - 2026-11-13
 
