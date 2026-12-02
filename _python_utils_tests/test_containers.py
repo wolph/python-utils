@@ -6453,3 +6453,205 @@ def test_unique_list_insert_through_a_base_that_fails_after_the_write() -> (
     values.failing = False
     values.insert(0, 3)
     assert list(base.__iter__(values)) == [1, 2, 3]
+
+
+class WaywardListMixin(list[typing.Any]):
+    """A list base whose writes do something else than they are asked to.
+
+    ``clear`` keeps the first item, ``pop`` returns ten times the item it
+    removes, ``__init__`` stores 0 first, an item assignment writes at
+    position 0, a deletion deletes the last item, ``append`` appends the
+    value twice and ``reverse`` appends 99 after reversing. With
+    ``failing`` set, every write raises after it is done.
+    """
+
+    failing: bool = False
+
+    def done(self) -> None:
+        """Raise after a write, when asked to."""
+        if vars(self).get('failing'):
+            raise OSError('written, then failed')
+
+    def __init__(self, *args: typing.Any) -> None:
+        """Start with 0."""
+        super().__init__(*args)
+        list.append(self, 0)
+
+    def clear(self) -> None:
+        """Remove every item but the first."""
+        list.__delitem__(self, slice(1, None))
+        self.done()
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Remove the item and return ten times its value."""
+        value: typing.Any = super().pop(index)
+        self.done()
+        return value * 10
+
+    @typing.overload
+    def __setitem__(
+        self, indices: typing.SupportsIndex, values: typing.Any
+    ) -> None:
+        """Overload: an integer index."""
+
+    @typing.overload
+    def __setitem__(
+        self, indices: slice, values: collections.abc.Iterable[typing.Any]
+    ) -> None:
+        """Overload: a slice."""
+
+    def __setitem__(
+        self, indices: typing.SupportsIndex | slice, values: typing.Any
+    ) -> None:
+        """Write at position 0, or at the start for a slice."""
+        if isinstance(indices, slice):
+            items: list[typing.Any] = list(values)
+            list.__setitem__(self, slice(0, len(items)), items)
+        else:
+            list.__setitem__(self, 0, values)
+
+        self.done()
+
+    def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
+        """Delete the last item."""
+        list.__delitem__(self, -1)
+        self.done()
+
+    def append(self, value: typing.Any) -> None:
+        """Append the value twice."""
+        list.append(self, value)
+        list.append(self, value)
+        self.done()
+
+    def reverse(self) -> None:
+        """Reverse and append 99."""
+        super().reverse()
+        list.append(self, 99)
+        self.done()
+
+
+class WaywardUniqueList(containers.UniqueList[typing.Any], WaywardListMixin):
+    """A unique list whose list base writes its own way."""
+
+
+def wayward(*values: int) -> WaywardUniqueList:
+    """Return a wayward list that stores 0 and the values."""
+    created: WaywardUniqueList = WaywardUniqueList(on_duplicate='raise')
+    base: type[list[typing.Any]] = list
+    base.extend(created, values)
+    vars(created)['_set'] = set(base.__iter__(created))
+    return created
+
+
+#: A write to ``wayward(1, 2, 3)``, which stores ``[0, 1, 2, 3]``, and the
+#: items the list stores after it.
+WAYWARD_WRITES: dict[
+    str,
+    tuple[
+        collections.abc.Callable[[WaywardUniqueList], object],
+        list[int],
+    ],
+] = {
+    'clear': (lambda values: values.clear(), [0]),
+    'pop': (lambda values: values.pop(1), [0, 2, 3]),
+    'assign': (lambda values: values.__setitem__(2, 9), [9, 1, 2, 3]),
+    'assign slice': (
+        lambda values: values.__setitem__(slice(2, 4), [8, 9]),
+        [8, 9, 2, 3],
+    ),
+    'delete': (lambda values: values.__delitem__(1), [0, 1, 2]),
+    'delete slice': (
+        lambda values: values.__delitem__(slice(0, 2)),
+        [0, 1, 2],
+    ),
+    'remove': (lambda values: values.remove(1), [0, 1, 2]),
+    'reverse': (lambda values: values.reverse(), [3, 2, 1, 0, 99]),
+}
+
+
+@pytest.mark.parametrize('failing', [False, True], ids=['returns', 'raises'])
+@pytest.mark.parametrize('write', WAYWARD_WRITES)
+def test_unique_list_membership_follows_a_wayward_list_base(
+    write: str, failing: bool
+) -> None:
+    """Take the membership from what the base wrote (R9-CONTAINER-01)."""
+    # The membership followed the arguments of the write or what the base
+    # returned, not what the base did: `clear` emptied it while 0 stayed,
+    # `pop` released 10 instead of 1, an assignment released the item at
+    # the position it was asked for. On the exceptional exit of the base
+    # the membership was not updated at all (R9C-R3-01).
+    change: collections.abc.Callable[[WaywardUniqueList], object]
+    stored: list[int]
+    change, stored = WAYWARD_WRITES[write]
+    values: WaywardUniqueList = wayward(1, 2, 3)
+    values.failing = failing
+    if failing:
+        with pytest.raises(OSError, match='written, then failed'):
+            change(values)
+    else:
+        change(values)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == stored
+    assert member_ids(values) == sorted(map(id, stored))
+
+
+def test_unique_list_pop_through_a_base_returns_what_it_returns() -> None:
+    """Return what the base returns and release what left the list."""
+    values: WaywardUniqueList = wayward(1, 2, 3)
+    popped: int = values.pop()
+
+    assert popped == 30
+    assert sorted(vars(values)['_set']) == [0, 1, 2]
+    values.insert(0, 3)
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [3, 0, 1, 2]
+
+
+def test_unique_list_init_through_a_base() -> None:
+    """Make what the ``__init__`` of a base stores a member."""
+    values: WaywardUniqueList = WaywardUniqueList(on_duplicate='raise')
+
+    assert list(values) == [0]
+    assert sorted(vars(values)['_set']) == [0]
+    values.insert(1, 5)
+    values.__init__(on_duplicate='raise')
+    assert list(values) == [0]
+    assert sorted(vars(values)['_set']) == [0]
+    with pytest.raises(ValueError, match='Duplicate value: 0'):
+        values.insert(0, 0)
+
+
+def test_unique_list_append_through_a_base_that_duplicates() -> None:
+    """Put the list back when a base stores the appended value twice."""
+    values: WaywardUniqueList = wayward(1)
+    members: set[typing.Any] = vars(values)['_set']
+    with pytest.raises(ValueError, match='Duplicate value: 5'):
+        values.append(5)
+
+    assert list(values) == [0, 1]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [0, 1]
+
+
+def test_unique_list_append_takes_back_a_value_that_cannot_enter() -> None:
+    """Take an appended value back when its second hash raises."""
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(1, 2)
+    members: set[typing.Any] = vars(values)['_set']
+    with pytest.raises(RuntimeError, match='after the first'):
+        values.append(HashingOnce())
+
+    assert list(values) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2]
+
+
+def test_unique_list_reverse() -> None:
+    """Reverse like a list and keep the members."""
+    values: containers.UniqueList[int] = containers.UniqueList(
+        1, 2, 3, on_duplicate='raise'
+    )
+    values.reverse()
+
+    assert values == [3, 2, 1]
+    assert sorted(vars(values)['_set']) == [1, 2, 3]

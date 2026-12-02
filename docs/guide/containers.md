@@ -118,7 +118,14 @@ the `set` does after the write, as in 4.2.2: when the items cannot be taken
 out of it, the `set` is built again from the items the list keeps, and when
 that fails as well it stays as it was. An item whose `__hash__` or `__eq__`
 method changes the list while one of them writes it, or answers otherwise
-during the write than before it, is not supported. The list and its internal
+during the write than before it, is not supported.
+
+A list base after `UniqueList` in the bases, a mixin between it and `list`
+with a write of its own, still gets that write through `super()`. The
+internal `set` then follows what really left and entered the list, compared
+by identity, whether the base returns or raises. When it cannot, because an
+item that entered cannot be hashed or the list holds a duplicate, the list
+and the `set` of before the write are put back and the error is raised. The list and its internal
 `set` can then disagree, and `UniqueList` does not detect it.
 
 ## `SliceableDeque` — a deque you can slice
