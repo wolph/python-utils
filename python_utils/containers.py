@@ -2509,31 +2509,29 @@ class UniqueList(list[HT]):
         """
         Sorts the list in place and keeps the membership in sync.
 
-        The list is empty while it is sorted, and a sort ends with the
-        items it started with: what a key function adds to the list or
-        removes from it in the meantime is discarded. The membership set
-        does see those changes, so the set of the moment the sort started
-        is put back when the sort ends with the same items, whether it
-        succeeded or not.
+        The list is empty while `list.sort` sorts it, and so is the
+        membership: a stand-in set takes its place, so a key function sees
+        no members and what it adds goes to the stand-in. A sort ends with
+        the items it started with, what a key function adds to the list
+        or removes from it is discarded, and the membership set of the
+        moment the sort started is put back, the same object with the same
+        members, whether the sort succeeded or not. It is not built again
+        from the items, which would hash them, and that can fail for an
+        item that changed after it was added.
 
-        That set is a copy and is not built again from the items, which
-        would hash them, and that can fail for an item that changed after
-        it was added. A list base after this class can change the items
-        in its own `sort`, however. When the list holds other objects
-        after the sort than before it, the set is built from the items
-        that the list stores, read through the `__iter__` of `list`
-        itself, and installed once it is complete. When that build raises,
-        its error is passed on, the list stays sorted and the membership is
-        the set of the moment the sort started. It then disagrees with the
-        list, which an item whose hash breaks in the list causes and which
-        is not supported.
+        When the list holds other objects after the sort than before it,
+        which an interpreter that keeps what a key function adds, or a
+        list base after this class with a `sort` of its own, can cause,
+        the membership follows what left and entered the list, compared by
+        identity, as for every write of such a base, see `_through_base`.
+        When that fails, the list and the membership of before the sort
+        are put back and the error is raised.
 
-        `reverse` is read before the membership is copied, because reading
-        it can run code as well: the `__bool__` or `__index__` method of
-        the object that was passed. What that method does to the list
-        happens before the sort and stays. The interpreter reads it, on a
-        list of two numbers, so it accepts and refuses the same objects as
-        the `sort` of a list.
+        `reverse` is read before the sort, because reading it can run code
+        as well: the `__bool__` or `__index__` method of the object that
+        was passed. What that method does to the list happens before the
+        sort and stays. The interpreter reads it, on a list of two numbers,
+        so it accepts and refuses the same objects as the `sort` of a list.
 
         Args:
             key (Callable[[HT], typing.Any] | None, optional): Returns the
@@ -2541,24 +2539,65 @@ class UniqueList(list[HT]):
             reverse (bool, optional): Sort in descending order. Defaults to
                 False.
         """
-        probe: list[int] = [0, 1]
-        probe.sort(reverse=reverse)
-        descending: bool = probe[0] == 1
-        base: type[list[HT]] = list
-        # Held until the end, so that the identities of the items stay
-        # theirs.
-        before: list[HT] = list(base.__iter__(self))
-        members: set[HT] = self._set.copy()
-        sort: typing.Any = super().sort
+        descending: bool
+        if reverse is True or reverse is False:
+            descending = reverse
+        else:
+            probe: list[int] = [0, 1]
+            probe.sort(reverse=reverse)
+            descending = probe[0] == 1
+
+        if self._base_defines('sort'):
+            parent: typing.Any = super()
+            self._through_base(
+                lambda: parent.sort(key=key, reverse=descending)
+            )
+            return
+
+        before: list[HT] = _LIST_COPY(self)
+        members: set[HT] = self._set
+        standin: set[HT] = set()
+        self._set = standin
         try:
-            sort(key=key, reverse=descending)
-        finally:
-            after: list[HT] = list(base.__iter__(self))
+            vars(list)['sort'](self, key=key, reverse=descending)
+        except BaseException as error:
+            self._sorted(before, members, standin, error)
+            raise
+
+        self._sorted(before, members, standin, None)
+
+    def _sorted(
+        self,
+        before: list[HT],
+        members: set[HT],
+        standin: set[HT],
+        error: BaseException | None,
+    ) -> None:
+        """
+        Puts the membership back after `list.sort`, see `sort`.
+
+        Nothing was added through this class while the list was sorted when
+        the stand-in set is still in place and empty, and the length is
+        the one of before. `list.sort` then holds the same objects as
+        before, and the membership set of before is put back without
+        looking at them. Otherwise the membership follows the change of the
+        storage, see `_settle_base`.
+
+        Args:
+            before (list[HT]): The stored items before the sort.
+            members (set[HT]): The membership set before the sort.
+            standin (set[HT]): The set that took its place.
+            error (BaseException | None): The error of the sort, if any.
+        """
+        if (
+            self._set is standin
+            and not standin
+            and vars(list)['__len__'](self) == len(before)
+        ):
             self._set = members
-            if collections.Counter(map(id, after)) != collections.Counter(
-                map(id, before)
-            ):
-                self._set = set(after)
+            return
+
+        self._settle_base(before, members, members, False, error)
 
     def _find_duplicates(
         self,
