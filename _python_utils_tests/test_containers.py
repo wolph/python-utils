@@ -10,6 +10,7 @@ import datetime
 import decimal
 import fractions
 import functools
+import itertools
 import operator
 import pickle
 import sys
@@ -7727,3 +7728,72 @@ def test_policy_and_cast_messages_run_no_hook() -> None:
         containers.CastedDict(typing.cast(typing.Any, value), None)
     assert str(error.value).endswith(f'<{RecordingHooks.__qualname__} object>')
     assert calls == []
+
+
+@pytest.mark.parametrize('on_duplicate', ['ignore', 'raise'])
+def test_unique_list_sort_with_a_key_that_appends_a_member(
+    on_duplicate: containers.OnDuplicate,
+) -> None:
+    """Sort as 4.2.2 does when a key function appends a member."""
+    # The membership stays in place while the list is sorted, so the key
+    # function finds 1 and the append is ignored or refused, and the sort
+    # succeeds.
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate=on_duplicate
+    )
+    seen: list[bool] = []
+
+    def key(item: int) -> int:
+        """Record the membership of 1 and append it."""
+        seen.append(1 in values)
+        with contextlib.suppress(ValueError):
+            values.append(1)
+        return item
+
+    values.sort(key=key)
+
+    assert values == [1, 2, 3]
+    assert seen == [True, True, True]
+    assert sorted(vars(values)['_set']) == [1, 2, 3]
+
+
+def test_unique_list_sort_with_a_key_that_refills_the_list() -> None:
+    """Put the members back when a key function replaced all of them."""
+    values: containers.UniqueList[int] = containers.UniqueList(3, 1, 2)
+    members: set[int] = vars(values)['_set']
+
+    def key(item: int) -> int:
+        """Clear the list and fill it with as many other values."""
+        values.clear()
+        values.extend([7, 8, 9])
+        return item
+
+    with pytest.raises(ValueError, match='list modified during sort'):
+        values.sort(key=key)
+
+    assert values == [1, 2, 3]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2, 3]
+
+
+def test_unique_list_sort_with_a_key_that_replaces_the_membership() -> None:
+    """Put the membership set back when a key function installed another."""
+    # A slice assignment installs a new membership set, so the set of
+    # before is no longer in place when the sort ends.
+    values: containers.UniqueList[int] = containers.UniqueList(
+        3, 1, 2, on_duplicate='raise'
+    )
+    members: set[int] = vars(values)['_set']
+    numbers: collections.abc.Iterator[int] = itertools.count(9)
+
+    def key(item: int) -> int:
+        """Assign a new value to a slice of the list the sort emptied."""
+        values[0:0] = [next(numbers)]
+        return item
+
+    with pytest.raises(ValueError, match='list modified during sort'):
+        values.sort(key=key)
+
+    assert values == [1, 2, 3]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2, 3]

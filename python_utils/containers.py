@@ -1113,6 +1113,17 @@ _LIST_COPY: collections.abc.Callable[[list[typing.Any]], list[typing.Any]] = (
     list.copy
 )
 _LIST_SETITEM: typing.Any = vars(list)['__setitem__']
+_LIST_GETITEM: typing.Any = vars(list)['__getitem__']
+_LIST_DELITEM: typing.Any = vars(list)['__delitem__']
+_LIST_LEN: collections.abc.Callable[[list[typing.Any]], int] = vars(list)[
+    '__len__'
+]
+_LIST_APPEND: typing.Any = list.append
+_LIST_INSERT: typing.Any = list.insert
+_LIST_POP: typing.Any = list.pop
+_LIST_CLEAR: typing.Any = list.clear
+_LIST_REVERSE: typing.Any = list.reverse
+_LIST_SORT: typing.Any = list.sort
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
 _DEQUE_LEN: collections.abc.Callable[[collections.deque[typing.Any]], int] = (
@@ -3051,15 +3062,17 @@ class UniqueList(list[HT]):
         """
         Sorts the list in place and keeps the membership in sync.
 
-        The list is empty while `list.sort` sorts it, and so is the
-        membership: a stand-in set takes its place, so a key function sees
-        no members and what it adds goes to the stand-in. A sort ends with
-        the items it started with, what a key function adds to the list
-        or removes from it is discarded, and the membership set of the
-        moment the sort started is put back, the same object with the same
-        members, whether the sort succeeded or not. It is not built again
-        from the items, which would hash them, and that can fail for an
-        item that changed after it was added.
+        The list is empty while `list.sort` sorts it, and a sort ends with
+        the items it started with: what a key function adds to the list or
+        removes from it is discarded. The membership set stays in place
+        while the list is sorted, as in 4.2.2, so a key function that asks
+        `v in l` gets the answer of before the sort. It does see the
+        changes of such a key function, so the members of the moment the
+        sort started are put back when the sort ends, in the same set
+        object, whether the sort succeeded or not. They come from a copy
+        taken before the sort and are not built again from the items,
+        which would hash them, and that can fail for an item that changed
+        after it was added.
 
         When the list holds other objects after the sort than before it,
         which an interpreter that keeps what a key function adds, or a
@@ -3098,48 +3111,46 @@ class UniqueList(list[HT]):
 
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
-        standin: set[HT] = set()
-        self._set = standin
+        saved: set[HT] = members.copy()
         try:
-            vars(list)['sort'](self, key=key, reverse=descending)
+            _LIST_SORT(self, key=key, reverse=descending)
         except BaseException as error:
-            self._sorted(before, members, standin, error)
+            self._sorted(before, members, saved, error)
             raise
 
-        self._sorted(before, members, standin, None)
+        self._sorted(before, members, saved, None)
 
     def _sorted(
         self,
         before: list[HT],
         members: set[HT],
-        standin: set[HT],
+        saved: set[HT],
         error: BaseException | None,
     ) -> None:
         """
         Puts the membership back after `list.sort`, see `sort`.
 
-        Nothing was added through this class while the list was sorted when
-        the stand-in set is still in place and empty, and the length is
-        the one of before. `list.sort` then holds the same objects as
-        before, and the membership set of before is put back without
-        looking at them. Otherwise the membership follows the change of the
-        storage, see `_settle_base`.
+        When the membership set is still in place and the list holds as
+        many items as before, `list.sort` left the same objects in it, and
+        the set gets the members of before back if a key function changed
+        them. The comparison with the copy finds every member by identity
+        first, so it calls no `__eq__` of an item that did not change.
+        Otherwise the membership follows the change of the storage, see
+        `_settle_base`.
 
         Args:
             before (list[HT]): The stored items before the sort.
             members (set[HT]): The membership set before the sort.
-            standin (set[HT]): The set that took its place.
+            saved (set[HT]): A copy of its members before the sort.
             error (BaseException | None): The error of the sort, if any.
         """
-        if (
-            self._set is standin
-            and not standin
-            and vars(list)['__len__'](self) == len(before)
-        ):
-            self._set = members
+        if self._set is members and _LIST_LEN(self) == len(before):
+            if len(members) != len(saved) or members != saved:
+                members.clear()
+                members.update(saved)
             return
 
-        self._settle_base(before, members, members, False, error)
+        self._settle_base(before, members, saved, False, error)
 
     def _find_duplicates(
         self,

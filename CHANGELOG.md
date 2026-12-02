@@ -207,13 +207,11 @@
   with, so `sort` now puts the membership of that moment back when it ends:
   `99 in l` is `False` and the value can be appended. A key function that
   calls `l.clear()` left a list of three items that reported none of them
-  as a member, and they now stay members. The membership set of that moment
-  is put back as it is and not built again from the items, so a subclass
+  as a member, and they now stay members. The members of that moment are
+  put back from a copy and not built again from the items, so a subclass
   with its own `__iter__` and items that can no longer be hashed do not
-  change it. While the list is sorted it is empty, and so is its
-  membership now: a key function that asks `v in l` gets `False`, where
-  4.2.2 answered from the membership of the items that the sort had taken
-  out. A list base after `UniqueList` whose own `sort` changes the items,
+  change them. A key function still sees the membership of before the sort
+  while the list is sorted, as in 4.2.2. A list base after `UniqueList` whose own `sort` changes the items,
   by appending after the sort for example, leaves other objects in the
   list. The membership then follows what left and entered the list,
   compared by identity, so only the items that entered are hashed. When
