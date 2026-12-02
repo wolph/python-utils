@@ -283,10 +283,11 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
       raises.
     - ``extra`` is bound to the record with ``bind(**extra)``, so the
       patchers of the core and of a logger from the class body see every
-      value. A key with the name of a parameter of ``bind`` itself, which
-      is ``_Logger__self``, cannot be passed that way and raises
-      ``TypeError`` before anything is logged. So does an ``extra`` that
-      is not a mapping, or a key of it that is not a ``str``.
+      value. A key with the name of a parameter of ``bind`` itself that a
+      keyword can reach, which is ``_Logger__self``, cannot be passed that
+      way and raises ``TypeError`` before anything is logged. So does an
+      ``extra`` that is not a mapping, or a key of it that is not a
+      ``str``.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
       level of the same name, so ``log(logging.INFO, ...)`` is an ``INFO``
@@ -611,7 +612,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
 
         Raises:
             TypeError: When ``level`` is not an ``int`` or a ``str``, also
-                when no sink would take the record.
+                when no sink would take the record. The message shows the
+                level without running any code of it.
         """
         # The annotation is a promise of the caller, the check is for the
         # rest. A bool is an int here, as it is for `logging`, and `loguru`

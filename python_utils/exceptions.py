@@ -52,7 +52,8 @@ def raise_exception(
 
     Raises:
         TypeError: When ``exception_class`` is not a ``BaseException``
-            subclass.
+            subclass, by its real class. The message shows the value
+            without running any code of it.
     """
     # The annotation is a promise of the caller, the check is for the rest.
     # The type of the value decides, not the `__class__` that it reports,

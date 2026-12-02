@@ -812,7 +812,14 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     environment variable is set and not empty, as it is in a Cygwin or
     mintty terminal that hands the process pipes. A process with neither
     gets the default. A ``tput`` that does not answer within a second
-    counts as no answer.
+    counts as no answer, and so does one that prints more than 64 bytes,
+    which is killed as soon as they arrive. ``tput`` is started by its
+    absolute path, found only in the absolute directories of ``PATH``, with
+    the bare extensions of ``PATHEXT`` on Windows.
+
+    An IPython notebook gets ``(79, 24)``. It is only looked for when
+    ``IPython`` was imported already, as it is in a notebook, so the call
+    imports nothing.
 
     A size counts only when its width and its height are both positive,
     whichever source it comes from. The column is taken off only when
