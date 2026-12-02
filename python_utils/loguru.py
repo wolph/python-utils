@@ -138,7 +138,8 @@ def _bind_extra(target: loguru.Logger, extra: object) -> loguru.Logger:
     patcher of the core or of ``target`` sees every one of them and can
     redact it. A key with the name of a parameter of ``bind`` itself
     cannot be passed that way, and no public `loguru` API adds a value
-    before those patchers run, so such a key is rejected.
+    before those patchers run, so such a key is rejected. A key of a
+    ``str`` subclass is bound by the text it stores (PR4-R9-4).
 
     Args:
         target: The `loguru` logger.
@@ -162,15 +163,18 @@ def _bind_extra(target: loguru.Logger, extra: object) -> loguru.Logger:
     mapping: collections.abc.Mapping[object, object] = typing.cast(
         collections.abc.Mapping[object, object], extra
     )
-    pairs: dict[object, object] = dict(mapping.items())
+    # A list, so no key is hashed before it is a plain `str`.
+    pairs: list[tuple[object, object]] = list(mapping.items())
     # One lookup, so the names are those of the method that is called.
     bind: collections.abc.Callable[..., loguru.Logger] = target.bind
     reserved: frozenset[str] = _bind_parameters(bind)
     values: dict[str, object] = {}
-    for key, value in pairs.items():
+    for key, value in pairs:
         if not issubclass(type(key), str):
             raise TypeError(f'extra key {shown(key)} is not a str')
-        name: str = typing.cast(str, key)
+        # The stored text, so the check and `bind` see the same name and
+        # no `__hash__` or `__eq__` of a `str` subclass runs.
+        name: str = str.__str__(typing.cast(str, key))
         if name in reserved:
             raise TypeError(
                 f'extra key {shown(name)} is the name of a parameter of '
