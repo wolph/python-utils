@@ -289,7 +289,14 @@
   rest is read and dropped, and a `tput` that prints more is killed at
   once: a wrapper that printed 50 MB and then slept kept 4.2.2 reading
   until it ended, and is stopped after the first bytes now, with no file
-  in between that it could fill.
+  in between that it could fill. The limit holds to the byte
+  (R9-PIPE-01): the end of the reading is signalled through a pipe of its
+  own, so a `tput` that prints 65 bytes and waits is killed at once, and
+  the output that `tput` wrote before it ended is read without waiting
+  for a descendant. On Windows, which cannot wait for two pipes, the
+  signal is a token in the output pipe and the check lags by 15 bytes at
+  most. One deadline of one second covers the signal and the wait for
+  the reader.
   4.2.2 started `tput` by its bare name, which Windows looks up in the
   working directory before `PATH`, as an empty, `.` or relative entry of
   `PATH` does on any platform: with `PATH=.:/usr/bin` and a `tput` in the

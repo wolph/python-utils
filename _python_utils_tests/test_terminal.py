@@ -53,6 +53,7 @@ class FakeTerminal:
         tput_status: The exit status of a ``tput`` process that answers.
         processes: The ``tput`` processes that were started.
         pipes: The ``(read, write)`` descriptors of every ``os.pipe``.
+        duplicates: The descriptors that ``os.dup`` made.
         closed: The descriptors that were closed through ``os.close``.
         ttys: The standard file descriptors for which ``os.isatty`` is true.
     """
@@ -69,6 +70,7 @@ class FakeTerminal:
         self.tput_status: int = 0
         self.processes: list[FakeProcess] = []
         self.pipes: list[tuple[int, int]] = []
+        self.duplicates: list[int] = []
         self.closed: list[int] = []
         self.ttys: set[int] = set()
 
@@ -221,6 +223,7 @@ def fake(
     real_open: collections.abc.Callable[..., int] = os.open
     real_close: collections.abc.Callable[[int], None] = os.close
     real_pipe: collections.abc.Callable[[], tuple[int, int]] = os.pipe
+    real_dup: collections.abc.Callable[[int], int] = os.dup
 
     def fake_open(
         path: typing.Any, *args: typing.Any, **kwargs: typing.Any
@@ -249,6 +252,12 @@ def fake(
         fake_terminal.pipes.append(pair)
         return pair
 
+    def fake_dup(fd: int) -> int:
+        """Duplicate a real descriptor and record the copy."""
+        duplicate: int = real_dup(fd)
+        fake_terminal.duplicates.append(duplicate)
+        return duplicate
+
     fcntl: types.ModuleType = types.ModuleType('fcntl')
     fcntl.__dict__['ioctl'] = fake_terminal.ioctl
     termios: types.ModuleType = types.ModuleType('termios')
@@ -270,16 +279,22 @@ def fake(
     monkeypatch.setattr(os, 'open', fake_open)
     monkeypatch.setattr(os, 'close', fake_close)
     monkeypatch.setattr(os, 'pipe', fake_pipe)
+    monkeypatch.setattr(os, 'dup', fake_dup)
     monkeypatch.setattr(subprocess, 'Popen', fake_terminal.popen)
     monkeypatch.delattr(ctypes, 'windll', raising=False)
     return fake_terminal
 
 
 def assert_pipes_closed(fake: FakeTerminal) -> None:
-    """Check that both ends of every pipe were closed once."""
+    """Check that both ends of every pipe were closed once.
+
+    So was every copy of a descriptor, which the token of a shared pipe
+    is written through (R9-PIPE-01).
+    """
     assert fake.pipes
     assert sorted(fake.closed) == sorted(
-        descriptor for pair in fake.pipes for descriptor in pair
+        [descriptor for pair in fake.pipes for descriptor in pair]
+        + fake.duplicates
     )
 
 
@@ -425,26 +440,32 @@ def test_tput_that_hangs_behind_pipes_is_given_up(
     assert process.timeouts == [1.0, 1.0]
 
 
+@pytest.mark.parametrize('shared', [False, True], ids=['control', 'shared'])
 def test_tput_answers_through_a_pipe(
-    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, shared: bool
 ) -> None:
     """Read the answer of ``tput`` from a pipe that is never awaited.
 
     ``communicate`` read pipes until their end, which a descendant of
     ``tput`` that inherits them can hold off, so the answer of a ``tput``
     that had exited was given up after two timeouts (PR4-R4-03). The
-    output goes to a pipe that a thread reads up to a byte that the
-    parent writes once ``tput`` has ended, never to a file (PR4-R6-02).
+    output goes to a pipe that a thread reads up to a signal that the
+    parent gives once ``tput`` has ended, never to a file (PR4-R6-02).
     Standard input and error go to ``DEVNULL``, the process is waited for
-    once, and both ends of the pipe are closed.
+    once, and both ends of every pipe are closed. The signal is a control
+    pipe of its own, or a token in the output pipe where the two share
+    one, so every second pipe is a control pipe in the first mode
+    (R9-PIPE-01).
     """
+    monkeypatch.setattr(terminal, '_SHARED_PIPE', shared)
     monkeypatch.setitem(sys.modules, 'fcntl', None)
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
     assert terminal.get_terminal_size() == (99, 40)
     assert len(fake.processes) == 2
-    for process, (_, writer) in zip(fake.processes, fake.pipes, strict=True):
+    outputs: list[tuple[int, int]] = fake.pipes if shared else fake.pipes[::2]
+    for process, (_, writer) in zip(fake.processes, outputs, strict=True):
         assert process.options['stdin'] == subprocess.DEVNULL
         assert process.options['stderr'] == subprocess.DEVNULL
         assert process.stdout == writer
@@ -917,15 +938,28 @@ def test_tput_whose_reader_does_not_start(
     assert_pipes_closed(fake)
 
 
-@pytest.mark.parametrize('failing', ['os.urandom', 'threading.Thread'])
+@pytest.mark.parametrize(
+    ('failing', 'shared'),
+    [
+        ('os.urandom', True),
+        ('threading.Thread', True),
+        ('threading.Thread', False),
+        ('os.pipe', False),
+    ],
+)
 def test_tput_whose_reader_cannot_be_made(
-    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, failing: str
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+    shared: bool,
 ) -> None:
     """Close both ends of the pipe when the reader fails (PR4-R7-02).
 
     The pipe was opened before the reader made its token and its thread,
     outside the cleanup, so a failure there left both descriptors open on
-    every call. No ``tput`` is started without a reader.
+    every call. No ``tput`` is started without a reader. The control pipe
+    is the last thing that a reader makes, so a failure to open it leaves
+    nothing else open (R9-PIPE-01).
     """
     import threading
 
@@ -934,7 +968,17 @@ def test_tput_whose_reader_cannot_be_made(
 
     module_name, name = failing.split('.')
     module: types.ModuleType = {'os': os, 'threading': threading}[module_name]
-    monkeypatch.setattr(module, name, fail)
+    if failing == 'os.pipe':
+        opened: collections.abc.Callable[[], tuple[int, int]] = os.pipe
+
+        def open_once() -> tuple[int, int]:
+            monkeypatch.setattr(os, 'pipe', fail)
+            return opened()
+
+        monkeypatch.setattr(os, 'pipe', open_once)
+    else:
+        monkeypatch.setattr(module, name, fail)
+    monkeypatch.setattr(terminal, '_SHARED_PIPE', shared)
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
@@ -979,7 +1023,8 @@ def test_tput_whose_reader_fails_to_finish(
     The reader wrote its token and waited for its thread before it closed
     the read end or handed it to the thread, so an error in either step
     left the read end open for good. The thread closes it now, once the
-    pipe ends.
+    pipe ends. A token that cannot be written now counts as a reading
+    that did not end in time (R9-PIPE-01).
     """
     import threading
     import time
@@ -999,6 +1044,10 @@ def test_tput_whose_reader_fails_to_finish(
     if failing == 'join':
         monkeypatch.setattr(threading.Thread, 'join', join)
     else:
+        # The token is written in the shared mode only, by a thread that
+        # is waited for until the deadline (R9-PIPE-01).
+        monkeypatch.setattr(terminal, '_SHARED_PIPE', True)
+        monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.05)
         monkeypatch.setattr(os, 'write', write)
 
     without_ioctl(monkeypatch)
@@ -1007,7 +1056,11 @@ def test_tput_whose_reader_fails_to_finish(
     assert terminal.get_terminal_size() == (79, 24)
     deadline: float = time.monotonic() + REAL_TIMEOUT
     while not all(
-        descriptor in fake.closed for pair in fake.pipes for descriptor in pair
+        descriptor in fake.closed
+        for descriptor in [
+            *(descriptor for pair in fake.pipes for descriptor in pair),
+            *fake.duplicates,
+        ]
     ):
         assert time.monotonic() < deadline
         time.sleep(0.01)
@@ -1041,6 +1094,8 @@ def test_tput_whose_output_does_not_end(
             os.close(other_reader)
 
     monkeypatch.setattr(reader_class, 'finish', finish_elsewhere)
+    # Only a shared pipe takes the token (R9-PIPE-01).
+    monkeypatch.setattr(terminal, '_SHARED_PIPE', True)
     monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.05)
     without_ioctl(monkeypatch)
     fake.ttys = {0}
@@ -1058,17 +1113,26 @@ def test_tput_whose_output_does_not_end(
     )
 
 
-def pipe_reader(limit: int) -> tuple[typing.Any, int]:
-    """Return a ``_PipeReader`` on a new pipe, and the write end."""
+def pipe_reader(limit: int, shared: bool) -> tuple[typing.Any, int]:
+    """Return a ``_PipeReader`` on a new pipe, and the write end.
+
+    ``shared`` picks the signal in the output pipe, a token, over a
+    control pipe of its own (R9-PIPE-01).
+    """
     reader_end, writer_end = os.pipe()
-    reader: typing.Any = vars(terminal)['_PipeReader'](reader_end, limit)
+    reader: typing.Any = vars(terminal)['_PipeReader'](
+        reader_end, limit, shared
+    )
     return reader, writer_end
 
 
 def test_pipe_reader_keeps_the_limit_and_drains_the_rest() -> None:
-    """Hold no more than the limit, read the rest, kill once (PR4-R6-02)."""
+    """Hold no more than the limit, read the rest, kill once (PR4-R6-02).
+
+    A shared pipe is read up to the token (R9-PIPE-01).
+    """
     killed: list[bool] = []
-    reader, writer = pipe_reader(4)
+    reader, writer = pipe_reader(4, True)
     reader.start(lambda: killed.append(True))
     os.write(writer, b'12345' * 100_000)
     assert reader.finish(writer)
@@ -1087,7 +1151,7 @@ def test_pipe_reader_finds_a_token_across_reads(split: int) -> None:
     of the token is output when the rest does not follow, and what comes
     after the token is not read as output.
     """
-    reader, writer = pipe_reader(64)
+    reader, writer = pipe_reader(64, True)
     token: bytes = reader.token
     reader.start(lambda: None)
     first: bytes = b'13' + token[:1] + b'2' + token[:split]
@@ -1110,13 +1174,21 @@ def test_pipe_reader_finds_a_token_across_reads(split: int) -> None:
     os.close(writer)
 
 
-def test_pipe_reader_that_never_started() -> None:
-    """Close the read end of a reader that has no thread."""
-    reader, writer = pipe_reader(64)
+@pytest.mark.parametrize('shared', [False, True], ids=['control', 'shared'])
+def test_pipe_reader_that_never_started(shared: bool) -> None:
+    """Close the read ends of a reader that has no thread.
+
+    The control pipe is closed as well (R9-PIPE-01).
+    """
+    reader, writer = pipe_reader(64, shared)
     assert not reader.finish(writer)
     os.close(writer)
-    with pytest.raises(OSError):
-        os.fstat(reader.descriptor)
+    descriptors: list[int] = [reader.descriptor]
+    if not shared:
+        descriptors += reader.control
+    for descriptor in descriptors:
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
 
 
 def test_pipe_reader_that_is_given_up() -> None:
@@ -1127,7 +1199,7 @@ def test_pipe_reader_that_is_given_up() -> None:
     closes the read end itself once its read returns, at the end of the
     pipe.
     """
-    reader, writer = pipe_reader(64)
+    reader, writer = pipe_reader(64, True)
     other_reader, other_writer = os.pipe()
     reader.start(lambda: None)
     assert not reader.finish(other_writer)
@@ -1145,12 +1217,355 @@ def test_pipe_reader_that_fails() -> None:
     """Count a read that fails as no output."""
     reader_end, writer_end = os.pipe()
     # The write end of a pipe cannot be read.
-    reader: typing.Any = vars(terminal)['_PipeReader'](writer_end, 64)
+    reader: typing.Any = vars(terminal)['_PipeReader'](writer_end, 64, True)
     reader.start(lambda: None)
     reader.thread.join(REAL_TIMEOUT)
     assert reader.failed
     assert not reader.finish(writer_end)
     os.close(reader_end)
+
+
+#: A token without a repeated byte, so that no part of it overlaps another.
+TOKEN: bytes = b'ABCDEFGHIJKLMNOP'
+
+MODES: dict[str, typing.Any] = {
+    'argnames': 'shared',
+    'argvalues': [False, True],
+    'ids': ['control', 'shared'],
+}
+
+
+def known_token(size: int) -> bytes:
+    """Return the first ``size`` bytes of ``TOKEN``, as ``os.urandom``."""
+    return TOKEN[:size]
+
+
+def use_mode(monkeypatch: pytest.MonkeyPatch, shared: bool) -> None:
+    """Pick the signal of ``_capture`` and a known token (R9-PIPE-01)."""
+    monkeypatch.setattr(terminal, '_SHARED_PIPE', shared, raising=False)
+    monkeypatch.setattr(os, 'urandom', known_token)
+
+
+#: A helper that prints one byte more than the limit and then waits.
+ONE_OVER: str = """
+import sys, time
+sys.stdout.buffer.write(b'1' * 65)
+sys.stdout.flush()
+time.sleep(30)
+"""
+
+
+@pytest.mark.parametrize(**MODES)
+def test_capture_stops_one_byte_over_the_limit(
+    monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """Kill a helper at 65 bytes of output at once (R9-PIPE-01).
+
+    The last 15 bytes of the output waited for the next read, because
+    they could be the start of the token, so 65 bytes counted as 50 and
+    the helper ran into its timeout instead of being stopped. A control
+    pipe makes every byte output, and a shared pipe holds back only a
+    part that really starts the token.
+    """
+    import time
+
+    use_mode(monkeypatch, shared)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 5.0)
+    started: float = time.monotonic()
+    with pytest.raises(ValueError, match='more than 64 bytes'):
+        capture(ONE_OVER)
+
+    assert time.monotonic() - started < 2.5
+
+
+@pytest.mark.parametrize(**MODES)
+@pytest.mark.parametrize(
+    'output', [b'132\n', b'1' * 63 + b'\n', b''], ids=['answer', '64', 'none']
+)
+def test_capture_of_a_helper_that_writes_and_exits(
+    monkeypatch: pytest.MonkeyPatch, shared: bool, output: bytes
+) -> None:
+    """Keep every byte that a helper wrote before it exited (R9-PIPE-01)."""
+    use_mode(monkeypatch, shared)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
+    code: str = f'import sys; sys.stdout.buffer.write({output!r})'
+    assert capture(code) == output
+
+
+def test_capture_does_not_wait_for_a_descendant_on_a_shared_pipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Take the answer before the descendant ends, with a token too."""
+    import signal
+    import time
+
+    use_mode(monkeypatch, True)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
+    pid_file: pathlib.Path = tmp_path / 'descendant.pid'
+    started: float = time.monotonic()
+    try:
+        assert capture(DESCENDANT, str(pid_file)) == b'132\n'
+        assert time.monotonic() - started < REAL_TIMEOUT / 2
+    finally:
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+@pytest.mark.parametrize('ended', [False, True], ids=['open', 'ended'])
+def test_pipe_reader_with_the_signal_before_the_output(ended: bool) -> None:
+    """Read the queued output when the control pipe is ready first.
+
+    The signal comes once the child has ended, so whatever the child
+    wrote is in the pipe already and is read without waiting for more,
+    up to the end of the pipe when that comes (R9-PIPE-01).
+    """
+    reader, writer = pipe_reader(64, False)
+    reader.close_control_writer()
+    os.write(writer, b'132\n')
+    if ended:
+        os.close(writer)
+    reader.start(lambda: None)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    assert bytes(reader.data) == b'132\n'
+    assert reader.finish(writer)
+    if not ended:
+        os.close(writer)
+
+
+def test_pipe_reader_up_to_the_end_of_the_output() -> None:
+    """End the reading at the end of the pipe, before any signal."""
+    reader, writer = pipe_reader(64, False)
+    reader.start(lambda: None)
+    os.write(writer, b'132\n')
+    os.close(writer)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    assert bytes(reader.data) == b'132\n'
+    assert reader.finish(writer)
+
+
+def test_pipe_reader_without_output_yet() -> None:
+    """Read nothing, without waiting, from a pipe that holds nothing."""
+    reader, writer = pipe_reader(64, False)
+    os.set_blocking(reader.descriptor, False)
+    assert not reader.read_available()
+    assert reader.total == 0
+    assert not reader.finish(writer)
+    os.close(writer)
+
+
+def test_pipe_reader_stops_reading_at_the_deadline() -> None:
+    """Give up on queued output that the deadline cuts short."""
+    reader, writer = pipe_reader(64, False)
+    reader.deadline = 0.0
+    reader.close_control_writer()
+    os.write(writer, b'132\n')
+    reader.start(lambda: None)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.cut_short
+    assert reader.total == 0
+    assert not reader.finish(writer)
+    os.close(writer)
+
+
+def test_pipe_reader_with_a_control_pipe_holds_the_limit() -> None:
+    """Hold no more than the limit and kill once, to the byte (R9-PIPE-01).
+
+    After the signal the queued output is only read up to the overflow,
+    which decides the answer already.
+    """
+    killed: list[bool] = []
+    reader, writer = pipe_reader(4, False)
+    reader.start(lambda: killed.append(True))
+    os.write(writer, b'12345' * 100_000)
+    assert reader.finish(writer)
+    os.close(writer)
+    assert bytes(reader.data) == b'1234'
+    assert reader.overflow
+    assert killed == [True]
+
+
+def test_pipe_reader_with_a_control_pipe_that_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Count a pipe that cannot be made non-blocking as no output."""
+
+    def fail(descriptor: int, blocking: bool) -> None:
+        raise OSError(9, 'Bad file descriptor')
+
+    reader, writer = pipe_reader(64, False)
+    monkeypatch.setattr(os, 'set_blocking', fail)
+    reader.start(lambda: None)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.failed
+    assert not reader.finish(writer)
+    os.close(writer)
+
+
+def wait_for(condition: collections.abc.Callable[[], bool]) -> None:
+    """Wait until ``condition`` holds, ``REAL_TIMEOUT`` seconds at most."""
+    import time
+
+    deadline: float = time.monotonic() + REAL_TIMEOUT
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_pipe_reader_lags_less_than_a_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hold back only an end of the output that starts the token.
+
+    That end is ``len(token) - 1`` bytes at most, which is as far as the
+    overflow check of a shared pipe can lag, and it counts as output as
+    soon as the next byte shows that it is not the token (R9-PIPE-01).
+    """
+    monkeypatch.setattr(os, 'urandom', known_token)
+    killed: list[bool] = []
+    reader, writer = pipe_reader(16, True)
+    reader.start(lambda: killed.append(True))
+    os.write(writer, b'12' + TOKEN[:15])
+    wait_for(lambda: reader.total + len(reader.pending) == 17)
+    assert (reader.total, reader.pending) == (2, TOKEN[:15])
+    assert killed == []
+    os.write(writer, b'Z')
+    wait_for(lambda: bool(killed))
+    assert reader.total == 18
+    assert reader.finish(writer)
+    os.close(writer)
+    assert bytes(reader.data) == b'12' + TOKEN[:14]
+    assert killed == [True]
+
+
+def test_tput_that_stops_on_the_start_of_the_token(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep output that ends like the start of the token (R9-PIPE-01).
+
+    The token follows it, and the output before the token is the answer,
+    which is no number here. Every descriptor is closed.
+    """
+    use_mode(monkeypatch, True)
+    reader_class: typing.Any = vars(terminal)['_PipeReader']
+    readers: list[typing.Any] = []
+    real_init: collections.abc.Callable[..., None] = reader_class.__init__
+
+    def init(self: typing.Any, *args: typing.Any) -> None:
+        real_init(self, *args)
+        readers.append(self)
+
+    monkeypatch.setattr(reader_class, '__init__', init)
+    without_ioctl(monkeypatch)
+    fake.ttys = {0}
+    fake.tput = (b'13' + TOKEN[:15], b'40\n')
+    assert terminal.get_terminal_size() == (79, 24)
+    assert bytes(readers[0].data) == b'13' + TOKEN[:15]
+    assert not fake.processes[0].killed
+    assert_pipes_closed(fake)
+
+
+def test_pipe_reader_that_stops_on_the_start_of_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Time out on output that ends like the start of the token.
+
+    The token goes to another pipe, so the reading does not end in time
+    and the thread gets the read end. At the end of the pipe it keeps the
+    bytes it held back as output and closes the read end (R9-PIPE-01).
+    """
+    use_mode(monkeypatch, True)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.05)
+    reader, writer = pipe_reader(64, True)
+    reader.start(lambda: None)
+    os.write(writer, b'13' + TOKEN[:15])
+    wait_for(lambda: reader.total + len(reader.pending) == 17)
+    other_reader, other_writer = os.pipe()
+    try:
+        assert not reader.finish(other_writer)
+    finally:
+        os.close(other_writer)
+        os.close(other_reader)
+
+    assert reader.abandoned
+    os.close(writer)
+    reader.thread.join(REAL_TIMEOUT)
+    assert bytes(reader.data) == b'13' + TOKEN[:15]
+    with pytest.raises(OSError):
+        os.fstat(reader.descriptor)
+
+
+def test_pipe_reader_bounds_a_token_write_by_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop waiting for a token write at the deadline (R9-PIPE-01).
+
+    The token was written before the timed wait for the thread, so a
+    pipe that did not take it held the parent without a limit. One
+    deadline covers the write and the wait now.
+    """
+    import threading
+    import time
+
+    monkeypatch.setattr(os, 'urandom', known_token)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.2)
+    released: threading.Event = threading.Event()
+    real_write: collections.abc.Callable[[int, bytes], int] = os.write
+
+    def write(descriptor: int, data: bytes) -> int:
+        if data == TOKEN:
+            released.wait(5.0)
+            raise OSError(32, 'Broken pipe')
+        return real_write(descriptor, data)
+
+    reader, writer = pipe_reader(64, True)
+    reader.start(lambda: None)
+    monkeypatch.setattr(os, 'write', write)
+    started: float = time.monotonic()
+    try:
+        assert not reader.finish(writer)
+        assert time.monotonic() - started < 2.0
+    finally:
+        released.set()
+        os.close(writer)
+
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    with pytest.raises(OSError):
+        os.fstat(reader.descriptor)
+
+
+def test_pipe_reader_whose_signal_thread_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close the copy of the write end when no thread can write the token."""
+    import threading
+
+    duplicates: list[int] = []
+    real_dup: collections.abc.Callable[[int], int] = os.dup
+
+    def dup(descriptor: int) -> int:
+        duplicates.append(real_dup(descriptor))
+        return duplicates[-1]
+
+    def fail(self: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    reader, writer = pipe_reader(64, True)
+    reader.start(lambda: None)
+    monkeypatch.setattr(os, 'dup', dup)
+    monkeypatch.setattr(threading.Thread, 'start', fail)
+    with pytest.raises(RuntimeError):
+        reader.finish(writer)
+
+    (duplicate,) = duplicates
+    with pytest.raises(OSError):
+        os.fstat(duplicate)
+    assert reader.abandoned
+    os.close(writer)
+    reader.thread.join(REAL_TIMEOUT)
+    with pytest.raises(OSError):
+        os.fstat(reader.descriptor)
 
 
 @pytest.mark.parametrize(
