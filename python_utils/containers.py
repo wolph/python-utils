@@ -397,6 +397,11 @@ _CLASS_NAMESPACE: types.GetSetDescriptorType = vars(type)['__dict__']
 #: The descriptor that gives the method resolution order of a class, for
 #: the same reason.
 _CLASS_MRO: types.GetSetDescriptorType = vars(type)['__mro__']
+#: The number of items that a deque stores, read without the `__len__` of a
+#: subclass.
+_DEQUE_LEN: collections.abc.Callable[[collections.deque[typing.Any]], int] = (
+    collections.deque.__len__
+)
 
 
 def _class_chain(klass: type) -> tuple[type, ...]:
@@ -2622,7 +2627,9 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         """
         Removes and returns the item at the given index. Only supports the
         first and the last item, each by its positive and its negative
-        index: 0 or `-len(self)`, and `len(self) - 1` or -1.
+        index: 0 or `-len(self)`, and `len(self) - 1` or -1. The length is
+        the number of items the deque stores, whatever a `__len__` of a
+        subclass reports.
 
         Args:
             index (int, optional): The index of the item to remove. Defaults to
@@ -2647,9 +2654,14 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             2
         """
         position: int = operator.index(index)
-        if position in {0, -len(self)}:
+        # The length that the deque stores, not one that a `__len__` of a
+        # subclass reports: an index of the first or the last item has to
+        # address that item in the storage, which `popleft` and `pop`
+        # remove.
+        length: int = _DEQUE_LEN(self)
+        if position == 0 or position == -length:
             return super().popleft()
-        elif position in {-1, len(self) - 1}:
+        elif position == -1 or position == length - 1:
             return super().pop()
         else:
             raise IndexError(

@@ -168,7 +168,12 @@
   `list.pop` does, and an object with an `__index__` method is accepted.
   `pop(-3)` on that deque, the negative index of the first item, raised
   `IndexError` and now returns `10`. Every other integer still raises the
-  documented `IndexError`.
+  documented `IndexError`. The first and the last item are found by the
+  number of items the deque stores, not by a length that a `__len__` of a
+  subclass reports: with a subclass that reports a length of 2 and stores
+  `[10, 20, 30, 40]`, `pop(1)` removed 40 in 4.2.2 and now raises
+  `IndexError`, `pop(-4)` and `pop(3)` raised `IndexError` and now remove
+  10 and 40, and `pop(-2)` still raises `IndexError`.
 - Raise `IndexError` for an index beyond the index size in a
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the

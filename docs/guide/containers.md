@@ -141,6 +141,9 @@ A list or tuple has to hold the same items in the same order. A `set` or
 `frozenset` is equal when the deque holds the same items and none of them
 twice, so `SliceableDeque([1, 1, 2]) == {1, 2}` is `False`. A slice keeps the
 `maxlen` of the deque it was taken from. `pop(index)` only removes the first
-or the last item, and raises `IndexError` for an index in between.
+or the last item, and raises `IndexError` for an index in between. The first
+and the last item are found by the number of items the deque stores, so a
+subclass whose `__len__` reports another length does not change which item
+`pop` removes.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.
