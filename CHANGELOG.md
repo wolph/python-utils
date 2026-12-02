@@ -108,7 +108,10 @@
   returns `(inf, 8)`, the largest prefix. `scale_1024(float('nan'), 9)`
   raised a `ValueError` about integers and now raises
   `ValueError: cannot scale nan`, as `decimal.Decimal('NaN')` and
-  `decimal.Decimal('sNaN')` do where they raised `decimal.InvalidOperation`. `scale_1024(decimal.Decimal('1E-400'),
+  `decimal.Decimal('sNaN')` do where they raised `decimal.InvalidOperation`.
+  A subclass of `Decimal` is copied into a plain `Decimal` first, so the nan
+  test and the conversion read the same number and its own `is_nan` or
+  `__float__` is not called. `scale_1024(decimal.Decimal('1E-400'),
   9)` raised `ValueError: math domain error` and now returns `(0.0, 0)`.
   Text and bytes are still no numbers, although `float()` reads them:
   `scale_1024('2048', 3)` raised `TypeError` in 4.2.2 and still does, now

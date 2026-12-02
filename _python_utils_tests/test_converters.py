@@ -2798,3 +2798,22 @@ def test_remap_compares_fraction_bounds_as_numbers() -> None:
     assert _remap(decimal.Decimal('0.5'), Equal(0), Equal(1), 0, 100) == (
         decimal.Decimal('50.0')
     )
+
+
+class _NanSaying(decimal.Decimal):
+    """A Decimal that calls itself nan whatever its value."""
+
+    def is_nan(self) -> bool:
+        return True
+
+
+def test_scale_1024_reads_a_decimal_subclass_once() -> None:
+    """Test a Decimal subclass for nan on its snapshot (CVF-R9-2, R2).
+
+    ``scale_1024`` asked the caller's ``is_nan`` and converted the number
+    with ``float()`` afterwards, two reads that can disagree. 4.2.2 never
+    asked ``is_nan`` and scaled the number.
+    """
+    assert _scale_1024(_NanSaying('2048'), 3) == (2.0, 1)
+    with pytest.raises(ValueError, match=r'^cannot scale nan$'):
+        _scale_1024(_NanSaying('NaN'), 3)
