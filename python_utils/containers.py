@@ -244,6 +244,184 @@ def _chain(error: BaseException, failure: BaseException) -> None:
     _CONTEXT.__set__(error, failure)
 
 
+def _identity_delta(
+    before: list[HT], after: list[HT]
+) -> tuple[list[HT], list[HT]]:
+    """
+    Compares two states of a list by the identity of their items.
+
+    Only `id` is called, so no method of an item runs. An object that a
+    list holds twice counts twice.
+
+    Args:
+        before (list[HT]): The items before a write.
+        after (list[HT]): The items after it.
+
+    Returns:
+        tuple[list[HT], list[HT]]: The items that left the list and the
+            items that entered it.
+    """
+    pending: dict[int, list[HT]] = {}
+    item: HT
+    for item in before:
+        pending.setdefault(id(item), []).append(item)
+
+    entered: list[HT] = []
+    for item in after:
+        waiting: list[HT] | None = pending.get(id(item))
+        if waiting:
+            waiting.pop()
+        else:
+            entered.append(item)
+
+    left: list[HT] = [item for waiting in pending.values() for item in waiting]
+    return left, entered
+
+
+def _strict_members(items: list[HT]) -> set[HT]:
+    """
+    Builds the membership of the given items, which have to be unique.
+
+    Args:
+        items (list[HT]): The stored items.
+
+    Returns:
+        set[HT]: A new set of the items.
+
+    Raises:
+        ValueError: If two of the items are equal.
+    """
+    members: set[HT] = set()
+    item: HT
+    for item in items:
+        if item in members:
+            raise ValueError(f'Duplicate value: {item}')
+
+        members.add(item)
+
+    return members
+
+
+def _lenient_members(
+    items: list[HT],
+) -> tuple[set[HT], BaseException | None]:
+    """
+    Builds the membership of the items that stay after a removal.
+
+    A removal keeps its result whatever happens here, as in 4.2.2. An
+    item whose `__hash__` or `__eq__` raises is left out: every lookup of
+    it hashes it and raises the same way, so leaving it out cannot be
+    seen. An interruption that is not an `Exception`, such as
+    `KeyboardInterrupt`, leaves its item out as well and is returned, so
+    that the caller installs the membership before it passes it on.
+
+    Args:
+        items (list[HT]): The stored items.
+
+    Returns:
+        tuple[set[HT], BaseException | None]: A new set of the items that
+            could be added, and the first interruption, if any.
+    """
+    members: set[HT] = set()
+    interrupt: BaseException | None = None
+    item: HT
+    for item in items:
+        found: BaseException | None = _added(members, item)
+        if interrupt is None:
+            interrupt = found
+
+    return members, interrupt
+
+
+def _added(members: set[HT], item: HT) -> BaseException | None:
+    """
+    Adds an item to a set unless its `__hash__` or `__eq__` raises.
+
+    Args:
+        members (set[HT]): The set to add to.
+        item (HT): The item to add.
+
+    Returns:
+        BaseException | None: An interruption that is not an `Exception`,
+            which the caller passes on later, or None. The error of an
+            `Exception` only leaves the item out.
+    """
+    try:
+        members.add(item)
+    except Exception:
+        return None
+    except BaseException as interrupt:
+        return interrupt
+
+    return None
+
+
+def _reconciled(
+    saved: set[HT],
+    left: list[HT],
+    entered: list[HT],
+    after: list[HT],
+    removal: bool,
+) -> tuple[set[HT], BaseException | None]:
+    """
+    Derives the membership after a write from the change of the storage.
+
+    The objects that left are taken out of a copy of the membership of
+    before the write, and the objects that entered are added, each after
+    a check that it is not a duplicate. Nothing else is hashed.
+
+    When an object that left cannot be taken out, because its hash raises
+    or changed after it was added, the membership is built from the
+    stored items instead: leniently for a removal, see
+    `_lenient_members`, and strictly otherwise, see `_strict_members`.
+
+    Args:
+        saved (set[HT]): The members before the write.
+        left (list[HT]): The objects that left the storage.
+        entered (list[HT]): The objects that entered it.
+        after (list[HT]): The stored items after the write.
+        removal (bool): True for a removal, see `UniqueList._through_base`.
+
+    Returns:
+        tuple[set[HT], BaseException | None]: The new membership, and an
+            interruption to pass on once it is installed.
+
+    Raises:
+        ValueError: If an object that entered is a duplicate.
+    """
+    members: set[HT] = saved.copy()
+    item: HT
+    try:
+        for item in left:
+            members.discard(item)
+    except BaseException as error:
+        if not removal:
+            raise
+
+        rebuilt: set[HT]
+        interrupt: BaseException | None
+        rebuilt, interrupt = _lenient_members(after)
+        if not isinstance(error, Exception):
+            interrupt = error
+
+        return rebuilt, interrupt
+
+    if len(members) != len(saved) - len(left):
+        # An object that left was not found, because its hash changed.
+        if removal:
+            return _lenient_members(after)
+
+        return _strict_members(after), None
+
+    for item in entered:
+        if item in members:
+            raise ValueError(f'Duplicate value: {item}')
+
+        members.add(item)
+
+    return members, None
+
+
 def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     """
     Returns a duplicate policy after checking that it is a known one.
@@ -397,6 +575,12 @@ _CLASS_NAMESPACE: types.GetSetDescriptorType = vars(type)['__dict__']
 #: The descriptor that gives the method resolution order of a class, for
 #: the same reason.
 _CLASS_MRO: types.GetSetDescriptorType = vars(type)['__mro__']
+#: The methods of `list` itself, for the writes and reads of the storage of
+#: a `UniqueList` that no subclass or list base after it may answer.
+_LIST_COPY: collections.abc.Callable[[list[typing.Any]], list[typing.Any]] = (
+    list.copy
+)
+_LIST_SETITEM: typing.Any = vars(list)['__setitem__']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
 _DEQUE_LEN: collections.abc.Callable[[collections.deque[typing.Any]], int] = (
@@ -1619,6 +1803,14 @@ class UniqueList(list[HT]):
       of its own decides which item `pop` removes, and the item it returns
       is hashed after the write, see `_pop_through_base`.
 
+    A list base after this class, a mixin between it and `list`, that
+    defines the method of a write gets that write through `super()`, as
+    in 4.2.2. It can write other items or positions than it was asked to,
+    or write and then raise, so the membership follows what really left
+    and entered the list, compared by identity, on both exits. When that
+    fails the list and the membership of before the write are put back
+    and the error is raised, see `_through_base`.
+
     Slice assignment builds the new membership before the list is written
     and installs it after, and `sort` raises when it has to build the
     membership and cannot. A `__hash__` or `__eq__` method of an item that
@@ -1852,6 +2044,143 @@ class UniqueList(list[HT]):
         self._released(leaving)
         return removed
 
+    def _base_defines(self, name: str) -> bool:
+        """
+        Tells whether a list base after this class defines a method.
+
+        Such a base, a mixin between this class and `list`, gets the write
+        through `super()`, as in 4.2.2, and can do anything with it. The
+        write is then reconciled with the membership, see `_through_base`.
+        Without one, the write goes to `list` itself, whose effect on the
+        storage is known.
+
+        Args:
+            name (str): The name of the method.
+
+        Returns:
+            bool: True when a class other than `list` provides the method
+                that `super()` reaches from this class.
+        """
+        klass: type = type(self)
+        return (
+            klass is not UniqueList
+            and _defining_class(klass, name, UniqueList) is not list
+        )
+
+    def _through_base(
+        self,
+        call: collections.abc.Callable[[], _T1],
+        removal: bool = False,
+    ) -> _T1:
+        """
+        Runs a write of a list base and makes the membership follow it.
+
+        The base can write other items or positions than it was asked to,
+        or write and then raise. After the call, on the normal and on the
+        exceptional exit, the membership is derived from what really left
+        and entered the storage, compared by identity, see
+        `_settle_base`. The error of the call, if any, is the one raised.
+
+        Args:
+            call (Callable[[], _T1]): The write through `super()`.
+            removal (bool, optional): True for `pop`, `remove`, `del` and
+                `clear`, which keep what they removed whatever the
+                membership does. Defaults to False.
+
+        Returns:
+            _T1: What the call returned.
+        """
+        before: list[HT] = _LIST_COPY(self)
+        members: set[HT] = self._set
+        saved: set[HT] = members.copy()
+        try:
+            result: _T1 = call()
+        except BaseException as error:
+            self._settle_base(before, members, saved, removal, error)
+            raise
+
+        self._settle_base(before, members, saved, removal, None)
+        return result
+
+    def _settle_base(
+        self,
+        before: list[HT],
+        members: set[HT],
+        saved: set[HT],
+        removal: bool,
+        error: BaseException | None,
+    ) -> None:
+        """
+        Reconciles the membership with the storage after a write of a base.
+
+        When the storage holds the same objects as before, the membership
+        set of before is put back, the same object with the same members,
+        and nothing is hashed. Otherwise the objects that left are taken
+        out of a copy of that set and the objects that entered are added
+        to it, see `_reconciled`.
+
+        When that fails, because an object cannot be hashed or the storage
+        holds a duplicate, the storage of before is put back by position
+        with the methods of `list`, and so is the membership set of before.
+        The error of the write is then raised with the failure as its
+        context, see `_chain`, or the failure itself without one.
+
+        Args:
+            before (list[HT]): The stored items before the write.
+            members (set[HT]): The membership set before the write.
+            saved (set[HT]): A copy of its members before the write.
+            removal (bool): True for a removal, see `_through_base`.
+            error (BaseException | None): The error of the write, if any.
+        """
+        after: list[HT] = _LIST_COPY(self)
+        left: list[HT]
+        entered: list[HT]
+        left, entered = _identity_delta(before, after)
+        if not left and not entered:
+            self._reinstate(members, saved)
+            return
+
+        reconciled: set[HT]
+        interrupt: BaseException | None
+        try:
+            reconciled, interrupt = _reconciled(
+                saved, left, entered, after, removal
+            )
+        except BaseException as failure:
+            _LIST_SETITEM(self, slice(None), before)
+            self._reinstate(members, saved)
+            if error is None:
+                raise
+
+            _chain(error, failure)
+            return
+
+        self._set = reconciled
+        if interrupt is not None:
+            if error is None:
+                raise interrupt
+
+            _chain(error, interrupt)
+
+    def _reinstate(self, members: set[HT], saved: set[HT]) -> None:
+        """
+        Puts the membership set of before a write back, with its members.
+
+        A write can change the set while it runs, through a method of this
+        class that a list base calls. The members are copied back from
+        `saved` then, which reuses the hashes that set stores.
+
+        Args:
+            members (set[HT]): The membership set before the write.
+            saved (set[HT]): A copy of its members before the write.
+        """
+        self._set = members
+        if len(members) != len(saved) or set(map(id, members)) != set(
+            map(id, saved)
+        ):
+            members.clear()
+            members.update(saved)
+
     def insert(self, index: typing.SupportsIndex, value: HT) -> None:
         """
         Inserts a value at the specified index, ensuring uniqueness.
@@ -1873,10 +2202,15 @@ class UniqueList(list[HT]):
             else:
                 return
 
+        if self._base_defines('insert'):
+            parent: typing.Any = super()
+            self._through_base(lambda: parent.insert(index, value))
+            return
+
         # The list first, the membership after it, see `_settle`.
         members: set[HT] = self._set
         length: int = vars(list)['__len__'](self)
-        super().insert(index, value)
+        vars(list)['insert'](self, index, value)
         # Where `list.insert` put it, within the bounds of the list.
         position: int = len(range(length)[:index])
         delete: typing.Any = vars(list)['__delitem__']

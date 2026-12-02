@@ -6402,3 +6402,54 @@ def test_sliceable_deque_slice_ignores_an_instance_lookup(
 
     assert values[1] == factor
     assert stored_items(part) == expected
+
+
+class TailInsertMixin(list[typing.Any]):
+    """A list base whose ``insert`` puts every value at the end."""
+
+    failing: bool = False
+
+    def insert(self, index: typing.SupportsIndex, value: typing.Any) -> None:
+        """Insert at the end, whatever the index, then fail if asked to."""
+        super().insert(len(self), value)
+        if self.failing:
+            raise OSError('inserted, then failed')
+
+
+class TailInsertUniqueList(containers.UniqueList[typing.Any], TailInsertMixin):
+    """A unique list whose ``insert`` reaches a base that appends."""
+
+
+def test_unique_list_insert_through_a_base_takes_the_item_back() -> None:
+    """Take back what a base inserted when it cannot enter (CONT-R8-01)."""
+    # The duplicate check used the one working hash of the value, the base
+    # put it at the end and adding it to the membership raised. The write
+    # was taken back at the position that was asked for, which removed 1
+    # and left [2, value] with 1 and 2 as members.
+    values: TailInsertUniqueList = TailInsertUniqueList(1, 2)
+    members: set[typing.Any] = vars(values)['_set']
+    value: HashingOnce = HashingOnce()
+    with pytest.raises(RuntimeError, match='after the first'):
+        values.insert(0, value)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2]
+
+
+def test_unique_list_insert_through_a_base_that_fails_after_the_write() -> (
+    None
+):
+    """Keep the membership in step with a base that inserts, then raises."""
+    values: TailInsertUniqueList = TailInsertUniqueList(1, 2)
+    values.failing = True
+    with pytest.raises(OSError, match='inserted, then failed'):
+        values.insert(0, 3)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [1, 2, 3]
+    assert sorted(vars(values)['_set']) == [1, 2, 3]
+    values.failing = False
+    values.insert(0, 3)
+    assert list(base.__iter__(values)) == [1, 2, 3]
