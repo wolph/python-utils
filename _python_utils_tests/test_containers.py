@@ -6908,3 +6908,141 @@ def test_unique_list_equal_replacement_becomes_the_member(
     assert new in values
     with pytest.raises(ValueError, match='Duplicate value'):
         values.append(new)
+
+
+class ShiftingHash:
+    """An object whose hash can change after it was added."""
+
+    def __init__(self) -> None:
+        """Start with the identity as the hash."""
+        self.shift: int = 0
+
+    def __hash__(self) -> int:
+        """Return the identity plus the shift."""
+        return id(self) + self.shift
+
+
+def test_unique_list_removal_passes_on_an_interrupt_of_the_rebuild() -> None:
+    """Keep the membership and raise an interruption of the rebuild."""
+    first: ErrorArmedHash = ErrorArmedHash()
+    second: ErrorArmedHash = ErrorArmedHash()
+    third: ErrorArmedHash = ErrorArmedHash()
+    values: containers.UniqueList[ErrorArmedHash] = containers.UniqueList(
+        first, second, third
+    )
+    members: set[ErrorArmedHash] = vars(values)['_set']
+    second.error = ValueError('broken hash')
+    first.error = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        values.pop(1)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [first, third]
+    assert vars(values)['_set'] is members
+    first.error = None
+    second.error = None
+    assert member_ids(values) == sorted(map(id, (first, second, third)))
+
+
+def test_unique_list_base_pop_of_an_item_whose_hash_shifted() -> None:
+    """Build the membership from the survivors when a hash changed."""
+    # Taking the popped item out of the membership finds nothing, because
+    # its hash changed after it was added.
+    first: ShiftingHash = ShiftingHash()
+    last: ShiftingHash = ShiftingHash()
+    values: TailPopUniqueList = TailPopUniqueList(first, last)
+    last.shift = 1
+
+    assert values.pop(0) is last
+    assert member_ids(values) == [id(first)]
+
+
+def test_unique_list_base_assignment_of_an_item_whose_hash_shifted() -> None:
+    """Build the membership from the items when a replaced hash changed."""
+    shifted: ShiftingHash = ShiftingHash()
+    values: WaywardUniqueList = wayward()
+    base: type[list[typing.Any]] = list
+    base.__setitem__(values, slice(None), [shifted, 1])
+    vars(values)['_set'] = {shifted, 1}
+    shifted.shift = 1
+    # The base writes at position 0, which holds `shifted`.
+    values[1] = 9
+
+    assert list(base.__iter__(values)) == [9, 1]
+    assert sorted(vars(values)['_set']) == [1, 9]
+
+
+def test_unique_list_base_that_duplicates_and_raises() -> None:
+    """Raise the error of the base with the duplicate as its context."""
+    values: WaywardUniqueList = wayward(1)
+    members: set[int] = vars(values)['_set']
+    vars(values)['failing'] = True
+    with pytest.raises(OSError, match='written, then failed') as raised:
+        values.append(5)
+
+    context: object = raised.value.__context__
+    assert isinstance(context, ValueError)
+    assert str(context) == 'Duplicate value: 5'
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [0, 1]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [0, 1]
+
+
+class FailingTailPopMixin(list[typing.Any]):
+    """A list base whose ``pop`` removes the last item and then raises."""
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Remove the last item, then raise."""
+        list.pop(self)
+        raise OSError('popped, then failed')
+
+
+class FailingTailPopUniqueList(
+    containers.UniqueList[typing.Any], FailingTailPopMixin
+):
+    """A unique list whose list base pops and then raises."""
+
+
+def test_unique_list_failed_pop_through_a_base_keeps_an_interrupt() -> None:
+    """Raise the error of the base with an interruption as its context."""
+    first: ErrorArmedHash = ErrorArmedHash()
+    last: ErrorArmedHash = ErrorArmedHash()
+    values: FailingTailPopUniqueList = FailingTailPopUniqueList(first, last)
+    members: set[ErrorArmedHash] = vars(values)['_set']
+    last.error = ValueError('broken hash')
+    first.error = KeyboardInterrupt()
+    with pytest.raises(OSError, match='popped, then failed') as raised:
+        values.pop()
+
+    assert isinstance(raised.value.__context__, KeyboardInterrupt)
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [first]
+    assert vars(values)['_set'] is members
+
+
+class MeddlingReverseMixin(list[typing.Any]):
+    """A list base whose ``reverse`` adds a member and takes the item out."""
+
+    def reverse(self) -> None:
+        """Append through the unique list, then pop through `list`."""
+        self.append(99)
+        list.pop(self)
+
+
+class MeddlingUniqueList(
+    containers.UniqueList[typing.Any], MeddlingReverseMixin
+):
+    """A unique list whose list base meddles with the membership."""
+
+
+def test_unique_list_base_that_changes_only_the_membership() -> None:
+    """Put the members of before back when the storage did not change."""
+    values: MeddlingUniqueList = MeddlingUniqueList(1, 2)
+    members: set[int] = vars(values)['_set']
+    values.reverse()
+
+    assert list(values) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2]
+    assert 99 not in values
