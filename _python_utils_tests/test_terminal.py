@@ -595,6 +595,62 @@ def test_tput_names_that_are_searched(
 
 
 @pytest.mark.parametrize(
+    'pathext',
+    [
+        '\\..\\..\\Temp\\evil.EXE',
+        '.\\..\\evil.EXE',
+        '/../evil.EXE',
+        '.EXE/../../evil',
+        '.EXE:stream',
+        'C:evil.EXE',
+        '..EXE',
+        '.',
+        'EXE',
+    ],
+)
+def test_tput_names_skip_extensions_with_path_syntax(pathext: str) -> None:
+    """Skip a ``PATHEXT`` entry that is not a bare extension (R9-SECURITY-01).
+
+    The entries were appended to the name as they were, so a separator,
+    a drive marker or ``..`` in one made the candidate a path outside the
+    directory of ``PATH`` that was searched.
+    """
+    executable_names: typing.Any = vars(terminal)['_executable_names']
+    assert executable_names('tput', True, f'{pathext};.EXE') == ['tput.EXE']
+
+
+@pytest.mark.parametrize(
+    ('directory', 'name', 'windows', 'expected'),
+    [
+        ('/usr/bin', 'tput', False, '/usr/bin/tput'),
+        ('/usr/bin/', 'tput', False, '/usr/bin/tput'),
+        ('/', 'tput', False, '/tput'),
+        ('/usr/bin', '../tput', False, None),
+        ('/usr/bin', 'sub/tput', False, None),
+        ('C:\\bin', 'tput.EXE', True, 'C:\\bin\\tput.EXE'),
+        ('C:\\bin\\', 'tput.EXE', True, 'C:\\bin\\tput.EXE'),
+        ('C:\\', 'tput.EXE', True, 'C:\\tput.EXE'),
+        ('\\\\server\\share', 'tput.EXE', True, '\\\\server\\share\\tput.EXE'),
+        (
+            '\\\\server\\share\\bin',
+            'tput.EXE',
+            True,
+            '\\\\server\\share\\bin\\tput.EXE',
+        ),
+        ('C:\\bin', '..\\tput.EXE', True, None),
+        ('C:\\bin', 'tput/../../x.EXE', True, None),
+        ('C:\\bin', 'D:tput.EXE', True, None),
+    ],
+)
+def test_tput_candidate_stays_in_its_directory(
+    directory: str, name: str, windows: bool, expected: str | None
+) -> None:
+    """Join a candidate only inside the searched directory (R9-SECURITY-01)."""
+    candidate: typing.Any = vars(terminal)['_candidate']
+    assert candidate(directory, name, windows) == expected
+
+
+@pytest.mark.parametrize(
     ('output', 'expected'),
     [
         (b'100'.ljust(63) + b'\n', (99, 40)),

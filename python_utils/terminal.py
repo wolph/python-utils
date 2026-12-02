@@ -116,10 +116,32 @@ def _is_trusted_directory(entry: str, windows: bool) -> bool:
     return posixpath.isabs(entry)
 
 
+def _is_bare_extension(extension: str) -> bool:
+    """Return whether ``extension`` of ``PATHEXT`` is only an extension.
+
+    That is a ``.`` and at least one more character, without a path
+    separator, a drive marker or ``..``. Anything else would turn the name
+    of the program into a path, which can lead out of the directory of
+    ``PATH`` that is searched (R9-SECURITY-01).
+
+    Args:
+        extension: One entry of ``PATHEXT``.
+
+    Returns:
+        ``True`` when the entry can be appended to a file name.
+    """
+    return (
+        len(extension) > 1
+        and extension[0] == '.'
+        and '..' not in extension
+        and not any(marker in extension for marker in '/\\:')
+    )
+
+
 def _executable_names(
     name: str, windows: bool, pathext: str | None
 ) -> list[str]:
-    """Return the file names that a program called ``name`` can have.
+    r"""Return the file names that a program called ``name`` can have.
 
     Args:
         name: The name of the program, without an extension.
@@ -128,13 +150,46 @@ def _executable_names(
 
     Returns:
         ``name`` itself, or on Windows ``name`` with every extension of
-        ``PATHEXT`` in its order.
+        ``PATHEXT`` in its order. An entry that is not a bare extension,
+        such as ``\..\evil.exe`` or ``.EXE:stream``, is skipped.
     """
     if not windows:
         return [name]
 
     extensions: list[str] = (pathext or _DEFAULT_PATHEXT).split(';')
-    return [name + extension for extension in extensions if extension]
+    return [
+        name + extension
+        for extension in extensions
+        if _is_bare_extension(extension)
+    ]
+
+
+def _candidate(directory: str, name: str, windows: bool) -> str | None:
+    """Return the path of ``name`` in ``directory``, if it stays in there.
+
+    The parent of the joined path must be the parent that a plain file
+    name gets in ``directory``, so a name with a separator, a drive or
+    ``..`` in it gives ``None`` (R9-SECURITY-01).
+
+    Args:
+        directory: An absolute entry of ``PATH``.
+        name: The file name of the program.
+        windows: Whether the paths are Windows paths.
+
+    Returns:
+        The joined path, or ``None`` when it leaves ``directory``.
+    """
+    if windows:
+        import ntpath as path
+    else:
+        import posixpath as path
+
+    candidate: str = path.join(directory, name)
+    expected: str = path.dirname(path.join(directory, 'tput'))
+    if path.dirname(candidate) != expected:
+        return None
+
+    return candidate
 
 
 def _find_tput() -> str | None:
@@ -142,7 +197,8 @@ def _find_tput() -> str | None:
 
     Only the absolute directories of ``PATH`` are searched, in their
     order, and never the working directory, which Windows searches first
-    for a program that is started by its bare name.
+    for a program that is started by its bare name. A candidate must lie
+    directly in the directory that is searched.
 
     Returns:
         The path of the first file that may be executed, or ``None``.
@@ -156,8 +212,12 @@ def _find_tput() -> str | None:
             continue
 
         for name in names:
-            candidate: str = os.path.join(directory, name)
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            candidate: str | None = _candidate(directory, name, windows)
+            if (
+                candidate is not None
+                and os.path.isfile(candidate)
+                and os.access(candidate, os.X_OK)
+            ):
                 return candidate
 
     return None
