@@ -148,6 +148,32 @@ class _IndexOnlyOf:
         return self.value
 
 
+class _FloatAndIndexOf(_IndexOnlyOf):
+    """A number with ``__float__`` and ``__index__``, without comparisons."""
+
+    def __float__(self) -> float:
+        return float(self.__index__())
+
+
+@pytest.mark.parametrize(
+    ('sign', 'expected'),
+    [(1, (math.inf, 8)), (-1, (-math.inf, 8))],
+    ids=['positive', 'negative'],
+)
+def test_scale_1024_overflow_of_a_number_with_float_and_index(
+    sign: int, expected: tuple[float, int]
+) -> None:
+    """Find the sign of an overflowing number from its int (CVF-R8-01).
+
+    The number has no ``<=``, and ``float()`` raises ``OverflowError`` for
+    it, so the int that ``__index__`` returns tells the sign. 4.2.2 raised
+    ``TypeError`` at its first comparison.
+    """
+    scale: typing.Any = converters.scale_1024
+    assert scale(_FloatAndIndexOf(sign * 10**400), 9) == expected
+    assert scale(_FloatAndIndexOf(sign * 2048), 3) == (sign * 2.0, 1)
+
+
 @pytest.mark.parametrize(
     ('sign', 'expected'),
     [(1, (math.inf, 8)), (-1, (-math.inf, 8))],
