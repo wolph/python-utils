@@ -1799,3 +1799,22 @@ def test_import_global_multi_dot_error_without_the_error_class(
 
     assert caught.value.msg == message
     assert calls == ['disarm']
+
+
+@pytest.mark.parametrize('names', [None, ['spam', 'eggs']])
+def test_import_global_lists_names_by_the_dir_of_a_module(
+    monkeypatch: pytest.MonkeyPatch, names: list[str] | None
+) -> None:
+    """Take the names that a ``__dir__`` of the module lists, as 4.2.2 did.
+
+    A plain module is read from its namespace without ``dir()``, which
+    gives the same names only when the module has no ``__dir__``.
+    """
+    module_name = 'python_utils_dir_fixture'
+    module = ModuleType(module_name)
+    module.__dict__.update(spam=1, eggs=2)
+    module.__dict__['__dir__'] = lambda: ['eggs']
+    monkeypatch.setitem(sys.modules, module_name, module)
+    scope: dict[str, types.Any] = {}
+    import_.import_global(module_name, names, locals_={}, globals_=scope)
+    assert scope == {'eggs': 2}

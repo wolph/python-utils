@@ -353,6 +353,28 @@ def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
         )
 
 
+def _listed_names(module: object) -> set[str]:
+    """Return the names that ``dir(module)`` lists, as a set.
+
+    ``dir()`` of a plain module without a ``__dir__`` of its own lists the
+    keys of its namespace, which are taken as they are, without the sorted
+    list that ``dir()`` makes first. That list cost most of the time of an
+    ``import_global`` call. Every other object is asked through ``dir()``.
+
+    Args:
+        module: The module, or other object, that is imported from.
+
+    Returns:
+        The names.
+    """
+    if type(module) is types.ModuleType:
+        namespace: dict[str, object] = module.__dict__
+        if '__dir__' not in namespace:
+            return set(namespace)
+
+    return set(dir(module))
+
+
 def import_global(  # noqa: C901
     name: str,
     modules: list[str] | None = None,
@@ -526,7 +548,7 @@ def import_global(  # noqa: C901
             # skipped when that fails, as it was before lazy exports. A name
             # that dir() lists but the module does not have is skipped like
             # any other name that it does not export (PR4-R8-04).
-            listed = set(dir(module))
+            listed: set[str] = _listed_names(module)
             exported: set[object] = set(getattr(module, '__all__', ()))
             for k in modules_set:
                 if not isinstance(k, str) or not k or k[0] == '_':
