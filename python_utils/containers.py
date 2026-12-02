@@ -1799,9 +1799,7 @@ class UniqueList(list[HT]):
       write and taken out after it with those stored hashes. When that
       raises or does not find them, the membership is built again from
       the items the list keeps, and when that raises as well it stays as
-      it was, see `_released`. A list base after this class with a `pop`
-      of its own decides which item `pop` removes, and the item it returns
-      is hashed after the write, see `_pop_through_base`.
+      it was, see `_released`.
 
     A list base after this class, a mixin between it and `list`, that
     defines the method of a write gets that write through `super()`, as
@@ -1809,7 +1807,10 @@ class UniqueList(list[HT]):
     or write and then raise, so the membership follows what really left
     and entered the list, compared by identity, on both exits. When that
     fails the list and the membership of before the write are put back
-    and the error is raised, see `_through_base`.
+    and the error is raised, see `_through_base`. This holds for
+    `__init__`, `append`, `insert`, `pop`, `remove`, `clear`, `reverse`,
+    item and slice assignment and deletion. A `pop` of such a base
+    decides which item leaves and what `pop` returns.
 
     Slice assignment builds the new membership before the list is written
     and installs it after, and `sort` raises when it has to build the
@@ -1910,8 +1911,14 @@ class UniqueList(list[HT]):
             ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
         """
         self.on_duplicate = _checked_on_duplicate(on_duplicate)
-        self._set = set()
-        super().__init__()
+        if self._base_defines('__init__'):
+            # The `__init__` of a base can store items of its own.
+            parent: typing.Any = super()
+            self._through_base(parent.__init__)
+        else:
+            vars(list)['__init__'](self)
+            self._set = set()
+
         for arg in args:
             self.append(arg)
 
@@ -2236,10 +2243,15 @@ class UniqueList(list[HT]):
             else:
                 return
 
+        if self._base_defines('append'):
+            parent: typing.Any = super()
+            self._through_base(lambda: parent.append(value))
+            return
+
         # As in `insert`, written out because `append` is the most frequent
         # write: the list first, the membership after it, and the last
         # item goes again when the value cannot enter the membership.
-        super().append(value)
+        vars(list)['append'](self, value)
         try:
             self._set.add(value)
         except BaseException:
@@ -2320,8 +2332,9 @@ class UniqueList(list[HT]):
         The item leaves the list first and the membership after that, see
         `_remove_at`. An index that the list refuses is passed on to the
         list, which raises its own error. A base between this class and
-        `list` with a `pop` of its own decides which item leaves, see
-        `_pop_through_base`.
+        `list` with a `pop` of its own gets the index as it was given,
+        read once, and decides which item leaves and what is returned,
+        see `_through_base`.
 
         Args:
             index (typing.SupportsIndex, optional): The index to pop.
@@ -2331,53 +2344,25 @@ class UniqueList(list[HT]):
             HT: The removed item.
         """
         index = _resolved_index(index)
-        # This class itself has `list` as its only base, so only a subclass
-        # can put another `pop` between them.
-        if (
-            type(self) is not UniqueList
-            and _defining_class(type(self), 'pop', UniqueList) is not list
-        ):
-            return self._pop_through_base(index)
+        parent: typing.Any = super()
+        if self._base_defines('pop'):
+            # The base decides which item leaves and what is returned.
+            popped: HT = self._through_base(
+                lambda: parent.pop(index), removal=True
+            )
+            return popped
 
+        pop: typing.Any = vars(list)['pop']
         length: int = vars(list)['__len__'](self)
         if not isinstance(index, int) or not -length <= index < length:
-            return super().pop(index)
+            return pop(self, index)
 
         position: int = index % length
         lookup: typing.Any = vars(list)['__getitem__']
-        parent: typing.Any = super()
         value: HT = self._remove_at(
-            position, lookup(self, position), lambda: parent.pop(position)
+            position, lookup(self, position), lambda: pop(self, position)
         )
         return value
-
-    def _pop_through_base(self, index: typing.SupportsIndex) -> HT:
-        """
-        Pops an item through the `pop` of a base after this class.
-
-        That `pop` gets the index as it was given, read once, and decides
-        which item leaves the list. The item it returns then leaves the
-        membership, as in 4.2.2, see `_released`. It is hashed after the
-        write, because it is not known before. An error of that hash
-        rebuilds the membership from the items the list stores, and an
-        error that is not an `Exception` is passed on after the rebuild.
-
-        Args:
-            index (typing.SupportsIndex): The index, read once.
-
-        Returns:
-            HT: The item that the `pop` of the base returned.
-        """
-        popped: HT = super().pop(index)
-        leaving: set[HT] | None
-        try:
-            leaving = self._leaving([popped])
-        except BaseException:
-            self._rebuild()
-            raise
-
-        self._released(leaving)
-        return popped
 
     def remove(self, value: HT) -> None:
         """
@@ -2422,13 +2407,45 @@ class UniqueList(list[HT]):
         position: int
         item: HT
         position, item = found
-        parent: typing.Any = super()
-        self._remove_at(position, item, lambda: parent.__delitem__(position))
+        if self._base_defines('__delitem__'):
+            parent: typing.Any = super()
+            self._through_base(
+                lambda: parent.__delitem__(position), removal=True
+            )
+            return
+
+        delete: typing.Any = vars(list)['__delitem__']
+        self._remove_at(position, item, lambda: delete(self, position))
 
     def clear(self) -> None:
-        """Removes all items from the list."""
-        super().clear()
+        """
+        Removes all items from the list.
+
+        A list base after this class with a `clear` of its own decides
+        what leaves, and the membership follows, see `_through_base`.
+        """
+        if self._base_defines('clear'):
+            parent: typing.Any = super()
+            self._through_base(parent.clear, removal=True)
+            return
+
+        vars(list)['clear'](self)
         self._set.clear()
+
+    def reverse(self) -> None:
+        """
+        Reverses the list in place.
+
+        A list base after this class with a `reverse` of its own can
+        change the items as well, and the membership follows, see
+        `_through_base`.
+        """
+        if self._base_defines('reverse'):
+            parent: typing.Any = super()
+            self._through_base(parent.reverse)
+            return
+
+        vars(list)['reverse'](self)
 
     def sort(
         self,
@@ -2612,6 +2629,11 @@ class UniqueList(list[HT]):
         if duplicates:
             raise ValueError(f'Duplicate values: {duplicates}')
 
+        if self._base_defines('__setitem__'):
+            parent: typing.Any = super()
+            self._through_base(lambda: parent.__setitem__(indices, new_values))
+            return
+
         # Every value is hashed here, before the list changes, and the
         # membership after the assignment is built here as well. A
         # `__hash__` or `__eq__` can raise, and after the assignment that
@@ -2624,7 +2646,7 @@ class UniqueList(list[HT]):
         )
         # The new set is installed once the list holds the values, as for a
         # write of a single item.
-        super().__setitem__(indices, new_values)
+        _LIST_SETITEM(self, indices, new_values)
         # Nothing is hashed or compared from here on.
         self._set = members
 
@@ -2662,16 +2684,21 @@ class UniqueList(list[HT]):
             else:
                 return
 
+        if self._base_defines('__setitem__'):
+            parent: typing.Any = super()
+            self._through_base(lambda: parent.__setitem__(index, value))
+            return
+
+        assign: typing.Any = _LIST_SETITEM
         if known:
             # A known value replaces itself and stays a member the whole
             # time.
-            super().__setitem__(index, value)
+            assign(self, index, value)
             return
 
         leaving: set[HT] | None = self._leaving([old_value])
         members: set[HT] = self._set
-        super().__setitem__(index, value)
-        assign: typing.Any = vars(list)['__setitem__']
+        assign(self, index, value)
         _settle(
             lambda: members.add(value),
             lambda: assign(self, position, old_value),
@@ -2706,8 +2733,13 @@ class UniqueList(list[HT]):
             index = _resolved_index(index)
             removed = [lookup(self, index)]
 
+        if self._base_defines('__delitem__'):
+            parent: typing.Any = super()
+            self._through_base(lambda: parent.__delitem__(index), removal=True)
+            return
+
         leaving: set[HT] | None = self._leaving(removed)
-        super().__delitem__(index)
+        vars(list)['__delitem__'](self, index)
         self._released(leaving)
 
 

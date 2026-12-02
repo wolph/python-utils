@@ -337,6 +337,17 @@
   members. It now raises with `[1, 2]` left, as 4.2.2 did. A base that
   inserts and then raises leaves the inserted item in the list and a
   member, where the error used to leave it out of the membership.
+  The same holds for every write that reaches such a base: `__init__`,
+  `append` (and so `extend` and `+=`), `insert`, `pop`, `remove`,
+  `clear`, `reverse`, item and slice assignment and `del`. A base whose
+  `clear` keeps the first item left it in the list without being a member,
+  and it stays a member now. A base whose `pop` returns another object
+  than the one it removed left the removed one a member, and the
+  membership now loses the object that left the list while `pop` still
+  returns what the base returned. A base whose `__init__` stores an item
+  of its own left it out of the membership, and it is a member now.
+  `UniqueList` now defines `reverse`, which calls `list.reverse` without
+  such a base.
 
 ## 4.2.2 - 2026-11-13
 
