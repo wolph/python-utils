@@ -378,8 +378,9 @@ def import_global(  # noqa: C901
             never imported. Declared or explicitly requested names may be
             provided lazily by the module, even if absent from ``dir()``.
             A requested name that the module does not export is skipped
-            without an error, so check the scope afterwards when the name
-            is required.
+            without an error, also one that ``dir()`` lists but the module
+            does not have, so check the scope afterwards when the name is
+            required.
         exceptions (Exception): the exception to catch, e.g. ImportError
         locals_: the `locals()` method (in case you need a different scope)
         globals_: the `globals()` method (in case you need a different scope)
@@ -521,14 +522,19 @@ def import_global(  # noqa: C901
             # Add all items in modules to the global scope. A name that dir()
             # does not list can still be a lazy export of the module's
             # __getattr__. It is resolved only when __all__ declares it, and
-            # skipped when that fails, as it was before lazy exports.
+            # skipped when that fails, as it was before lazy exports. A name
+            # that dir() lists but the module does not have is skipped like
+            # any other name that it does not export (PR4-R8-04).
             listed = set(dir(module))
             exported: set[object] = set(getattr(module, '__all__', ()))
             for k in modules_set:
                 if not isinstance(k, str) or not k or k[0] == '_':
                     continue
                 if k in listed:
-                    globals_[k] = getattr(module, k)
+                    try:
+                        globals_[k] = getattr(module, k)
+                    except AttributeError:
+                        continue
                 elif k in exported:
                     try:
                         globals_[k] = getattr(module, k)
