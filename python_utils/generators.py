@@ -19,7 +19,7 @@ import time
 import typing
 
 import python_utils
-from python_utils import _aliases, _durations, _special
+from python_utils import _aliases, _durations, _special, _tasks
 
 #: Element type of the iterables being batched.
 _T = typing.TypeVar('_T')
@@ -198,32 +198,18 @@ def _abatcher_batch_size(
     return _checked_batch_size(batch_size, number)
 
 
-def _report_outcome(future: asyncio.Future[typing.Any]) -> None:
-    """Retrieve the outcome of a finished item and report a raised error.
-
-    The outcome is told by the state of the future itself: an item that
-    the source returned is no failure, also when it is an exception object,
-    and neither is a cancellation. A generator that returns when it is
-    cancelled ends its item with ``StopAsyncIteration``, which is no
-    failure either. Any other error that the source raised is reported to
-    the event loop, because raising it here would replace the cancellation
-    or the exit of the consumer.
-    """
-    if future.cancelled():
-        return
-    error: BaseException | None = future.exception()
-    if error is None or isinstance(error, StopAsyncIteration):
-        return
-    future.get_loop().call_exception_handler(
-        {
-            'message': 'abatcher source failed while being cancelled',
-            'exception': error,
-        }
-    )
+#: The message under which an error of the source during cleanup is reported.
+_SOURCE_FAILED: str = 'abatcher source failed while being cancelled'
 
 
 async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
     """Cancel the items that are still on their way and wait for them.
+
+    The wait is bounded by ``_tasks.CANCEL_TIMEOUT``. A source that delays or
+    ignores its cancellation longer is left running, referenced until it
+    ends, and its outcome is retrieved then. An item that the source
+    returns is no failure, an exception object included, and an error that
+    it raises is reported to the event loop, by ``_tasks.report_outcome``.
 
     Args:
         pending: The unfinished futures to cancel. An empty set is fine.
@@ -233,15 +219,10 @@ async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
         # by the garbage collector after its event loop is gone.
         return
 
-    for future in pending:
-        future.cancel()
-
-    # Waiting lets the cancellation reach the generator. A cancelled item is
-    # of no use to anyone. The outcomes that `gather` collects are not read:
-    # a returned exception object looks the same there as a raised one.
-    await asyncio.gather(*pending, return_exceptions=True)
-    for future in pending:
-        _report_outcome(future)
+    # A cancelled item is of no use to anyone.
+    future: asyncio.Future[typing.Any]
+    for future in await _tasks.cancel_within(pending, _SOURCE_FAILED):
+        _tasks.report_outcome(future, _SOURCE_FAILED)
 
 
 def _interval_to_seconds(interval: _aliases.delta_type) -> float:
@@ -292,7 +273,10 @@ async def abatcher(
 
     Stopping early while the next item is still on its way cancels the
     request for it. A source that is an async generator ends at that point.
-    A source with nothing on its way stays usable.
+    A source with nothing on its way stays usable. The cleanup waits at
+    most five seconds for that cancellation. A source that delays or
+    ignores it longer is left running, and an error it raises when it ends
+    after all is reported to the event loop.
 
     Items arriving within an interval share its deadline. Waiting for the
     next item does not restart the interval of a nonempty batch.

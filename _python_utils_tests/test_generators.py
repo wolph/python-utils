@@ -15,7 +15,7 @@ import pytest
 
 import python_utils
 from _python_utils_tests import loud, tasks
-from python_utils import types
+from python_utils import _tasks, types
 
 
 @pytest.mark.asyncio
@@ -312,6 +312,122 @@ async def test_abatcher_tells_a_returned_exception_from_a_raised_one(
 
     assert first == [0]
     assert [str(context['exception']) for context in reported] == expected
+
+
+class _Stubborn:
+    """A source that ignores its cancellation until it is released.
+
+    The first item comes at once. The request for the second one catches
+    every cancellation and waits again, until ``release`` is set, and then
+    raises ``RuntimeError('late failure')``.
+    """
+
+    def __init__(self) -> None:
+        """Start with one item to give and nothing released."""
+        self.release: asyncio.Event = asyncio.Event()
+        self.holding: asyncio.Event = asyncio.Event()
+        self.cancellations: int = 0
+        self.given: int = 0
+
+    def __aiter__(self) -> '_Stubborn':
+        """Iterate over the source itself."""
+        return self
+
+    async def _wait_for_release(self) -> None:
+        """Wait for the release, and count a cancellation instead of it."""
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancellations += 1
+
+    async def __anext__(self) -> int:
+        """Give the first item, then hold on to the second one."""
+        if not self.given:
+            self.given += 1
+            return 0
+        self.holding.set()
+        while not self.release.is_set():
+            await self._wait_for_release()
+        raise RuntimeError('late failure')
+
+
+async def _report_late_failure(
+    source: _Stubborn, reported: types.List[types.Dict[str, types.Any]]
+) -> None:
+    """Release the source and wait until its abandoned request ended."""
+    assert len(_tasks.ABANDONED) == 1
+    source.release.set()
+    for _ in range(100):
+        if not _tasks.ABANDONED:
+            break
+        await asyncio.sleep(0)
+    assert not _tasks.ABANDONED
+    assert [str(context['exception']) for context in reported] == [
+        'late failure'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_abatcher_close_waits_a_bounded_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return from ``aclose()`` for a source that ignores cancellation.
+
+    The request stays referenced and its error is reported once the
+    source ends after all (R9-ASYNC-01).
+    """
+    monkeypatch.setattr(_tasks, 'CANCEL_TIMEOUT', 0.01)
+    reported: types.List[types.Dict[str, types.Any]] = []
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: reported.append(context))
+    source: _Stubborn = _Stubborn()
+    batcher: types.AsyncGenerator[types.List[int], None] = (
+        python_utils.abatcher(source, interval=0.01)
+    )
+    try:
+        first: types.List[int] = await batcher.__anext__()
+        # Bounded by the test as well, without cancelling: the old cleanup
+        # never returned, and `wait_for` waits for a cancellation to end.
+        closing: asyncio.Task[None] = asyncio.create_task(batcher.aclose())
+        done, _ = await asyncio.wait({closing}, timeout=1)
+        assert done == {closing}
+        closing.result()
+        assert first == [0]
+        assert source.cancellations == 1
+        await _report_late_failure(source, reported)
+    finally:
+        source.release.set()
+        loop.set_exception_handler(None)
+
+
+@pytest.mark.asyncio
+async def test_abatcher_cancellation_waits_a_bounded_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel a consumer whose source ignores cancellation (R9-ASYNC-01)."""
+    monkeypatch.setattr(_tasks, 'CANCEL_TIMEOUT', 0.01)
+    reported: types.List[types.Dict[str, types.Any]] = []
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: reported.append(context))
+    source: _Stubborn = _Stubborn()
+    batcher: types.AsyncGenerator[types.List[int], None] = (
+        python_utils.abatcher(source, batch_size=2)
+    )
+    consumer: asyncio.Task[types.List[int]] = asyncio.create_task(
+        batcher.__anext__()
+    )
+    try:
+        await source.holding.wait()
+        consumer.cancel()
+        # Bounded by the test as well: the old cleanup never returned.
+        done, _ = await asyncio.wait({consumer}, timeout=1)
+        assert done == {consumer}
+        assert consumer.cancelled()
+        assert source.cancellations == 1
+        await _report_late_failure(source, reported)
+    finally:
+        source.release.set()
+        loop.set_exception_handler(None)
 
 
 #: An int that no float can hold. `float(TOO_LONG)` raises `OverflowError`.

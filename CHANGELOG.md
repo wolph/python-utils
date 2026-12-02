@@ -346,6 +346,12 @@
   item while it is cancelled, such as `ValueError('an item')`, was reported
   to the event loop as a failure of the source in 4.2.2, and now is not.
   An error that the source raises is still reported.
+- Wait at most five seconds for the cancelled request of `abatcher` when
+  the consumer stops early, by `aclose()`, a `break` or a cancellation. A
+  source that caught the cancellation and kept waiting made that cleanup
+  wait forever in 4.2.2. Such a source is now left running, its request
+  stays referenced until it ends, and an error it raises then is reported
+  to the event loop instead of being lost.
 
 ## 4.2.2 - 2026-11-13
 
