@@ -423,6 +423,25 @@ def test_to_int_and_to_float_regexp_other_buffers(
         _to_float(make(b''), -1, (), pattern)
 
 
+class _TextOnly:
+    """A search object for ``str`` alone, with a ``pattern`` of text."""
+
+    pattern: str = 'label'
+
+    def search(self, input_: object) -> None:
+        if not isinstance(input_, str):
+            raise TypeError('only text can be searched')
+
+
+class _LabelledNoMatch:
+    """A search object for any input, with a ``pattern`` of text."""
+
+    pattern: str = 'label'
+
+    def search(self, input_: object) -> None:
+        return None
+
+
 @pytest.mark.parametrize(
     ('input_', 'regexp'),
     [
@@ -430,8 +449,15 @@ def test_to_int_and_to_float_regexp_other_buffers(
         (b'', r'(\d+)'),
         (b'', re.compile(r'(\d+)')),
         ('', re.compile(rb'(\d+)')),
+        (b'', _TextOnly()),
     ],
-    ids=['bytes, True', 'bytes, str', 'bytes, compiled str', 'str, bytes'],
+    ids=[
+        'bytes, True',
+        'bytes, str',
+        'bytes, compiled str',
+        'str, bytes',
+        'bytes, text-only search object',
+    ],
 )
 def test_to_int_empty_input_the_regexp_cannot_search(
     input_: str | bytes, regexp: object
@@ -472,6 +498,7 @@ class _NoMatch:
         (b'', re.compile(rb'(\d+)')),
         ('', _NoMatch()),
         (b'', _NoMatch()),
+        (b'', _LabelledNoMatch()),
     ],
     ids=[
         'str, True',
@@ -479,6 +506,7 @@ class _NoMatch:
         'bytes, bytes',
         'str, search object',
         'bytes, search object',
+        'bytes, search object with a text pattern',
     ],
 )
 def test_to_int_empty_input_the_regexp_can_search(
@@ -487,7 +515,8 @@ def test_to_int_empty_input_the_regexp_can_search(
     """Return the default for empty input without the pattern (C12, R3-04).
 
     The search finds nothing, so the input is not converted and no
-    exception is involved.
+    exception is involved. A search object is asked, whatever its
+    ``pattern`` attribute says (CVF-R8-02).
     """
     to_int: typing.Any = converters.to_int
     assert to_int(input_, default=9, exception=(), regexp=regexp) == 9

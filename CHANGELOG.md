@@ -76,7 +76,10 @@
   returns the default `0`. Empty input that the regexp cannot search, such
   as `b''` with `regexp=True`, is still converted without a search, so
   `to_int(b'', default=9, exception=(ValueError,), regexp=True)` returns `9`
-  as in 4.2.2. Other input that a `bytes` pattern can search, such as a
+  as in 4.2.2. Whether the regexp can search empty input is decided by the
+  search itself, which raises `TypeError` when it cannot, so a search object
+  with a `pattern` attribute of text that searches `bytes` gives the
+  default for `b''`. Other input that a `bytes` pattern can search, such as a
   `bytearray` or `memoryview`, is still converted as a whole when the
   pattern is not in it: `to_int(bytearray(b'42'), default=-1,
   regexp=re.compile(rb'id=(\d+)'))` returns `42` as in 4.2.2.
