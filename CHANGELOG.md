@@ -341,6 +341,11 @@
   interval=value)` with a list subclass whose `__repr__` raises now raises
   the `TypeError` for the type of the interval, where 4.2.2 raised the
   error of that `__repr__`.
+- Tell an item from an error by the state of the cancelled request when
+  `abatcher` cleans up. A source that returns an exception object as its
+  item while it is cancelled, such as `ValueError('an item')`, was reported
+  to the event loop as a failure of the source in 4.2.2, and now is not.
+  An error that the source raises is still reported.
 
 ## 4.2.2 - 2026-11-13
 

@@ -272,6 +272,48 @@ async def test_abatcher_accepts_source_that_ends_on_cancellation() -> None:
     assert reported == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'raised,expected',
+    [(False, []), (True, ['an error'])],
+    ids=['returned', 'raised'],
+)
+async def test_abatcher_tells_a_returned_exception_from_a_raised_one(
+    raised: bool, expected: types.List[str]
+) -> None:
+    """Report only an error that the source raised (R9C-R5-01).
+
+    A source that returns an exception object as its item while it is
+    cancelled hands over an item, which is no failure. One that raises the
+    same exception failed, and that is reported to the event loop.
+    """
+    reported: types.List[types.Dict[str, types.Any]] = []
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: reported.append(context))
+
+    async def generator() -> types.AsyncGenerator[object, None]:
+        """Yield one item, then hand over an error when cancelled."""
+        yield 0
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if raised:
+                raise ValueError('an error') from None
+            yield ValueError('an error')
+
+    batcher: types.AsyncGenerator[types.List[object], None] = (
+        python_utils.abatcher(generator(), interval=0.01)
+    )
+    try:
+        first: types.List[object] = await batcher.__anext__()
+        await batcher.aclose()
+    finally:
+        loop.set_exception_handler(None)
+
+    assert first == [0]
+    assert [str(context['exception']) for context in reported] == expected
+
+
 #: An int that no float can hold. `float(TOO_LONG)` raises `OverflowError`.
 TOO_LONG: int = 10**400
 
