@@ -303,6 +303,41 @@ def test_import_global_skips_failing_lazy_exports(
     assert scope == {'eager': 0, 'working': 1}
 
 
+class ListingModule(ModuleType):
+    """A module whose ``dir()`` lists names that its lookup does not have."""
+
+    def __dir__(self) -> list[str]:
+        """List a name that the module cannot give."""
+        return ['eggs', 'optional']
+
+    def __getattr__(self, name: str) -> types.Any:
+        """Have no attribute but those of the namespace."""
+        raise AttributeError(name)
+
+
+@pytest.mark.parametrize('names', [None, ['optional', 'eggs']])
+def test_import_global_skips_a_listed_name_without_attribute(
+    monkeypatch: pytest.MonkeyPatch, names: list[str] | None
+) -> None:
+    """Skip a name that ``dir()`` lists but the module lacks (PR4-R8-04).
+
+    The lookup of a name that ``dir()`` lists was not guarded, so its
+    ``AttributeError`` escaped ``import_global``, where a requested name
+    that the module does not export is skipped. Other errors of such a
+    lookup are still passed on.
+    """
+    module_name = 'python_utils_listing_fixture'
+    module = ListingModule(module_name)
+    module.__dict__['eggs'] = 1
+    monkeypatch.setitem(sys.modules, module_name, module)
+    scope: dict[str, types.Any] = {}
+    result = import_.import_global(
+        module_name, names, locals_={}, globals_=scope
+    )
+    assert result is None
+    assert scope == {'eggs': 1}
+
+
 def test_import_global_ignores_names_that_are_not_strings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

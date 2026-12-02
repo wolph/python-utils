@@ -238,7 +238,11 @@
   did in 4.2.2 for every such level but a negative one:
   `import_global('os', level=-1.5)` imported `os` in 4.2.2 and raises
   `TypeError` now. A requested name that the module does not export is
-  still skipped without an error, which the docstring now states.
+  still skipped without an error, which the docstring now states. So is a
+  name that `dir()` of the module lists but its lookup raises
+  `AttributeError` for (PR4-R8-04), where 4.2.2 passed that
+  `AttributeError` on. Any other error of such a lookup is still passed
+  on.
 - Show the value in the error messages of `raise_exception`,
   `import_global` and `Logurud.log` without running code of the caller
   (R9-ERROR-01). The messages are new in 5.0. A `__repr__`, a
