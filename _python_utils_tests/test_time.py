@@ -2029,8 +2029,13 @@ def test_format_time_aware_keeps_fold_at_minimum(
     assert result == expected
 
 
-def test_format_time_aware_offset_of_truncated_wall_time() -> None:
-    """Print the offset that holds at the truncated time, not at the input."""
+def test_format_time_aware_offset_of_the_input_across_a_transition() -> None:
+    """Print the offset of the input, also before a transition (R9-TIME-01).
+
+    Revised for R9-TIME-01: the result keeps the UTC offset of the input,
+    as T12 promises. Round 7 printed the offset that the zone gives at the
+    truncated time, ``+02:00`` for midnight in summer time.
+    """
     amsterdam: datetime.tzinfo = _AmsterdamAutumn2024()
     # 03:30 on that day is winter time already, midnight was summer time.
     value: datetime.datetime = datetime.datetime(
@@ -2039,7 +2044,7 @@ def test_format_time_aware_offset_of_truncated_wall_time() -> None:
     day: datetime.timedelta = datetime.timedelta(days=1)
 
     assert str(value) == '2024-10-27 03:30:00+01:00'
-    assert python_utils.format_time(value, day) == '2024-10-27 00:00:00+02:00'
+    assert python_utils.format_time(value, day) == '2024-10-27 00:00:00+01:00'
 
 
 @pytest.mark.parametrize(
@@ -3134,3 +3139,147 @@ def test_format_time_reads_the_wall_clock_from_stored_fields() -> None:
     )
 
     assert result == '0001-01-01 00:00:00'
+
+
+class _AmsterdamSpring2024(datetime.tzinfo):
+    """Amsterdam in spring 2024, around the night of 31 March.
+
+    The clocks went from 02:00 on to 03:00 that night: one hour ahead of
+    UTC before, two hours after, and the hour from 02:00 never happened.
+    A wall time in that gap has the offset from before with ``fold=0``
+    and the one from after with ``fold=1``, as PEP 495 reads it.
+    """
+
+    #: The wall clock time at which the gap starts and ends.
+    gap_start: datetime.datetime = datetime.datetime(2024, 3, 31, 2)
+    gap_end: datetime.datetime = datetime.datetime(2024, 3, 31, 3)
+
+    def utcoffset(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> datetime.timedelta:
+        """Return the offset at the wall clock time and fold of ``dt``."""
+        assert dt is not None
+        wall_clock: datetime.datetime = dt.replace(tzinfo=None)
+        winter: bool = wall_clock < self.gap_start or (
+            wall_clock < self.gap_end and dt.fold == 0
+        )
+        return datetime.timedelta(hours=1 if winter else 2)
+
+    def dst(self, dt: types.Optional[datetime.datetime]) -> datetime.timedelta:
+        """Return the hour that summer time adds, or nothing."""
+        return self.utcoffset(dt) - datetime.timedelta(hours=1)
+
+    def tzname(self, dt: types.Optional[datetime.datetime]) -> str:
+        """Name the zone as the database does."""
+        return 'CEST' if self.dst(dt) else 'CET'
+
+
+def test_amsterdam_spring_2024_follows_the_transition() -> None:
+    """Check the stand-in zone against the offsets of that night."""
+    zone: _AmsterdamSpring2024 = _AmsterdamSpring2024()
+    night: datetime.datetime = datetime.datetime(2024, 3, 31, tzinfo=zone)
+
+    offsets: types.List[str] = [
+        f'{moment:%H:%M%z}'
+        for moment in (
+            night.replace(hour=1, minute=59),
+            night.replace(hour=2, minute=30),
+            night.replace(hour=2, minute=30, fold=1),
+            night.replace(hour=3),
+        )
+    ]
+
+    assert offsets == ['01:59+0100', '02:30+0100', '02:30+0200', '03:00+0200']
+
+
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        (
+            datetime.datetime(
+                2024, 3, 31, 3, 30, tzinfo=_AmsterdamSpring2024()
+            ),
+            '2024-03-31 02:00:00+02:00',
+        ),
+        (
+            datetime.datetime(
+                2024, 10, 27, 3, 30, tzinfo=_AmsterdamAutumn2024()
+            ),
+            '2024-10-27 02:00:00+01:00',
+        ),
+        (
+            datetime.datetime(
+                2024, 10, 27, 2, 30, tzinfo=_AmsterdamAutumn2024(), fold=1
+            ),
+            '2024-10-27 02:00:00+01:00',
+        ),
+    ],
+    ids=['spring_gap', 'autumn_repeat', 'autumn_repeat_second'],
+)
+def test_format_time_aware_keeps_the_offset_of_the_input(
+    value: datetime.datetime, expected: str
+) -> None:
+    """Keep the offset of the input in a gap or a repeat (R9-TIME-01).
+
+    Two hours from the epoch put 03:30 on 02:00. On 31 March that is in
+    the gap, where the zone gives the winter offset ``+01:00`` for
+    ``fold=0``, and on 27 October it is the repeated hour, where it gives
+    the summer offset ``+02:00``. The result keeps the offset of the
+    input instead.
+    """
+    two_hours: datetime.timedelta = datetime.timedelta(hours=2)
+
+    assert python_utils.format_time(value, two_hours) == expected
+
+
+class _NoOffset(datetime.tzinfo):
+    """A zone that knows no offset for any time."""
+
+    def utcoffset(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell no offset."""
+        return None
+
+    def dst(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell nothing about daylight saving time."""
+        return None
+
+    def tzname(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[str]:
+        """Tell no name."""
+        return None
+
+
+@pytest.mark.parametrize(
+    'tzinfo,expected',
+    [
+        (None, '2000-01-02 03:00:00'),
+        (_NoOffset(), '2000-01-02 03:00:00'),
+        (datetime.timezone.utc, '2000-01-02 03:00:00+00:00'),
+        (
+            datetime.timezone(datetime.timedelta(hours=-5, minutes=-30), 'X'),
+            '2000-01-02 03:00:00-05:30',
+        ),
+        (
+            datetime.timezone(datetime.timedelta(seconds=1, microseconds=1)),
+            '2000-01-02 03:00:00+00:00:01.000001',
+        ),
+    ],
+    ids=['naive', 'no_offset', 'utc', 'fixed', 'fixed_with_microseconds'],
+)
+def test_format_time_offsets_without_a_transition_stay(
+    tzinfo: types.Optional[datetime.tzinfo], expected: str
+) -> None:
+    """Print a naive, offsetless or fixed datetime as before (R9-TIME-01)."""
+    value: datetime.datetime = datetime.datetime(
+        2000, 1, 2, 3, 4, 5, 6, tzinfo=tzinfo
+    )
+
+    assert python_utils.format_time(value, datetime.timedelta(hours=1)) == (
+        expected
+    )
+    assert str(value.replace(minute=0, second=0, microsecond=0)) == expected
