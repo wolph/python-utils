@@ -68,7 +68,8 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
     """
     if not isinstance(delta, datetime.timedelta):
         raise TypeError(
-            f'delta must be a timedelta, not {type(delta)}: '
+            'delta must be a timedelta, not '
+            f'{_special.describe_class(delta)}: '
             f'{_special.describe(delta)}'
         )
 
@@ -176,7 +177,7 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
             return _durations.saturating_float(interval_multiplier)
     raise TypeError(
         'interval_multiplier must be a number, not '
-        f'{type(interval_multiplier)}: '
+        f'{_special.describe_class(interval_multiplier)}: '
         f'{_special.describe(interval_multiplier)}'
     )
 
@@ -378,7 +379,8 @@ def _check_precision(precision: datetime.timedelta) -> None:
     """Raise for a precision that is not a positive timedelta."""
     if not isinstance(precision, datetime.timedelta):
         raise TypeError(
-            f'precision must be a timedelta, not {type(precision)}: '
+            'precision must be a timedelta, not '
+            f'{_special.describe_class(precision)}: '
             f'{_special.describe(precision)}'
         )
     # Compared as a plain value: the ordering of a subclass has no say.
@@ -499,7 +501,10 @@ def format_time(
     elif timestamp is None:
         return '--:--:--'
     else:
-        raise TypeError(f'Unknown type {type(timestamp)}: {timestamp!r}')
+        raise TypeError(
+            f'Unknown type {_special.describe_class(timestamp)}: '
+            f'{_special.describe(timestamp)}'
+        )
 
 
 @typing.overload

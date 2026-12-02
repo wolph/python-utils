@@ -158,8 +158,8 @@ def listify(
                     return collection(())
                 else:
                     raise TypeError(
-                        f'{function} returned `None` and `allow_empty` '
-                        'is `False`'
+                        f'{_special.describe(function)} returned `None` and '
+                        '`allow_empty` is `False`'
                     )
             else:
                 return collection(result)
@@ -173,7 +173,8 @@ def _rate_type_error(sample_rate: object) -> TypeError:
     """Return the error for a sample rate that is not a real number."""
     return TypeError(
         'sample_rate must be a number between 0 and 1, not '
-        f'{type(sample_rate)}: {_special.describe(sample_rate)}'
+        f'{_special.describe_class(sample_rate)}: '
+        f'{_special.describe(sample_rate)}'
     )
 
 

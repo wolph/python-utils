@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from _python_utils_tests import loud
 from python_utils import aio, types
 
 
@@ -2215,3 +2216,11 @@ async def test_acount_first_decimal_is_not_rounded_in_the_context() -> None:
         assert await count(LONG, 1, limit=1) == [LONG]
         with pytest.raises(decimal.Inexact):
             await count(LONG, 1, limit=2)
+
+
+@pytest.mark.asyncio
+async def test_acount_type_error_writes_no_value_with_its_own_hooks() -> None:
+    """Write the start and its class without their ``repr`` (R9-ERROR-01)."""
+    message: str = 'start must be a number, not {cls}: {value}'
+    with pytest.raises(TypeError, match=loud.exactly(message)):
+        await aio.acount(loud.value()).__anext__()
