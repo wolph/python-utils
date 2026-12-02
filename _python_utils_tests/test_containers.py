@@ -1,5 +1,6 @@
 """Tests for the container types in ``python_utils.containers``."""
 
+import _pydecimal as pydecimal
 import abc
 import collections
 import collections.abc
@@ -6586,6 +6587,7 @@ class WaywardListMixin(list[typing.Any]):
         """Start with 0."""
         super().__init__(*args)
         list.append(self, 0)
+        self.done()
 
     def clear(self) -> None:
         """Remove every item but the first."""
@@ -6730,6 +6732,17 @@ def test_unique_list_init_through_a_base() -> None:
     assert sorted(vars(values)['_set']) == [0]
     with pytest.raises(ValueError, match='Duplicate value: 0'):
         values.insert(0, 0)
+
+
+def test_unique_list_init_through_a_base_that_raises() -> None:
+    """Follow what the ``__init__`` of a base stored before it raised."""
+    values: WaywardUniqueList = wayward(1)
+    vars(values)['failing'] = True
+    with pytest.raises(OSError, match='written, then failed'):
+        values.__init__(on_duplicate='raise')
+
+    assert list(values) == [0]
+    assert sorted(vars(values)['_set']) == [0]
 
 
 def test_unique_list_append_through_a_base_that_duplicates() -> None:
@@ -7615,7 +7628,6 @@ def test_label_with_the_python_decimal(
     monkeypatch: pytest.MonkeyPatch, calls: Calls
 ) -> None:
     """Write a Decimal of the module written in Python, as on PyPy (R1)."""
-    pydecimal: types.ModuleType = pytest.importorskip('_pydecimal')
     monkeypatch.setitem(sys.modules, 'decimal', pydecimal)
     money: object = hostile(pydecimal.Decimal, calls, 'Money')('1.50')
     calls.armed = True
@@ -7625,15 +7637,41 @@ def test_label_with_the_python_decimal(
     assert calls.names == []
 
 
-def test_label_with_the_python_datetime(
+class PythonDate:
+    """A date whose fields are properties written in Python, as on PyPy."""
+
+    def __init__(self, year: int, month: int, day: int) -> None:
+        """Store the fields."""
+        self.stored: tuple[int, int, int] = (year, month, day)
+
+    @property
+    def year(self) -> int:
+        """The year."""
+        return self.stored[0]
+
+    @property
+    def month(self) -> int:
+        """The month."""
+        return self.stored[1]
+
+    @property
+    def day(self) -> int:
+        """The day."""
+        return self.stored[2]
+
+
+def test_label_with_a_datetime_written_in_python(
     monkeypatch: pytest.MonkeyPatch, calls: Calls
 ) -> None:
-    """Write a datetime of the module written in Python, as on PyPy (R1)."""
-    pydatetime: types.ModuleType = pytest.importorskip('_pydatetime')
-    monkeypatch.setitem(sys.modules, 'datetime', pydatetime)
-    stamp: object = hostile(pydatetime.date, calls, 'Stamp')(2000, 1, 2)
+    """Write a date whose fields are Python properties, as on PyPy (R1)."""
+    # Only an instance of the class itself is written from its fields. A
+    # subclass could intercept the properties and is labelled by its type.
+    module: types.ModuleType = types.ModuleType('datetime')
+    vars(module)['date'] = PythonDate
+    monkeypatch.setitem(sys.modules, 'datetime', module)
+    stamp: object = hostile(PythonDate, calls, 'Stamp')(2000, 1, 2)
     calls.armed = True
-    assert label(pydatetime.date(2000, 1, 2)) == 'datetime.date(2000, 1, 2)'
+    assert label(PythonDate(2000, 1, 2)) == 'datetime.date(2000, 1, 2)'
     assert label(stamp) == '<Stamp object>'
     assert calls.names == []
 

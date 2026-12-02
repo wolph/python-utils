@@ -2456,9 +2456,19 @@ class UniqueList(list[HT]):
         """
         self.on_duplicate = _checked_on_duplicate(on_duplicate)
         if self._base_defines('__init__'):
-            # The `__init__` of a base can store items of its own.
-            parent: typing.Any = super()
-            self._through_base(parent.__init__)
+            # The `__init__` of a base can store items of its own, and the
+            # membership follows it as for any write, see `_through_base`.
+            # Written out, so that the call of the base is plain to see.
+            before: list[HT] = _LIST_COPY(self)
+            members: set[HT] = self._set
+            saved: set[HT] = members.copy()
+            try:
+                super().__init__()
+            except BaseException as error:
+                self._settle_base(before, members, saved, False, error)
+                raise
+
+            self._settle_base(before, members, saved, False, None)
         else:
             vars(list)['__init__'](self)
             self._set = set()
