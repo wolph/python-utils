@@ -175,23 +175,94 @@ class _UnorderedNumber:
         return 0.5
 
 
-def test_sample_rejects_number_without_ordering() -> None:
-    """Raise at decoration for a number that cannot be compared."""
-    with pytest.raises(TypeError, match='sample_rate must be a number'):
-        decorators.sample(typing.cast(typing.Any, _UnorderedNumber()))
-
-
-def test_sample_keeps_ordered_rate_with_a_number_conversion(
+def test_sample_reads_number_without_ordering_by_its_float(
     random: mock.MagicMock,
 ) -> None:
-    """Sample with a rate whose type converts as a number."""
+    """Sample with the float of a number that cannot be compared.
+
+    Revised for TIME-R9-1 (rule R2): the rate is read once, as its float,
+    and only that float is compared, so a number without an ordering of
+    its own is a rate of 0.5. Round 7 refused it with ``TypeError``.
+    """
     demo_function = mock.MagicMock()
+    decorated: typing.Callable[[], object] = decorators.sample(
+        typing.cast(typing.Any, _UnorderedNumber())
+    )(demo_function)
+    random.return_value = 0.25
+    decorated()
     random.return_value = 0.75
-    decorators.sample(typing.cast(typing.Any, _OrderedNumber()))(
-        demo_function
-    )()
+    decorated()
 
     assert demo_function.call_count == 1
+
+
+def test_sample_never_asks_the_ordering_of_the_rate(
+    random: mock.MagicMock,
+) -> None:
+    """Compare every call with the float of the rate, not the rate itself.
+
+    Revised for TIME-R9-1 (rule R2): the ``__gt__`` of ``_OrderedNumber``
+    claims to be above every draw, and round 7 let every call through on
+    it. The float of the rate is 0.5, so a draw of 0.75 skips the call.
+    """
+    demo_function = mock.MagicMock()
+    decorated: typing.Callable[[], object] = decorators.sample(
+        typing.cast(typing.Any, _OrderedNumber())
+    )(demo_function)
+    random.return_value = 0.75
+    decorated()
+    random.return_value = 0.25
+    decorated()
+
+    assert demo_function.call_count == 1
+
+
+class _CountedRate(float):
+    """A float rate that records every comparison and conversion."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __lt__(self, other: object) -> bool:
+        """Record the call and compare as usual."""
+        _CountedRate.calls.append('__lt__')
+        return float.__lt__(self, typing.cast(float, other))
+
+    def __le__(self, other: object) -> bool:
+        """Record the call and compare as usual."""
+        _CountedRate.calls.append('__le__')
+        return float.__le__(self, typing.cast(float, other))
+
+    def __gt__(self, other: object) -> bool:
+        """Record the call and compare as usual."""
+        _CountedRate.calls.append('__gt__')
+        return float.__gt__(self, typing.cast(float, other))
+
+    def __ge__(self, other: object) -> bool:
+        """Record the call and compare as usual."""
+        _CountedRate.calls.append('__ge__')
+        return float.__ge__(self, typing.cast(float, other))
+
+    def __float__(self) -> float:
+        """Record the call and convert as usual."""
+        _CountedRate.calls.append('__float__')
+        return float.__float__(self)
+
+
+def test_sample_reads_a_float_subclass_by_its_stored_value(
+    random: mock.MagicMock,
+) -> None:
+    """Never ask a float subclass rate to compare or convert (TIME-R9-1)."""
+    _CountedRate.calls.clear()
+    demo_function = mock.MagicMock()
+    decorated: typing.Callable[[], object] = decorators.sample(
+        _CountedRate(0.5)
+    )(demo_function)
+    for draw in (0.25, 0.75, 0.25):
+        random.return_value = draw
+        decorated()
+
+    assert demo_function.call_count == 2
+    assert _CountedRate.calls == []
 
 
 @pytest.mark.parametrize(

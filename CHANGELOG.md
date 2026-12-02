@@ -262,7 +262,12 @@
   none at all, and both now raise `ValueError`. `sample('0.5')` raised
   `TypeError` on the first call of the decorated function and now raises it
   at decoration. So does an object whose type has no `__float__` or
-  `__index__`, even when its own ordering puts it between 0 and 1.
+  `__index__`, even when its own ordering puts it between 0 and 1. The rate
+  is read once, as the number it stores, or as its float for a number of
+  another type, and the range check and every call compare that number:
+  4.2.2 compared the rate itself on every call, so a float subclass whose
+  `__gt__` always said `True` let every call through, and now it samples
+  by the value it holds.
 - Pass an empty tuple to the `collection` of `listify` when the decorated
   function returns `None`. With `listify(collection=str)` such a function
   returned `'<tuple_iterator object at 0x...>'` in 4.2.2 and now returns
