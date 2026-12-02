@@ -407,7 +407,8 @@ def import_global(  # noqa: C901
         locals_: the `locals()` method (in case you need a different scope)
         globals_: the `globals()` method (in case you need a different scope)
         level (int): the level to import from, this can be used for
-        relative imports
+            relative imports. An ``int`` subclass counts by the number it
+            stores, none of its methods is called.
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
@@ -458,7 +459,11 @@ def import_global(  # noqa: C901
             # and under an absolute name it is rejected below.
             supplied_level: typing.Any = level
             if issubclass(type(supplied_level), int):
-                _check_level_limit(supplied_level)
+                # One plain copy of the stored number, so no comparison of
+                # an `int` subclass runs. `int.__add__` reads the number
+                # on PyPy too, where `int.__int__` calls the subclass.
+                level = int.__add__(supplied_level, 0)
+                _check_level_limit(level)
 
             # Relative imports are supported (from .spam import eggs). Each
             # leading dot counts as one level, so ``..spam`` goes up two.

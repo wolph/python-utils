@@ -234,8 +234,11 @@
   `import_global('.formatters', level=2**31)` raises `ValueError`. So
   does `import_global('os', level=10**5000)`, whose message gives the
   level as `<int of 16610 bits>`, because CPython writes no int of more
-  than 4,300 digits by default. The message of the `TypeError` for a
-  name or a level shows it without running any code of it. A
+  than 4,300 digits by default. A level of an `int` subclass is used by
+  the number it stores, so the limit holds for a subclass whose `>` says
+  otherwise, which 4.2.2 asked in `max(level, 0)`. The message of the
+  `TypeError` for a name or a level shows it without running any code of
+  it. A
   `level` that is not an `int` raises `TypeError` for a name without
   leading dots, whatever its value and the scope of the call are, as it
   did in 4.2.2 for every such level but a negative one:
