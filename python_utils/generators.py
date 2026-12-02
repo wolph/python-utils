@@ -39,41 +39,56 @@ def _wrong_batch_size_type(batch_size: typing.Any) -> TypeError:
 
 def _has_int_method(value: object) -> bool:
     """Tell whether ``int()`` finds a method to convert the value with."""
-    return any(hasattr(type(value), method) for method in _INT_METHODS)
+    return any(
+        _special.type_has(type(value), method) for method in _INT_METHODS
+    )
 
 
-def _check_batch_size_type(batch_size: typing.Any) -> typing.Any:
-    """Raise ``TypeError`` for a batch size that is not a real number.
+#: Stands for a size that is a number but equals no int: an object whose
+#: ``int()`` differs from the object itself.
+_NOT_AN_INT: float = float('nan')
 
-    Nothing is converted here. `int()` decides what a number is, by the
-    methods it calls, and text is refused although `int()` reads it.
 
-    Returns:
-        The number to convert: the size itself, or the real part of a
-        complex size without an imaginary part.
+def _size_number(batch_size: typing.Any) -> typing.Any:
+    """Check the type of a batch size and read the number it stands for.
+
+    The type is checked first: a value that ``int()`` has no method for,
+    text and a complex size with an imaginary part raise ``TypeError``.
+    The number is then read once, with ``_special.snapshot``: an int, a
+    float, a ``Decimal`` or a ``Fraction`` of any subclass as the plain
+    value it stores, and the real part of a complex size. Every check after
+    this one compares that plain number, never the size itself. A number of
+    another type is converted once, through its ``__float__`` or
+    ``__index__``, or with ``int()`` and one comparison with itself when it
+    has neither.
 
     Raises:
         TypeError: If the size is not a number, or has an imaginary part.
     """
-    number: typing.Any = batch_size
-    if isinstance(batch_size, complex) and not batch_size.imag:
+    if isinstance(batch_size, complex):
+        number: complex = _special.snapshot(batch_size)
+        if number.imag:
+            raise _wrong_batch_size_type(batch_size)
         # `2 + 0j` equals 2 and always batched by two. `int()` refuses it.
-        number = batch_size.real
-    if isinstance(
-        number, (str, bytes, bytearray, complex)
-    ) or not _has_int_method(number):
+        return number.real
+    is_text: bool = isinstance(batch_size, (str, bytes, bytearray))
+    if is_text or not _has_int_method(batch_size):
         raise _wrong_batch_size_type(batch_size)
-    return number
+    try:
+        if _special.converts_as_number(batch_size):
+            return _special.snapshot(batch_size)
+        size: int = int(batch_size)
+    except (TypeError, ValueError):
+        raise _wrong_batch_size_type(batch_size) from None
+    return size if size == batch_size else _NOT_AN_INT
 
 
 def _decimal_to_size(number: decimal.Decimal) -> int | None:
-    """Return the int of at least 1 that a ``Decimal`` equals, if any.
+    """Return the int of at least 1 that a plain ``Decimal`` equals, if any.
 
     A ``Decimal`` can be compact and huge: the int of ``1e999999999`` has
     a billion digits. Its value is settled by asking and comparing, and
-    only a whole number that a batch can be as long as is converted. The
-    conversion is that of ``Decimal`` itself, which reads the stored
-    value: ``int()`` would ask a subclass for its own ``__int__``.
+    only a whole number that a batch can be as long as is converted.
     """
     if not number.is_finite() or number < 1:
         return None
@@ -83,55 +98,41 @@ def _decimal_to_size(number: decimal.Decimal) -> int | None:
         # No batch is ever that long. The longest length there is batches
         # the same way.
         return sys.maxsize
-    return decimal.Decimal.__int__(number)
+    return int(number)
 
 
 def _number_to_int(number: typing.Any) -> int:
-    """Convert a checked size with ``int()``, a ``Fraction`` by its value.
-
-    ``int()`` asks a subclass of ``Fraction`` for its own ``__int__``, or
-    ``__trunc__`` on Python 3.10, which can say something else than the
-    value that the length checks of 4.2.2 compared with.
-    ``Fraction.__trunc__`` reads the stored numerator and denominator on
-    every supported version.
-    """
+    """Convert a plain int, float or ``Fraction`` to an int."""
     import fractions
 
     if isinstance(number, fractions.Fraction):
+        # Always plain here, so this is the stored value either way.
         return fractions.Fraction.__trunc__(number)
     return int(number)
 
 
-def _batch_size_to_int(batch_size: typing.Any) -> int | None:
-    """Return the int of at least 1 that a batch size equals, if any.
+def _batch_size_to_int(number: typing.Any) -> int | None:
+    """Return the int of at least 1 that a plain size number equals, if any.
+
+    Args:
+        number: The number that ``_size_number`` read from the size.
 
     Returns:
         None for a size that equals no such int: one with a fraction, one
         below 1, nan and the infinities.
-
-    Raises:
-        TypeError: If the size is not a number, or has an imaginary part.
     """
-    # An int or a float of a subclass is read by the value it stores, the
-    # one its length checks compared with in 4.2.2, not by its own
-    # `__int__`.
-    number: typing.Any = _special.stored_number(
-        _check_batch_size_type(batch_size)
-    )
     if isinstance(number, decimal.Decimal):
         return _decimal_to_size(number)
     size: int
     try:
         size = _number_to_int(number)
-    except TypeError:
-        raise _wrong_batch_size_type(batch_size) from None
     except (ValueError, OverflowError):
         # nan and the infinities.
         return None
-    return size if size == batch_size and size >= 1 else None
+    return size if size == number and size >= 1 else None
 
 
-def _checked_batch_size(batch_size: typing.Any) -> int:
+def _checked_batch_size(batch_size: typing.Any, number: typing.Any) -> int:
     """Return the batch size as an int, or raise when it is not one.
 
     A batch is full when its length equals the size, so the size has to
@@ -139,11 +140,14 @@ def _checked_batch_size(batch_size: typing.Any) -> int:
     ``Decimal(2)`` and ``2 + 0j`` do. A size such as ``2.5`` or infinity
     never equals a length, and the batch would grow until the source ends.
 
+    Args:
+        batch_size: The size as it was passed in, for the message.
+        number: The number that ``_size_number`` read from it.
+
     Raises:
-        TypeError: If the size is not a number, or has an imaginary part.
         ValueError: If the size does not equal an integer of at least 1.
     """
-    size: int | None = _batch_size_to_int(batch_size)
+    size: int | None = _batch_size_to_int(number)
     if size is None:
         raise ValueError(
             'batch_size must be an integer of at least 1: '
@@ -164,43 +168,34 @@ def _abatcher_batch_size(
 
     Returns:
         The size as an int. With an interval, None stays None and a size
-        below 1 is returned as it is: both mean that there is no size
-        limit, and a size of 0 keeps yielding an empty batch for an idle
-        interval.
+        below 1 is returned as the plain number it stands for: both mean
+        that there is no size limit, and a size of 0 keeps yielding an
+        empty batch for an idle interval.
 
     Raises:
         TypeError: If the size is not a number, or has an imaginary part.
         ValueError: If the size does not equal an integer of at least 1,
             or if there is neither a size nor an interval.
     """
-    number: typing.Any = batch_size
+    number: typing.Any = None
     if batch_size is not None:
         # The type of a size that was passed in is checked before anything
         # reads it as a missing one: `''` and `[]` are as false as None.
-        # A complex size without an imaginary part comes back as its real
-        # part, which is the one that compares with 1.
-        number = _check_batch_size_type(batch_size)
+        number = _size_number(batch_size)
     if has_interval:
         if batch_size is None:
             return None
-        unlimited: bool
-        try:
-            # A nan is asked for first: comparing a `Decimal` nan raises
-            # `decimal.InvalidOperation` in the default context. The size
-            # is compared and not converted: below 1 it is never used as
-            # a number of items.
-            unlimited = not _special.is_nan(number) and number < 1
-        except TypeError:
-            unlimited = False
-        if unlimited:
-            # Returned as it was passed in: an empty batch has the length
-            # 0, which equals a size of `0j` as it equals 0.
-            return batch_size
-    elif not batch_size:
+        # A nan is asked for first: comparing a `Decimal` nan raises
+        # `decimal.InvalidOperation` in the default context. Below 1 the
+        # size is never used as a number of items, only compared with the
+        # length of an empty batch, which 0, `0.0` and `Decimal(0)` equal.
+        if not _special.is_nan(number) and number < 1:
+            return number
+    elif not number:
         # Not an `assert`: `python -O` drops those, and the call then ran
         # as one batch without any limit.
         raise ValueError('Must specify either batch_size or interval')
-    return _checked_batch_size(batch_size)
+    return _checked_batch_size(batch_size, number)
 
 
 async def _cancel(pending: set[asyncio.Future[_T]]) -> None:
@@ -297,7 +292,9 @@ async def abatcher(
             batch. Defaults to None. It has to equal an integer of at least
             1: 2, True, 2.0 and Decimal(2) are accepted and converted to
             int. With an interval, None or a value below 1 means no size
-            limit.
+            limit. The size is read once, as the number it stores, and the
+            checks and the batches compare that number, never the size
+            itself.
         interval (typing.Optional[_aliases.delta_type], optional): The time
             interval to wait before yielding a batch. Defaults to None.
             None, 0 and timedelta(0) mean that there is no interval. Any
@@ -413,7 +410,8 @@ def batcher(
         iterable (collections.abc.Iterable[_T]): The iterable to batch.
         batch_size (int, optional): The number of items per batch. Defaults
             to 10. It has to equal an integer of at least 1: 2, True, 2.0
-            and Decimal(2) are accepted and converted to int.
+            and Decimal(2) are accepted and converted to int. The size is
+            read once, as the number it stores, and never compared itself.
 
     Yields:
         collections.abc.Generator[list[_T], None, None]: A generator that
@@ -434,7 +432,7 @@ def batcher(
         ...
     ValueError: batch_size must be an integer of at least 1: 2.5
     """
-    size: int = _checked_batch_size(batch_size)
+    size: int = _checked_batch_size(batch_size, _size_number(batch_size))
 
     batch: list[_T] = []
     for item in iterable:

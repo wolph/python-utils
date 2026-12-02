@@ -247,7 +247,12 @@
   The errors are raised when iteration begins, before the source is
   consumed. With an interval, `abatcher` keeps accepting `None` or a size
   below 1 as no size limit, and a size of 0 still yields an empty batch for
-  an idle interval.
+  an idle interval. The size is read once, as the number it stores, and
+  every check and every batch compare that number, never the size itself:
+  4.2.2 compared the length of each batch with the size, so an int
+  subclass holding `2` whose `==` always said `False` gave one batch, and
+  now it batches by two. An object with only an `__index__` is the int
+  that gives.
 - Raise `ValueError` from `abatcher` when neither a `batch_size` nor an
   `interval` is given. `abatcher(source)` and `abatcher(source, 0)` raised
   `AssertionError` in 4.2.2, and under `python -O`, which drops asserts,
