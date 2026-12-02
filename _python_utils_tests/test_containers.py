@@ -6086,13 +6086,11 @@ def test_unique_list_remove_passes_on_a_stop_iteration() -> None:
 
 
 def test_unique_list_deletion_with_an_unusable_membership() -> None:
-    """Delete the item when neither it nor the survivor can be hashed."""
-    # Revised under R9F-CONTAINER-01. Both hashes raise, so the item cannot
-    # be taken out of the membership. The deletion still happens. The
-    # membership stayed as it was, as in 4.2.2, with the deleted item a
-    # member. It is built from the survivors whose hash works now, which
-    # leaves `first` out as well: every lookup of it raises while its hash
-    # is broken.
+    """Delete the item when the membership can be neither updated nor built."""
+    # Both hashes raise, so the item cannot be taken out of the membership
+    # and the membership cannot be built from the items that stay. The
+    # deletion still happens and the membership stays as it was, as in
+    # 4.2.2.
     first: BrokenHash = BrokenHash()
     second: BrokenHash = BrokenHash()
     values: containers.UniqueList[BrokenHash] = containers.UniqueList(
@@ -6103,12 +6101,11 @@ def test_unique_list_deletion_with_an_unusable_membership() -> None:
 
     del values[1]
 
-    assert list(values) == [first]
-    assert member_ids(values) == []
-    with pytest.raises(ValueError, match='broken hash'):
-        _ = first in values
+    first.broken = False
     second.broken = False
-    assert second not in values
+    assert list(values) == [first]
+    assert first in values
+    assert second in values
 
 
 class HashingOnce:
@@ -6791,17 +6788,18 @@ def test_unique_list_setstate_with_a_comparison_that_changes() -> None:
     ['survivor', 'removed', 'both'],
 )
 def test_unique_list_pop_through_a_base_with_armed_hashes(armed: str) -> None:
-    """Keep the pop and the hashable survivors (R9E/R9F-CONTAINER-01)."""
+    """Keep the pop whatever the membership does (R9E/R9F-CONTAINER-01)."""
     # A removal that succeeded in the storage is kept and returns its
-    # item. The removed item leaves the membership by `discard`, and when
-    # its hash raises, the membership is built from the survivors whose
-    # hash still works. A survivor whose hash raises is left out, which
-    # cannot be seen, as every lookup of it raises the same way.
+    # item, as B23 states. The removed item leaves the membership by
+    # `discard`. When its hash raises, the membership is built from the
+    # survivors, and when that raises as well, the membership of before
+    # the pop is kept, with the popped item in it, as in 4.2.2.
     first: ErrorArmedHash = ErrorArmedHash()
     last: ErrorArmedHash = ErrorArmedHash()
     values: TailPopUniqueList = TailPopUniqueList(
         first, last, on_duplicate='raise'
     )
+    members: set[ErrorArmedHash] = vars(values)['_set']
     error: ValueError = ValueError('broken hash')
     if armed in {'survivor', 'both'}:
         first.error = error
@@ -6813,24 +6811,29 @@ def test_unique_list_pop_through_a_base_with_armed_hashes(armed: str) -> None:
     assert popped is last
     base: type[list[typing.Any]] = list
     assert list(base.__iter__(values)) == [first]
-    expected: list[int] = [] if armed == 'both' else [id(first)]
-    assert member_ids(values) == expected
+    if armed == 'both':
+        assert vars(values)['_set'] is members
+        assert member_ids(values) == sorted(map(id, (first, last)))
+    else:
+        assert member_ids(values) == [id(first)]
 
 
 @pytest.mark.parametrize('remove', ['pop', 'delete', 'remove'])
-def test_unique_list_removal_leaves_out_survivors_that_cannot_hash(
+def test_unique_list_removal_keeps_the_membership_without_survivors(
     remove: str,
 ) -> None:
-    """Build the membership of the hashable survivors (R9F-CONTAINER-01)."""
-    # The removed item and a survivor can no longer be hashed. The
-    # membership was kept as it was, with the removed item in it, so it
-    # still counted as a member after it had left the list.
+    """Keep the membership when the survivors cannot be members (R9F)."""
+    # The removed item and a survivor can no longer be hashed, so the
+    # membership can be neither updated nor built again. The removal is
+    # kept and the membership of before it as well, as in 4.2.2, for every
+    # kind of removal that does not go through a list base.
     first: ErrorArmedHash = ErrorArmedHash()
     second: ErrorArmedHash = ErrorArmedHash()
     third: ErrorArmedHash = ErrorArmedHash()
     values: containers.UniqueList[ErrorArmedHash] = containers.UniqueList(
         first, second, third
     )
+    members: set[ErrorArmedHash] = vars(values)['_set']
     error: ValueError = ValueError('broken hash')
     first.error = error
     second.error = error
@@ -6844,7 +6847,8 @@ def test_unique_list_removal_leaves_out_survivors_that_cannot_hash(
 
     base: type[list[typing.Any]] = list
     assert list(base.__iter__(values)) == [first, third]
-    assert member_ids(values) == [id(third)]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(map(id, (first, second, third)))
 
 
 class Labelled:

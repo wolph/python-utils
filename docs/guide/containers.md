@@ -115,11 +115,10 @@ cannot enter the `set`, because its `__hash__` or an `__eq__` called for two
 items of the same hash raises, the write of the list is taken back by
 position and the error is raised. `pop`, `del` and `remove` succeed whatever
 the `set` does after the write, as in 4.2.2: when the items cannot be taken
-out of it, the `set` is built again from the items the list keeps whose
-`__hash__` still works, and when the `__eq__` of two items of the same hash
-raises during that build it stays as it was. An item whose `__hash__` or
-`__eq__` method changes the list while one of them writes it, or answers
-otherwise during the write than before it, is not supported.
+out of it, the `set` is built again from the items the list keeps, and when
+that fails as well it stays as it was. An item whose `__hash__` or `__eq__`
+method changes the list while one of them writes it, or answers otherwise
+during the write than before it, is not supported.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list`
 with a write of its own, still gets that write through `super()`. The

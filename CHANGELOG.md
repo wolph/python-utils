@@ -284,13 +284,8 @@
   raises with `[a]` left. A removal, `pop`, `del` with an index or a slice
   and `remove`, succeeds whatever the membership does after the write, as
   in 4.2.2: when taking the items out raises or does not find them, the
-  membership is built again from the items the list keeps. An item whose
-  `__hash__` raises by then is left out of it, and when the `__eq__` of
-  two items of the same hash raises, the membership stays as it was. With
-  `first` and `second` items whose hashes both raise,
-  `del l[1]` on `UniqueList(first, second)` left `second` a member,
-  and the membership is now empty, because a lookup of `first` raises
-  anyway. The items are hashed before the list
+  membership is built again from the items the list keeps, and when that
+  raises as well it stays as it was. The items are hashed before the list
   is written and taken out with those stored hashes, so a removal calls
   `__hash__` once per item, as in 4.2.2, and an interruption such as
   `KeyboardInterrupt` from that `__hash__` leaves the list as it was,
@@ -308,9 +303,9 @@
   and for a slice. 4.2.2 kept the old item as the member, so after
   `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to `a` once it
   had left the list made `b in l` false and let `l.append(b)` store `b`
-  a second time. `remove` searches the stored items once, as `list.remove` does,
-  and deletes the item it finds by its position, so such a list base sees
-  a deletion where 4.2.2 called its `remove`. The error of a comparison is
+  a second time. `remove` searches the stored items once, as
+  `list.remove` does, and deletes the item it finds by its position, so
+  such a list base sees a deletion where 4.2.2 called its `remove`. The error of a comparison is
   raised as it is, a `StopIteration` included, and a value that is not in
   the list raises the error of `list.remove`, as in 4.2.2. A list base
   after `UniqueList` with a `pop` of its own decides which item `pop`
