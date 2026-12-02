@@ -6225,3 +6225,132 @@ def test_unique_list_pop_through_a_list_base_with_a_broken_hash(
     last.error = None
     values.append(last)
     assert list(values) == [first, last]
+
+
+class GuardedCastError(Exception):
+    """A cast error that refuses an assignment of its context."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Refuse ``__context__``, store everything else."""
+        if name == '__context__':
+            raise RuntimeError('context refused')
+
+        super().__setattr__(name, value)
+
+
+@pytest.mark.parametrize('remove', ['popitem', 'pop'])
+def test_lazy_casted_dict_put_back_keeps_a_guarded_cast_error(
+    remove: str,
+) -> None:
+    """Raise the cast error even when it refuses its context (CONT-R8-05)."""
+    # The error of the failed put-back was attached through attribute
+    # assignment, which the `__setattr__` of the cast error refused, and
+    # that `RuntimeError` replaced the cast error. The context is written
+    # through the descriptor of `BaseException` now.
+    key: BrokenHash = BrokenHash()
+    error: GuardedCastError = GuardedCastError('10')
+
+    def refusing(value: str) -> int:
+        """Break the hash of the key and refuse the value."""
+        key.broken = True
+        raise error
+
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, refusing)
+    )
+    values[key] = '10'
+    with pytest.raises(GuardedCastError) as raised:
+        if remove == 'pop':
+            values.pop(key)
+        else:
+            values.popitem()
+
+    assert raised.value is error
+    context: object = vars(BaseException)['__context__'].__get__(error)
+    assert isinstance(context, ValueError)
+    assert context.args == ('broken hash',)
+
+
+class SelfRaisingKey:
+    """A key whose hash raises a given error once it is armed."""
+
+    def __init__(self) -> None:
+        """Start unarmed."""
+        self.error: BaseException | None = None
+
+    def __hash__(self) -> int:
+        """Raise the armed error, else hash by identity."""
+        if self.error is not None:
+            raise self.error
+
+        return id(self)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity."""
+        return self is other
+
+
+@pytest.mark.parametrize('remove', ['popitem', 'pop'])
+def test_lazy_casted_dict_put_back_never_chains_an_error_to_itself(
+    remove: str,
+) -> None:
+    """Leave the context alone when the put-back raises the cast error."""
+    # The put-back failed with the very error of the cast, which then
+    # became its own context.
+    key: SelfRaisingKey = SelfRaisingKey()
+    error: ArithmeticError = ArithmeticError('10')
+
+    def refusing(value: str) -> int:
+        """Arm the hash of the key with the error and raise it."""
+        key.error = error
+        raise error
+
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, refusing)
+    )
+    values[key] = '10'
+    with pytest.raises(ArithmeticError) as raised:
+        if remove == 'pop':
+            values.pop(key)
+        else:
+            values.popitem()
+
+    assert raised.value is error
+    assert error.__context__ is not error
+
+
+@pytest.mark.parametrize('chain', ['holding', 'looping'])
+def test_lazy_casted_dict_put_back_with_a_prepared_context(chain: str) -> None:
+    """Attach the put-back failure once, also to a context that loops."""
+    # A failure that the context of the cast error already holds is not
+    # attached again, and a context that loops back to the cast error does
+    # not keep the walk along it going.
+    key: SelfRaisingKey = SelfRaisingKey()
+    failure: LookupError = LookupError('hash')
+    error: ArithmeticError = ArithmeticError('10')
+    if chain == 'holding':
+        error.__context__ = failure
+    else:
+        other: OSError = OSError('other')
+        other.__context__ = error
+        error.__context__ = other
+
+    def refusing(value: str) -> int:
+        """Arm the hash of the key and refuse the value."""
+        key.error = failure
+        raise error
+
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = (
+        containers.LazyCastedDict(None, refusing)
+    )
+    values[key] = '10'
+    with pytest.raises(ArithmeticError) as raised:
+        values.pop(key)
+
+    assert raised.value is error
+    if chain == 'holding':
+        assert error.__context__ is failure
+        assert failure.__context__ is None
+    else:
+        assert error.__context__ is failure
+        assert isinstance(failure.__context__, OSError)
