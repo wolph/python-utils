@@ -17,7 +17,7 @@ from fractions import Fraction
 import pytest
 
 from _python_utils_tests import int_digits
-from python_utils import converters
+from python_utils import converters, formatters
 
 #: Untyped handles for calls with arguments outside the annotations.
 _to_int: typing.Any = converters.to_int
@@ -2972,3 +2972,39 @@ def test_scale_1024_quick_path_matches_the_checked_path(
         lambda: _scale_1024(_checked_twin(x), n_prefixes)
     )
     assert repr(quick) == repr(checked)
+
+
+class _UnhashableMeta(type):
+    """A metaclass with ``__eq__``, which makes its classes unhashable."""
+
+    def __eq__(cls, other: object) -> bool:
+        return cls is other
+
+
+class _OfUnhashableType(metaclass=_UnhashableMeta):
+    """An object whose type cannot be hashed."""
+
+    def __str__(self) -> str:
+        return 'spam'
+
+    def __float__(self) -> float:
+        return 0.5
+
+
+def test_converters_accept_an_object_of_an_unhashable_type() -> None:
+    """Test the type of the input by identity, never by hash (CVF-R9-3).
+
+    The quick paths looked the type of the input up in a set, which hashes
+    the type, and a metaclass with ``__eq__`` of its own makes that raise
+    ``TypeError``. 4.2.2 wrote such an object with ``str()`` and kept it as
+    a value in ``apply_recursive``.
+    """
+    spam: typing.Any = _OfUnhashableType()
+    assert converters.to_unicode(spam) == 'spam'
+    assert converters.to_str(spam) == b'spam'
+    assert formatters.apply_recursive(
+        formatters.camel_to_underscore, {'aB': spam}
+    ) == {'a_b': spam}
+    assert formatters.apply_recursive(
+        formatters.camel_to_underscore, {'aB': [spam]}
+    ) == {'a_b': [spam]}
