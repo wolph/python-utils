@@ -291,7 +291,13 @@ def _strict_members(items: list[HT]) -> set[HT]:
     Raises:
         ValueError: If two of the items are equal.
     """
-    members: set[HT] = set()
+    # The set of all of them at once, which is as long as the items when
+    # none of them repeats another.
+    members: set[HT] = set(items)
+    if len(members) == len(items):
+        return members
+
+    members = set()
     item: HT
     for item in items:
         if item in members:
@@ -299,6 +305,7 @@ def _strict_members(items: list[HT]) -> set[HT]:
 
         members.add(item)
 
+    # The items compared otherwise the second time, which is not supported.
     return members
 
 
@@ -1931,7 +1938,9 @@ class UniqueList(list[HT]):
         second case, so the set is always derived from the items that are in
         the list at this point. They are read through the `__iter__` of
         `list` itself, so an `__iter__` of a subclass or of a list base after
-        this class does not change them.
+        this class does not change them. The set is built when the restore
+        raises as well, and items that cannot be members put the list and
+        the membership of before back, see `_restored`.
 
         Args:
             state (typing.Any): The instance attributes, with the slot values
@@ -1939,9 +1948,53 @@ class UniqueList(list[HT]):
         """
         # A mixin after this class can have a `__setstate__` of its own.
         inherited: typing.Any = getattr(super(), '__setstate__', None)
-        _restore_attributes(self, state, inherited)
-        base: type[list[HT]] = list
-        self._set = set(base.__iter__(self))
+        before: list[HT] = _LIST_COPY(self)
+        # A pickle of protocol 0 or 1 creates the list without `__new__`.
+        members: set[HT] | None = getattr(self, '_set', None)
+        if members is None:
+            members = set()
+
+        saved: set[HT] = members.copy()
+        try:
+            _restore_attributes(self, state, inherited)
+        except BaseException as error:
+            self._restored(before, members, saved, error)
+            raise
+
+        self._restored(before, members, saved, None)
+
+    def _restored(
+        self,
+        before: list[HT],
+        members: set[HT],
+        saved: set[HT],
+        error: BaseException | None,
+    ) -> None:
+        """
+        Builds the membership from the items after the state is restored.
+
+        This runs whether the restore returned or raised, because a
+        `__setstate__` of a list base can store items and then raise. When
+        the items cannot all be hashed or hold a duplicate, the items and
+        the membership of before the restore are put back, and the error
+        of the restore is raised with the failure as its context, or the
+        failure itself without one, as for a write, see `_settle_base`.
+
+        Args:
+            before (list[HT]): The stored items before the restore.
+            members (set[HT]): The membership set before the restore.
+            saved (set[HT]): A copy of its members before the restore.
+            error (BaseException | None): The error of the restore, if any.
+        """
+        try:
+            self._set = _strict_members(_LIST_COPY(self))
+        except BaseException as failure:
+            _LIST_SETITEM(self, slice(None), before)
+            self._reinstate(members, saved)
+            if error is None:
+                raise
+
+            _chain(error, failure)
 
     def _duplicate_policy(self) -> OnDuplicate:
         """

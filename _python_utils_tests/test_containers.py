@@ -6655,3 +6655,109 @@ def test_unique_list_reverse() -> None:
 
     assert values == [3, 2, 1]
     assert sorted(vars(values)['_set']) == [1, 2, 3]
+
+
+class RestoringListMixin(list[typing.Any]):
+    """A list base whose ``__setstate__`` stores an item of its own."""
+
+    def __setstate__(self, state: dict[str, typing.Any]) -> None:
+        """Restore the attributes, store the extra item, maybe fail."""
+        vars(self).update(state)
+        list.append(self, self.extra)
+        if self.failing:
+            raise OSError('restored, then failed')
+
+
+class RestoringUniqueList(
+    containers.UniqueList[typing.Any], RestoringListMixin
+):
+    """A unique list whose list base restores its state."""
+
+    extra: typing.Any = 99
+    failing: bool = False
+
+
+@pytest.mark.parametrize('failing', [False, True], ids=['returns', 'raises'])
+def test_unique_list_setstate_follows_a_base_on_both_exits(
+    failing: bool,
+) -> None:
+    """Build the membership after a base restored the state (R9C-R3-01)."""
+    # The membership was built after the `__setstate__` of the base only
+    # when it returned, so a base that stored an item and raised left that
+    # item in the list without being a member.
+    values: RestoringUniqueList = RestoringUniqueList(1, 2)
+    state: dict[str, typing.Any] = {'failing': failing}
+    if failing:
+        with pytest.raises(OSError, match='restored, then failed'):
+            values.__setstate__(state)
+    else:
+        values.__setstate__(state)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [1, 2, 99]
+    assert sorted(vars(values)['_set']) == [1, 2, 99]
+
+
+@pytest.mark.parametrize('failing', [False, True], ids=['returns', 'raises'])
+def test_unique_list_setstate_puts_back_what_cannot_be_a_member(
+    failing: bool,
+) -> None:
+    """Put the list back when a base restores a duplicate (R9C-R3-01)."""
+    # A set of the stored items swallowed the duplicate, so the list held
+    # 1 twice with one member for both.
+    values: RestoringUniqueList = RestoringUniqueList(1, 2)
+    members: set[typing.Any] = vars(values)['_set']
+    state: dict[str, typing.Any] = {'extra': 1, 'failing': failing}
+    raised: pytest.ExceptionInfo[BaseException]
+    if failing:
+        with pytest.raises(OSError, match='restored, then failed') as raised:
+            values.__setstate__(state)
+
+        context: object = raised.value.__context__
+        assert isinstance(context, ValueError)
+        assert str(context) == 'Duplicate value: 1'
+    else:
+        with pytest.raises(ValueError, match='Duplicate value: 1'):
+            values.__setstate__(state)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2]
+
+
+class FlakyEqual:
+    """An item of a shared hash that equals any other one only once."""
+
+    def __init__(self) -> None:
+        """Start before the first comparison."""
+        self.compared: bool = False
+
+    def __hash__(self) -> int:
+        """Share one hash with every other such item."""
+        return 13
+
+    def __eq__(self, other: object) -> bool:
+        """Equal another item the first time, then by identity."""
+        if other is self:
+            return True
+
+        first: bool = not self.compared
+        self.compared = True
+        return first
+
+
+def test_unique_list_setstate_with_a_comparison_that_changes() -> None:
+    """Take the membership of the second look at items that compare twice."""
+    # The items are first put in one set, where the comparison makes them
+    # equal, and then looked at one by one to name the duplicate, where it
+    # no longer does. Such an item is not supported, the membership is
+    # what the second look gave.
+    first: FlakyEqual = FlakyEqual()
+    second: FlakyEqual = FlakyEqual()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList()
+    base: type[list[typing.Any]] = list
+    base.extend(values, [first, second])
+    values.__setstate__({})
+
+    assert member_ids(values) == sorted(map(id, (first, second)))

@@ -347,7 +347,13 @@
   returns what the base returned. A base whose `__init__` stores an item
   of its own left it out of the membership, and it is a member now.
   `UniqueList` now defines `reverse`, which calls `list.reverse` without
-  such a base.
+  such a base. `__setstate__`, which `pickle` and `copy` call, builds the
+  membership from the stored items when the `__setstate__` of such a base
+  raises as well, where an item that base stored before it raised stayed
+  out of the membership. When the stored items hold a duplicate or an
+  item that cannot be hashed, the items and the membership of before the
+  call are put back and the error is raised, where a duplicate used to
+  stay in the list with one member for both.
 
 ## 4.2.2 - 2026-11-13
 
