@@ -356,7 +356,9 @@ def _truncate_wall_clock(
     the base class is the one that runs. A subtraction of a subclass is
     called, and its result or its error stands.
     """
-    wall_clock: datetime.datetime = timestamp.replace(tzinfo=None)
+    # Read from the fields the datetime stores: the `replace` of a subclass
+    # can give another wall clock than the one its own sums use.
+    wall_clock: datetime.datetime = _special.stored_wall_clock(timestamp)
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     if (
         isinstance(remainder, datetime.timedelta)
@@ -457,7 +459,8 @@ def format_time(
     ValueError: precision must be positive, not datetime.timedelta(0)
 
     A datetime is truncated to ``precision`` on the wall clock it shows,
-    whatever the local time zone is. An aware datetime keeps its offset:
+    whatever the local time zone is, read from the fields it stores. An
+    aware datetime keeps its offset:
 
     >>> hour = datetime.timedelta(hours=1)
     >>> format_time(datetime.datetime(2024, 6, 15, 13, 45, 30), hour)

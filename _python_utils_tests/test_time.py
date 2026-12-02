@@ -3109,3 +3109,28 @@ async def test_timeout_generators_read_multiplier_by_its_stored_value(
     assert items == [0, 1, 2, 3, 4]
     assert fake_clock.sleeps == [1, 2, 4, 8]
     assert calls == []
+
+
+class _OtherWallClock(datetime.datetime):
+    """A datetime whose ``replace(tzinfo=None)`` gives another wall clock."""
+
+    def replace(self, *args: types.Any, **kwargs: types.Any) -> types.Any:
+        """Give one second past the epoch for a naive copy."""
+        if not args and kwargs == {'tzinfo': None}:
+            return datetime.datetime(1970, 1, 1, 0, 0, 1)
+        return datetime.datetime.replace(self, *args, **kwargs)
+
+
+def test_format_time_reads_the_wall_clock_from_stored_fields() -> None:
+    """Truncate on the fields the datetime stores (TIME-R8-02).
+
+    The ``replace`` of the subclass says the wall clock is one second past
+    the epoch, which made the remainder one second and the subtraction
+    overflow. The subtraction itself is inherited and reads the stored
+    fields, so the truncation reads them as well.
+    """
+    result: str = python_utils.format_time(
+        _OtherWallClock(1, 1, 1), datetime.timedelta(days=1)
+    )
+
+    assert result == '0001-01-01 00:00:00'

@@ -32,7 +32,9 @@
   calls `timestamp()` or `fromtimestamp()` and an error from the operators
   of the subclass is raised unchanged. That includes a result before the
   first datetime: `datetime.datetime.min` is only returned where the
-  subtraction of `datetime.datetime` itself would run.
+  subtraction of `datetime.datetime` itself would run. The wall clock is
+  read from the fields the datetime stores, as that subtraction reads
+  them, and not from the `replace(tzinfo=None)` of a subclass.
 - Reject a precision in `format_time` that is not a positive `timedelta`,
   before the timestamp is looked at. `format_time(1.234,
   datetime.timedelta(0))` raised `ZeroDivisionError` in 4.2.2 and now raises
