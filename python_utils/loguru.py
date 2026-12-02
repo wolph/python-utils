@@ -131,9 +131,7 @@ def _bind_parameters(bind: object) -> frozenset[str]:
     return frozenset(code.co_varnames[code.co_posonlyargcount : count])
 
 
-def _bind_extra(
-    target: loguru.Logger, extra: collections.abc.Mapping[str, object]
-) -> loguru.Logger:
+def _bind_extra(target: loguru.Logger, extra: object) -> loguru.Logger:
     """Return ``target`` with the keys of ``extra`` bound to its records.
 
     ``bind`` puts the values into the record before any patcher runs, so a
@@ -144,25 +142,41 @@ def _bind_extra(
 
     Args:
         target: The `loguru` logger.
-        extra: The values for the ``extra`` of the record.
+        extra: The values for the ``extra`` of the record. Any object, as
+            the caller may pass one that the annotation does not allow.
 
     Returns:
         A logger for this one call.
 
     Raises:
-        TypeError: When a key of ``extra`` is the name of a parameter of
-            ``bind``, before anything is logged.
+        TypeError: When ``extra`` is not a mapping, when one of its keys is
+            not a ``str``, or when a key is the name of a parameter of
+            ``bind``, before anything is logged (PR4-R9-1).
     """
-    values: dict[str, object] = dict(extra.items())
+    # The real class decides, as `isinstance` would ask for `__class__`.
+    if not issubclass(type(extra), collections.abc.Mapping):
+        raise TypeError(
+            f'extra must be a mapping, got {type_name(extra)}: {shown(extra)}'
+        )
+
+    mapping: collections.abc.Mapping[object, object] = typing.cast(
+        collections.abc.Mapping[object, object], extra
+    )
+    pairs: dict[object, object] = dict(mapping.items())
     # One lookup, so the names are those of the method that is called.
     bind: collections.abc.Callable[..., loguru.Logger] = target.bind
     reserved: frozenset[str] = _bind_parameters(bind)
-    for key in values:
-        if key in reserved:
+    values: dict[str, object] = {}
+    for key, value in pairs.items():
+        if not issubclass(type(key), str):
+            raise TypeError(f'extra key {shown(key)} is not a str')
+        name: str = typing.cast(str, key)
+        if name in reserved:
             raise TypeError(
-                f'extra key {shown(key)} is the name of a parameter of '
+                f'extra key {shown(name)} is the name of a parameter of '
                 'the loguru bind method and cannot be bound'
             )
+        values[name] = value
 
     return bind(**values)
 
@@ -268,7 +282,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
       patchers of the core and of a logger from the class body see every
       value. A key with the name of a parameter of ``bind`` itself, which
       is ``_Logger__self``, cannot be passed that way and raises
-      ``TypeError`` before anything is logged.
+      ``TypeError`` before anything is logged. So does an ``extra`` that
+      is not a mapping, or a key of it that is not a ``str``.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
       level of the same name, so ``log(logging.INFO, ...)`` is an ``INFO``
