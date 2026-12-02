@@ -370,8 +370,11 @@
   classes as their `repr` writes them, containers item by item with at
   most 200 characters, and any other value by its type, as
   `<QualifiedName object>`. The messages for a `str`, a number, a
-  `Decimal` and a `Fraction` are the ones of 4.2.2, so
-  `Duplicate value: spam` keeps its text. A duplicate of another type
+  `Decimal` and a `Fraction` are the ones of 4.2.2 up to a length, so
+  `Duplicate value: spam` keeps its text. A `str` or an `int` of more
+  than 180 characters is cut after 180 and ends in `...`, and a set of
+  duplicates shows its first 8 items followed by `...`, where 4.2.2
+  wrote them whole. A duplicate of another type
   that 4.2.2 wrote with `str`, such as a `datetime.date`, is now written
   as its `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where
   4.2.2 wrote `Duplicate value: 2000-01-02`.

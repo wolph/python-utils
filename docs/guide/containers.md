@@ -118,15 +118,27 @@ the `set` does after the write, as in 4.2.2: when the items cannot be taken
 out of it, the `set` is built again from the items the list keeps, and when
 that fails as well it stays as it was. An item whose `__hash__` or `__eq__`
 method changes the list while one of them writes it, or answers otherwise
-during the write than before it, is not supported.
+during the write than before it, is not supported. The list and its internal
+`set` can then disagree, and `UniqueList` does not detect it.
+
+An item or slice assignment of a value that equals the item it replaces, but
+is another object, makes the new object the member of the `set`. The old item
+can change once it has left the list, and `in` still finds the stored object.
+
+An error message writes the refused value without calling its `__str__` or
+`__repr__`, so a method that raises cannot replace the `ValueError`. A `str` or
+a number reads as in 4.2.2, as in `Duplicate value: 2` above, cut after 180
+characters, and the duplicates of an `extend` show their first 8 items. Any
+other value that is not a builtin scalar, a `Decimal`, a `Fraction`, a
+`datetime` value, a class or a container of those is written by its type, as
+`<Spam object>`.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list`
 with a write of its own, still gets that write through `super()`. The
 internal `set` then follows what really left and entered the list, compared
 by identity, whether the base returns or raises. When it cannot, because an
 item that entered cannot be hashed or the list holds a duplicate, the list
-and the `set` of before the write are put back and the error is raised. The list and its internal
-`set` can then disagree, and `UniqueList` does not detect it.
+and the `set` of before the write are put back and the error is raised.
 
 ## `SliceableDeque` — a deque you can slice
 
