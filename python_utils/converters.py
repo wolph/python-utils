@@ -463,6 +463,45 @@ def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
     return -1.0 if number <= 0 else 1.0
 
 
+def _scale_float(x: typing.Any, kind: type[object]) -> float:
+    """Convert a number that is no ``numbers.Integral`` for ``scale_1024``.
+
+    The number is converted to ``float`` once, as 4.1.4 did, so a numeric
+    type without ``__lt__`` keeps working. A number too large for a float
+    counts as infinity with its own sign, and nan raises ``ValueError``.
+    """
+    number: typing.Any
+    if isinstance(x, decimal.Decimal):
+        # A subclass is copied into a plain Decimal, so the nan test and the
+        # conversion read the same number (review CVF-R9-2). ``float()``
+        # refuses a signalling nan with an error of its own, so the Decimal
+        # is asked first and every nan gets one message.
+        number = decimal.Decimal(x)
+        if number.is_nan():
+            raise ValueError('cannot scale nan')
+    elif hasattr(kind, '__float__'):
+        number = x
+    else:
+        # A number that only knows ``__index__`` has no comparison, so it
+        # becomes the int that it stands for first. The type check of
+        # ``scale_1024`` guarantees ``__index__`` where ``__float__`` is
+        # missing.
+        number = operator.index(x)
+
+    exact: float
+    try:
+        exact = float(number)
+    except OverflowError:
+        # A number that is too large for a float, such as
+        # ``Fraction(10**400)``, counts as infinity with its own sign.
+        exact = math.copysign(math.inf, _overflow_sign(number, kind))
+
+    if math.isnan(exact):
+        raise ValueError('cannot scale nan')
+
+    return exact
+
+
 def scale_1024(
     x: _aliases.Number,
     n_prefixes: int,
@@ -485,7 +524,8 @@ def scale_1024(
     first. Infinity takes the largest prefix, a positive number that rounds
     to ``0.0`` is not scaled, and nan raises ``ValueError``. A number too
     large for a ``float`` counts as infinity with its sign, which the int of
-    its ``__index__`` gives where it has one, and ``<=`` otherwise:
+    its ``__index__`` gives where it has one, and ``<=`` otherwise. A
+    subclass of ``Decimal`` is read as the plain ``Decimal`` it holds:
 
     >>> scale_1024(float('inf'), 9)
     (inf, 8)
@@ -552,31 +592,7 @@ def scale_1024(
         # is as exact as an ``int`` and takes the same path.
         exact = operator.index(x)
     else:
-        # ``float()`` refuses a signalling Decimal nan with an error of its
-        # own, so a Decimal is asked first and every nan gets one message.
-        if isinstance(x, decimal.Decimal) and x.is_nan():
-            raise ValueError('cannot scale nan')
-
-        # A number that only knows ``__index__`` has no comparison, so it
-        # becomes the int that it stands for first. The type check above
-        # guarantees ``__index__`` where ``__float__`` is missing.
-        number: _aliases.Number = (
-            x
-            if hasattr(kind, '__float__')
-            else operator.index(typing.cast(typing.SupportsIndex, x))
-        )
-
-        # Anything else is converted to float once, as 4.1.4 did, so a
-        # numeric type without ``__lt__`` keeps working.
-        try:
-            exact = float(number)
-        except OverflowError:
-            # A number that is too large for a float, such as
-            # ``Fraction(10**400)``, counts as infinity with its own sign.
-            exact = math.copysign(math.inf, _overflow_sign(number, kind))
-
-        if math.isnan(exact):
-            raise ValueError('cannot scale nan')
+        exact = _scale_float(x, kind)
 
     # The size of the number picks the prefix, and the sign goes back on the
     # scaled value, so a negative number scales like its positive twin.
