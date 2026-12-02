@@ -35,12 +35,12 @@ _RegexpType: typing.TypeAlias = (
 )
 
 
-#: What ``_search`` returns for empty input that the pattern cannot search.
+#: What ``_search_empty`` returns for input the pattern cannot search.
 _NOT_SEARCHED: object = object()
 
 
-def _search(regexp: typing.Any, input_: object) -> object:
-    """Search ``input_`` with ``regexp`` and return what the search returns.
+def _search_empty(regexp: typing.Any, input_: object) -> object:
+    """Search empty text with ``regexp`` and return what the search returns.
 
     4.2.2 did not search empty input, so the conversion decided about it.
     Empty input that the pattern cannot search, such as ``b''`` with a
@@ -49,9 +49,6 @@ def _search(regexp: typing.Any, input_: object) -> object:
     can tell, because the ``pattern`` of a search object that is no
     compiled pattern says nothing about what it accepts (review CVF-R8-02).
     """
-    if input_:
-        return regexp.search(input_)
-
     try:
         return regexp.search(input_)
     except TypeError:
@@ -77,16 +74,19 @@ def _int_input(regexp: typing.Any, input_: object) -> object:
     That is the last group of the match, or the whole match without groups
     or when the last group took no part, which is ``None``. Text that the
     pattern does not match gives ``_NO_MATCH``. Everything else is converted
-    as it is: input without a pattern, empty input that is no text or that
-    the pattern cannot search (4.2.2 did not search empty input, so the
+    as it is: empty input that is no text or that the pattern cannot
+    search (4.2.2 did not search empty input, so the
     conversion decided), and input that is no text without a match, such as
     a ``bytearray``, as in 4.2.2.
     """
-    if not (regexp and (input_ or _is_text(input_))):
-        return input_
-
-    match: typing.Any = _search(regexp, input_)
-    if match is _NOT_SEARCHED:
+    match: typing.Any
+    if input_:
+        match = regexp.search(input_)
+    elif _is_text(input_):
+        match = _search_empty(regexp, input_)
+        if match is _NOT_SEARCHED:
+            return input_
+    else:
         return input_
 
     # Any falsy result is a miss, as in 4.2.2, so a search object may
@@ -217,22 +217,25 @@ def to_int(
     ...
     TypeError: unknown argument for regexp parameter: 123
     """
-    if regexp is True:
+    if regexp is None:
+        # The common case needs none of the checks below.
+        pass
+    elif regexp is True:
         regexp = re.compile(r'(\d+)')
     elif isinstance(regexp, str):
         regexp = re.compile(regexp)
     elif hasattr(regexp, 'search'):
         pass
-    elif regexp is not None:
+    else:
         shown: str = _messages.shown(regexp)
         raise TypeError(f'unknown argument for regexp parameter: {shown}')
 
     try:
-        picked: object = _int_input(regexp, input_)
+        picked: typing.Any = _int_input(regexp, input_) if regexp else input_
         if picked is _NO_MATCH or picked is None:
             return default
         else:
-            return int(typing.cast(str, picked))
+            return int(picked)
     except exception:
         return default
 
@@ -342,13 +345,16 @@ def to_float(
     ...
     TypeError: unknown argument for regexp parameter
     """
-    if regexp is True:
+    if regexp is None:
+        # The common case needs none of the checks below.
+        pass
+    elif regexp is True:
         regexp = re.compile(r'(\d+(\.\d+|))')
     elif isinstance(regexp, str):
         regexp = re.compile(regexp)
     elif hasattr(regexp, 'search'):
         pass
-    elif regexp is not None:
+    else:
         raise TypeError('unknown argument for regexp parameter')
 
     try:
@@ -372,6 +378,12 @@ def to_float(
         return float(input_)
     except exception:
         return default
+
+
+#: The exact types of the numbers that ``to_unicode`` and ``to_str`` write
+#: with ``str()`` without checking for bytes-like input. The annotation of
+#: their input names text, but any object arrives there.
+_PLAIN_NUMBERS: frozenset[type[object]] = frozenset((int, float))
 
 
 def to_unicode(
@@ -402,7 +414,16 @@ def to_unicode(
     >>> to_unicode(bytearray(b'12'))
     '12'
     """
-    if isinstance(input_, bytes):
+    # The common cases skip the checks below: ``str()`` of a plain ``str``
+    # is the same object, and a plain number is never bytes-like.
+    if type(input_) is str:
+        return input_
+    elif type(input_) is bytes:
+        return input_.decode(encoding, errors)
+
+    if type(input_) in _PLAIN_NUMBERS:
+        return str(input_)
+    elif isinstance(input_, bytes):
         input_ = input_.decode(encoding, errors)
     elif isinstance(input_, (bytearray, memoryview)):
         input_ = bytes(input_).decode(encoding, errors)
@@ -438,7 +459,16 @@ def to_str(
     >>> to_str(bytearray(b'12'))
     b'12'
     """
-    if isinstance(input_, (bytearray, memoryview)):
+    # The common cases skip the checks below: a plain ``bytes`` is returned
+    # as it is, and a plain ``str`` or number is encoded as text.
+    if type(input_) is bytes:
+        return input_
+    elif type(input_) is str:
+        return input_.encode(encoding, errors)
+
+    if type(input_) in _PLAIN_NUMBERS:
+        return str(input_).encode(encoding, errors)
+    elif isinstance(input_, (bytearray, memoryview)):
         return bytes(input_)
 
     if not isinstance(input_, bytes):
@@ -461,6 +491,10 @@ def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
         return -1.0 if operator.index(number) < 0 else 1.0
 
     return -1.0 if number <= 0 else 1.0
+
+
+#: Positive infinity, a module global for the quick path of ``scale_1024``.
+_INFINITY: float = math.inf
 
 
 def _scale_float(x: typing.Any, kind: type[object]) -> float:
@@ -500,6 +534,82 @@ def _scale_float(x: typing.Any, kind: type[object]) -> float:
         raise ValueError('cannot scale nan')
 
     return exact
+
+
+def _prefix_count(n_prefixes: typing.Any) -> int:
+    """Return ``n_prefixes`` of ``scale_1024`` as an ``int``.
+
+    A float here would leak into the returned power, which indexes a list
+    of prefixes, so only an integer is accepted.
+    """
+    if type(n_prefixes) is int:
+        return n_prefixes
+
+    try:
+        return operator.index(n_prefixes)
+    except TypeError as error:
+        shown: str = _messages.shown(n_prefixes)
+        raise TypeError(
+            f'n_prefixes must be an integer, got {shown}'
+        ) from error
+
+
+def _scale_magnitude(
+    magnitude: int | float, n_prefixes: int
+) -> tuple[float, int]:
+    """Scale a finite number that is not negative by its prefix."""
+    power: int = 0
+    if magnitude:
+        # Never below zero: a number under 1 has a negative logarithm, and a
+        # negative power would index the prefixes from the wrong end.
+        power = max(min(int(math.log(magnitude, 2) / 10), n_prefixes - 1), 0)
+        # A logarithm can round a value just below a prefix boundary up to
+        # that boundary. Compare with the exact integer power, which for an
+        # integer input happens before the input is rounded to float.
+        if power and magnitude < 1 << 10 * power:
+            power -= 1
+
+    # Int true division rounds the exact quotient once, so an int above the
+    # float range still scales. Where ``float(x)`` exists the result is the
+    # same, because dividing by a power of two is exact.
+    return magnitude / (1 << 10 * power), power
+
+
+def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
+    """Scale any number, with every check that ``scale_1024`` makes."""
+    kind: type[object] = typing.cast('type[object]', type(x))
+    if not (hasattr(kind, '__float__') or hasattr(kind, '__index__')):
+        raise TypeError(f'x must be a number, got {_messages.shown(x)}')
+
+    count: int = _prefix_count(n_prefixes)
+    exact: int | float
+    if kind is int or kind is float:
+        # A plain number is told by its exact type, which is much cheaper
+        # than the checks for other numbers.
+        if x != x:
+            raise ValueError('cannot scale nan')
+
+        exact = x
+    elif isinstance(x, numbers.Integral):
+        # An integer type that is not an ``int``, such as ``numpy.int64``,
+        # is as exact as an ``int`` and takes the same path.
+        exact = operator.index(x)
+    else:
+        exact = _scale_float(x, kind)
+
+    # The size of the number picks the prefix, and the sign goes back on the
+    # scaled value, so a negative number scales like its positive twin.
+    negative: bool = exact < 0
+    magnitude: int | float = -exact if negative else exact
+    if magnitude == math.inf:
+        # Infinity has no logarithm to pick a prefix with, and dividing it
+        # by a large power of 1024 would fail. It takes the largest prefix.
+        return exact, max(count - 1, 0)
+
+    scaled: float
+    power: int
+    scaled, power = _scale_magnitude(magnitude, count)
+    return (-scaled if negative else scaled), power
 
 
 def scale_1024(
@@ -573,54 +683,26 @@ def scale_1024(
     # ``float()`` also reads text and anything with a buffer, such as
     # ``bytes``. Those are not numbers: a number converts itself, through
     # ``__float__`` or ``__index__``.
-    kind: type[object] = typing.cast('type[object]', type(x))
-    if not (hasattr(kind, '__float__') or hasattr(kind, '__index__')):
-        raise TypeError(f'x must be a number, got {_messages.shown(x)}')
+    kind: type[object] = type(x)
+    if (
+        (kind is int or kind is float)
+        and type(n_prefixes) is int
+        and 0 <= x < _INFINITY
+    ):
+        # The common case, a plain int or float that is not negative and
+        # not infinite, needs none of the checks of ``_scale_checked``. The
+        # steps of ``_scale_magnitude`` are repeated here, because a call
+        # costs more than this case takes.
+        if not x:
+            return float(x), 0
 
-    # A float here would leak into the returned power, which indexes a list
-    # of prefixes.
-    try:
-        n_prefixes = operator.index(n_prefixes)
-    except TypeError as error:
-        raise TypeError(
-            f'n_prefixes must be an integer, got {_messages.shown(n_prefixes)}'
-        ) from error
-
-    exact: int | float
-    if isinstance(x, numbers.Integral):
-        # An integer type that is not an ``int``, such as ``numpy.int64``,
-        # is as exact as an ``int`` and takes the same path.
-        exact = operator.index(x)
-    else:
-        exact = _scale_float(x, kind)
-
-    # The size of the number picks the prefix, and the sign goes back on the
-    # scaled value, so a negative number scales like its positive twin.
-    negative: bool = exact < 0
-    magnitude: int | float = -exact if negative else exact
-
-    power: int
-    if magnitude == 0:
-        power = 0
-    elif magnitude == math.inf:
-        # Infinity has no logarithm to pick a prefix with, and dividing it
-        # by a large power of 1024 would fail. It takes the largest prefix.
-        return exact, max(n_prefixes - 1, 0)
-    else:
-        # Never below zero: a number under 1 has a negative logarithm, and a
-        # negative power would index the prefixes from the wrong end.
-        power = max(min(int(math.log(magnitude, 2) / 10), n_prefixes - 1), 0)
-        # A logarithm can round a value just below a prefix boundary up to
-        # that boundary. Compare with the exact integer power, which for an
-        # integer input happens before the input is rounded to float.
-        if power and magnitude < 2 ** (10 * power):
+        power: int = max(min(int(math.log(x, 2) / 10), n_prefixes - 1), 0)
+        if power and x < 1 << 10 * power:
             power -= 1
 
-    # Int true division rounds the exact quotient once, so an int above the
-    # float range still scales. Where ``float(x)`` exists the result is the
-    # same, because dividing by a power of two is exact.
-    scaled: float = magnitude / 2 ** (10 * power)
-    return (-scaled if negative else scaled), power
+        return x / (1 << 10 * power), power
+
+    return _scale_checked(x, n_prefixes)
 
 
 #: The names of the four bounds of ``remap``, in argument order.
@@ -674,6 +756,14 @@ def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
         return typing.cast(numbers.Rational, number)
 
     return Fraction(number)
+
+
+#: The exact types that ``remap`` sends to its int path without more checks.
+_INT_TYPES: frozenset[type[object]] = frozenset((int, bool))
+
+#: The exact types that ``remap`` sends to its float path when one of them
+#: is a ``float``, without more checks.
+_PLAIN_REAL_TYPES: frozenset[type[object]] = frozenset((int, bool, float))
 
 
 def _is_inexact_real(number: object) -> bool:
@@ -731,7 +821,9 @@ def _exact_real(number: typing.Any) -> _ExactReal:
     Nothing is rounded here, so the bounds can be compared exactly and an
     int beyond the float range stays usable.
     """
-    if isinstance(number, numbers.Integral):
+    if type(number) is float or type(number) is int:
+        return number
+    elif isinstance(number, numbers.Integral):
         return operator.index(number)
     elif _is_fraction(number):
         return _fraction_snapshot(number)
@@ -899,9 +991,60 @@ def _remap_float(
     return result
 
 
+def _remap_plain_float(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> float:
+    """Remap plain ints and floats, at least one of them a float.
+
+    This is the float path of ``_remap_float`` for the common case, without
+    its checks: every argument becomes the float that equals it exactly,
+    the ranges are not empty and the float arithmetic of 4.2.2 keeps its
+    result. An infinite argument makes the offset or a range non-finite, so
+    the arithmetic gives ``None`` for it. Anything else, nan included, goes
+    to ``_remap_float``, which gives the same result for this case and the
+    errors and exact results for the others.
+    """
+    try:
+        number: float = float(value)
+        low: float = float(old_min)
+        high: float = float(old_max)
+        out_low: float = float(new_min)
+        out_high: float = float(new_max)
+    except OverflowError:
+        return _remap_float(value, old_min, old_max, new_min, new_max)
+
+    if (
+        number == value
+        and low == old_min
+        and high == old_max
+        and out_low == new_min
+        and out_high == new_max
+        and low != high
+        and out_low != out_high
+    ):
+        result: float | None = _remap_float_arithmetic(
+            number, low, high, out_low, out_high
+        )
+        if result is not None:
+            return result
+
+    return _remap_float(value, old_min, old_max, new_min, new_max)
+
+
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     """Convert one argument of the Decimal path of ``remap``."""
-    if _is_fraction(argument):
+    # The common cases skip the checks below.
+    if type(argument) is decimal.Decimal:
+        return argument
+    elif type(argument) is int or (
+        type(argument) is float and math.isfinite(argument)
+    ):
+        return decimal.Decimal(argument)
+    elif _is_fraction(argument):
         return _fraction_snapshot(argument)
 
     if (
@@ -953,14 +1096,22 @@ def _in_context(
 
 
 def _same_bound(
-    probe: decimal.Context, low: _DecimalOperand, high: _DecimalOperand
+    context: decimal.Context, low: _DecimalOperand, high: _DecimalOperand
 ) -> bool:
     """Tell whether two bounds are the same number in the arithmetic.
 
-    A Fraction is compared as the Decimal it becomes at the precision of the
-    caller. ``probe`` has that precision, the widest exponent range and no
-    traps, and its flags are thrown away.
+    Two Decimals compare exactly. A Fraction is compared as the Decimal it
+    becomes at the precision of ``context``, which is the caller's, in a
+    copy with the widest exponent range and no traps, whose flags are
+    thrown away.
     """
+    if isinstance(low, decimal.Decimal) and isinstance(high, decimal.Decimal):
+        return low == high
+
+    probe: decimal.Context = context.copy()
+    probe.Emax = decimal.MAX_EMAX
+    probe.Emin = decimal.MIN_EMIN
+    probe.clear_traps()
     return _in_context(probe, low) == _in_context(probe, high)
 
 
@@ -973,7 +1124,6 @@ _DecimalTerms: typing.TypeAlias = tuple[
 
 def _remap_decimal_arithmetic(
     context: decimal.Context,
-    probe: decimal.Context,
     value: _DecimalOperand,
     old_min: _DecimalOperand,
     old_max: _DecimalOperand,
@@ -982,14 +1132,13 @@ def _remap_decimal_arithmetic(
 ) -> decimal.Decimal:
     """Remap with every operation rounded by ``context``, as 4.2.2 did."""
     product, old_range, out_low = _remap_decimal_terms(
-        context, probe, value, old_min, old_max, new_min, new_max
+        context, value, old_min, old_max, new_min, new_max
     )
     return context.add(context.divide(product, old_range), out_low)
 
 
 def _remap_decimal_terms(
     context: decimal.Context,
-    probe: decimal.Context,
     value: _DecimalOperand,
     old_min: _DecimalOperand,
     old_max: _DecimalOperand,
@@ -1015,10 +1164,10 @@ def _remap_decimal_terms(
     # flags precede the empty range. A zero difference of two different
     # bounds underflowed, which the flags of ``context`` record, and is no
     # empty range.
-    if old_range == 0 and _same_bound(probe, old_min, old_max):
+    if old_range == 0 and _same_bound(context, old_min, old_max):
         raise _empty_range('Input', old_min, old_max)
 
-    if new_range == 0 and _same_bound(probe, new_min, new_max):
+    if new_range == 0 and _same_bound(context, new_min, new_max):
         raise _empty_range('Output', new_min, new_max)
 
     product: decimal.Decimal = context.multiply(
@@ -1258,10 +1407,27 @@ def _lost_to_the_exponent_range(
     return underflow_counts and bool(trial.flags[decimal.Underflow])
 
 
+#: Every signal that has a flag in a ``decimal`` context. Iterating over
+#: the flags of the C ``decimal`` is slow, and on CPython 3.15 the flags of
+#: a new context refuse it.
+_DECIMAL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
+    decimal.Clamped,
+    decimal.DivisionByZero,
+    decimal.Inexact,
+    decimal.Rounded,
+    decimal.Subnormal,
+    decimal.Overflow,
+    decimal.Underflow,
+    decimal.InvalidOperation,
+    decimal.FloatOperation,
+)
+
+
 def _raise_flags(source: decimal.Context, target: decimal.Context) -> None:
     """Set every flag that is raised in ``source`` on ``target`` as well."""
-    for signal, raised in source.flags.items():
-        if raised:
+    signal: type[decimal.DecimalException]
+    for signal in _DECIMAL_SIGNALS:
+        if source.flags[signal]:
             target.flags[signal] = True
 
 
@@ -1316,17 +1482,6 @@ def _remap_decimal(
             caller, number, low, high, out_low, out_high
         )
 
-    # The widest exponent range at the precision of the caller, for the
-    # numbers that the caller's own range cannot hold on the way.
-    wide: decimal.Context = caller.copy()
-    wide.clear_flags()
-    wide.Emax = decimal.MAX_EMAX
-    wide.Emin = decimal.MIN_EMIN
-
-    # Decides whether two bounds are one number, without traps or flags.
-    probe: decimal.Context = wide.copy()
-    probe.clear_traps()
-
     # The arithmetic of 4.2.2 runs first, in a copy of the caller's context,
     # so that the flags of a discarded attempt never reach the caller.
     trial: decimal.Context = caller.copy()
@@ -1337,7 +1492,7 @@ def _remap_decimal(
     result: decimal.Decimal
     try:
         product, old_range, minimum = _remap_decimal_terms(
-            trial, probe, number, low, high, out_low, out_high
+            trial, number, low, high, out_low, out_high
         )
         early_underflow = bool(trial.flags[decimal.Underflow])
         result = trial.add(trial.divide(product, old_range), minimum)
@@ -1360,6 +1515,14 @@ def _remap_decimal(
             return result
 
     # An intermediate overflowed, or one before the quotient underflowed.
+    # The widest exponent range at the precision of the caller holds the
+    # numbers that the caller's own range cannot hold on the way. The
+    # caller's context is unchanged since the trial, so it is copied here.
+    wide: decimal.Context = caller.copy()
+    wide.clear_flags()
+    wide.Emax = decimal.MAX_EMAX
+    wide.Emin = decimal.MIN_EMIN
+
     # Compute the exact result and round it once in the caller's context.
     exact: decimal.Decimal | None = _remap_decimal_exact(
         caller, wide, (number, low, high, out_low, out_high)
@@ -1373,7 +1536,7 @@ def _remap_decimal(
     # context judge the final value alone.
     try:
         result = _remap_decimal_arithmetic(
-            wide, probe, number, low, high, out_low, out_high
+            wide, number, low, high, out_low, out_high
         )
     finally:
         _raise_flags(wide, caller)
@@ -1653,7 +1816,20 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
         new_max,
     )
     result: _aliases.DecimalNumber
-    if any(isinstance(argument, decimal.Decimal) for argument in arguments):
+    # Plain ints and floats, the common case, are told apart by their exact
+    # types alone, which is much cheaper than the checks below.
+    kinds: set[type[object]] = {
+        type(value),
+        type(old_min),
+        type(old_max),
+        type(new_min),
+        type(new_max),
+    }
+    if kinds <= _INT_TYPES:
+        result = _remap_int(value, old_min, old_max, new_min, new_max)
+    elif kinds <= _PLAIN_REAL_TYPES:
+        result = _remap_plain_float(value, old_min, old_max, new_min, new_max)
+    elif any(isinstance(argument, decimal.Decimal) for argument in arguments):
         result = _remap_decimal(value, old_min, old_max, new_min, new_max)
     elif any(_is_inexact_real(argument) for argument in arguments):
         result = _remap_float(value, old_min, old_max, new_min, new_max)
