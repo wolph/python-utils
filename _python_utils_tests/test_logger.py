@@ -2175,3 +2175,46 @@ def test_logurud_extra_with_a_positional_only_receiver_of_bind(
     with pytest.raises(TypeError, match="extra key 'prefix'"):
         Child.info('x', extra={'prefix': 2})
     assert len(records) == 1
+
+
+class Pairs(list[tuple[object, object]]):
+    """A list of pairs, which ``dict`` takes but which is no mapping."""
+
+
+@pytest.mark.parametrize(
+    ('extra', 'message'),
+    [
+        ([('a', 1)], "extra must be a mapping, got list: [('a', 1)]"),
+        (Pairs([('a', 1)]), "extra must be a mapping, got Pairs: [('a', 1)]"),
+        ({1: 2}, 'extra key 1 is not a str'),
+        ({'a': 1, b'b': 2}, "extra key b'b' is not a str"),
+    ],
+    ids=['list', 'list subclass', 'int key', 'bytes key'],
+)
+def test_logurud_extra_that_cannot_be_bound(
+    records: list[typing.Any], extra: typing.Any, message: str
+) -> None:
+    """Reject an ``extra`` that ``bind`` cannot take (PR4-R9-1).
+
+    4.2.2 nested any ``extra`` under the key ``'extra'``. Since it is
+    bound, a list raised ``AttributeError`` from inside the mixin and a
+    key that is not a string the ``TypeError`` of the interpreter, which
+    named neither. Both raise a ``TypeError`` that names the value now,
+    before anything is logged, in every call shape.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    calls: tuple[collections.abc.Callable[[], object], ...] = (
+        lambda: MyClass.info('x', extra=extra),
+        lambda: MyClass().warning('x', extra=extra),
+        lambda: MyClass.log(20, 'x', extra=extra),
+        lambda: MyClass.exception('x', extra=extra),
+    )
+    for call in calls:
+        with pytest.raises(TypeError) as caught:
+            call()
+        assert str(caught.value) == message
+
+    assert records == []
