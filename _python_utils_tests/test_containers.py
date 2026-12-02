@@ -23,6 +23,9 @@ import pytest
 
 from python_utils import containers
 
+#: `list` itself, typed for the list bases of the tests that write through it.
+LIST_BASE: type[list[typing.Any]] = list
+
 #: A callable that copies a ``UniqueList``, such as ``copy.copy``.
 Copier = collections.abc.Callable[
     [containers.UniqueList[int]], containers.UniqueList[int]
@@ -3039,7 +3042,7 @@ def test_sliceable_deque_slice_with_a_reported_length(
             looked_up = [lookup(values, i) for i in positions]
         except IndexError:
             with pytest.raises(IndexError):
-                _ = values[bounds]
+                operator.getitem(values, bounds)
         else:
             part = values[bounds]
             assert stored_items(part) == looked_up
@@ -3291,9 +3294,9 @@ def test_sliceable_deque_index_beyond_index_size(index: int) -> None:
     plain: collections.deque[int] = collections.deque([1])
     # CPython raises ``IndexError`` here and PyPy ``OverflowError``.
     with pytest.raises((IndexError, OverflowError)) as expected:
-        _ = plain[index]
+        operator.getitem(plain, index)
     with pytest.raises(IndexError) as raised:
-        _ = values[index]
+        operator.getitem(values, index)
 
     assert str(raised.value) == str(expected.value)
 
@@ -3701,7 +3704,7 @@ class BreakingSortListMixin(list[typing.Any]):
     def sort(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         """Sort, store the extra item and break the hash of one item."""
         super().sort(*args, **kwargs)
-        list.append(self, self.extra)
+        LIST_BASE.append(self, self.extra)
         self.broken.broken = True
 
 
@@ -3985,7 +3988,7 @@ def text_keyed() -> containers.LazyCastedDict[typing.Any, typing.Any]:
     values['1'] = '10'
     assert raw_items(values) == {1: '10'}
     with pytest.raises(TypeError):
-        _ = values[1]
+        operator.getitem(values, 1)
 
     return values
 
@@ -4145,7 +4148,7 @@ def test_sliceable_deque_index_that_raises_overflow() -> None:
     error: OverflowError = OverflowError('spam')
     index: typing.Any = FixedIndex(error)
     with pytest.raises(OverflowError) as raised:
-        _ = values[index]
+        operator.getitem(values, index)
 
     assert raised.value is error
     assert index.uses == 1
@@ -4183,7 +4186,7 @@ def test_sliceable_deque_passes_on_the_overflow_of_a_deque_base(
         [1, 2, 3]
     )
     with pytest.raises(OverflowError) as raised:
-        _ = values[index]
+        operator.getitem(values, index)
 
     assert raised.value is values.error
 
@@ -4197,9 +4200,9 @@ def test_sliceable_deque_index_object_beyond_index_size(position: int) -> None:
     # CPython raises ``IndexError`` here and PyPy ``OverflowError``. The
     # message names the type of the index, which is read as an integer.
     with pytest.raises((IndexError, OverflowError)) as expected:
-        _ = plain[position]
+        operator.getitem(plain, position)
     with pytest.raises(IndexError) as raised:
-        _ = values[index]
+        operator.getitem(values, index)
 
     assert str(raised.value) == str(expected.value)
     assert index.uses == 1
@@ -4213,7 +4216,7 @@ def test_sliceable_deque_index_needs_an_integer(index: typing.Any) -> None:
     with pytest.raises(TypeError) as expected:
         operator.index(index)
     with pytest.raises(TypeError) as raised:
-        _ = values[index]
+        operator.getitem(values, index)
 
     assert str(raised.value) == str(expected.value)
 
@@ -4424,10 +4427,10 @@ def test_slice_zero_step_is_refused_before_start_and_stop() -> None:
 
     events.clear()
     with pytest.raises(ValueError):
-        _ = queue[recording_slice(0, events)]
+        operator.getitem(queue, recording_slice(0, events))
     assert events == ['step']
     with pytest.raises(ValueError):
-        _ = queue[twice_bad]
+        operator.getitem(queue, twice_bad)
 
     assert values == plain == [1, 2, 3]
 
@@ -4487,7 +4490,7 @@ def test_slice_errors_are_raised_by_a_list(
     with pytest.raises(RefusalError):
         values[bad] = [9]
     with pytest.raises(RefusalError):
-        _ = queue[bad]
+        queue.__getitem__(bad)
 
     assert len(refused) == 2
     assert values == [1, 2, 3]
@@ -6495,6 +6498,11 @@ def test_sliceable_deque_pop_reads_the_stored_length(
     assert stored_items(values) == left
 
 
+def instance_lookup(index: int) -> int:
+    """A lookup stored on an instance, which subscription ignores."""
+    return 99
+
+
 @pytest.mark.parametrize('bounds', SUBCLASS_SLICES, ids=str)
 @pytest.mark.parametrize('kind', [TenfoldDeque, containers.SliceableDeque])
 def test_sliceable_deque_slice_ignores_an_instance_lookup(
@@ -6506,7 +6514,7 @@ def test_sliceable_deque_slice_ignores_an_instance_lookup(
     # instance answered for every item, while an index ignores it, as
     # Python itself ignores it for subscription.
     values: containers.SliceableDeque[int] = kind(range(5))
-    vars(values)['__getitem__'] = lambda index: 99
+    vars(values)['__getitem__'] = instance_lookup
     factor: int = 10 if kind is TenfoldDeque else 1
     part: containers.SliceableDeque[int] = values[bounds]
     expected: list[int] = [value * factor for value in list(range(5))[bounds]]
@@ -6586,12 +6594,12 @@ class WaywardListMixin(list[typing.Any]):
     def __init__(self, *args: typing.Any) -> None:
         """Start with 0."""
         super().__init__(*args)
-        list.append(self, 0)
+        LIST_BASE.append(self, 0)
         self.done()
 
     def clear(self) -> None:
         """Remove every item but the first."""
-        list.__delitem__(self, slice(1, None))
+        LIST_BASE.__delitem__(self, slice(1, None))
         self.done()
 
     def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
@@ -6618,27 +6626,27 @@ class WaywardListMixin(list[typing.Any]):
         """Write at position 0, or at the start for a slice."""
         if isinstance(indices, slice):
             items: list[typing.Any] = list(values)
-            list.__setitem__(self, slice(0, len(items)), items)
+            LIST_BASE.__setitem__(self, slice(0, len(items)), items)
         else:
-            list.__setitem__(self, 0, values)
+            LIST_BASE.__setitem__(self, 0, values)
 
         self.done()
 
     def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
         """Delete the last item."""
-        list.__delitem__(self, -1)
+        LIST_BASE.__delitem__(self, -1)
         self.done()
 
     def append(self, value: typing.Any) -> None:
         """Append the value twice."""
-        list.append(self, value)
-        list.append(self, value)
+        LIST_BASE.append(self, value)
+        LIST_BASE.append(self, value)
         self.done()
 
     def reverse(self) -> None:
         """Reverse and append 99."""
         super().reverse()
-        list.append(self, 99)
+        LIST_BASE.append(self, 99)
         self.done()
 
 
@@ -6727,7 +6735,7 @@ def test_unique_list_init_through_a_base() -> None:
     assert list(values) == [0]
     assert sorted(vars(values)['_set']) == [0]
     values.insert(1, 5)
-    values.__init__(on_duplicate='raise')
+    WaywardUniqueList.__init__(values, on_duplicate='raise')
     assert list(values) == [0]
     assert sorted(vars(values)['_set']) == [0]
     with pytest.raises(ValueError, match='Duplicate value: 0'):
@@ -6739,7 +6747,7 @@ def test_unique_list_init_through_a_base_that_raises() -> None:
     values: WaywardUniqueList = wayward(1)
     vars(values)['failing'] = True
     with pytest.raises(OSError, match='written, then failed'):
-        values.__init__(on_duplicate='raise')
+        WaywardUniqueList.__init__(values, on_duplicate='raise')
 
     assert list(values) == [0]
     assert sorted(vars(values)['_set']) == [0]
@@ -6783,10 +6791,13 @@ def test_unique_list_reverse() -> None:
 class RestoringListMixin(list[typing.Any]):
     """A list base whose ``__setstate__`` stores an item of its own."""
 
+    extra: typing.Any
+    failing: bool
+
     def __setstate__(self, state: dict[str, typing.Any]) -> None:
         """Restore the attributes, store the extra item, maybe fail."""
         vars(self).update(state)
-        list.append(self, self.extra)
+        LIST_BASE.append(self, self.extra)
         if self.failing:
             raise OSError('restored, then failed')
 
@@ -7102,7 +7113,7 @@ class FailingTailPopMixin(list[typing.Any]):
 
     def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
         """Remove the last item, then raise."""
-        list.pop(self)
+        LIST_BASE.pop(self)
         raise OSError('popped, then failed')
 
 
@@ -7135,7 +7146,7 @@ class MeddlingReverseMixin(list[typing.Any]):
     def reverse(self) -> None:
         """Append through the unique list, then pop through `list`."""
         self.append(99)
-        list.pop(self)
+        LIST_BASE.pop(self)
 
 
 class MeddlingUniqueList(
@@ -7162,7 +7173,8 @@ def test_unique_list_base_that_changes_only_the_membership() -> None:
 # record every hook that is called on them and raise from it, and each test
 # checks that the record stays empty.
 
-label = containers._label
+label: collections.abc.Callable[[object], str] = vars(containers)['_label']
+text: collections.abc.Callable[[object], str] = vars(containers)['_text']
 
 
 #: The hooks that a hostile value records and raises from.
@@ -7486,7 +7498,7 @@ def test_label_type_label_without_a_qualified_name(
             raise RuntimeError('no name')
 
     monkeypatch.setattr(containers, '_TYPE_QUALNAME', Broken())
-    assert containers._type_label(5) == '<object>'
+    assert vars(containers)['_type_label'](5) == '<object>'
 
 
 def test_label_other_objects_by_their_type(calls: Calls) -> None:
@@ -7601,7 +7613,7 @@ def test_label_sets_item_by_item(calls: Calls) -> None:
 )
 def test_text_writes_as_str_does(value: object, expected: str) -> None:
     """Write a str, Decimal and Fraction as ``str`` writes them (R1)."""
-    assert containers._text(value) == expected
+    assert text(value) == expected
 
 
 def test_text_of_subclasses_whose_hooks_raise(calls: Calls) -> None:
@@ -7610,9 +7622,9 @@ def test_text_of_subclasses_whose_hooks_raise(calls: Calls) -> None:
     money: object = hostile(decimal.Decimal, calls, 'Money')('1.50')
     part: object = hostile(fractions.Fraction, calls, 'Part')(1, 3)
     calls.armed = True
-    assert containers._text(name) == 'spam'
-    assert containers._text(money) == '1.50'
-    assert containers._text(part) == '1/3'
+    assert text(name) == 'spam'
+    assert text(money) == '1.50'
+    assert text(part) == '1/3'
     assert calls.names == []
 
 
@@ -7621,7 +7633,7 @@ def test_text_of_a_fraction_without_its_slots() -> None:
     empty: object = object.__new__(
         type('Empty', (fractions.Fraction,), {'__slots__': ()})
     )
-    assert containers._text(empty) == '<Empty object>'
+    assert text(empty) == '<Empty object>'
 
 
 def test_label_with_the_python_decimal(
@@ -7633,7 +7645,7 @@ def test_label_with_the_python_decimal(
     calls.armed = True
     assert label(pydecimal.Decimal('1E+5')) == "Decimal('1E+5')"
     assert label(money) == '<Money object>'
-    assert containers._text(money) == '<Money object>'
+    assert text(money) == '<Money object>'
     assert calls.names == []
 
 

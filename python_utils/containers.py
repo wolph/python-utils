@@ -221,8 +221,7 @@ def _int_text(value: int) -> str:
 
 #: The builtin scalar types and how each writes a value it stores, in the
 #: order in which they are tried. `bool` comes before `int`.
-_SCALARS: tuple[tuple[type, collections.abc.Callable[[typing.Any], str]], ...]
-_SCALARS = (
+_SCALARS: tuple[tuple[type, typing.Any], ...] = (
     (bool, bool.__repr__),
     (int, _int_text),
     (float, float.__repr__),
@@ -465,10 +464,11 @@ class _Labeller:
             return 'None'
 
         base: type
-        write: collections.abc.Callable[[typing.Any], str]
+        write: typing.Any
         for base, write in _SCALARS:
             if _is_subclass(kind, base):
-                return write(value)
+                written: str = write(value)
+                return written
 
         if _is_subclass(kind, type):
             return _class_text(typing.cast(type, value))
@@ -1109,26 +1109,20 @@ _CLASS_NAMESPACE: types.GetSetDescriptorType = vars(type)['__dict__']
 _CLASS_MRO: types.GetSetDescriptorType = vars(type)['__mro__']
 #: The methods of `list` itself, for the writes and reads of the storage of
 #: a `UniqueList` that no subclass or list base after it may answer.
-_LIST_COPY: collections.abc.Callable[[list[typing.Any]], list[typing.Any]] = (
-    list.copy
-)
+_LIST_COPY: typing.Any = vars(list)['copy']
 _LIST_SETITEM: typing.Any = vars(list)['__setitem__']
 _LIST_GETITEM: typing.Any = vars(list)['__getitem__']
 _LIST_DELITEM: typing.Any = vars(list)['__delitem__']
-_LIST_LEN: collections.abc.Callable[[list[typing.Any]], int] = vars(list)[
-    '__len__'
-]
-_LIST_APPEND: typing.Any = list.append
-_LIST_INSERT: typing.Any = list.insert
-_LIST_POP: typing.Any = list.pop
-_LIST_CLEAR: typing.Any = list.clear
-_LIST_REVERSE: typing.Any = list.reverse
-_LIST_SORT: typing.Any = list.sort
+_LIST_LEN: typing.Any = vars(list)['__len__']
+_LIST_APPEND: typing.Any = vars(list)['append']
+_LIST_INSERT: typing.Any = vars(list)['insert']
+_LIST_POP: typing.Any = vars(list)['pop']
+_LIST_CLEAR: typing.Any = vars(list)['clear']
+_LIST_REVERSE: typing.Any = vars(list)['reverse']
+_LIST_SORT: typing.Any = vars(list)['sort']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
-_DEQUE_LEN: collections.abc.Callable[[collections.deque[typing.Any]], int] = (
-    collections.deque.__len__
-)
+_DEQUE_LEN: typing.Any = vars(collections.deque)['__len__']
 
 
 def _class_chain(klass: type) -> tuple[type, ...]:
@@ -2971,7 +2965,8 @@ class UniqueList(list[HT]):
         pop: typing.Any = vars(list)['pop']
         length: int = vars(list)['__len__'](self)
         if not isinstance(index, int) or not -length <= index < length:
-            return pop(self, index)
+            # The list raises its own error for such an index.
+            return typing.cast(HT, pop(self, index))
 
         position: int = index % length
         lookup: typing.Any = vars(list)['__getitem__']
