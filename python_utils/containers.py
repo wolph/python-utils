@@ -106,6 +106,9 @@ DictUpdateArgs = typing.Union[
 
 #: Policy for ``UniqueList`` duplicates: silently ``'ignore'`` or ``'raise'``.
 OnDuplicate = typing.Literal['ignore', 'raise']
+#: The two policies, as the literals that `_checked_on_duplicate` returns.
+_IGNORE: OnDuplicate = 'ignore'
+_RAISE: OnDuplicate = 'raise'
 
 #: Marks the state that ``CastedDictBase.__reduce_ex__`` writes, to tell it
 #: apart from the default state of an instance with slots.
@@ -977,15 +980,34 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     """
     if isinstance(on_duplicate, str):
         # Compared as plain text, without the `__eq__` of a subclass.
-        if str.__eq__(on_duplicate, 'ignore'):
-            return 'ignore'
+        if str.__eq__(on_duplicate, _IGNORE):
+            return _IGNORE
 
-        if str.__eq__(on_duplicate, 'raise'):
-            return 'raise'
+        if str.__eq__(on_duplicate, _RAISE):
+            return _RAISE
 
     raise ValueError(
         f"on_duplicate must be 'ignore' or 'raise', got {_label(on_duplicate)}"
     )
+
+
+def _refuse(value: object, policy: object) -> None:
+    """
+    Applies a duplicate policy to a value that is a member already.
+
+    The callers read `on_duplicate` once and skip this call for the literal
+    `'ignore'` that `__init__` stores. The literal `'raise'` needs no check
+    either, see `UniqueList._duplicate_policy`.
+
+    Args:
+        value (object): The value that was refused.
+        policy (object): The value of `on_duplicate`.
+
+    Raises:
+        ValueError: If the policy is `'raise'`, or is no policy at all.
+    """
+    if policy is _RAISE or _checked_on_duplicate(policy) == _RAISE:
+        raise ValueError(f'Duplicate value: {_text(value)}')
 
 
 def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
@@ -1009,6 +1031,10 @@ def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
         typing.SupportsIndex: The index as an integer, or the object
             itself when it cannot be an index.
     """
+    if type(index) is int:
+        # Its own index, and reading it runs no code.
+        return index
+
     if _has_index(index):
         return operator.index(index)
 
@@ -1055,8 +1081,9 @@ def _slice_part(part: object) -> int | None:
     Raises:
         TypeError: If the part is neither `None` nor an integer.
     """
-    if part is None:
-        return None
+    if part is None or type(part) is int:
+        # An int is its own index, and reading it runs no code.
+        return part
 
     if not _has_index(part):
         refusing: list[object] = []
@@ -1090,14 +1117,23 @@ def _resolved_slice(indices: slice) -> slice:
         TypeError: If a part is neither `None` nor an integer.
         ValueError: If the step is zero.
     """
-    step: int | None = _slice_part(indices.step)
+    step: object = indices.step
+    start: object = indices.start
+    stop: object = indices.stop
+    if (
+        (step is None or (type(step) is int and step != 0))
+        and (start is None or type(start) is int)
+        and (stop is None or type(stop) is int)
+    ):
+        # Reading such parts runs no code, and a slice cannot change.
+        return indices
+
+    step = _slice_part(step)
     if step == 0:
         refusing: list[object] = []
         operator.getitem(refusing, slice(None, None, step))
 
-    start: int | None = _slice_part(indices.start)
-    stop: int | None = _slice_part(indices.stop)
-    return slice(start, stop, step)
+    return slice(_slice_part(start), _slice_part(stop), step)
 
 
 #: The descriptor that gives the namespace of a class. Read through it, a
@@ -1123,6 +1159,7 @@ _LIST_SORT: typing.Any = vars(list)['sort']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
 _DEQUE_LEN: typing.Any = vars(collections.deque)['__len__']
+_DEQUE_GETITEM: typing.Any = vars(collections.deque)['__getitem__']
 
 
 def _class_chain(klass: type) -> tuple[type, ...]:
@@ -1176,14 +1213,17 @@ def _defining_class(klass: type, name: str, after: type | None = None) -> type:
         type: The first class in the method resolution order of `klass`
             whose namespace holds `name`.
     """
-    chain: collections.abc.Iterator[type] = iter(_class_chain(klass))
+    chain: tuple[type, ...] = _CLASS_MRO.__get__(klass, type)
+    start: int = 0
     if after is not None:
-        chain = itertools.dropwhile(lambda base: base is not after, chain)
-        # The class itself.
-        next(chain)
+        # Compared by identity, as `super()` does, past the class itself.
+        while chain[start] is not after:
+            start += 1
+        start += 1
 
+    namespace: typing.Any = _CLASS_NAMESPACE.__get__
     owner: type = next(
-        filter(lambda base: name in _class_namespace(base), chain)
+        base for base in chain[start:] if name in namespace(base, type)
     )
     return owner
 
@@ -2550,7 +2590,12 @@ class UniqueList(list[HT]):
         Raises:
             ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
         """
-        return _checked_on_duplicate(self.on_duplicate)
+        policy: object = self.on_duplicate
+        # The literals themselves, which `__init__` stores, need no check.
+        if policy is _RAISE or policy is _IGNORE:
+            return policy
+
+        return _checked_on_duplicate(policy)
 
     def _leaving(self, items: list[HT]) -> set[HT] | None:
         """
@@ -2595,16 +2640,28 @@ class UniqueList(list[HT]):
             try:
                 members.difference_update(leaving)
             except BaseException as error:
-                self._rebuild()
-                if not isinstance(error, Exception):
-                    raise
-
+                self._release_failed(error)
                 return
 
             if len(members) == remaining:
                 return
 
         self._rebuild()
+
+    def _release_failed(self, error: BaseException) -> None:
+        """
+        Rebuilds the membership after a release that raised, see `_released`.
+
+        Args:
+            error (BaseException): The error of the release.
+
+        Raises:
+            BaseException: The error itself, when it is an interrupt rather
+                than an `Exception`.
+        """
+        self._rebuild()
+        if not isinstance(error, Exception):
+            raise error
 
     def _rebuild(self) -> None:
         """
@@ -2674,6 +2731,26 @@ class UniqueList(list[HT]):
             klass is not UniqueList
             and _defining_class(klass, name, UniqueList) is not list
         )
+
+    def _base_call(
+        self, name: str, *args: typing.Any, removal: bool = False
+    ) -> typing.Any:
+        """
+        Calls a write of the list base after this class, see `_through_base`.
+
+        Kept apart from the writes themselves, so that they create no
+        closure when there is no such base.
+
+        Args:
+            name (str): The name of the method.
+            *args (typing.Any): The arguments of the write.
+            removal (bool, optional): True for a removal. Defaults to False.
+
+        Returns:
+            typing.Any: What the method of the base returns.
+        """
+        method: typing.Any = getattr(super(), name)
+        return self._through_base(lambda: method(*args), removal)
 
     def _through_base(
         self,
@@ -2812,29 +2889,30 @@ class UniqueList(list[HT]):
         """
         # The index first, as a list reads it. Its `__index__` method can
         # change the list, and the check below has to see the result.
-        index = _resolved_index(index)
-        if value in self._set:
-            if self._duplicate_policy() == 'raise':
-                raise ValueError(f'Duplicate value: {_text(value)}')
-            else:
-                return
+        if type(index) is not int:
+            index = _resolved_index(index)
 
-        if self._base_defines('insert'):
-            parent: typing.Any = super()
-            self._through_base(lambda: parent.insert(index, value))
+        members: set[HT] = self._set
+        if value in members:
+            policy: object = self.on_duplicate
+            if policy is not _IGNORE:
+                _refuse(value, policy)
             return
 
-        # The list first, the membership after it, see `_settle`.
-        members: set[HT] = self._set
-        length: int = vars(list)['__len__'](self)
-        vars(list)['insert'](self, index, value)
-        # Where `list.insert` put it, within the bounds of the list.
-        position: int = len(range(length)[:index])
-        delete: typing.Any = vars(list)['__delitem__']
-        _settle(
-            lambda: members.add(value),
-            lambda: delete(self, position),
-        )
+        if type(self) is not UniqueList and self._base_defines('insert'):
+            self._base_call('insert', index, value)
+            return
+
+        # The list first, the membership after it, and the item goes again
+        # when the value cannot enter the membership, as in `append`.
+        length: int = _LIST_LEN(self)
+        _LIST_INSERT(self, index, value)
+        try:
+            members.add(value)
+        except BaseException:
+            # Where `list.insert` put it, within the bounds of the list.
+            _LIST_DELITEM(self, len(range(length)[:index]))
+            raise
 
     def append(self, value: HT) -> None:
         """
@@ -2847,26 +2925,25 @@ class UniqueList(list[HT]):
             ValueError: If the value is a duplicate and `on_duplicate` is set
                 to 'raise'.
         """
-        if value in self._set:
-            if self._duplicate_policy() == 'raise':
-                raise ValueError(f'Duplicate value: {_text(value)}')
-            else:
-                return
+        members: set[HT] = self._set
+        if value in members:
+            policy: object = self.on_duplicate
+            if policy is not _IGNORE:
+                _refuse(value, policy)
+            return
 
-        if self._base_defines('append'):
-            parent: typing.Any = super()
-            self._through_base(lambda: parent.append(value))
+        if type(self) is not UniqueList and self._base_defines('append'):
+            self._base_call('append', value)
             return
 
         # As in `insert`, written out because `append` is the most frequent
         # write: the list first, the membership after it, and the last
         # item goes again when the value cannot enter the membership.
-        vars(list)['append'](self, value)
+        _LIST_APPEND(self, value)
         try:
-            self._set.add(value)
+            members.add(value)
         except BaseException:
-            base: type[list[HT]] = list
-            base.__delitem__(self, -1)
+            _LIST_DELITEM(self, -1)
             raise
 
     def extend(self, values: collections.abc.Iterable[HT]) -> None:
@@ -2953,26 +3030,43 @@ class UniqueList(list[HT]):
         Returns:
             HT: The removed item.
         """
-        index = _resolved_index(index)
-        parent: typing.Any = super()
-        if self._base_defines('pop'):
+        if type(index) is not int:
+            index = _resolved_index(index)
+
+        if type(self) is not UniqueList and self._base_defines('pop'):
             # The base decides which item leaves and what is returned.
-            popped: HT = self._through_base(
-                lambda: parent.pop(index), removal=True
-            )
+            popped: HT = self._base_call('pop', index, removal=True)
             return popped
 
-        pop: typing.Any = vars(list)['pop']
-        length: int = vars(list)['__len__'](self)
+        length: int = _LIST_LEN(self)
         if not isinstance(index, int) or not -length <= index < length:
             # The list raises its own error for such an index.
-            return typing.cast(HT, pop(self, index))
+            return typing.cast(HT, _LIST_POP(self, index))
 
+        # As `_remove_at` and `_released`, written out because `pop` is a
+        # frequent write. The item is hashed before the list is written,
+        # see `_leaving`, and leaves the membership after it.
         position: int = index % length
-        lookup: typing.Any = vars(list)['__getitem__']
-        value: HT = self._remove_at(
-            position, lookup(self, position), lambda: pop(self, position)
-        )
+        leaving: set[HT] | None
+        try:
+            leaving = {_LIST_GETITEM(self, position)}
+        except Exception:
+            leaving = None
+
+        value: HT = _LIST_POP(self, position)
+        members: set[HT] = self._set
+        if leaving is not None:
+            remaining: int = len(members) - 1
+            try:
+                members.difference_update(leaving)
+            except BaseException as error:
+                self._release_failed(error)
+                return value
+
+            if len(members) == remaining:
+                return value
+
+        self._rebuild()
         return value
 
     def remove(self, value: HT) -> None:
@@ -3467,36 +3561,39 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             >>> d[1:4]
             SliceableDeque([6, 7, 8], maxlen=5)
         """
-        if isinstance(index, slice):
+        position: int
+        if type(index) is int:
+            # Its own index, and reading it runs no code.
+            position = index
+        elif isinstance(index, slice):
             # Every part of the slice is read before the length. A part
             # with an `__index__` method can change the deque, and the
             # positions have to fit the deque as it is after that.
             index = _resolved_slice(index)
             start, stop, step = index.indices(len(self))
             return self._from_items(self._slice_items(start, stop, step))
+        else:
+            # Outside the handler below. An `OverflowError` that the
+            # `__index__` of the index raises is not about the size of the
+            # result and is passed on as it is.
+            position = operator.index(index)
 
-        # Outside the handler below. An `OverflowError` that the
-        # `__index__` of the index raises is not about the size of the
-        # result and is passed on as it is.
-        position: int = operator.index(index)
-        base: type[collections.deque[T]] = collections.deque
-        if (
+        if type(self) is not SliceableDeque and (
             _defining_class(type(self), '__getitem__', SliceableDeque)
-            is not base
+            is not collections.deque
         ):
             # A base after this class looks the item up, and its errors
             # are its own, as they are for a slice.
             return super().__getitem__(position)
 
-        lookup: collections.abc.Callable[[SliceableDeque[T], int], T] = vars(
-            base
-        )['__getitem__']
         try:
-            return lookup(self, position)
+            found: T = _DEQUE_GETITEM(self, position)
         except OverflowError as error:
             # A plain deque reports an index that does not fit the index
             # size as out of range. The method call above does not.
             raise IndexError(str(error)) from error
+
+        return found
 
     def _slice_items(
         self, start: int, stop: int, step: int
@@ -3533,7 +3630,13 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         positions: range = range(start, stop, step)
         # Read from the namespaces on every call, so that neither a
         # metaclass nor a lookup assigned to the class later can hide it.
-        if _defining_class(type(self), '__getitem__') is not SliceableDeque:
+        # This class itself reads the items it stores.
+        kind: type = type(self)
+        plain: bool = kind is SliceableDeque
+        if (
+            not plain
+            and _defining_class(kind, '__getitem__') is not SliceableDeque
+        ):
             # Subscription, which finds `__getitem__` on the class as an
             # index does. A `__getitem__` stored on the instance does not
             # answer for an index, so it does not answer for a slice either.
@@ -3542,11 +3645,14 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         base: type[collections.deque[T]] = collections.deque
         # The positions come from the length that `__len__` reports, the
         # pass reads the items the deque stores.
-        stored: int = base.__len__(self)
+        stored: int = _DEQUE_LEN(self)
         if (
             len(positions) <= 1
-            or _defining_class(type(self), '__getitem__', SliceableDeque)
-            is not base
+            or (
+                not plain
+                and _defining_class(kind, '__getitem__', SliceableDeque)
+                is not base
+            )
             or max(positions[0], positions[-1]) >= stored
         ):
             # The lookup of an index. At most one lookup covers a step that
@@ -3584,6 +3690,17 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         Returns:
             typing_extensions.Self: The new deque.
         """
+        if type(self) is SliceableDeque:
+            # This class defines neither `__new__`, `__init__` nor `maxlen`
+            # and has no slots, only the instance dictionary.
+            plain: typing.Any = SliceableDeque(items, self.maxlen)
+            attributes: dict[str, typing.Any] = _DEQUE_DICT.__get__(self)
+            if attributes:
+                _DEQUE_DICT.__get__(plain).update(attributes)
+            # Of this very class, so of the class of `self`.
+            same: typing_extensions.Self = plain
+            return same
+
         base: type[collections.deque[T]] = collections.deque
         allocate: typing.Any = base.__new__
         result: typing_extensions.Self = allocate(type(self))
@@ -3683,19 +3800,33 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             2
         """
         position: int = operator.index(index)
+        # The first item and the default first, as 4.2.2 checked them,
+        # without the length.
+        if position == 0:
+            return super().popleft()
+        elif position == -1:
+            return super().pop()
+
         # The length that the deque stores, not one that a `__len__` of a
         # subclass reports: an index of the first or the last item has to
         # address that item in the storage, which `popleft` and `pop`
         # remove.
         length: int = _DEQUE_LEN(self)
-        if position == 0 or position == -length:
+        if position == -length:
             return super().popleft()
-        elif position == -1 or position == length - 1:
+        elif position == length - 1:
             return super().pop()
         else:
             raise IndexError(
                 'Only index 0 and the last index (`N-1` or `-1`) are supported'
             )
+
+
+#: The descriptor of the instance dictionary of a `SliceableDeque`, which
+#: has no slots, for copying its attributes to a slice, see `_from_items`.
+_DEQUE_DICT: typing.Any = _CLASS_NAMESPACE.__get__(SliceableDeque, type)[
+    '__dict__'
+]
 
 
 if __name__ == '__main__':
