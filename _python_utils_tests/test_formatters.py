@@ -434,7 +434,9 @@ def test_apply_recursive_colliding_keys_beyond_the_int_digit_limit(
     Writing an int of more than ``sys.get_int_max_str_digits()`` digits
     raises a ``ValueError`` of its own, which took the place of the message
     about the keys. Without the limit, as on CPython before 3.10.7, the keys
-    are written in full.
+    are written in full. An item of a tuple is labelled only when it fits
+    the 200 characters of the label, which an int of 5001 digits never does
+    (R9-ERROR-01).
     """
     huge: int = 10**5000
     with int_digits.int_digit_limit(limit) as limited:
@@ -443,9 +445,10 @@ def test_apply_recursive_colliding_keys_beyond_the_int_digit_limit(
         listed: str
         if limited:
             first = second = f'<int of {huge.bit_length()} bits>'
-            listed = '<tuple with too many digits to show>'
         else:
-            first, second, listed = repr(huge), repr(huge + 1), f'({huge},)'
+            first, second = repr(huge), repr(huge + 1)
+
+        listed = '(...)'
 
         with pytest.raises(ValueError) as exc_info:
             _apply_recursive(_same, {huge: 1, huge + 1: 2})
@@ -473,14 +476,14 @@ def test_apply_recursive_colliding_keys_that_cannot_be_shown() -> None:
     """Raise the collision error for keys without text (CVF-R7-02).
 
     Writing a key for the message raised an error of its own, which took
-    the place of the ``ValueError`` about the keys.
+    the place of the ``ValueError`` about the keys. The key is labelled by
+    its type, without its ``repr`` (R9-ERROR-01).
     """
     with pytest.raises(ValueError) as exc_info:
         _apply_recursive(_same, {_UnshowableKey(): 1, 'b': 2})
 
     assert str(exc_info.value) == (
-        "keys <_UnshowableKey that cannot be shown> and 'b' both convert to "
-        "'same'"
+        "keys <_UnshowableKey object> and 'b' both convert to 'same'"
     )
 
 

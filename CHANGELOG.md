@@ -122,22 +122,30 @@
   word between them. `remap(1, -5, -5, 0, 1)` raised
   `ValueError: Input range (-5--5) is empty` in 4.2.2 and now raises
   `ValueError: Input range (-5 to -5) is empty`.
-- Keep the message of an error when it has to show an int that CPython
-  refuses to write, which is one of more than
-  `sys.get_int_max_str_digits()` digits. Writing it raised a `ValueError`
-  about the limit in place of the error that was being reported. Such an int
-  is now described by its size, and a `fractions.Fraction` or a container
-  with such an int by its type. `remap(1, 10**5000, 10**5000, 0, 1)` raised
-  the `ValueError` about the limit in 4.2.2 and now raises
+- Write the value in an error message of these functions without running
+  code of the caller. A value is written per type, through the builtin
+  class that holds its state: builtin numbers, text and bytes as their
+  `repr` writes them, a `decimal.Decimal`, a `fractions.Fraction` and the
+  `datetime` types from their stored fields, and a list, tuple or dict item
+  by item, at most two levels deep, eight items per level and 200
+  characters in all, with `...` for the rest. Anything else is written as
+  `<QualName object>`, without calling its `__repr__`. In 4.2.2 an error of
+  the `__repr__` of the value took the place of the error being reported.
+  `to_int('abc', regexp=spam)` for an object `spam` whose `__repr__` raises
+  now raises `TypeError: unknown argument for regexp parameter:
+  <Spam object>`, and an int subclass is written with `int.__repr__`. An int
+  that CPython refuses to write, one of more than
+  `sys.get_int_max_str_digits()` digits, is described by its size, and a
+  `fractions.Fraction` with such a part by its type.
+  `remap(1, 10**5000, 10**5000, 0, 1)` raised the `ValueError` about the
+  limit in 4.2.2 and now raises
   `ValueError: Input range (<int of 16610 bits> to <int of 16610 bits>) is
   empty`. `to_int('abc', regexp=10**5000)` raised the `ValueError` about
   the limit as well and now raises the `TypeError` for an unknown `regexp`
   argument, as it does for `regexp=123`. The same goes for the new messages
-  of `scale_1024` and `apply_recursive`. A value that cannot be written for
-  any other reason, such as a list nested too deeply for `repr`, is
-  described by its type alone. For such a list `deep`,
-  `scale_1024(deep, 3)` raised `TypeError` in 4.2.2 and now raises
-  `TypeError: x must be a number, got <list that cannot be shown>`, and
+  of `scale_1024` and `apply_recursive`. For a list `deep` nested too deeply
+  for `repr`, `scale_1024(deep, 3)` raised `TypeError` in 4.2.2 and now
+  raises `TypeError: x must be a number, got [[[...]]]`, and
   `to_int('abc', regexp=deep)` raised `RecursionError` in 4.2.2 and now
   raises the `TypeError` for an unknown `regexp` argument.
 - Raise `ValueError` in `remap` for an argument of the Decimal path that is
