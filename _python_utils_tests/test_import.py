@@ -1030,11 +1030,13 @@ def test_import_global_object_that_reports_the_module_class(
 
     assert scope == globals_
 
+    # A scope of its own, so that the comparison is not the one above.
+    caught: dict[str, types.Any] = dict(globals_)
     error: types.Any = import_.import_global(
-        name, exceptions=ImportError, locals_={}, globals_=scope
+        name, exceptions=ImportError, locals_={}, globals_=caught
     )
     assert type(error) is ImportError
-    assert scope == globals_
+    assert caught == globals_
 
     real_name: str = name.replace('fake', 'real')
     import_.import_global(real_name, locals_={}, globals_=scope)
