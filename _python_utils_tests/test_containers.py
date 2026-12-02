@@ -3654,16 +3654,16 @@ def test_unique_list_sort_keeps_what_a_list_base_adds() -> None:
 
 
 class BreakingSortListMixin(list[typing.Any]):
-    """A list base that appends an item after a sort and breaks a hash."""
+    """A list base that stores an item after a sort and breaks a hash."""
 
     extra: BrokenHash
-    first: BrokenHash
+    broken: BrokenHash
 
     def sort(self, *args: typing.Any, **kwargs: typing.Any) -> None:
-        """Sort, append the extra item and break the hash of the first."""
+        """Sort, store the extra item and break the hash of one item."""
         super().sort(*args, **kwargs)
-        self.append(self.extra)
-        self.first.broken = True
+        list.append(self, self.extra)
+        self.broken.broken = True
 
 
 class BreakingSortUniqueList(
@@ -3673,23 +3673,43 @@ class BreakingSortUniqueList(
 
 
 def test_unique_list_sort_raises_when_a_rebuild_fails() -> None:
-    """Raise the error of the rebuild after a sort that changed the items."""
-    # The items changed, so the membership is built from them, and the
-    # hash of the first item raises. That error was suppressed and the sort
-    # returned. It is raised now (CONT-R6-03), with the list sorted and the
-    # membership of the moment the sort started, as documented: an item
-    # whose hash breaks in the list is not supported.
+    """Put the list back when what a base sort stored cannot be a member."""
+    # Revised under R9D-CONTAINER-01. The items changed, so the membership
+    # was built from them, and a hash raised. That error was raised with
+    # the list sorted and the membership of the moment the sort started,
+    # which left the stored extra item out of the membership. The list and
+    # the membership of before the sort are put back together now.
     first: BrokenHash = BrokenHash()
     extra: BrokenHash = BrokenHash()
     values: BreakingSortUniqueList = BreakingSortUniqueList(first)
-    values.first = first
+    members: set[BrokenHash] = vars(values)['_set']
+    values.broken = extra
     values.extra = extra
     with pytest.raises(ValueError, match='broken hash'):
         values.sort(key=id)
 
-    first.broken = False
-    assert list(values) == [first, extra]
-    assert vars(values)['_set'] == {first}
+    extra.broken = False
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [first]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == [id(first)]
+
+
+def test_unique_list_sort_through_a_base_hashes_only_what_entered() -> None:
+    """Keep a stored item a member whose hash broke during a base sort."""
+    # The membership was built from every stored item, which raised for the
+    # first one. Only the item that entered the list is hashed now, so the
+    # sort succeeds and both items are members.
+    first: BrokenHash = BrokenHash()
+    extra: BrokenHash = BrokenHash()
+    values: BreakingSortUniqueList = BreakingSortUniqueList(first)
+    values.broken = first
+    values.extra = extra
+    values.sort(key=id)
+
+    base: type[list[typing.Any]] = list
+    assert list(base.__iter__(values)) == [first, extra]
+    assert member_ids(values) == sorted(map(id, (first, extra)))
 
 
 def lazy_with_cast(
