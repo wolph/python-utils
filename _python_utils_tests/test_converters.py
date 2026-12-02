@@ -310,6 +310,57 @@ def test_to_unicode_bytes_like_uses_encoding_and_errors() -> None:
         _to_unicode(bytearray(b'\xff'), errors='strict')
 
 
+class _Float(float):
+    """A float subclass, which takes the checked paths of the converters."""
+
+    def __repr__(self) -> str:
+        return f'_Float({float.__repr__(self)})'
+
+
+class _Int(int):
+    """An int subclass, which takes the checked paths of the converters."""
+
+    def __repr__(self) -> str:
+        return f'_Int({int.__repr__(self)})'
+
+
+class _Bytes(bytes):
+    """A bytes subclass."""
+
+
+class _Text(str):
+    """A str subclass."""
+
+
+@pytest.mark.parametrize(
+    ('input_', 'text', 'data'),
+    [
+        (42, '42', b'42'),
+        (1.5, '1.5', b'1.5'),
+        (True, 'True', b'True'),
+        # ``str()`` of an int subclass with its own ``repr`` differs per
+        # interpreter, and the converters write whatever it gives.
+        (_Int(7), str(_Int(7)), str(_Int(7)).encode()),
+        (_Bytes(b'ab'), 'ab', b'ab'),
+        (_Text('ab'), 'ab', b'ab'),
+    ],
+    ids=repr,
+)
+def test_to_unicode_and_to_str_of_numbers_and_subclasses(
+    input_: typing.Any, text: str, data: bytes
+) -> None:
+    """Convert numbers and subclasses of text as 4.2.2 did.
+
+    Plain numbers take a quick path past the checks for bytes-like input,
+    the others take the checks.
+    """
+    assert _to_unicode(input_) == text
+    assert type(_to_unicode(input_)) is str
+    assert _to_str(input_) == data
+    if isinstance(input_, bytes):
+        assert _to_str(input_) is input_
+
+
 def test_to_str_keeps_bytes_object() -> None:
     """Return a ``bytes`` input itself, as 4.2.2 did."""
     data: bytes = b'ab'
@@ -671,6 +722,7 @@ def test_scale_1024_infinity(
         decimal.Decimal('-NaN'),
         decimal.Decimal('sNaN'),
         decimal.Decimal('-sNaN'),
+        _Float(math.nan),
     ],
     ids=repr,
 )
@@ -2817,3 +2869,106 @@ def test_scale_1024_reads_a_decimal_subclass_once() -> None:
     assert _scale_1024(_NanSaying('2048'), 3) == (2.0, 1)
     with pytest.raises(ValueError, match=r'^cannot scale nan$'):
         _scale_1024(_NanSaying('NaN'), 3)
+
+
+def _outcome(call: typing.Callable[[], object]) -> object:
+    """Return the result of ``call``, or the type and text of its error."""
+    try:
+        return call()
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError) as error:
+        return type(error), str(error)
+
+
+def _checked_twin(number: object) -> object:
+    """Return a subclass instance equal to ``number``, or ``number`` itself.
+
+    A subclass of ``int`` or ``float`` skips the quick paths of ``remap``
+    and ``scale_1024``, so its outcome is that of the checked path.
+    """
+    if type(number) is float:
+        return _Float(number)
+    elif type(number) is int:
+        return _Int(number)
+    return number
+
+
+_BIG: int = 2**53
+
+#: Arguments of ``remap`` that the quick float path sees: ordinary calls,
+#: infinities, nan, empty ranges, ints that a float cannot hold exactly or
+#: at all, and results that leave the float range.
+_PLAIN_REMAPS: list[tuple[object, ...]] = [
+    (0.5, 0.0, 1.0, 0, 100),
+    (37.5, 0, 100, 0, 80),
+    (46.0, 0.0, 100.0, -80.0, 10.0),
+    (-0.0, 0.0, 1.0, 0.0, 1.0),
+    (1.5, 1.0, 1.0, 0, 1),
+    (1.5, 0, 1, 2.0, 2.0),
+    (math.inf, 0.0, 1.0, 0, 1),
+    (math.nan, 0.0, 1.0, 0, 1),
+    (0.5, math.inf, 1.0, 0, 1),
+    (0.5, 0.0, 1.0, -math.inf, 1),
+    (0.5, 0.0, math.nan, 0, 1),
+    (1.0, _BIG, _BIG + 1, 0.0, 1.0),
+    (float(_BIG), _BIG, _BIG + 2, 0, 1.0),
+    (0.5, 0, 10**400, 0, 1.0),
+    (1e300, 0.0, 1e-300, 0.0, 1e300),
+    (1e-300, 0.0, 1e300, 0.0, 1e-300),
+    (True, 0.0, 2, 0, 1),
+]
+
+
+@pytest.mark.parametrize('arguments', _PLAIN_REMAPS, ids=repr)
+def test_remap_quick_float_path_matches_the_checked_path(
+    arguments: tuple[object, ...],
+) -> None:
+    """Give plain ints and floats the outcome of the checked float path.
+
+    The quick path of ``remap`` is an optimisation only, so its result and
+    its errors are those of the same numbers as subclasses.
+    """
+    twins: tuple[object, ...] = tuple(map(_checked_twin, arguments))
+    quick: object = _outcome(lambda: _remap(*arguments))
+    checked: object = _outcome(lambda: _remap(*twins))
+    if isinstance(quick, float) and math.isnan(quick):
+        assert isinstance(checked, float)
+        assert math.isnan(checked)
+    else:
+        assert repr(quick) == repr(checked)
+
+
+@pytest.mark.parametrize(
+    ('x', 'n_prefixes'),
+    [
+        (0, 9),
+        (0.0, 9),
+        (-0.0, 9),
+        (512, 9),
+        (1024, 9),
+        (2**30 - 1, 9),
+        (2**60, 3),
+        (123456.789, 9),
+        (1e-300, 9),
+        (2**2000, 9),
+        (-2048, 9),
+        (-1.5, 9),
+        (math.inf, 9),
+        (-math.inf, 9),
+        (math.nan, 9),
+        (1024, 0),
+    ],
+    ids=repr,
+)
+def test_scale_1024_quick_path_matches_the_checked_path(
+    x: float, n_prefixes: int
+) -> None:
+    """Give plain ints and floats the outcome of the checked path.
+
+    The quick path of ``scale_1024`` is an optimisation only, so its result
+    and its errors are those of the same number as a subclass.
+    """
+    quick: object = _outcome(lambda: _scale_1024(x, n_prefixes))
+    checked: object = _outcome(
+        lambda: _scale_1024(_checked_twin(x), n_prefixes)
+    )
+    assert repr(quick) == repr(checked)

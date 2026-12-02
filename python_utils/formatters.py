@@ -169,6 +169,10 @@ def apply_recursive(
         return data
 
 
+#: The exact types of the sequences that ``apply_recursive`` walks into. A
+#: set lookup does not narrow the value, so it stays the untyped value it is.
+_SEQUENCES: frozenset[type[object]] = frozenset((list, tuple))
+
 #: The converted values of one call that are shared by every reference, by
 #: the ``id`` of the original, with the original itself, so that its ``id``
 #: is not reused meanwhile.
@@ -211,12 +215,11 @@ def _apply_to_dict(
         # A dict value is walked from here and any other value that is no
         # list or tuple is kept, without a frame in between, so a chain of
         # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
-        kind: type[object] = typing.cast('type[object]', type(value))
-        if issubclass(kind, dict):
+        if issubclass(type(value), dict):
             output[name] = _apply_to_dict(
                 function, value, kwargs, converted, shared
             )
-        elif kind is list or kind is tuple:
+        elif type(value) in _SEQUENCES:
             output[name] = _apply_to_sequence(
                 function, value, kwargs, converted
             )
@@ -254,14 +257,13 @@ def _apply_to_sequence(
     for item in tuple(sequence):
         # The type is compared without narrowing ``item``, so that it stays
         # the untyped value it is.
-        kind: type[object] = typing.cast('type[object]', type(item))
-        if issubclass(kind, dict):
+        if issubclass(type(item), dict):
             items.append(
                 _apply_to_dict(function, item, kwargs, converted, True)
             )
         # Only the exact builtin types: the constructor of a subclass, such
         # as a named tuple, is not known.
-        elif kind is list or kind is tuple:
+        elif type(item) in _SEQUENCES:
             items.append(_apply_to_sequence(function, item, kwargs, converted))
         else:
             items.append(item)
