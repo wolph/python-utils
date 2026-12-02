@@ -1699,6 +1699,13 @@ class _UnequalToItself(float):
         """Claim to differ from everything."""
         return True
 
+    def __eq__(self, other: object) -> bool:
+        """Claim to equal nothing, as ``__ne__`` says."""
+        return False
+
+    # Defining `__eq__` drops the hash, which a float has.
+    __hash__ = float.__hash__
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('start,step', [(0, 1), (0.0, 1.0)], ids=repr)

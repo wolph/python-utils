@@ -97,6 +97,13 @@ class _UnequalToItself(float):
         """Claim to differ from everything."""
         return True
 
+    def __eq__(self, other: object) -> bool:
+        """Claim to equal nothing, as ``__ne__`` says."""
+        return False
+
+    # Defining `__eq__` drops the hash, which a float has.
+    __hash__ = float.__hash__
+
 
 def test_sample_reads_nan_from_the_value() -> None:
     """Accept a rate of a half whose ``!=`` says that it is nan."""
