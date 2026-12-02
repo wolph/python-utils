@@ -1779,6 +1779,29 @@ def test_messages_with_a_value_that_cannot_be_shown(
         assert str(exc_info.value) == f'{prefix}{shown}'
 
 
+class _BadInt(int):
+    """An int whose own ``repr`` and ``bit_length`` raise."""
+
+    def __repr__(self) -> str:
+        raise ValueError('no repr')
+
+    def bit_length(self) -> int:
+        raise RuntimeError('no bit length')
+
+
+def test_messages_with_an_int_whose_methods_raise() -> None:
+    """Write an int subclass with the methods of ``int`` (CVF-R8-03).
+
+    The message called the ``repr`` of the subclass and, when that raised
+    ``ValueError``, its ``bit_length``, so the ``RuntimeError`` of the
+    subclass took the place of the ``TypeError`` about the argument.
+    """
+    with pytest.raises(TypeError) as exc_info:
+        _to_int('abc', regexp=_BadInt(1))
+
+    assert str(exc_info.value) == 'unknown argument for regexp parameter: 1'
+
+
 def test_remap_reads_new_max_before_new_min() -> None:
     """Keep the order in which 4.2.2 read its arguments.
 

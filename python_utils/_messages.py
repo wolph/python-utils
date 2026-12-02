@@ -18,15 +18,22 @@ def shown(
     nested too deeply for ``repr`` with its ``RecursionError``, is described
     by its type alone (review CVF-R7-02).
 
+    An int, of any subclass, is written with the methods of ``int`` itself,
+    which read the stored number, so a ``__repr__`` or ``bit_length`` of a
+    subclass plays no part (review CVF-R8-03).
+
     >>> shown(5), shown('5', repr)
     ('5', "'5'")
     """
+    if isinstance(value, int) and not isinstance(value, bool):
+        try:
+            return int.__repr__(value)
+        except ValueError:
+            return f'<int of {int.bit_length(value)} bits>'
+
     try:
         return convert(value)
     except ValueError:
-        if isinstance(value, int):
-            return f'<int of {value.bit_length()} bits>'
-
         return f'<{type(value).__name__} with too many digits to show>'
     except Exception:
         return f'<{type(value).__name__} that cannot be shown>'
