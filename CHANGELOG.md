@@ -171,7 +171,9 @@
   precision of the context: `remap(fractions.Fraction(1, 2), 0, 1, 0,
   decimal.Decimal(100))` raised `TypeError` and now returns
   `Decimal('50.0')`. `int`, `bool`, `float` and `Decimal` arguments keep
-  their path.
+  their path. A subclass of `Fraction` is read once, through its
+  `numerator` and `denominator`, and `remap` works on that plain Fraction
+  from then on, so its own `__eq__` or `__float__` is not called.
 - Raise `ValueError` in `remap` for a bound that is nan or infinite, on the
   float and on the Decimal path. `remap(0.5, float('inf'), float('inf'),
   0.0, 1.0)` returned `nan` in 4.2.2 and

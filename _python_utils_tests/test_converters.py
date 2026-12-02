@@ -2724,3 +2724,77 @@ def test_remap_decimal_bounds_equal_as_decimals() -> None:
         context.traps[decimal.Inexact] = True
         with pytest.raises(decimal.Inexact):
             _remap(decimal.Decimal(1), 0, 1, third, Fraction(1, 3))
+
+
+class _ReadOnce(Fraction):
+    """A Fraction that records every read of its value by the library."""
+
+    reads: typing.ClassVar[list[str]] = []
+
+    def _read(self, name: str) -> None:
+        type(self).reads.append(f'{Fraction.__str__(self)} {name}')
+
+    @property
+    def numerator(self) -> int:
+        self._read('numerator')
+        return super().numerator
+
+    @property
+    def denominator(self) -> int:
+        self._read('denominator')
+        return super().denominator
+
+    def __float__(self) -> float:
+        self._read('__float__')
+        return super().__float__()
+
+    def __eq__(self, b: object) -> bool:
+        self._read('__eq__')
+        return super().__eq__(b)
+
+    def __ne__(self, b: object) -> bool:
+        self._read('__ne__')
+        return super().__ne__(b)
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        (0.5, 50.0),
+        (decimal.Decimal('0.5'), decimal.Decimal('50.0')),
+        (Fraction(1, 2), 50.0),
+    ],
+    ids=['float path', 'Decimal path', 'Fraction value'],
+)
+def test_remap_reads_a_fraction_bound_once(
+    value: object, expected: object
+) -> None:
+    """Read every part of a Fraction bound at most once (CVF-R9-1, R2).
+
+    The bounds were compared with the caller's ``__eq__`` and converted
+    with its ``__float__`` or its ``numerator`` again afterwards, so a
+    subclass could answer the two reads differently.
+    """
+    _ReadOnce.reads.clear()
+    low: _ReadOnce = _ReadOnce(1, 4)
+    high: _ReadOnce = _ReadOnce(3, 4)
+    assert _remap(value, low, high, -50, 150) == expected
+    for read in _ReadOnce.reads:
+        assert _ReadOnce.reads.count(read) == 1, _ReadOnce.reads
+
+
+def test_remap_compares_fraction_bounds_as_numbers() -> None:
+    """Compare Fraction bounds by value, not with their ``__eq__`` (CVF-R9-1).
+
+    4.2.2 compared the floats of the bounds, so a subclass with an
+    ``__eq__`` of its own still gave a range.
+    """
+
+    class Equal(Fraction):
+        def __eq__(self, b: object) -> bool:
+            return True
+
+    assert _remap(0.5, Equal(0), Equal(1), 0, 100) == 50.0
+    assert _remap(decimal.Decimal('0.5'), Equal(0), Equal(1), 0, 100) == (
+        decimal.Decimal('50.0')
+    )
