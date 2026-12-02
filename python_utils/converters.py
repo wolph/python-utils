@@ -35,18 +35,27 @@ _RegexpType: typing.TypeAlias = (
 )
 
 
-def _can_search(regexp: object, input_: str | bytes) -> bool:
-    """Tell whether ``regexp`` can search ``input_`` without a ``TypeError``.
+#: What ``_search`` returns for empty input that the pattern cannot search.
+_NOT_SEARCHED: object = object()
 
-    A compiled pattern of ``str`` searches ``str`` and one of ``bytes``
-    searches ``bytes``. A search object without such a ``pattern`` is
-    trusted with both.
+
+def _search(regexp: typing.Any, input_: object) -> object:
+    """Search ``input_`` with ``regexp`` and return what the search returns.
+
+    4.2.2 did not search empty input, so the conversion decided about it.
+    Empty input that the pattern cannot search, such as ``b''`` with a
+    pattern of text, still goes to the conversion: the search raises
+    ``TypeError`` and ``_NOT_SEARCHED`` is returned. Only the search itself
+    can tell, because the ``pattern`` of a search object that is no
+    compiled pattern says nothing about what it accepts (review CVF-R8-02).
     """
-    pattern: object = getattr(regexp, 'pattern', None)
-    if not isinstance(pattern, (str, bytes)):
-        return True
+    if input_:
+        return regexp.search(input_)
 
-    return isinstance(pattern, str) == isinstance(input_, str)
+    try:
+        return regexp.search(input_)
+    except TypeError:
+        return _NOT_SEARCHED
 
 
 def _is_text(input_: object) -> bool:
@@ -56,6 +65,38 @@ def _is_text(input_: object) -> bool:
     them, so the test takes a plain ``object``.
     """
     return isinstance(input_, (str, bytes))
+
+
+#: What ``_int_input`` returns for text that the pattern does not match.
+_NO_MATCH: object = object()
+
+
+def _int_input(regexp: typing.Any, input_: object) -> object:
+    """Return the part of ``input_`` that ``to_int`` converts.
+
+    That is the last group of the match, or the whole match without groups
+    or when the last group took no part, which is ``None``. Text that the
+    pattern does not match gives ``_NO_MATCH``. Everything else is converted
+    as it is: input without a pattern, empty input that is no text or that
+    the pattern cannot search (4.2.2 did not search empty input, so the
+    conversion decided), and input that is no text without a match, such as
+    a ``bytearray``, as in 4.2.2.
+    """
+    if not (regexp and (input_ or _is_text(input_))):
+        return input_
+
+    match: typing.Any = _search(regexp, input_)
+    if match is _NOT_SEARCHED:
+        return input_
+
+    # Any falsy result is a miss, as in 4.2.2, so a search object may
+    # report one with ``False`` as well as with ``None``.
+    if not match:
+        return _NO_MATCH if _is_text(input_) else input_
+
+    groups: tuple[str | None, ...] = match.groups()
+    last: str | None = groups[-1] if groups else None
+    return match.group(0) if last is None else last
 
 
 def to_int(
@@ -101,7 +142,9 @@ def to_int(
     ``exception`` tuple turns into the default. Empty input that the regexp
     cannot search, such as ``b''`` with ``regexp=True``, is converted
     without a search, as in 4.2.2, so ``int()`` and the ``exception`` tuple
-    decide. A ``str`` or ``bytes`` in which the regexp finds nothing gives
+    decide. Whether the regexp can search the empty input is decided by the
+    search itself, which raises ``TypeError`` when it cannot. A ``str`` or
+    ``bytes`` in which the regexp finds nothing gives
     the default, even when the string as a whole is a number. Other input
     without a match, such as a ``bytearray``, is converted as a whole, as in
     4.2.2:
@@ -185,39 +228,11 @@ def to_int(
         raise TypeError(f'unknown argument for regexp parameter: {shown}')
 
     try:
-        # An empty string is searched like any other, and other empty input
-        # is converted as it is, as before. So is empty input that the
-        # pattern cannot search, such as ``b''`` with a ``str`` pattern:
-        # 4.2.2 did not search empty input, so the conversion decided.
-        if regexp and (
-            input_
-            or (
-                isinstance(input_, (str, bytes))
-                and _can_search(regexp, input_)
-            )
-        ):
-            match: re.Match[str] | None = regexp.search(input_)
-            # Any falsy result is a miss, as in 4.2.2, so a search object
-            # may report one with ``False`` as well as with ``None``.
-            if not match:
-                # The caller asked for the pattern, so text without it is
-                # not converted as a whole. Other input that the pattern
-                # can search, such as a ``bytearray``, is converted as it
-                # is, as in 4.2.2.
-                if _is_text(input_):
-                    return default
-            else:
-                # A pattern without a capture group has no last group, so
-                # the whole match is the value. The same goes for a last
-                # group that took no part in the match, which is ``None``.
-                groups: tuple[str | None, ...] = match.groups()
-                last: str | None = groups[-1] if groups else None
-                input_ = match.group(0) if last is None else last
-
-        if input_ is None:
+        picked: object = _int_input(regexp, input_)
+        if picked is _NO_MATCH or picked is None:
             return default
         else:
-            return int(input_)
+            return int(typing.cast(str, picked))
     except exception:
         return default
 
