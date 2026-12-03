@@ -318,7 +318,12 @@
   each part of a `Fraction` and of an `import_global` level is read with
   `int.bit_length` or compared through `int` itself before the number is
   copied, so an int too large to show or a level beyond the limit is
-  never copied (PR4-R9-ERROR-06). The type of a name or a
+  never copied (PR4-R9-ERROR-06). A `Decimal` of the module written in
+  Python, as on PyPy, is written only when its sign, digits, exponent and
+  special flag hold the exact types and values that the module stores
+  itself, so the int subclass exponent that `Decimal((0, (1,), e))` keeps
+  as given never runs its `__add__`, and any other one is
+  `<Decimal object>` (PR85-R10-DECIMAL-01). The type of a name or a
   level is checked by its real class, so an object whose `__class__`
   attribute claims `str` or `int` is rejected like any other object of
   its class. A plain `ImportError`
