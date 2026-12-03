@@ -121,9 +121,11 @@ For both timeouts `None` and `0` mean that there is no such timeout, and nan
 raises `ValueError`. Without a `timeout`, and with an infinite one, the
 generator is awaited in the task of the consumer, so a `ContextVar` that it
 sets is set for the consumer as well. With a finite `timeout` each item is
-read in a task of its own, so such a variable stays with that task, and once
-the timeout fires the detector waits at most five seconds for the generator
-to take its cancellation.
+read in a task of its own, and once the timeout fires the detector waits at
+most five seconds for the generator to take its cancellation. On Python 3.12
+and later that task runs in the context of the consumer, so a `ContextVar`
+is shared there too, as it was with `asyncio.wait_for`. On 3.10 and 3.11 the
+task gets a copy of the context, as the one of `asyncio.wait_for` did.
 
 ```python
 from python_utils import time

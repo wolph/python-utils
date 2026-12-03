@@ -9,6 +9,7 @@ import decimal
 import fractions
 import itertools
 import os
+import sys
 import time
 
 import pytest
@@ -3579,17 +3580,208 @@ async def test_aio_generator_timeout_detector_element_after_its_timeout() -> (
     assert [element async for element in detector] == [0, 'late']
 
 
+#: The result of ``context_after_read`` with a finite timeout in 4.2.2:
+#: `asyncio.wait_for` awaited the source in the task of the consumer on
+#: Python 3.12 and later, and in a task with a copy of its context before.
+FINITE_TIMEOUT_SEEN: str = (
+    'source' if sys.version_info >= (3, 12) else 'consumer'
+)
+
+
 @pytest.mark.asyncio
-async def test_aio_generator_timeout_detector_finite_timeout_own_task() -> (
+@pytest.mark.parametrize(
+    'timeout', [60, 0.5, -1], ids=['long', 'short', 'negative']
+)
+async def test_aio_generator_timeout_detector_finite_timeout_context(
+    timeout: float,
+) -> None:
+    """Share the context of the consumer with a finite timeout (TIME-R10-CTX).
+
+    The detector reads each element in a task it owns, R9B-R5-01, and that
+    task runs in the context of the consumer itself on Python 3.12 and
+    later, so the consumer sees what the source sets, as with
+    `asyncio.wait_for` in 4.2.2. Before 3.12 the task has a copy, as the
+    one of `asyncio.wait_for` had. A negative timeout fires before the
+    source runs at all, so only the context of the call is checked there.
+    """
+    if timeout < 0:
+        with pytest.raises(asyncio.TimeoutError):
+            await context_after_read(timeout, None)
+    else:
+        assert await context_after_read(timeout, None) == FINITE_TIMEOUT_SEEN
+
+
+class _ReadyElement:
+    """An awaitable that is no coroutine and gives its element at once."""
+
+    def __init__(self, element: types.Optional[int]) -> None:
+        """Hold the element, or None for the end of the source."""
+        self.element: types.Optional[int] = element
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give the element without suspending, or end the source."""
+        yield from ()
+        if self.element is None:
+            raise StopAsyncIteration
+        return self.element
+
+
+class _AwaitableElements:
+    """An async iterator whose ``__anext__`` returns no coroutine."""
+
+    def __init__(self) -> None:
+        """Start with two elements."""
+        self.left: types.List[int] = [1, 2]
+
+    def __aiter__(self) -> '_AwaitableElements':
+        """Return itself."""
+        return self
+
+    def __anext__(self) -> _ReadyElement:
+        """Return an awaitable for the next element, or for the end."""
+        return _ReadyElement(self.left.pop(0) if self.left else None)
+
+    async def aclose(self) -> None:
+        """Close nothing."""
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_awaitable_elements() -> None:
+    """Read elements that are no coroutines with a finite timeout."""
+    source: types.Any = _AwaitableElements()
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(source, timeout=60)
+    )
+
+    assert [element async for element in detector] == [1, 2]
+
+
+def _no_current_task(
+    loop: types.Optional[asyncio.AbstractEventLoop] = None,
+) -> None:
+    """Say that no task is running, as outside a task."""
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_outside_a_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read with a copy of the context where there is no current task.
+
+    Without a task there is no context to share, so the read gets a copy
+    of the current one, and the consumer does not see what the source
+    sets.
+    """
+
+    async def source() -> types.AsyncGenerator[str, None]:
+        """Set the level and yield what it was."""
+        seen: str = _level.get()
+        _level.set('inside')
+        yield seen
+
+    async def consumer() -> types.Tuple[str, str]:
+        """Read one element while ``asyncio.current_task`` says None."""
+        _level.set('before the call')
+        detector: types.AsyncGenerator[str, None] = (
+            python_utils.aio_generator_timeout_detector(source(), timeout=60)
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, 'current_task', _no_current_task)
+            element: str = await detector.__anext__()
+        level: str = _level.get()
+        await detector.aclose()
+        return element, level
+
+    # A task of its own, so the level never reaches another test.
+    assert await asyncio.ensure_future(consumer()) == (
+        'before the call',
+        'before the call',
+    )
+
+
+#: Set and reset by the sources of the tests below.
+_level: contextvars.ContextVar[str] = contextvars.ContextVar(
+    'level', default='outside'
+)
+
+
+async def _levels_through_detector(timeout: float) -> types.List[str]:
+    """Return what a source and its consumer see of ``_level``.
+
+    The source sets the variable before its first element and resets it
+    with the token after its second, as a context manager around a
+    ``yield`` does. The consumer sets it as well before the call and
+    between the elements.
+    """
+
+    async def source() -> types.AsyncGenerator[str, None]:
+        """Report the level, set it, and reset it across two elements."""
+        seen: str = _level.get()
+        token: contextvars.Token[str] = _level.set('inside')
+        yield seen
+        yield _level.get()
+        _level.reset(token)
+        yield _level.get()
+
+    async def consumer() -> types.List[str]:
+        """Read every element and note the level after each."""
+        _level.set('before the call')
+        detector: types.AsyncGenerator[str, None] = (
+            python_utils.aio_generator_timeout_detector(
+                source(), timeout=timeout
+            )
+        )
+        levels: types.List[str] = []
+        async for element in detector:
+            levels.extend([element, _level.get()])
+        return levels
+
+    # A task of its own, so the levels never reach another test.
+    return await asyncio.ensure_future(consumer())
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_finite_timeout_tokens() -> None:
+    """Reset a variable with its token across elements (TIME-R10-CTX).
+
+    On Python 3.12 and later every element is read in the context of the
+    consumer, as in 4.2.2, so a token made for one element resets the
+    variable at the next and the consumer sees each change. Before 3.12
+    each element was read in a fresh copy, so the reset raises the
+    ``ValueError`` of a token from another context, as in 4.2.2.
+    """
+    if sys.version_info >= (3, 12):
+        assert await _levels_through_detector(60) == [
+            'before the call',
+            'inside',
+            'inside',
+            'inside',
+            'before the call',
+            'before the call',
+        ]
+    else:
+        with pytest.raises(ValueError, match='different Context'):
+            await _levels_through_detector(60)
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_context_without_timeout() -> (
     None
 ):
-    """Read each element in a task of its own with a finite timeout.
-
-    On Python 3.12 and later `asyncio.wait_for` awaited the source in the
-    task of the consumer. The detector owns that task now on every version
-    (R9B-R5-01), so the consumer does not see what the source sets.
-    """
-    assert await context_after_read(60, None) == 'consumer'
+    """Match the finite timeout without any timeout on 3.12 and later."""
+    if sys.version_info >= (3, 12):
+        assert await _levels_through_detector(60) == (
+            await _levels_through_detector(0)
+        )
+    else:
+        assert await _levels_through_detector(0) == [
+            'before the call',
+            'inside',
+            'inside',
+            'inside',
+            'before the call',
+            'before the call',
+        ]
 
 
 @pytest.mark.asyncio
@@ -3681,6 +3873,7 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
     """Make the task of a timed read with the task factory of the loop."""
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     made: types.List[str] = []
+    contexts: types.List[types.Any] = []
 
     def factory(
         loop: asyncio.AbstractEventLoop,
@@ -3689,6 +3882,7 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
     ) -> 'asyncio.Task[types.Any]':
         """Record the name of the coroutine and make a plain task."""
         made.append(type(coroutine).__name__)
+        contexts.append(kwargs.get('context'))
         return asyncio.Task(coroutine, loop=loop, **kwargs)
 
     async def source() -> types.AsyncGenerator[int, None]:
@@ -3706,6 +3900,10 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
         loop.set_task_factory(None)
 
     assert made
+    if sys.version_info >= (3, 12):
+        # The context of the consumer itself (TIME-R10-CTX).
+        current: types.Any = asyncio.current_task()
+        assert contexts == [current.get_context()] * len(made)
 
 
 class _PretendingRemainder(datetime.timedelta):
