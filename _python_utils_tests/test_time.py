@@ -965,8 +965,7 @@ async def test_timeout_generators_name_argument_beyond_the_digit_limit(
     message: str,
 ) -> None:
     """Raise the ``ValueError`` of the argument, not one of its conversion."""
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT):
         source: RecordingSource = RecordingSource()
         with pytest.raises(ValueError, match=message):
             await request_first_item(
@@ -2558,12 +2557,13 @@ def test_timedelta_to_seconds_rejects_int_beyond_the_digit_limit(
     sign: int,
 ) -> None:
     """Raise ``TypeError`` for an int that the interpreter cannot print."""
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
-        with pytest.raises(TypeError, match='delta must be a timedelta'):
-            python_utils.timedelta_to_seconds(
-                types.cast(types.Any, sign * UNPRINTABLE)
-            )
+    with (
+        int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT),
+        pytest.raises(TypeError, match='delta must be a timedelta'),
+    ):
+        python_utils.timedelta_to_seconds(
+            types.cast(types.Any, sign * UNPRINTABLE)
+        )
 
 
 @pytest.mark.parametrize('sign', [1, -1])
@@ -2571,12 +2571,11 @@ def test_format_time_rejects_precision_beyond_the_digit_limit(
     sign: int,
 ) -> None:
     """Raise ``TypeError`` for an int that the interpreter cannot print."""
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
-        with pytest.raises(TypeError, match='precision must be a timedelta'):
-            python_utils.format_time(
-                1, types.cast(types.Any, sign * UNPRINTABLE)
-            )
+    with (
+        int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT),
+        pytest.raises(TypeError, match='precision must be a timedelta'),
+    ):
+        python_utils.format_time(1, types.cast(types.Any, sign * UNPRINTABLE))
 
 
 def nested_beyond_the_recursion_limit() -> types.List[types.Any]:
