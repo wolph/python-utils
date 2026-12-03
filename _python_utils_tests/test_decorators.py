@@ -499,21 +499,27 @@ def test_sample_compares_classes_by_identity(base: type) -> None:
     assert decorators.sample(rate)(lambda: 'spam')() == 'spam'
 
 
-def test_sample_reads_a_fraction_rate_once() -> None:
+def test_sample_reads_a_fraction_rate_once(random: mock.MagicMock) -> None:
     """Keep the rate of a ``Fraction`` read at decoration (TIME-FINAL-04).
 
     The ``Fraction`` is read into a copy of its own, so a change of its
-    stored numerator afterwards does not change the rate of the calls.
+    stored numerator afterwards does not change the rate of the calls. The
+    draw is fixed, and the calls are made before the assertion, so they
+    run with assertions disabled as well (TIME-R20-09).
     """
     import fractions
 
-    rate: fractions.Fraction = fractions.Fraction(1)
+    random.return_value = 0.5
+    rate: fractions.Fraction = fractions.Fraction(3, 4)
     sampled: typing.Callable[[], typing.Any] = decorators.sample(
         typing.cast(typing.Any, rate)
     )(lambda: 1)
     object.__setattr__(rate, '_numerator', 0)
 
-    assert [sampled() for _ in range(20)] == [1] * 20
+    results: list[typing.Any] = [sampled() for _ in range(3)]
+
+    assert results == [1, 1, 1]
+    assert random.call_count == 3
 
 
 def test_sample_compares_a_fraction_rate_without_numbers(
