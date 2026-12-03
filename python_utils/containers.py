@@ -2741,15 +2741,16 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         if type(self) is LazyCastedDict:
             # `super()` would reach the method of `dict` itself, so the item
             # is read there directly and cast as `_cast_read_value` does.
-            key_cast: typing.Any = self._key_cast
-            if key_cast is not None:
-                key = key_cast(key)
+            # The casts are read from the attributes for each call and never
+            # kept in a local, so a cast is released when its call returns,
+            # as on the general path.
+            if self._key_cast is not None:
+                key = self._key_cast(key)
 
             stored: typing.Any = _DICT_GETITEM(self, key)
             read: VT = stored
-            value_cast: typing.Any = self._value_cast
-            if stored is not None and value_cast is not None:
-                read = value_cast(stored)
+            if stored is not None and self._value_cast is not None:
+                read = self._value_cast(stored)
 
             return read
 
@@ -2840,16 +2841,16 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             # is cast here as `_cast_lookup_key` does and looked up in
             # `dict` directly. `int` and `str` return an equal key of the
             # same hash for a key of their own exact type, so the cast is
-            # not called for one.
-            cast: typing.Any = self._key_cast
+            # not called for one. The key cast is not kept in a local, so
+            # it is released when its call returns, as in `__getitem__`.
             kind: type = type(key)
-            if kind is cast and (kind is int or kind is str):
+            if kind is self._key_cast and (kind is int or kind is str):
                 found: bool = _DICT_CONTAINS(self, key)
                 return found
 
-            if cast is not None:
+            if self._key_cast is not None:
                 try:
-                    key = cast(key)
+                    key = self._key_cast(key)
                 except (TypeError, ValueError, ArithmeticError):
                     return False
 
@@ -3013,11 +3014,11 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         if type(self) is LazyCastedDict:
             # `super()` would reach the method of `dict` itself, so the key
             # is cast as `_cast_lookup_key` does, the item is read from
-            # `dict` directly and cast as `_cast_read_value` does.
-            key_cast: typing.Any = self._key_cast
-            if key_cast is not None:
+            # `dict` directly and cast as `_cast_read_value` does. As in
+            # `__getitem__`, no cast is kept in a local.
+            if self._key_cast is not None:
                 try:
-                    key = key_cast(key)
+                    key = self._key_cast(key)
                 except (TypeError, ValueError, ArithmeticError):
                     return default
 
@@ -3029,9 +3030,8 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             if stored is _MISSING:
                 return default
 
-            value_cast: typing.Any = self._value_cast
-            if stored is not None and value_cast is not None:
-                stored = value_cast(stored)
+            if stored is not None and self._value_cast is not None:
+                stored = self._value_cast(stored)
 
             return stored
 
