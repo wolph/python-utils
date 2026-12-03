@@ -957,6 +957,23 @@ class _Alias(str):
         return not self.__eq__(other)
 
 
+#: Whether ``_LateAlias`` compares equal to ``'b'`` yet.
+_LATE_ALIAS_EQUAL: list[bool] = []
+
+
+class _LateAlias(str):
+    """Text that hashes as ``'b'`` and compares equal to it once enabled."""
+
+    def __hash__(self) -> int:
+        return hash('b')
+
+    def __eq__(self, other: object) -> bool:
+        return bool(_LATE_ALIAS_EQUAL) and str.__eq__('b', other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+
 def test_apply_recursive_collision_with_a_key_of_other_text() -> None:
     """Name no key that is told only by equal text (CVF-R12-04).
 
@@ -964,6 +981,11 @@ def test_apply_recursive_collision_with_a_key_of_other_text() -> None:
     ``'b'``, so equal text named the key ``second``, which did not collide.
     A converted key that is no plain ``str`` cannot be told by its text,
     and the generic message is used.
+
+    The other way round, a plain ``'b'`` collides with an earlier key of a
+    str subclass that compares equal to it, while ``second`` holds the
+    text ``'b'`` as well (CVF-R13-03). Where an earlier key that shares the
+    value is no plain ``str``, the generic message is used too.
     """
     names: dict[str, str] = {'first': 'a', 'second': 'b', 'third': _Alias('b')}
 
@@ -976,4 +998,24 @@ def test_apply_recursive_collision_with_a_key_of_other_text() -> None:
     ):
         formatters.apply_recursive(
             convert, {'first': None, 'second': None, 'third': None}
+        )
+
+    late: dict[str, str] = {
+        'first': _LateAlias('spam'),
+        'second': 'b',
+        'third': 'b',
+    }
+
+    def convert_late(key: str) -> str:
+        if key == 'third':
+            _LATE_ALIAS_EQUAL.append(True)
+        return late[key]
+
+    _LATE_ALIAS_EQUAL.clear()
+    with pytest.raises(
+        ValueError,
+        match=r"^key 'third' converts to 'b', as an earlier key does$",
+    ):
+        formatters.apply_recursive(
+            convert_late, {'first': None, 'second': None, 'third': None}
         )
