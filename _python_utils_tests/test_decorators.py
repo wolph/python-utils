@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from _python_utils_tests import loud, pretend
+from _python_utils_tests import int_digits, loud, pretend
 from python_utils import decorators
 
 T = typing.TypeVar('T')
@@ -118,10 +118,12 @@ def test_sample_reads_nan_from_the_value() -> None:
 @pytest.mark.parametrize('sign', [1, -1])
 def test_sample_names_rate_beyond_the_digit_limit(sign: int) -> None:
     """Raise the ``ValueError`` of the rate, not one of its conversion."""
-    # More digits than the interpreter converts to text by default.
-    sample_rate: int = sign * 10**5000
-    with pytest.raises(ValueError, match='sample_rate must be a fraction'):
-        decorators.sample(sample_rate)
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        # More digits than the interpreter converts to text by default.
+        sample_rate: int = sign * 10**5000
+        with pytest.raises(ValueError, match='sample_rate must be a fraction'):
+            decorators.sample(sample_rate)
 
 
 @pytest.mark.parametrize('sample_rate', ['NaN', '-NaN', 'sNaN', '-sNaN'])

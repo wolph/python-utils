@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from _python_utils_tests import loud, pretend
+from _python_utils_tests import int_digits, loud, pretend
 from python_utils import aio, types
 
 
@@ -627,16 +627,18 @@ async def test_acount_overflow_names_step_beyond_the_digit_limit(
     sign: int,
 ) -> None:
     """Raise ``OverflowError`` for a step that the interpreter cannot print."""
-    # More digits than the interpreter converts to text by default.
-    step: int = sign * 10**5000
-    items: types.List[float] = []
-    item: float
-    with pytest.raises(OverflowError, match='beyond the float range'):
-        async for item in aio.acount(1.0, step):
-            items.append(item)
-            assert len(items) < LIMIT
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        # More digits than the interpreter converts to text by default.
+        step: int = sign * 10**5000
+        items: types.List[float] = []
+        item: float
+        with pytest.raises(OverflowError, match='beyond the float range'):
+            async for item in aio.acount(1.0, step):
+                items.append(item)
+                assert len(items) < LIMIT
 
-    assert items == [1.0]
+        assert items == [1.0]
 
 
 @pytest.mark.asyncio

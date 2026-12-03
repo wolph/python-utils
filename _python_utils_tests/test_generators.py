@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import python_utils
-from _python_utils_tests import loud, pretend, tasks
+from _python_utils_tests import int_digits, loud, pretend, tasks
 from python_utils import _tasks, types
 
 
@@ -1037,8 +1037,10 @@ UNPRINTABLE: int = 10**5000
 
 def test_batcher_accepts_size_beyond_the_digit_limit() -> None:
     """Batch by a size that the interpreter refuses to print."""
-    outcome: types.Any = list(python_utils.batcher([1], UNPRINTABLE))
-    assert outcome == [[1]]
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        outcome: types.Any = list(python_utils.batcher([1], UNPRINTABLE))
+        assert outcome == [[1]]
 
 
 @pytest.mark.asyncio
@@ -1047,37 +1049,45 @@ async def test_abatcher_accepts_size_beyond_the_digit_limit(
     interval: int | None,
 ) -> None:
     """Batch by a size that the interpreter refuses to print."""
-    batches: list[list[int]] = [
-        batch
-        async for batch in python_utils.abatcher(
-            FutureIterator(1), UNPRINTABLE, interval
-        )
-    ]
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        batches: list[list[int]] = [
+            batch
+            async for batch in python_utils.abatcher(
+                FutureIterator(1), UNPRINTABLE, interval
+            )
+        ]
 
-    assert batches == [[0]]
+        assert batches == [[0]]
 
 
 def test_batcher_names_size_beyond_the_digit_limit() -> None:
     """Raise the ``ValueError`` of the size, not one of its conversion."""
-    batcher = python_utils.batcher([1], -UNPRINTABLE)
-    with pytest.raises(ValueError, match='batch_size must be an integer'):
-        next(batcher)
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        batcher = python_utils.batcher([1], -UNPRINTABLE)
+        with pytest.raises(ValueError, match='batch_size must be an integer'):
+            next(batcher)
 
 
 @pytest.mark.asyncio
 async def test_abatcher_names_size_beyond_the_digit_limit() -> None:
     """Raise the ``ValueError`` of the size, not one of its conversion."""
-    batcher = python_utils.abatcher(FutureIterator(1), -UNPRINTABLE)
-    with pytest.raises(ValueError, match='batch_size must be an integer'):
-        await batcher.__anext__()
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        batcher = python_utils.abatcher(FutureIterator(1), -UNPRINTABLE)
+        with pytest.raises(ValueError, match='batch_size must be an integer'):
+            await batcher.__anext__()
 
 
 @pytest.mark.asyncio
 async def test_abatcher_names_interval_beyond_the_digit_limit() -> None:
     """Raise the ``ValueError`` of the interval, not one of its conversion."""
-    batcher = python_utils.abatcher(FutureIterator(1), 2, -UNPRINTABLE)
-    with pytest.raises(ValueError, match='interval must not be negative'):
-        await batcher.__anext__()
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        batcher = python_utils.abatcher(FutureIterator(1), 2, -UNPRINTABLE)
+        with pytest.raises(ValueError, match='interval must not be negative'):
+            await batcher.__anext__()
 
 
 @pytest.mark.asyncio

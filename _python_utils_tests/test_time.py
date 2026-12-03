@@ -15,7 +15,7 @@ import time
 import pytest
 
 import python_utils
-from _python_utils_tests import clock, loud, pretend, tasks
+from _python_utils_tests import clock, int_digits, loud, pretend, tasks
 from python_utils import _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
@@ -963,23 +963,25 @@ async def test_timeout_generators_name_argument_beyond_the_digit_limit(
     message: str,
 ) -> None:
     """Raise the ``ValueError`` of the argument, not one of its conversion."""
-    source: RecordingSource = RecordingSource()
-    with pytest.raises(ValueError, match=message):
-        await request_first_item(
-            variant,
-            fake_clock,
-            monkeypatch,
-            source,
-            0.5,
-            arguments.get('interval', 0.01),
-            arguments.get('interval_multiplier', 1.0),
-            arguments.get('maximum_interval'),
-        )
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        source: RecordingSource = RecordingSource()
+        with pytest.raises(ValueError, match=message):
+            await request_first_item(
+                variant,
+                fake_clock,
+                monkeypatch,
+                source,
+                0.5,
+                arguments.get('interval', 0.01),
+                arguments.get('interval_multiplier', 1.0),
+                arguments.get('maximum_interval'),
+            )
 
-    # The one request raised, before the source handed out an item.
-    assert source.taken == []
+        # The one request raised, before the source handed out an item.
+        assert source.taken == []
 
-    assert fake_clock.sleeps == []
+        assert fake_clock.sleeps == []
 
 
 async def three_items() -> types.AsyncGenerator[int, None]:
@@ -2554,10 +2556,12 @@ def test_timedelta_to_seconds_rejects_int_beyond_the_digit_limit(
     sign: int,
 ) -> None:
     """Raise ``TypeError`` for an int that the interpreter cannot print."""
-    with pytest.raises(TypeError, match='delta must be a timedelta'):
-        python_utils.timedelta_to_seconds(
-            types.cast(types.Any, sign * UNPRINTABLE)
-        )
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        with pytest.raises(TypeError, match='delta must be a timedelta'):
+            python_utils.timedelta_to_seconds(
+                types.cast(types.Any, sign * UNPRINTABLE)
+            )
 
 
 @pytest.mark.parametrize('sign', [1, -1])
@@ -2565,8 +2569,12 @@ def test_format_time_rejects_precision_beyond_the_digit_limit(
     sign: int,
 ) -> None:
     """Raise ``TypeError`` for an int that the interpreter cannot print."""
-    with pytest.raises(TypeError, match='precision must be a timedelta'):
-        python_utils.format_time(1, types.cast(types.Any, sign * UNPRINTABLE))
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        with pytest.raises(TypeError, match='precision must be a timedelta'):
+            python_utils.format_time(
+                1, types.cast(types.Any, sign * UNPRINTABLE)
+            )
 
 
 def nested_beyond_the_recursion_limit() -> types.List[types.Any]:
