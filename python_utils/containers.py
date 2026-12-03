@@ -2305,7 +2305,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         """
         Checks inequality as the opposite of `__eq__`.
 
-        `dict` has its own `__ne__`, which compares the stored values.
+        `dict` has its own `__ne__`, which compares the stored values. The
+        `__eq__` is the one of the class, so a subclass that overrides it
+        changes `!=` as well, where 4.2.2 compared the stored values.
 
         Args:
             other (object): The mapping to compare with.
