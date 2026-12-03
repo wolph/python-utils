@@ -891,7 +891,12 @@ def _read_task(
 ) -> 'asyncio.Future[_T]':
     """Make the task that reads an element, in the context of the consumer.
 
-    An element of a class defined in Python is awaited in a coroutine for
+    A future of asyncio, such as a task, that ``__anext__`` hands over is
+    the future that is waited for, as `asyncio.ensure_future` returned it
+    as it is to `asyncio.wait_for` in 4.2.2: a done one gives its result
+    at once and a pending one is cancelled itself (TIME-FINAL-01). Its
+    class is told by its MRO, so no ``__class__`` of the caller runs. Any
+    other element of a class defined in Python is awaited in a coroutine for
     the task, without asking what it is: `asyncio.iscoroutine` would hash
     its class and ask `collections.abc.Coroutine`, which can run a
     metaclass or a `__class__` of the caller. An element of a built-in
@@ -915,6 +920,8 @@ def _read_task(
     """
     import asyncio
 
+    if _special.has_base(type(awaitable), asyncio.Future):
+        return typing.cast('asyncio.Future[_T]', awaitable)
     built_in: bool = not _read_flags(type(awaitable)) & _HEAP_TYPE
     coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T] = (
         awaitable
@@ -943,16 +950,18 @@ async def _next_within(
 
     The element is requested in a task of its own, which this function
     owns, made by ``_read_task``, as ``asyncio.wait_for`` did before 3.12
-    and for a timeout of zero or below. On Python 3.12 and later the
-    detector reads with a positive timeout in the task of the consumer
-    itself (TIME-R13-01) and does not call this function. When ``timeout_s``
-    passes first, or is below zero, the task is cancelled and waited for
-    at most ``_tasks.CANCEL_TIMEOUT`` seconds. An element or an error that the
-    generator still hands over in that time is returned or raised, as
-    ``asyncio.wait_for`` does. A generator that
-    delays or ignores its cancellation longer is left running, referenced
-    until it ends, and an error it raises then is reported to the event
-    loop. A cancellation of the consumer cancels the task the same way and
+    and for a timeout of zero or below. A future of asyncio that
+    ``__anext__`` hands over is waited for, and cancelled, itself. On
+    Python 3.12 and later the detector reads with a positive timeout in
+    the task of the consumer itself (TIME-R13-01) and does not call this
+    function. When ``timeout_s`` passes first, or is below zero, the task
+    is cancelled and waited for at most ``_tasks.CANCEL_TIMEOUT`` seconds.
+    An element or an error that the generator still hands over in that
+    time is returned or raised, as ``asyncio.wait_for`` does. A generator
+    that delays or ignores its cancellation longer is left running,
+    referenced until it ends, and an error it raises then is reported to
+    the event loop. A cancellation of the consumer cancels the task the
+    same way and
     is raised.
 
     Raises:
