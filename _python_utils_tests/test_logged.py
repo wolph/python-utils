@@ -1,5 +1,6 @@
 """Tests for the logging mixins in ``python_utils.logger``."""
 
+import abc
 import functools
 import inspect
 import logging
@@ -1151,6 +1152,44 @@ def test_new_keeps_the_body_error_without_reading_metadata(
     child_class: typing.Any = logged_child(mixin, RejectingWithMetadata())
     with pytest.raises(TypeError, match='rejected in the body'):
         child_class(5)
+
+
+#: The private names under which the default logger of a class is cached.
+LOGGER_CACHES: frozenset[str] = frozenset(
+    {'_python_utils_logger', '_python_utils_logger_later'}
+)
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_logger_caches_skip_a_metaclass_lookup(mixin: type) -> None:
+    """Read the logger caches from the namespace of a custom metaclass.
+
+    The default logger is cached on the class under private names. A
+    metaclass that overrides ``__getattribute__`` would see a class
+    attribute lookup of them and can refuse it, so for a metaclass that
+    the package does not know they are read from the namespace of the
+    class, as before the perf round (PR85-R16-CLASS-CACHE-LOOKUP).
+    """
+    seen: list[str] = []
+
+    class Guarded(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Note every lookup and refuse the logger caches."""
+            seen.append(name)
+            if name in LOGGER_CACHES:
+                raise AttributeError(name)
+            return super().__getattribute__(name)
+
+    spam_class: typing.Any = types.new_class(
+        'Spam', (mixin,), {'metaclass': Guarded}
+    )
+    first: object = spam_class.logger
+    second: object = spam_class.logger
+    instance: typing.Any = spam_class()
+    third: object = instance.logger
+    assert first is second
+    assert first is third
+    assert LOGGER_CACHES.isdisjoint(seen)
 
 
 class RaisingInit:
