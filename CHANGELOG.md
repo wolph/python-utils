@@ -246,12 +246,12 @@
   list, compared by identity, so only the items that entered are hashed. When
   one of them cannot be a member, `sort` puts back the list and the membership
   of before the sort and raises the error. Such a base gets the positional and
-  keyword arguments the caller passed and no others, as in 4.2.2, so a `sort`
-  of its own without parameters still works when `l.sort()` leaves them out,
-  and one with a parameter of its own gets `l.sort(True)` or
-  `l.sort(descending=True)`. Without such a base, `sort` hands those to
-  `list.sort` as they are, which refuses them on CPython and takes `key` and
-  `reverse` by position on PyPy.
+  keyword arguments the caller passed, the keywords in their order, and no
+  others, as in 4.2.2, so a `sort` of its own without parameters still works
+  when `l.sort()` leaves them out, and one with a parameter of its own gets
+  `l.sort(True)` or `l.sort(descending=True)`. Without such a base, `sort` hands
+  those to `list.sort` as they are, which refuses them on CPython and takes
+  `key` and `reverse` by position on PyPy.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items

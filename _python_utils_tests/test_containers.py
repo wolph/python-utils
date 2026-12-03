@@ -9876,7 +9876,9 @@ def test_unique_list_sort_passes_positional_arguments_to_a_base() -> None:
     descending: type[containers.UniqueList[int]] = type(
         'DescendingSortList', (containers.UniqueList, DescendingSort), {}
     )
-    values: containers.UniqueList[int] = descending(2, 3, 1)
+    # Typed as `Any`: the type of `sort` is the one of `list.sort`, and
+    # the base takes more.
+    values: typing.Any = descending(2, 3, 1)
     SORT_CALLS.clear()
     values.sort(True)
     assert list(values) == [3, 2, 1]
@@ -9944,11 +9946,49 @@ def test_unique_list_sort_hands_positional_arguments_to_a_list(
         LIST_BASE.sort(values, key=args[0], reverse=args[1])
 
     monkeypatch.setattr(containers, '_LIST_SORT', positional_sort)
-    values: containers.UniqueList[int] = containers.UniqueList(2, -3, 1)
+    # Typed as `Any`: the type of `sort` is the one of `list.sort` on
+    # CPython, which takes no positional argument.
+    values: typing.Any = containers.UniqueList(2, -3, 1)
     values.sort(abs, True)
 
     assert calls == [((abs, True), {})]
     assert list(values) == [-3, 2, 1]
+    assert_membership_follows(values)
+
+
+#: The keyword names that ``OrderRecordingSort`` received, per call.
+SORT_ORDERS: list[tuple[str, ...]] = []
+
+
+def sort_recording_order(
+    self: list[typing.Any], **options: typing.Any
+) -> None:
+    """Record the order of the keywords, then sort with them."""
+    SORT_ORDERS.append(tuple(options))
+    LIST_BASE.sort(self, **options)
+
+
+#: A list base whose ``sort`` records the order of its keywords.
+OrderRecordingSort: type[list[typing.Any]] = type(
+    'OrderRecordingSort', (list,), {'sort': sort_recording_order}
+)
+
+
+def test_unique_list_sort_passes_keywords_in_their_order() -> None:
+    """Hand a list base the keywords of ``sort`` in the order given."""
+    # `key` and `reverse` were bound to parameters and handed on as
+    # `key` first, so the base saw another order than the caller gave
+    # (CONT-R14-05, R13-G).
+    kind: type[containers.UniqueList[int]] = type(
+        'OrderRecordingList', (containers.UniqueList, OrderRecordingSort), {}
+    )
+    values: containers.UniqueList[int] = kind(2, -3, 1)
+    SORT_ORDERS.clear()
+    values.sort(reverse=True, key=abs)
+    values.sort(key=abs, reverse=False)
+
+    assert SORT_ORDERS == [('reverse', 'key'), ('key', 'reverse')]
+    assert list(values) == [1, 2, -3]
     assert_membership_follows(values)
 
 
