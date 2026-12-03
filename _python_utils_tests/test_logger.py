@@ -2681,3 +2681,43 @@ def test_logurud_renders_the_stored_text(
 
     MyClass.info(message, 1)
     assert [record['message'] for record in records] == [expected]
+
+
+@pytest.mark.parametrize('order', ['Logged, Logurud', 'Logurud, Logged'])
+@pytest.mark.parametrize('when', ['class', 'instance'])
+def test_class_with_both_mixins_keeps_an_explicit_logger(
+    records: list[typing.Any],
+    caplog: pytest.LogCaptureFixture,
+    order: str,
+    when: str,
+) -> None:
+    """Log through a ``logger`` of the class body (PR85-R10-LOGGER-01).
+
+    The logger fits the mixin that comes last, whose methods the class
+    takes, and wins over both defaults, before and after instantiation.
+    """
+    mixins: dict[str, type] = {
+        'Logged': logger_module.Logged,
+        'Logurud': loguru.Logurud,
+    }
+    bases: tuple[type, ...] = tuple(mixins[name] for name in order.split(', '))
+    custom: object
+    if bases[-1] is loguru.Logurud:
+        custom = loguru_lib.logger.bind(custom='yes')
+    else:
+        custom = logging.getLogger('python_utils_tests.custom_both')
+    caplog.set_level(logging.INFO, logger='python_utils_tests.custom_both')
+    both: typing.Any = type('Both', bases, {'logger': custom})
+    target: typing.Any = both() if when == 'instance' else both
+    target.info('value: %s', 1)
+
+    assert both.logger is custom
+    if bases[-1] is loguru.Logurud:
+        assert [
+            (record['message'], record['extra']) for record in records
+        ] == [('value: 1', {'custom': 'yes'})]
+    else:
+        assert [
+            (record.name, record.getMessage()) for record in caplog.records
+        ] == [('python_utils_tests.custom_both', 'value: 1')]
+        assert records == []
