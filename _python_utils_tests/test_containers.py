@@ -8041,3 +8041,56 @@ def test_unique_list_removal_reads_no_class_of_an_interrupt(
 
     assert calls.names == []
     assert list(values) == [first]
+
+
+def test_label_renders_no_more_than_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Render at most the budget of a long text, key or value (R1)."""
+    rendered: list[int] = []
+
+    def recording(write: typing.Any) -> typing.Any:
+        """Record the length of every value a writer gets."""
+
+        def run(value: typing.Any) -> str:
+            rendered.append(len(value))
+            written: str = write(value)
+            return written
+
+        return run
+
+    scalars: tuple[tuple[type, typing.Any], ...] = vars(containers)['_SCALARS']
+    texts: tuple[type, ...] = (str, bytes, bytearray)
+    monkeypatch.setattr(
+        containers,
+        '_SCALARS',
+        tuple(
+            (base, recording(write) if base in texts else write)
+            for base, write in scalars
+        ),
+    )
+    with pytest.raises(TypeError) as refused:
+        containers.CastedDict(
+            typing.cast(typing.Any, {'x' * 1000: b'y' * 1_000_000})
+        )
+
+    assert len(str(refused.value)) < 250
+    assert "{'xxx" in str(refused.value)
+    assert max(rendered) <= 200
+    rendered.clear()
+    assert len(label(bytearray(b'z' * 100_000))) == 183
+    assert len(label('z' * 100_000)) == 183
+    assert max(rendered) <= 200
+    assert label('spam') == "'spam'"
+    assert label(b'spam') == "b'spam'"
+
+
+def test_label_long_bytearray_subclass_keeps_its_name(calls: Calls) -> None:
+    """Write the start of a long bytearray subclass under its name (R1)."""
+    instance: object = hostile(bytearray, calls, 'Buffer')(b'z' * 1000)
+    calls.armed = True
+    shown: str = label(instance)
+    assert shown.startswith("Buffer(b'zzz")
+    assert shown.endswith('...')
+    assert len(shown) == 183
+    assert calls.names == []

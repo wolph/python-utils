@@ -162,6 +162,8 @@ _LABEL_LENGTH: int = 200
 _LABEL_RESERVE: int = 20
 #: What stands for the rest of a container or a text that is left out.
 _LABEL_MORE: str = '...'
+#: The start of a text that a label can show, see `_Labeller.scalar`.
+_LABEL_PREFIX: slice = slice(0, _LABEL_LENGTH)
 #: The descriptors of `type` that read a class without its metaclass.
 _TYPE_NAME: typing.Any = type.__dict__['__name__']
 _TYPE_QUALNAME: typing.Any = type.__dict__['__qualname__']
@@ -270,6 +272,8 @@ _SCALARS: tuple[tuple[type, typing.Any], ...] = (
     (bytes, bytes.__repr__),
     (bytearray, bytearray.__repr__),
 )
+#: The scalars whose length grows with the value, see `_Labeller.scalar`.
+_SEQUENCE_SCALARS: tuple[type, ...] = (str, bytes, bytearray)
 
 
 def _class_text(value: type) -> str:
@@ -507,6 +511,11 @@ class _Labeller:
         write: typing.Any
         for base, write in _SCALARS:
             if _is_subclass(kind, base):
+                if base in _SEQUENCE_SCALARS:
+                    sequence: typing.Any = base
+                    if sequence.__len__(value) > _LABEL_LENGTH:
+                        return self.prefix(value, kind, sequence, write)
+
                 written: str = write(value)
                 return written
 
@@ -534,6 +543,24 @@ class _Labeller:
             return text
 
         return _type_label(value)
+
+    def prefix(
+        self, value: object, kind: type, base: typing.Any, write: typing.Any
+    ) -> str:
+        """
+        Writes the start of a long text, which is all the budget can show.
+
+        The value is not written whole and then cut. The start is a value
+        of `base` itself, so the name of a `bytearray` subclass, which its
+        `repr` shows, is put back from the type.
+        """
+        start: object = base.__getitem__(value, _LABEL_PREFIX)
+        written: str = write(start)
+        if base is bytearray and kind is not bytearray:
+            name: str = _type_text(kind, _TYPE_NAME)
+            written = name + written[len('bytearray') :]
+
+        return written
 
     def container(self, value: object, depth: int) -> str | None:
         """
@@ -638,6 +665,11 @@ class _Labeller:
 
             key_text: str = self.label(key, depth + 1)
             self.used += 2
+            if self.used >= _LABEL_LENGTH - _LABEL_RESERVE:
+                # The key used the budget up, the value is not visited.
+                texts.append(f'{key_text}: {_LABEL_MORE}')
+                break
+
             texts.append(f'{key_text}: {self.label(item, depth + 1)}')
             self.used += 2
 
@@ -672,7 +704,10 @@ def _text(value: object) -> str:
     kind: type = type(value)
     try:
         if _is_subclass(kind, str):
-            return _Labeller().take(_plain_text(typing.cast(str, value)))
+            # The start only, as `_Labeller.scalar` reads a long text.
+            return _Labeller().take(
+                str.__getitem__(typing.cast(str, value), _LABEL_PREFIX)
+            )
 
         # A number is cut like a str, so that no message grows with it.
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
@@ -694,7 +729,7 @@ def _text(value: object) -> str:
                 else (f'{numerator}/{denominator}')
             )
     except Exception:
-        return _type_label(value)
+        return _Labeller().take(_type_label(value))
 
     return _label(value)
 
