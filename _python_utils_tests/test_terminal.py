@@ -3133,10 +3133,13 @@ def test_shared_reader_peeks_where_no_selector_waits(
         assert bytes(reader.data) == b'132\n' + reader.token[:1]
         assert reader.descriptor in closed
     finally:
-        if not released:
-            reader.release()
-        reader.thread.join(2.0)
-        real_close(writer)
+        try:
+            if not released:
+                reader.release()
+            if reader.thread.is_alive():
+                reader.thread.join(2.0)
+        finally:
+            real_close(writer)
 
 
 def test_shared_reader_peeks_soon_after_output_arrives(
