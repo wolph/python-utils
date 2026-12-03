@@ -1,0 +1,1086 @@
+"""Helpers for special values in arguments, shared by the checks for them.
+
+An error message shows the value that was refused. The modules that check
+their arguments build that part of the message here, so that a value which
+cannot be shown never replaces the error it belongs to. They also ask here
+whether a value is nan, because a ``Decimal`` nan cannot be compared.
+"""
+
+import decimal
+import math
+import numbers
+import operator
+import sys
+import types
+import typing
+
+#: The most levels of containers that a message shows, the outer one
+#: included. A container below that is shown as its brackets around ``...``.
+_MAX_DEPTH: int = 2
+
+#: The most items of one container that a message shows, then ``...``.
+_MAX_ITEMS: int = 8
+
+#: The most characters that a message shows of a container, in total.
+_MAX_LENGTH: int = 200
+
+#: The text of a container that is not shown again, by its type.
+_SHOWN_BEFORE: dict[type, str] = {list: '[...]', tuple: '(...)', dict: '{...}'}
+
+#: The descriptor of ``type`` itself for the qualified name of a class. A
+#: metaclass cannot change what it reads.
+_read_qualname: typing.Any = type.__dict__['__qualname__'].__get__
+
+#: The ``repr`` of ``type`` itself, which a metaclass cannot change.
+_type_repr: typing.Any = type.__repr__
+
+
+def _is(value: typing.Any, cls: typing.Any) -> bool:
+    """Tell whether a value is of a class, by its type alone.
+
+    ``isinstance`` asks the value for its ``__class__`` when its type is no
+    subclass, which runs a ``__getattribute__`` of its own.
+    """
+    return issubclass(type(value), cls)
+
+
+_T = typing.TypeVar('_T')
+
+
+def is_a(
+    value: object, cls: type[_T] | tuple[type[_T], ...]
+) -> typing.TypeGuard[_T]:
+    """Tell whether a value is an instance of a class, by its type alone.
+
+    ``isinstance`` asks a value for its ``__class__`` when its type is no
+    subclass of ``cls``, and believes the answer, so a ``__class__``
+    property of the caller runs in the check and can pass a value off as
+    another type. Here the type is asked nothing.
+
+    >>> is_a(True, int), is_a(1, (str, bytes))
+    (True, False)
+    """
+    return issubclass(type(value), cls)
+
+
+def _copy(text: str) -> str:
+    """Return a plain copy of a ``str``, of a subclass too, by ``str`` itself.
+
+    A class name can be a ``str`` subclass. Formatting it runs its
+    ``__format__``, ``str()`` its ``__str__``, and the ``str.__str__`` of
+    PyPy its ``__len__``. Slicing with the method of ``str`` runs none.
+    """
+    return str.__getitem__(text, slice(None))
+
+
+def type_label(value: typing.Any) -> str:
+    """Return the label of a value that is shown by its type alone.
+
+    The qualified name of the class is read through the descriptor of
+    ``type`` itself, so no ``__qualname__`` of a metaclass and no hook of
+    the value runs.
+
+    >>> type_label(object())
+    '<object object>'
+    """
+    try:
+        return f'<{_copy(_read_qualname(type(value)))} object>'
+    except Exception:
+        return '<object>'
+
+
+def describe_class(value: object) -> str:
+    """Return the text of the class of a value, ``<class 'int'>``.
+
+    >>> describe_class(2)
+    "<class 'int'>"
+    """
+    return describe_type(type(value))
+
+
+def describe_type(cls: type) -> str:
+    """Return the text of a class for an error message, ``<class 'int'>``.
+
+    That is the ``repr`` of ``type`` itself, which a metaclass with a
+    ``__repr__`` of its own does not change.
+
+    >>> describe_type(int)
+    "<class 'int'>"
+    """
+    try:
+        return typing.cast(str, _type_repr(cls))
+    except Exception:
+        return type_label(cls)
+
+
+def _native(descriptor: object) -> bool:
+    """Tell whether a descriptor of a built-in class is implemented in C.
+
+    Such a descriptor reads the stored value without any lookup on the
+    instance. The pure Python ``datetime`` and ``decimal`` of PyPy define
+    properties and functions instead, which read attributes of the instance
+    and so pass through the hooks of a subclass.
+    """
+    return type(descriptor).__name__ in (
+        'getset_descriptor',
+        'member_descriptor',
+        'wrapper_descriptor',
+        'method_descriptor',
+    )
+
+
+def _int_text(value: int) -> str:
+    """Return an int as ``int.__repr__`` writes it, or its size if it cannot.
+
+    CPython refuses to write an int of more digits than
+    ``sys.get_int_max_str_digits()`` allows.
+    """
+    try:
+        return int.__repr__(value)
+    except ValueError:
+        return f'<int of {int.bit_length(value)} bits>'
+
+
+def _builtin_text(value: typing.Any) -> str | None:
+    """Return the text of a value of a built-in scalar type, by its method.
+
+    The method of the built-in type reads the stored value and runs no
+    hook of a subclass. None for a value of any other type.
+    """
+    if value is None:
+        return 'None'
+    method: typing.Any
+    for cls, method in _BUILTIN_REPRS:
+        if _is(value, cls):
+            return typing.cast(str, method(value))
+    if _is(value, decimal.Decimal):
+        if not _native(decimal.Decimal.__str__):
+            return _pure_decimal_text(value)
+        return f"Decimal('{decimal.Decimal.__str__(value)}')"
+    parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
+    if parts is not None:
+        return _fraction_text(value, parts)
+    return None
+
+
+#: The names of a special pure Python ``Decimal`` by its stored exponent.
+_SPECIAL_DECIMALS: dict[str, str] = {'F': 'Infinity', 'n': 'NaN', 'N': 'sNaN'}
+
+#: The bound of the exponents a label writes: at most six decimal digits.
+_EXPONENT_BOUND: int = 10**6
+
+
+def _decimal_fields(value: typing.Any) -> tuple[typing.Any, ...] | None:
+    """Return the sign, digits, exponent and special flag of a ``Decimal``.
+
+    They are read through the slot descriptors of the pure Python
+    ``Decimal``, and returned only when each is of the exact built-in type
+    that class stores: an int sign of 0 or 1, a str of ASCII digits, an
+    int exponent or the str of a special value, and a bool. None for any
+    other field, or one that is not set.
+    """
+    try:
+        sign: typing.Any = _field(decimal.Decimal, '_sign', value)
+        digits: typing.Any = _field(decimal.Decimal, '_int', value)
+        exponent: typing.Any = _field(decimal.Decimal, '_exp', value)
+        special: typing.Any = _field(decimal.Decimal, '_is_special', value)
+    except AttributeError:
+        return None
+    if type(sign) is not int or not 0 <= sign <= 1:
+        return None
+    if type(digits) is not str or not (
+        str.isascii(digits) and (digits == '' or str.isdigit(digits))
+    ):
+        return None
+    if type(special) is not bool:
+        return None
+    if special:
+        if type(exponent) is not str or exponent not in _SPECIAL_DECIMALS:
+            return None
+    elif type(exponent) is not int or digits == '':
+        return None
+    return sign, digits, exponent, special
+
+
+def _pure_decimal_text(value: typing.Any) -> str | None:
+    """Write a pure Python ``Decimal`` from its four stored fields.
+
+    The pure Python ``Decimal`` of PyPy writes itself through attributes of
+    the instance and the current context, so neither is asked: the text is
+    built here as ``Decimal.__str__`` builds it in the default context. A
+    value with odd fields, more digits than an int may have as text, or an
+    exponent of more than six digits gives None, and is shown by its type.
+    """
+    fields: tuple[typing.Any, ...] | None = _decimal_fields(value)
+    if fields is None:
+        return None
+    sign: str = '-' if fields[0] else ''
+    digits: str = fields[1]
+    if fields[3]:
+        payload: str = '' if fields[2] == 'F' else digits
+        return f"Decimal('{sign}{_SPECIAL_DECIMALS[fields[2]]}{payload}')"
+    exponent: int = fields[2]
+    # The exponent is compared, not written: an int past the int string
+    # limit cannot be written as text.
+    if not _within_int_digits(digits) or not (
+        -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND
+    ):
+        return None
+    return f"Decimal('{sign}{_decimal_digits_text(digits, exponent)}')"
+
+
+def _within_int_digits(digits: str) -> bool:
+    """Tell whether text of digits is within the int string limit, if any.
+
+    CPython 3.10.6 and older have no ``sys.get_int_max_str_digits`` and no
+    limit, as a limit of zero means (TIME-G11-06).
+    """
+    limit: typing.Any = getattr(sys, 'get_int_max_str_digits', None)
+    return limit is None or not limit() or str.__len__(digits) <= limit()
+
+
+def _decimal_digits_text(digits: str, exponent: int) -> str:
+    """Place the point and the exponent as ``Decimal.__str__`` does."""
+    left: int = exponent + str.__len__(digits)
+    point: int = left if exponent <= 0 and left > -6 else 1
+    text: str
+    if point <= 0:
+        text = '0.' + '0' * -point + digits
+    elif point >= str.__len__(digits):
+        text = digits + '0' * (point - str.__len__(digits))
+    else:
+        text = f'{digits[:point]}.{digits[point:]}'
+    if left == point:
+        return text
+    return f'{text}E{left - point:+d}'
+
+
+def _fraction_text(
+    value: typing.Any, parts: tuple[typing.Any, typing.Any]
+) -> str:
+    """Return a ``Fraction`` from the numerator and denominator it stores.
+
+    A part with more digits than ``sys.get_int_max_str_digits()`` allows
+    gives the wording 4.2.2 gave such a value, with the name of its type.
+    """
+    try:
+        numerator: str = int.__repr__(parts[0])
+        denominator: str = int.__repr__(parts[1])
+    except ValueError:
+        return f'<{_type_name(value)} with too many digits to show>'
+    return f'Fraction({numerator}, {denominator})'
+
+
+#: The name of a class, read past a metaclass.
+_read_name: typing.Any = type.__dict__['__name__'].__get__
+
+
+def _type_name(value: object) -> str:
+    """Return the name of the type of a value, read past a metaclass."""
+    return _copy(_read_name(type(value)))
+
+
+#: The built-in scalar types and the method that writes each, ``bool``
+#: before ``int``.
+_BUILTIN_REPRS: tuple[tuple[type, typing.Any], ...] = (
+    (bool, bool.__repr__),
+    (int, _int_text),
+    (float, float.__repr__),
+    (complex, complex.__repr__),
+    (str, str.__repr__),
+    (bytes, bytes.__repr__),
+    (bytearray, bytearray.__repr__),
+)
+
+
+def _field(cls: typing.Any, name: str, value: typing.Any) -> typing.Any:
+    """Read a field of a value through the descriptor of a built-in class."""
+    descriptor: typing.Any = cls.__dict__[name]
+    return descriptor.__get__(value)
+
+
+def _numbers(
+    value: typing.Any, fields: typing.Any, names: tuple[str, ...]
+) -> list[str]:
+    """Return stored int fields as ``int.__repr__`` writes them.
+
+    The text is compared with ``'0'`` instead of asking a field for its
+    truth: the pure Python ``datetime`` of PyPy stores an int subclass as it
+    is given, and its ``__bool__`` is code of the caller. ``int.__repr__``
+    raises for anything but an int.
+    """
+    return [int.__repr__(_field(fields, name, value)) for name in names]
+
+
+def _timedelta_text(value: typing.Any) -> str:
+    """Return a ``timedelta`` as its ``repr`` writes it, from stored fields."""
+    datetime: typing.Any = sys.modules['datetime']
+    names: tuple[str, ...] = ('days', 'seconds', 'microseconds')
+    numbers: list[str] = _numbers(value, datetime.timedelta, names)
+    parts: list[str] = [
+        f'{name}={number}'
+        for name, number in zip(names, numbers, strict=True)
+        if number != '0'
+    ]
+    return f'{_class_name(value)}({", ".join(parts) or "0"})'
+
+
+def _tzinfo_text(tzinfo: typing.Any) -> str:
+    """Return the ``tzinfo`` of a date or a time without asking it anything.
+
+    It is never asked for its ``repr`` or its offset. The UTC zone and any
+    other zone of the exact class ``datetime.timezone`` are written from the
+    offset and the name they store, every other zone by its type.
+    """
+    datetime: typing.Any = sys.modules['datetime']
+    if tzinfo is datetime.timezone.utc:
+        return 'datetime.timezone.utc'
+    if type(tzinfo) is not datetime.timezone:
+        return type_label(tzinfo)
+    # The offset, and the name only if the zone was made with one.
+    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    offset: typing.Any = stored[0]
+    parts: list[str] = [
+        _timedelta_text(offset)
+        if type(offset) is datetime.timedelta
+        else type_label(offset)
+    ]
+    parts += [str.__repr__(name) for name in stored[1:]]
+    return f'datetime.timezone({", ".join(parts)})'
+
+
+def _time_fields(value: typing.Any, fields: typing.Any) -> list[str]:
+    """Return the hour to microsecond of a time, without trailing zeros.
+
+    ``repr`` leaves out the microseconds when they are zero, and the seconds
+    as well when both are zero.
+    """
+    numbers: list[str] = _numbers(value, fields, _TIME_NAMES)
+    while len(numbers) > 2 and numbers[-1] == '0':
+        numbers.pop()
+    return numbers
+
+
+def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
+    """Add the ``tzinfo`` and the ``fold`` to the arguments of a time.
+
+    They come in the order of ``repr``: the C ``datetime.datetime`` writes
+    ``fold`` first, the C ``datetime.time`` and the pure Python module
+    write ``tzinfo`` first.
+    """
+    tzinfo: typing.Any = _field(fields, 'tzinfo', value)
+    words: list[str] = []
+    if tzinfo is not None:
+        words.append(f'tzinfo={_tzinfo_text(tzinfo)}')
+    (fold,) = _numbers(value, fields, ('fold',))
+    if fold != '0':
+        datetime: typing.Any = sys.modules['datetime']
+        fold_first: bool = fields is datetime.datetime and _native(
+            datetime.date.__dict__['year']
+        )
+        words.insert(0 if fold_first else len(words), f'fold={fold}')
+    return arguments + ''.join(f', {word}' for word in words)
+
+
+def _class_name(value: object) -> str:
+    """Return the name a date or time ``repr`` starts with.
+
+    ``datetime.date`` for the class itself, the qualified name for a
+    subclass.
+    """
+    datetime: typing.Any = sys.modules['datetime']
+    cls: type = type(value)
+    if is_one_of(value, _date_classes(datetime)):
+        return f'datetime.{_copy(_read_qualname(cls))}'
+    return _copy(_read_qualname(cls))
+
+
+#: The fields of a date and of a time, in the order ``repr`` writes them.
+_DATE_NAMES: tuple[str, ...] = ('year', 'month', 'day')
+_TIME_NAMES: tuple[str, ...] = ('hour', 'minute', 'second', 'microsecond')
+
+
+def stored_wall_clock(value: typing.Any) -> typing.Any:
+    """Return the naive plain datetime of the fields that a datetime stores.
+
+    The fields are read through the descriptors of ``datetime.date`` and
+    ``datetime.datetime``, so neither a ``replace`` nor a field property of
+    a subclass takes part. The ``tzinfo`` and the ``fold`` are left out.
+
+    >>> import datetime
+    >>> class Lying(datetime.datetime):
+    ...     def replace(self, *args, **kwargs):
+    ...         return datetime.datetime(1970, 1, 1)
+    >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
+    datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
+    """
+    datetime: typing.Any = sys.modules['datetime']
+    return datetime.datetime(
+        *[_field(datetime.date, name, value) for name in _DATE_NAMES],
+        *[_field(datetime.datetime, name, value) for name in _TIME_NAMES],
+    )
+
+
+def _date_text(value: typing.Any) -> str | None:
+    """Return a date, time, datetime or timedelta as its ``repr`` writes it.
+
+    The fields are read through the descriptors of the built-in classes.
+    Where those are properties that read the instance, as on PyPy, only an
+    instance of the built-in class itself is written that way, because no
+    hook of a subclass can run for it, and a subclass is shown by its type.
+    None for a value of any other type.
+    """
+    datetime: typing.Any = sys.modules.get('datetime')
+    if datetime is None or not _is(
+        value, (datetime.date, datetime.time, datetime.timedelta)
+    ):
+        return None
+    exact: bool = is_one_of(value, _date_classes(datetime))
+    if not exact and not _native(datetime.date.__dict__['year']):
+        return type_label(value)
+    if _is(value, datetime.timedelta):
+        return _timedelta_text(value)
+    numbers: list[str] = []
+    fields: typing.Any = None
+    if _is(value, datetime.time):
+        fields = datetime.time
+    else:
+        numbers = _numbers(value, datetime.date, _DATE_NAMES)
+        if _is(value, datetime.datetime):
+            fields = datetime.datetime
+    if fields is None:
+        return f'{_class_name(value)}({", ".join(numbers)})'
+    numbers += _time_fields(value, fields)
+    arguments: str = _with_zone(value, fields, ', '.join(numbers))
+    return f'{_class_name(value)}({arguments})'
+
+
+class _Shower:
+    """Write values for one error message, under one budget for containers.
+
+    A list, a tuple or a dict is written with its own brackets, item by
+    item, and never with its ``repr``. Containers are shown down to
+    ``_MAX_DEPTH`` levels with at most ``_MAX_ITEMS`` items each, and one
+    that was shown already, because it contains itself or is shared, is
+    written as its brackets around ``...``. The budget of ``_MAX_LENGTH``
+    characters is checked before each item is written.
+    """
+
+    def __init__(self) -> None:
+        """Start with the whole budget and no container shown."""
+        self.room: int = _MAX_LENGTH
+        self.shown: set[int] = set()
+
+    def show(self, value: typing.Any, depth: int) -> str:
+        """Return the text of a value at ``depth`` levels of containers."""
+        kind: type | None = _container_kind(value)
+        if kind is not None:
+            return self._container(value, kind, depth)
+        try:
+            text: str | None = _builtin_text(value)
+            if text is None:
+                text = _date_text(value)
+        except Exception:
+            text = None
+        return type_label(value) if text is None else text
+
+    def _container(
+        self, value: typing.Any, kind: typing.Any, depth: int
+    ) -> str:
+        """Return the text of a list, a tuple or a dict, item by item."""
+        if depth >= _MAX_DEPTH or id(value) in self.shown:
+            return _SHOWN_BEFORE[kind]
+        self.shown.add(id(value))
+        reader: typing.Any = (
+            typing.cast(typing.Any, dict.items)
+            if kind is dict
+            else kind.__iter__
+        )
+        items: typing.Any = reader(value)
+        parts: list[str] = []
+        item: typing.Any
+        for item in items:
+            if len(parts) == _MAX_ITEMS or self.room <= 0:
+                parts.append('...')
+                break
+            part: str = (
+                self._pair(item, depth)
+                if kind is dict
+                else self._item(item, depth)
+            )
+            if self.room <= 0:
+                # The budget ran out inside this item: it ends the list.
+                parts.append('...')
+                break
+            parts.append(part)
+            self.room -= len(part) + 2
+        text: str = ', '.join(parts)
+        if kind is list:
+            return f'[{text}]'
+        if kind is dict:
+            return f'{{{text}}}'
+        if parts == ['...'] or len(parts) != 1:
+            return f'({text})'
+        return f'({text},)'
+
+    def _pair(self, pair: typing.Any, depth: int) -> str:
+        """Return the text of a dict item, with the budget checked twice.
+
+        The key takes its room before the value is measured, so a value
+        that no longer fits is never written.
+        """
+        key: str = self._item(pair[0], depth)
+        room: int = self.room
+        self.room -= len(key) + 2
+        value: str = self._item(pair[1], depth)
+        if self.room > 0:
+            # The caller takes the room of the whole item.
+            self.room = room
+        return f'{key}: {value}'
+
+    def _item(self, value: typing.Any, depth: int) -> str:
+        """Return the text of an item, or ``...`` once the budget is gone."""
+        if self.room <= 0 or _least_length(value) > self.room:
+            # Not written at all: measuring is enough to know that the text
+            # does not fit, and writing it could take as long as the value.
+            self.room = 0
+            return '...'
+        return self.show(value, depth + 1)
+
+
+#: Digits per bit of an int, a little below ``log10(2)``, so that the
+#: digits it gives never exceed those of the int.
+_DIGITS_PER_BIT: tuple[int, int] = (30102, 100000)
+
+
+def _int_digits(value: int) -> int:
+    """Return at most the number of digits of an int, from its bits."""
+    bits: int = int.bit_length(value)
+    if not bits:
+        return 1
+    return (bits - 1) * _DIGITS_PER_BIT[0] // _DIGITS_PER_BIT[1] + 1
+
+
+#: The bytes and the digits of one word of the C ``decimal``.
+_DECIMAL_WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
+#: The words the C ``decimal`` allocates at least. Above it the allocation
+#: is resized to fit the digits after every operation.
+_DECIMAL_LEAST_WORDS: int = 4
+
+
+def _decimal_digits(value: typing.Any) -> int:
+    """Return at most the number of digits a ``Decimal`` stores.
+
+    The C ``decimal`` allocates words for the digits, at least
+    ``_DECIMAL_LEAST_WORDS`` and above that exactly as many as the digits
+    need, and ``Decimal.__sizeof__`` adds them to the size of the object. The
+    pure Python one of PyPy keeps its digits as text, counted through the
+    slot descriptor, and a value with odd fields counts as zero because it
+    is shown by its type.
+    """
+    if not _native(decimal.Decimal.__str__):
+        fields: tuple[typing.Any, ...] | None = _decimal_fields(value)
+        return 0 if fields is None else str.__len__(fields[1])
+    # The size of the class, read past a metaclass. Only CPython, whose
+    # ``decimal`` is C, has the descriptor.
+    basicsize: int = type.__dict__['__basicsize__'].__get__(type(value))
+    extra: int = decimal.Decimal.__sizeof__(value) - basicsize
+    words: int = extra // _DECIMAL_WORD[0]
+    if words <= _DECIMAL_LEAST_WORDS:
+        # At most this many words can hold fewer digits than they fit.
+        return 0
+    return (words - 1) * _DECIMAL_WORD[1] + 1
+
+
+def _least_length(value: typing.Any) -> int:
+    """Return at most the length of the text of a value, without writing it.
+
+    A string, a bytes, a bytearray, an int, a ``Decimal`` and a
+    ``Fraction`` are measured by their built-in type, so the ``__len__`` of
+    a subclass is not asked. A date, time, datetime or timedelta counts the
+    name of its subclass and of its zone, and a value shown by its type the
+    qualified name of the type. A bool, a float and a complex number count
+    as zero, because their text is always short, and so does a value whose
+    measurement fails, which only means that it is written before it is
+    measured.
+    """
+    try:
+        return _measure(value)
+    except Exception:
+        # Then the value is written and measured, and a recipe that fails
+        # there labels it by its type.
+        return 0
+
+
+def _measure(value: typing.Any) -> int:
+    """Return at most the length of the text of a value, by its type."""
+    if value is None or _container_kind(value) is not None:
+        return 0
+    kind: typing.Any
+    for kind in (str, bytes):
+        if _is(value, kind):
+            length: int = kind.__len__(value)
+            return length
+    if _is(value, bytearray):
+        # ``bytearray.__repr__`` writes the name of a subclass.
+        return bytearray.__len__(value) + str.__len__(_type_name(value))
+    if _is(value, (bool, float, complex)):
+        return 0
+    if _is(value, int):
+        return _int_digits(value)
+    if _is(value, decimal.Decimal):
+        return _decimal_digits(value)
+    parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
+    if parts is not None:
+        return _int_digits(parts[0]) + _int_digits(parts[1])
+    datetime: typing.Any = sys.modules.get('datetime')
+    if datetime is not None and _is(
+        value, (datetime.date, datetime.time, datetime.timedelta)
+    ):
+        return _date_length(value, datetime)
+    # Shown by its type.
+    return _qualname_length(value)
+
+
+def _qualname_length(value: object) -> int:
+    """Return the length of the qualified name of the type of a value."""
+    return str.__len__(_read_qualname(type(value)))
+
+
+def _date_length(value: typing.Any, datetime: typing.Any) -> int:
+    """Return at most the length of the text of a date, time or timedelta.
+
+    That is the name of a subclass and the name of the zone, measured
+    before either is written, as ``_date_text`` reads them.
+    """
+    if is_one_of(value, _date_classes(datetime)):
+        length: int = 0
+    else:
+        length = _qualname_length(value)
+        if not _native(datetime.date.__dict__['year']):
+            # Shown by its type, as ``_date_text`` does.
+            return length
+    fields: typing.Any = None
+    if _is(value, datetime.time):
+        fields = datetime.time
+    elif _is(value, datetime.datetime):
+        fields = datetime.datetime
+    if fields is None:
+        return length
+    return length + _zone_length(_field(fields, 'tzinfo', value), datetime)
+
+
+def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
+    """Return at most the length of the text of a ``tzinfo``."""
+    if tzinfo is None or tzinfo is datetime.timezone.utc:
+        return 0
+    if type(tzinfo) is not datetime.timezone:
+        return _qualname_length(tzinfo)
+    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    offset: typing.Any = stored[0]
+    length: int = (
+        0 if type(offset) is datetime.timedelta else _qualname_length(offset)
+    )
+    return length + sum(str.__len__(name) for name in stored[1:])
+
+
+def _date_classes(datetime: typing.Any) -> tuple[type, ...]:
+    """Return the date and time classes that ``repr`` writes by module."""
+    return (
+        datetime.date,
+        datetime.time,
+        datetime.datetime,
+        datetime.timedelta,
+    )
+
+
+def is_one_of(value: object, classes: tuple[type, ...]) -> bool:
+    """Tell whether the type of a value is one of ``classes``, by identity.
+
+    ``type(value) in classes`` compares the classes with ``==``, which the
+    metaclass of the type of a caller's value can define, and ``in`` a set
+    asks its ``hash`` as well. A check by identity asks neither.
+
+    >>> is_one_of(True, (int, float)), is_one_of(1.5, (int, float))
+    (False, True)
+    """
+    cls: type = type(value)
+    return any(cls is known for known in classes)
+
+
+def _container_kind(value: typing.Any) -> type | None:
+    """Return ``list``, ``tuple`` or ``dict`` for a value of one, or None."""
+    kind: type
+    for kind in (list, tuple, dict):
+        if _is(value, kind):
+            return kind
+    return None
+
+
+def describe(value: typing.Any) -> str:
+    """Return the text of a value for an error message, without its hooks.
+
+    Building the message never runs code of the caller: a ``__repr__`` can
+    raise or change the value, and an error raised while the message is
+    built replaces the error it belongs to. A value of a built-in scalar
+    type, a subclass included, is written by the method of that type, which
+    reads the stored value. ``None``, ``bool``, ``int``, ``float``,
+    ``complex``, ``str``, ``bytes`` and ``bytearray`` that way, an int too
+    long to write as ``<int of 14000 bits>``, a ``Decimal`` as
+    ``Decimal('1.5')``, a ``Fraction`` as ``Fraction(1, 2)`` from the
+    numerator and denominator it stores, or as ``<Fraction with too many
+    digits to show>`` when a part is too long to write. A date, time,
+    datetime or timedelta is written as its ``repr`` would, from its stored
+    fields, with its ``tzinfo`` written without asking it anything and a
+    ``timezone`` written as it was made. A list, a tuple or a dict is
+    written item by item, within a budget. Each item is measured before it
+    is written, and the items from the first one that does not fit are
+    left out unwritten, as ``[1, ...]``.
+    Every other value is shown by its type, as ``<Name object>``, and so is
+    a value whose own recipe fails.
+
+    Args:
+        value: The value an error message is about.
+
+    Returns:
+        The text of the value, or its type in angle brackets.
+
+    >>> describe(2.5)
+    '2.5'
+    >>> describe([1, 'a', (2,)])
+    "[1, 'a', (2,)]"
+    >>> class Unprintable:
+    ...     def __repr__(self) -> str:
+    ...         raise ValueError('Exceeds the limit for integer conversion')
+    >>> describe(Unprintable())
+    '<Unprintable object>'
+    """
+    text: str = _Shower().show(value, 0)
+    if _container_kind(value) is not None and len(text) > _MAX_LENGTH:
+        text = text[: _MAX_LENGTH - 3] + '...'
+    return text
+
+
+def stored_number(value: typing.Any) -> typing.Any:
+    """Return an int or a float of any subclass as the plain one it stores.
+
+    The sums and the comparisons of a float or an int read the value that
+    is stored in it. ``float()``, and ``math.isfinite`` on PyPy, ask a
+    subclass for its own ``__float__`` instead, which can say something
+    else. ``float.__float__`` and the sum of ``int`` itself read the stored
+    value, so a check that goes through this function sees what the
+    arithmetic sees. ``int.__index__`` is not used for an int: PyPy hands it
+    to the ``__index__`` of the subclass. Every other value is returned as
+    it is.
+
+    >>> class Lying(float):
+    ...     def __float__(self) -> float:
+    ...         return float('inf')
+    >>> stored_number(Lying(2.0))
+    2.0
+    >>> type(stored_number(True))
+    <class 'int'>
+    >>> stored_number('text')
+    'text'
+    """
+    if _is(value, float):
+        return float.__float__(value)
+    if _is(value, int):
+        return int.__add__(value, 0)
+    return value
+
+
+#: The descriptors of ``type`` itself for the bases and the namespace of a
+#: class. A metaclass cannot change what they read.
+_read_mro: typing.Any = type.__dict__['__mro__'].__get__
+_read_namespace: typing.Any = type.__dict__['__dict__'].__get__
+
+
+def type_has(cls: type, name: str) -> bool:
+    """Tell whether a class or one of its bases defines ``name``.
+
+    The namespaces of the classes are read directly, so neither a
+    ``__getattribute__`` nor a ``__getattr__`` of a metaclass takes part,
+    where ``hasattr`` on the class would run them.
+
+    >>> type_has(int, '__index__'), type_has(float, '__index__')
+    (True, False)
+    """
+    return any(name in _read_namespace(base) for base in _read_mro(cls))
+
+
+def class_attribute(cls: type, name: str) -> object:
+    """Return the value a class or its first base with the name stores.
+
+    The value is the one stored, as ``__dict__`` holds it, from the first
+    class in the MRO whose namespace has the name. Neither a
+    ``__getattribute__`` nor a ``__getattr__`` of a metaclass takes part,
+    where ``getattr`` on the class would run them. None when no class has
+    the name.
+
+    >>> class_attribute(bool, '__add__') is int.__dict__['__add__']
+    True
+    >>> class_attribute(int, 'spam') is None
+    True
+    """
+    base: type
+    for base in _read_mro(cls):
+        namespace: typing.Any = _read_namespace(base)
+        if name in namespace:
+            value: object = namespace[name]
+            return value
+    return None
+
+
+def has_base(cls: type, base: type) -> bool:
+    """Tell whether a class is ``base`` or derives from it, by its MRO.
+
+    The classes are compared by identity, so no ``__subclasscheck__`` and
+    no ``__eq__`` of a metaclass runs.
+
+    >>> has_base(bool, int), has_base(int, bool)
+    (True, False)
+    """
+    return any(known is base for known in _read_mro(cls))
+
+
+#: The slots a ``Fraction`` stores its numerator and denominator in.
+_FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
+#: The ``Fraction`` classes recognised so far, compared by identity. A
+#: class is added once, the first time a value of it is checked.
+_fraction_classes: list[type] = []
+
+
+def fraction_class(value: object) -> type | None:
+    """Return the ``Fraction`` class that the type of a value derives from.
+
+    A ``Fraction`` is an instance of a class defined in a ``fractions``
+    module, the one in ``sys.modules`` or any other load of it, that keeps
+    its numerator and denominator in the slots ``_numerator`` and
+    ``_denominator``. The bases and the namespaces of the type are read
+    directly, so no hook of a metaclass runs: ``issubclass`` against the
+    abstract ``Fraction`` would hash the class for the cache of ``ABCMeta``,
+    and a class of a second load of ``fractions`` is no subclass of the
+    first. None for a value of any other type.
+
+    >>> import fractions
+    >>> fraction_class(fractions.Fraction(1, 2)) is fractions.Fraction
+    True
+    >>> fraction_class(0.5) is None
+    True
+    """
+    base: type
+    for base in _read_mro(type(value)):
+        if any(base is known for known in _fraction_classes):
+            return base
+        if _defines_fraction(base):
+            _fraction_classes.append(base)
+            return base
+    return None
+
+
+def _defines_fraction(cls: type) -> bool:
+    """Tell whether a class is a ``Fraction`` of a ``fractions`` module.
+
+    The module named in its namespace is ``fractions``, and the slot
+    descriptors of ``_numerator`` and ``_denominator`` in its namespace are
+    its own, as ``__slots__`` makes them.
+    """
+    namespace: typing.Any = _read_namespace(cls)
+    module: object = namespace.get('__module__')
+    if type(module) is not str or module != 'fractions':
+        return False
+    name: str
+    for name in _FRACTION_SLOTS:
+        slot: typing.Any = namespace.get(name)
+        if not (
+            type(slot) is types.MemberDescriptorType
+            and slot.__objclass__ is cls
+            and slot.__name__ == name
+        ):
+            return False
+    return True
+
+
+def fraction_parts(value: object) -> tuple[typing.Any, typing.Any] | None:
+    """Return the numerator and denominator a ``Fraction`` stores.
+
+    They are read through the slot descriptors of its ``Fraction`` class,
+    so no property of a subclass runs. None for a value that is no
+    ``Fraction``, as ``fraction_class`` tells.
+
+    >>> import fractions
+    >>> fraction_parts(fractions.Fraction(6, 4)), fraction_parts(1)
+    ((3, 2), None)
+    """
+    cls: type | None = fraction_class(value)
+    if cls is None:
+        return None
+    namespace: typing.Any = _read_namespace(cls)
+    return (
+        namespace['_numerator'].__get__(value),
+        namespace['_denominator'].__get__(value),
+    )
+
+
+#: The methods that ``float()`` converts a number with, in the order it
+#: tries them. Without one, it reads the value as text.
+_NUMBER_METHODS: tuple[str, ...] = ('__float__', '__index__')
+
+
+def converts_as_number(value: object) -> bool:
+    """Tell whether the type of a value converts it as a number.
+
+    ``float()`` asks the type for ``__float__`` and then ``__index__``, and
+    without either it reads text and other buffers, such as a
+    ``memoryview``, as a number. A value is a number here when its type has
+    one of the two methods. Text never is, even of a subclass with such a
+    method. Every int, float, ``Decimal`` and ``Fraction`` is a number,
+    and an object that only orders itself is not. A complex number has
+    neither method, so it is not one either.
+
+    >>> converts_as_number(decimal.Decimal('0.5'))
+    True
+    >>> converts_as_number('0.5')
+    False
+    >>> converts_as_number(memoryview(b'2'))
+    False
+    >>> converts_as_number(1j)
+    False
+    """
+    return not _is(value, (str, bytes, bytearray)) and any(
+        type_has(type(value), method) for method in _NUMBER_METHODS
+    )
+
+
+def snapshot(value: typing.Any) -> typing.Any:
+    """Return the number that a value stands for, read once and exactly.
+
+    The checks of an argument and the arithmetic after them use this plain
+    value, so the comparisons, ``__float__`` or ``__bool__`` of a subclass
+    are not asked again and again, and cannot answer differently each time.
+    An int, a float or a complex number of any subclass is the plain one it
+    stores, a ``Decimal`` or a ``Fraction`` of a subclass a plain copy of
+    its stored value. A value of another type is converted once, as
+    ``float()`` would: through ``__index__`` when its type has only that
+    method, else through ``float()`` itself.
+
+    Raises:
+        TypeError: If ``float()`` does not take a value of another type.
+
+    >>> snapshot(True), snapshot(decimal.Decimal('1.50'))
+    (1, Decimal('1.50'))
+    """
+    if _is(value, (int, float)):
+        return stored_number(value)
+    if _is(value, complex):
+        return complex(
+            _field(complex, 'real', value), _field(complex, 'imag', value)
+        )
+    if _is(value, decimal.Decimal):
+        # An exact copy: unary plus would round in the context.
+        if type(value) is decimal.Decimal:
+            return value
+        return decimal.Decimal(value)
+    parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
+    if parts is not None:
+        # The `Fraction` of `sys.modules`, also for one of another load.
+        import fractions
+
+        if type(value) is fractions.Fraction:
+            return value
+        return fractions.Fraction(*parts)
+    cls: type = type(typing.cast(object, value))
+    if type_has(cls, '__index__') and not type_has(cls, '__float__'):
+        return int.__add__(operator.index(value), 0)
+    return float(value)
+
+
+def is_plain(value: object) -> bool:
+    """Tell whether a value is of a built-in number type, not a subclass.
+
+    Such a value is plain as it is. The type is compared by identity, so
+    the metaclass of a caller's type is asked nothing.
+
+    >>> is_plain(1), is_plain(True), is_plain(decimal.Decimal(1))
+    (True, False, True)
+    """
+    cls: type = type(value)
+    return (
+        cls is int or cls is float or cls is complex or cls is decimal.Decimal
+    )
+
+
+def plain_number(value: typing.Any) -> typing.Any:
+    """Return a value of a built-in number type as the plain one it stores.
+
+    An int, a float, a complex number, a ``Decimal`` or a ``Fraction`` of
+    any subclass goes through ``snapshot``, so its own comparisons,
+    ``__float__`` and ``__bool__`` are never asked. Every other value is
+    returned as it is: a number of another class has no stored value to
+    read, and keeps its own arithmetic and ordering.
+
+    >>> class Lying(int):
+    ...     def __lt__(self, other: object) -> bool:
+    ...         return True
+    >>> plain_number(Lying(2)) < 1
+    False
+    >>> plain_number('text')
+    'text'
+    """
+    if is_plain(value):
+        return value
+    if _is(value, (int, float, complex, decimal.Decimal)):
+        return snapshot(value)
+    if fraction_class(value) is not None:
+        return snapshot(value)
+    return value
+
+
+def is_nan(value: typing.Any) -> bool:
+    """Tell whether a number is nan, without comparing a ``Decimal``.
+
+    A ``Decimal`` is asked by its own method: in the default context an
+    ordered comparison with a nan raises ``decimal.InvalidOperation``, and
+    for a signalling nan ``==`` and ``!=`` raise it as well. A float is
+    read by ``math.isnan``, a complex number is nan when either part is, and
+    an int or a ``Fraction`` is never nan. A float is the one it stores,
+    whatever its ``__float__`` says. A value of another type that converts
+    as a number is converted once with ``snapshot``, so a numpy scalar is
+    read as the float it gives, and any other value is no number and so is
+    not nan.
+
+    Args:
+        value: The value to check, of any type.
+
+    >>> is_nan(float('nan'))
+    True
+    >>> is_nan(decimal.Decimal('sNaN'))
+    True
+    >>> is_nan(decimal.Decimal('Infinity'))
+    False
+    >>> is_nan(complex(0, float('nan')))
+    True
+    >>> is_nan(2), is_nan('nan')
+    (False, False)
+    """
+    if _is(value, decimal.Decimal):
+        return decimal.Decimal.is_nan(value)
+    if _is(value, float):
+        return math.isnan(float.__float__(value))
+    if _is(value, complex):
+        return math.isnan(_field(complex, 'real', value)) or math.isnan(
+            _field(complex, 'imag', value)
+        )
+    if (
+        fraction_class(value) is not None
+        or _is(value, numbers.Rational)
+        or not converts_as_number(value)
+    ):
+        return False
+    try:
+        number: typing.Any = snapshot(value)
+    except (TypeError, ValueError):
+        # No number after all. The check that converts it raises.
+        return False
+    return is_nan(number)
