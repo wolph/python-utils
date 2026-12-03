@@ -4155,7 +4155,8 @@ def test_remap_keeps_the_fraction_parts_it_started_with(
     other: typing.Any = _another_fractions()
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(sys.modules, 'fractions', other)
-        assert _remap(other.Fraction(1, 4), 0, 1, 0, 100) == 25.0
+        warmed: object = _remap(other.Fraction(1, 4), 0, 1, 0, 100)
+        assert warmed == 25.0
 
     helper: str
     for helper in ('_remap_fraction_value', '_remap_fractions'):
@@ -4164,7 +4165,8 @@ def test_remap_keeps_the_fraction_parts_it_started_with(
         def interleaved(
             *arguments: object, original: typing.Any = original
         ) -> object:
-            assert _remap(Fraction(3, 4), 0, 1, 0, 100) == 75.0
+            replaced: object = _remap(Fraction(3, 4), 0, 1, 0, 100)
+            assert replaced == 75.0
             return original(*arguments)
 
         monkeypatch.setattr(converters, helper, interleaved)
