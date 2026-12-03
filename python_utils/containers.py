@@ -63,6 +63,7 @@ import collections
 import collections.abc
 import contextlib
 import contextvars
+import functools
 import itertools
 import operator
 import sys
@@ -89,65 +90,8 @@ _MISSING: typing.Final[object] = object()
 _DICT_CONTAINS: typing.Any = vars(dict)['__contains__']
 
 
-class _Default:
-    """
-    Marks an argument that the caller did not pass.
-
-    Its representation is the value the argument means when it is left
-    out, so that a signature reads as that of `list`.
-    """
-
-    __slots__ = ('_shown',)
-
-    def __init__(self, shown: str) -> None:
-        """
-        Stores the text to show.
-
-        Args:
-            shown (str): The representation of the value it stands for.
-        """
-        self._shown: str = shown
-
-    def __repr__(self) -> str:
-        """
-        Shows the value the argument means.
-
-        Returns:
-            str: The stored text.
-        """
-        return self._shown
-
-
-#: The `key` and `reverse` of a `UniqueList.sort` call that left them out,
-#: so that a list base gets only the arguments the caller passed.
-_NO_KEY: typing.Any = _Default('None')
-_NO_REVERSE: typing.Any = _Default('False')
-
-
-def _sort_keywords(
-    key: object, reverse: object, kwargs: dict[str, typing.Any]
-) -> dict[str, typing.Any]:
-    """
-    Returns the keyword arguments that a `UniqueList.sort` call passed.
-
-    Args:
-        key (object): The key function, or `_NO_KEY`.
-        reverse (object): The order, or `_NO_REVERSE`.
-        kwargs (dict[str, typing.Any]): The other keyword arguments.
-
-    Returns:
-        dict[str, typing.Any]: `key` and `reverse` where they were passed,
-            followed by the others.
-    """
-    passed: dict[str, typing.Any] = {}
-    if key is not _NO_KEY:
-        passed['key'] = key
-    if reverse is not _NO_REVERSE:
-        passed['reverse'] = reverse
-    passed.update(kwargs)
-    return passed
-
-
+#: The keywords that `list.sort` takes, see `UniqueList.sort`.
+_SORT_KEYWORDS: frozenset[str] = frozenset(('key', 'reverse'))
 #: A type alias for a dictionary with keys of type KT and values of type VT.
 DT = dict[KT, VT]
 #: A type alias for the casted type of a dictionary key.
@@ -4025,15 +3969,25 @@ class UniqueList(list[HT]):
 
         _LIST_REVERSE(self)
 
+    @typing.overload
+    def sort(self, *, key: None = None, reverse: bool = False) -> None:
+        """Overload: sort by the items themselves, as `list.sort` does."""
+
+    @typing.overload
     def sort(
         self,
-        *args: typing.Any,
-        key: collections.abc.Callable[[HT], typing.Any] | None = _NO_KEY,
-        reverse: bool = _NO_REVERSE,
-        **kwargs: typing.Any,
+        *,
+        key: collections.abc.Callable[[HT], typing.Any],
+        reverse: bool = False,
     ) -> None:
+        """Overload: sort by what a key function returns for each item."""
+
+    def sort(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         """
         Sorts the list in place and keeps the membership in sync.
+
+        It takes what `list.sort` takes, `key` and `reverse`, and shows the
+        signature of `list.sort` to `inspect.signature` and `help`.
 
         The list is empty while `list.sort` sorts it, on CPython and PyPy
         alike, and a sort ends with the items it started with: what a key
@@ -4048,10 +4002,10 @@ class UniqueList(list[HT]):
         fail for an item that changed after it was added.
 
         A list base after this class with a `sort` of its own gets the
-        positional and keyword arguments the caller passed and no others,
-        as in 4.2.2, where `UniqueList` had no `sort`, and reads them
-        itself, so a base can take a positional argument or a keyword of
-        its own. It can leave
+        positional and keyword arguments of the caller as they are, the
+        keywords in their order, and no others, as in 4.2.2, where
+        `UniqueList` had no `sort`, and reads them itself, so a base can
+        take a positional argument or a keyword of its own. It can leave
         other objects in the list, so the membership follows what left and
         entered the list, compared by identity, as for every write of such
         a base, see `_through_base`. When that fails, the list and the
@@ -4060,42 +4014,42 @@ class UniqueList(list[HT]):
         Without such a base, a positional argument or another keyword goes
         to `list.sort` as it is, which refuses it with its own `TypeError`
         on CPython and takes `key` and `reverse` by position on PyPy.
-        Otherwise `reverse` is read before the sort, because
-        reading it can run code as well: the `__bool__` or `__index__`
-        method of the object that was passed. What that method does to the
-        list happens before the sort and stays. The interpreter reads it,
-        on a list of two numbers, so it accepts and refuses the same
-        objects as the `sort` of a list.
+        Otherwise `reverse` is read before the sort, because reading it can
+        run code as well: the `__bool__` or `__index__` method of the
+        object that was passed. What that method does to the list happens
+        before the sort and stays. The interpreter reads it, on a list of
+        two numbers, so it accepts and refuses the same objects as the
+        `sort` of a list.
 
         Args:
-            *args (typing.Any): Passed on to a list base, see above.
-            key (Callable[[HT], typing.Any] | None, optional): Returns the
-                value to compare an item by. Defaults to the item itself.
-            reverse (bool, optional): Sort in descending order. Defaults to
-                False.
-            **kwargs (typing.Any): Passed on to a list base, see above.
+            *args (typing.Any): Passed on as they are, see above.
+            **kwargs (typing.Any): `key`, a function that returns the value
+                to compare an item by, which defaults to the item itself,
+                and `reverse`, which sorts in descending order and defaults
+                to False. Other keywords are passed on, see above.
         """
         if type(self) is not UniqueList and self._base_defines('sort'):
-            self._sort_through_base(args, key, reverse, kwargs)
+            self._sort_through_base(args, kwargs)
             return
 
-        if args or kwargs:
-            self._sort_as_a_list(args, key, reverse, kwargs)
+        if args or not _SORT_KEYWORDS.issuperset(kwargs):
+            self._sort_as_a_list(args, kwargs)
             return
 
+        reverse: object = kwargs.get('reverse', False)
         descending: bool
-        if reverse is _NO_REVERSE or reverse is False:
+        if reverse is False:
             descending = False
         elif reverse is True:
             descending = True
         else:
             probe: list[int] = [0, 1]
-            probe.sort(reverse=reverse)
+            probe.sort(reverse=typing.cast(bool, reverse))
             descending = probe[0] == 1
 
-        if key is _NO_KEY:
-            key = None
-
+        key: collections.abc.Callable[[HT], typing.Any] | None = kwargs.get(
+            'key'
+        )
         members: set[HT] = self._set
         # What a key function writes goes to the stand-in and is discarded
         # with it, as `list.sort` discards what it writes to the list.
@@ -4105,35 +4059,30 @@ class UniqueList(list[HT]):
         finally:
             self._set = members
 
+    # `inspect.signature` follows `__wrapped__`, so it shows the keywords
+    # and defaults of `list.sort`, as it did in 4.2.2, where `UniqueList`
+    # had no `sort`. Nothing else of `list.sort` is copied.
+    functools.update_wrapper(sort, _LIST_SORT, assigned=(), updated=())
+
     def _sort_through_base(
-        self,
-        args: tuple[typing.Any, ...],
-        key: object,
-        reverse: object,
-        kwargs: dict[str, typing.Any],
+        self, args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
     ) -> None:
         """
         Sorts through a list base with the arguments the caller passed.
 
-        The arguments are handed on as they are, a keyword that `_base_call`
-        reads itself, such as `removal`, included.
+        The arguments are handed on as they are, the keywords in their
+        order, a keyword that `_base_call` reads itself, such as `removal`,
+        included.
 
         Args:
             args (tuple[typing.Any, ...]): The positional arguments.
-            key (object): The key function, or `_NO_KEY`.
-            reverse (object): The order, or `_NO_REVERSE`.
-            kwargs (dict[str, typing.Any]): The other keyword arguments.
+            kwargs (dict[str, typing.Any]): The keyword arguments.
         """
-        passed: dict[str, typing.Any] = _sort_keywords(key, reverse, kwargs)
         parent: typing.Any = super()
-        self._through_base(lambda: parent.sort(*args, **passed))
+        self._through_base(lambda: parent.sort(*args, **kwargs))
 
     def _sort_as_a_list(
-        self,
-        args: tuple[typing.Any, ...],
-        key: object,
-        reverse: object,
-        kwargs: dict[str, typing.Any],
+        self, args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
     ) -> None:
         """
         Sorts with `list.sort` and the arguments the caller passed.
@@ -4145,15 +4094,12 @@ class UniqueList(list[HT]):
 
         Args:
             args (tuple[typing.Any, ...]): The positional arguments.
-            key (object): The key function, or `_NO_KEY`.
-            reverse (object): The order, or `_NO_REVERSE`.
-            kwargs (dict[str, typing.Any]): The other keyword arguments.
+            kwargs (dict[str, typing.Any]): The keyword arguments.
         """
-        passed: dict[str, typing.Any] = _sort_keywords(key, reverse, kwargs)
         members: set[HT] = self._set
         self._set = set()
         try:
-            _LIST_SORT(self, *args, **passed)
+            _LIST_SORT(self, *args, **kwargs)
         finally:
             self._set = members
 
