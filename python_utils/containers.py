@@ -200,7 +200,9 @@ _UNIQUE_LIST_STATE: str = 'python_utils.containers.UniqueList'
 #   an instance of `Decimal` itself is shown that way, written from its four
 #   stored fields as that method writes them, when each is of its exact
 #   builtin type and the exponent has at most six digits.
-# - `fractions.Fraction` from its stored numerator and denominator.
+# - `fractions.Fraction` from its stored numerator and denominator. It is
+#   told by the slots of a class of that name in a `fractions` module, so a
+#   `Fraction` of any load of the module counts, see `_fraction_class`.
 # - `datetime.date`, `time`, `datetime` and `timedelta` from their fields,
 #   read through the descriptors of the builtin classes and written as the
 #   builtin `repr` writes them. Where those descriptors are properties
@@ -556,6 +558,46 @@ def _python_decimal_text(
     return f'{prefix}{whole}{fraction}{shown_exponent}'
 
 
+#: The slots of `fractions.Fraction` that a label reads.
+_FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
+
+
+def _fraction_class(kind: type) -> type | None:
+    """
+    Returns the `fractions.Fraction` among the classes of `kind`, or None.
+
+    That is the class named `Fraction` of the module `fractions` whose
+    namespace holds the slots `_numerator` and `_denominator`, by the exact
+    type of their descriptors. A `Fraction` of an earlier load of the module
+    counts, and so does one while `fractions` is out of `sys.modules`, as
+    identity with the class of the loaded module would miss both. The
+    classes, their names and their namespaces are read through the
+    descriptors of `type`, never through a metaclass.
+
+    Args:
+        kind (type): The type of the value.
+
+    Returns:
+        type | None: The class in the method resolution order of `kind`.
+    """
+    base: type
+    for base in _class_chain(kind):
+        namespace: types.MappingProxyType[str, object] = _class_namespace(base)
+        module: object = _TYPE_MODULE.__get__(base)
+        if (
+            all(
+                type(namespace.get(name)) is types.MemberDescriptorType
+                for name in _FRACTION_SLOTS
+            )
+            and type(module) is str
+            and module == 'fractions'
+            and _TYPE_NAME.__get__(base) == 'Fraction'
+        ):
+            return base
+
+    return None
+
+
 def _fraction_parts(
     value: object, fraction_class: type
 ) -> tuple[str, str] | None:
@@ -564,8 +606,9 @@ def _fraction_parts(
 
     None when one of them has too many digits, see `_int_digits`.
     """
-    numerator: int = fraction_class.__dict__['_numerator'].__get__(value)
-    denominator: int = fraction_class.__dict__['_denominator'].__get__(value)
+    namespace: typing.Any = _class_namespace(fraction_class)
+    numerator: int = namespace['_numerator'].__get__(value)
+    denominator: int = namespace['_denominator'].__get__(value)
     top: str | None = _int_digits(numerator)
     bottom: str | None = _int_digits(denominator)
     if top is None or bottom is None:
@@ -633,11 +676,9 @@ def _number_text(value: object, kind: type, room: int) -> str | None:
 
         return f"Decimal('{digits}')"
 
-    fraction_class: type | None = _loaded_class('fractions', 'Fraction')
-    if _is_subclass(kind, fraction_class):
-        parts: tuple[str, str] | None = _fraction_parts(
-            value, typing.cast(type, fraction_class)
-        )
+    fraction_class: type | None = _fraction_class(kind)
+    if fraction_class is not None:
+        parts: tuple[str, str] | None = _fraction_parts(value, fraction_class)
         if parts is None:
             return _too_many_digits(kind, room)
 
@@ -1035,10 +1076,10 @@ def _text(value: object) -> str:
                 _too_many_digits(kind) if digits is None else digits
             )
 
-        fraction_class: type | None = _loaded_class('fractions', 'Fraction')
-        if _is_subclass(kind, fraction_class):
+        fraction_class: type | None = _fraction_class(kind)
+        if fraction_class is not None:
             parts: tuple[str, str] | None = _fraction_parts(
-                value, typing.cast(type, fraction_class)
+                value, fraction_class
             )
             if parts is None:
                 return _Labeller().take(_too_many_digits(kind))
