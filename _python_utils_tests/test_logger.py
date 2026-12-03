@@ -2833,3 +2833,21 @@ def test_logurud_formats_the_stored_brace_text(
     assert type(record['template']) is str
     if 'extra' in keywords:
         assert record['extra'] == {'tag': 2}
+
+
+def test_logurud_forwards_a_brace_template_as_it_is(
+    records: list[typing.Any],
+) -> None:
+    """Hand loguru the template itself when forwarding (B12).
+
+    A call without ``extra`` or ``exc_info`` is forwarded unchanged, as in
+    4.2.2, so loguru calls the ``format`` of a ``str`` subclass template,
+    and its error propagates (PR85-R11-LOGGER-BRACE).
+    """
+
+    class Child(loguru.Logurud):
+        pass
+
+    with pytest.raises(RuntimeError, match='format of the subclass'):
+        Child.info(_RefusingTemplate('value: {}'), 1)
+    assert records == []
