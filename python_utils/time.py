@@ -21,7 +21,7 @@ import contextlib
 import datetime
 import functools
 import itertools
-import math
+import sys
 import time
 import typing
 
@@ -68,14 +68,13 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
     may be a number of seconds already, use `delta_to_seconds`. A subclass
     is read by the days, seconds and microseconds it stores.
     """
-    if not isinstance(delta, datetime.timedelta):
-        raise TypeError(
-            'delta must be a timedelta, not '
-            f'{_special.describe_class(delta)}: '
-            f'{_special.describe(delta)}'
-        )
-
-    if type(delta) is not datetime.timedelta:
+    if type(delta) is not _TIMEDELTA:
+        if not isinstance(delta, datetime.timedelta):
+            raise TypeError(
+                'delta must be a timedelta, not '
+                f'{_special.describe_class(delta)}: '
+                f'{_special.describe(delta)}'
+            )
         # The fields that a subclass stores, which its sums use, and not
         # what its own `days`, `seconds` or `microseconds` say.
         delta = _plain_timedelta(delta)
@@ -180,6 +179,34 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
             included.
         ValueError: If the multiplier is nan, negative or infinite.
     """
+    multiplier: float
+    if type(interval_multiplier) in (int, float):
+        # A plain number is its own snapshot. Its float fails the range
+        # check below when it is nan or negative, or an int beyond the
+        # float range.
+        multiplier = _durations.saturating_float(interval_multiplier)
+    else:
+        multiplier = _snapshot_multiplier(interval_multiplier)
+    # False for nan as well, which compares false with everything.
+    if not 0 <= multiplier < _durations.INFINITY:
+        raise ValueError(
+            'interval_multiplier must be finite and not negative: '
+            f'{_special.describe(interval_multiplier)}'
+        )
+    return multiplier
+
+
+def _snapshot_multiplier(interval_multiplier: typing.Any) -> float:
+    """Read a multiplier of another type than int or float as a float.
+
+    Returns:
+        The float of the snapshot, or nan when the snapshot is nan or
+        negative, which the range check of ``_multiplier_to_float``
+        refuses.
+
+    Raises:
+        TypeError: If the multiplier is not a real number.
+    """
     number: typing.Any = None
     # `float()` reads text and other buffers, such as a `memoryview`, as a
     # number. Only a value whose type converts as a number gets that far,
@@ -193,17 +220,10 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
             f'{_special.describe_class(interval_multiplier)}: '
             f'{_special.describe(interval_multiplier)}'
         )
-    multiplier: float = float('nan')
     # A nan is asked for first: comparing a `Decimal` nan raises.
     if not _special.is_nan(number) and number >= 0:
-        multiplier = _durations.saturating_float(number)
-    # False for nan as well, which compares false with everything.
-    if not 0 <= multiplier < _durations.INFINITY:
-        raise ValueError(
-            'interval_multiplier must be finite and not negative: '
-            f'{_special.describe(interval_multiplier)}'
-        )
-    return multiplier
+        return _durations.saturating_float(number)
+    return float('nan')
 
 
 def _backoff_arguments(
@@ -242,23 +262,6 @@ def _backoff_arguments(
         )
     # Zero is not a maximum here, it means the same as `None`.
     return float_interval, multiplier, float_maximum or None
-
-
-def _capped(interval: float, maximum: float | None) -> float:
-    """Return the interval, held to the maximum when there is one."""
-    return interval if maximum is None else min(interval, maximum)
-
-
-def _next_interval(
-    interval: float, multiplier: float, maximum: float | None
-) -> float:
-    """Return the interval after a sleep: multiplied first, capped second."""
-    interval *= multiplier
-    if math.isnan(interval):
-        # An infinite interval times a multiplier of zero. Any finite
-        # interval times zero is zero, so this one counts as zero as well.
-        interval = 0.0
-    return _capped(interval, maximum)
 
 
 def _sleep_requests(
@@ -303,8 +306,15 @@ def _sleep_requests(
         yield min(remaining, _MAX_REQUEST)
 
 
+#: The timedelta class, for the checks of the exact type on the paths that
+#: run for every call.
+_TIMEDELTA: type[datetime.timedelta] = datetime.timedelta
+
 #: A timedelta of zero, the bound of the checks of the truncation.
 _NO_TIME: datetime.timedelta = datetime.timedelta(0)
+
+#: The default precision of ``format_time``.
+_ONE_SECOND: datetime.timedelta = datetime.timedelta(seconds=1)
 
 
 def _plain_timedelta(value: datetime.timedelta) -> datetime.timedelta:
@@ -367,7 +377,11 @@ def _truncate_wall_clock(
     """
     # Read from the fields the datetime stores: the `replace` of a subclass
     # can give another wall clock than the one its own sums use.
-    wall_clock: datetime.datetime = _special.stored_wall_clock(timestamp)
+    wall_clock: datetime.datetime = (
+        timestamp.replace(tzinfo=None)
+        if type(timestamp) is datetime.datetime
+        else _special.stored_wall_clock(timestamp)
+    )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
     if (
@@ -379,6 +393,12 @@ def _truncate_wall_clock(
         result = datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
     else:
         result = timestamp - remainder
+    if type(timestamp) is datetime.datetime and (
+        timestamp.tzinfo is None or type(timestamp.tzinfo) is datetime.timezone
+    ):
+        # A plain datetime without an offset, or with a fixed one, which
+        # the result of the subtraction of the base class has as well.
+        return result.replace(fold=timestamp.fold)
     offset: datetime.timedelta | None = datetime.datetime.utcoffset(timestamp)
     if offset is None:
         return result.replace(fold=timestamp.fold)
@@ -434,7 +454,7 @@ def _truncate_timedelta(
 
 def format_time(
     timestamp: _aliases.timestamp_type,
-    precision: datetime.timedelta = datetime.timedelta(seconds=1),
+    precision: datetime.timedelta = _ONE_SECOND,
 ) -> str:
     """Formats timedelta/datetime/seconds.
 
@@ -490,7 +510,9 @@ def format_time(
     TypeError: Unknown type ...
 
     """
-    _check_precision(precision)
+    # The default precision needs no check.
+    if precision is not _ONE_SECOND:
+        _check_precision(precision)
 
     if isinstance(timestamp, str):
         timestamp = float(timestamp)
@@ -503,17 +525,35 @@ def format_time(
             # a ValueError where infinity raises an OverflowError.
             timestamp = None
 
-    if isinstance(timestamp, datetime.timedelta):
-        # Truncate the number to the given precision. A timedelta counts in
-        # whole microseconds, which keeps the modulo exact. In float seconds
-        # `1.0 % 0.1` is just under 0.1 and the result drops a whole step.
+    # Truncate the number to the given precision. A timedelta counts in
+    # whole microseconds, which keeps the modulo exact. In float seconds
+    # `1.0 % 0.1` is just under 0.1 and the result drops a whole step.
+    if type(timestamp) is datetime.timedelta and type(precision) is _TIMEDELTA:
+        # Plain values, so the remainder lies from zero to below the
+        # positive precision, and the subtraction of the base class
+        # overflows exactly where the result is below the smallest one.
+        try:
+            return str(timestamp - timestamp % precision)
+        except OverflowError:
+            return str(_TIMEDELTA.min)
+    elif isinstance(timestamp, datetime.timedelta):
         return str(_truncate_timedelta(timestamp, precision))
-    elif isinstance(timestamp, datetime.datetime):
+    elif timestamp is None:
+        return '--:--:--'
+    else:
+        return _format_date(timestamp, precision)
+
+
+def _format_date(timestamp: object, precision: datetime.timedelta) -> str:
+    """Format a datetime or a date for ``format_time``.
+
+    Raises:
+        TypeError: If ``timestamp`` is neither.
+    """
+    if isinstance(timestamp, datetime.datetime):
         return str(_truncate_wall_clock(timestamp, precision))
     elif isinstance(timestamp, datetime.date):
         return str(timestamp)
-    elif timestamp is None:
-        return '--:--:--'
     else:
         raise TypeError(
             f'Unknown type {_special.describe_class(timestamp)}: '
@@ -638,15 +678,28 @@ def timeout_generator(
             break
 
         # The maximum holds for the first sleep as well.
-        request: float
-        for request in _sleep_requests(
-            _capped(float_interval, float_maximum_interval), end
+        sleep: float = float_interval
+        if (
+            float_maximum_interval is not None
+            and sleep > float_maximum_interval
         ):
-            time.sleep(request)
+            sleep = float_maximum_interval
+        if sleep <= _MAX_REQUEST:
+            # One request for exactly that sleep, as `_sleep_requests` asks.
+            time.sleep(sleep)
+        else:
+            request: float
+            for request in _sleep_requests(sleep, end):
+                time.sleep(request)
 
-        float_interval = _next_interval(
-            float_interval, multiplier, float_maximum_interval
-        )
+        # Multiplied first, capped second. A multiplier of zero gives zero,
+        # also for an infinite interval, where the product would be nan.
+        float_interval = float_interval * multiplier if multiplier else 0.0
+        if (
+            float_maximum_interval is not None
+            and float_interval > float_maximum_interval
+        ):
+            float_interval = float_maximum_interval
 
 
 async def aio_timeout_generator(
@@ -724,15 +777,28 @@ async def aio_timeout_generator(
             break
 
         # The maximum holds for the first sleep as well.
-        request: float
-        for request in _sleep_requests(
-            _capped(float_interval, float_maximum_interval), end
+        sleep: float = float_interval
+        if (
+            float_maximum_interval is not None
+            and sleep > float_maximum_interval
         ):
-            await asyncio.sleep(request)
+            sleep = float_maximum_interval
+        if sleep <= _MAX_REQUEST:
+            # One request for exactly that sleep, as `_sleep_requests` asks.
+            await asyncio.sleep(sleep)
+        else:
+            request: float
+            for request in _sleep_requests(sleep, end):
+                await asyncio.sleep(request)
 
-        float_interval = _next_interval(
-            float_interval, multiplier, float_maximum_interval
-        )
+        # Multiplied first, capped second. A multiplier of zero gives zero,
+        # also for an infinite interval, where the product would be nan.
+        float_interval = float_interval * multiplier if multiplier else 0.0
+        if (
+            float_maximum_interval is not None
+            and float_interval > float_maximum_interval
+        ):
+            float_interval = float_maximum_interval
 
 
 #: The message under which an error of the generator during cleanup of the
@@ -765,7 +831,26 @@ async def _next_within(
 
     from python_utils import _tasks
 
-    task: asyncio.Future[_T] = asyncio.ensure_future(generator.__anext__())
+    awaitable: collections.abc.Awaitable[_T] = generator.__anext__()
+    task: asyncio.Future[_T]
+    if (
+        sys.version_info >= (3, 12)
+        and timeout_s > 0
+        and asyncio.iscoroutine(awaitable)
+    ):
+        # Started at once, in a context of its own: an element that is
+        # ready takes no turn of the event loop, as an `await` in the task
+        # of the consumer did not. A negative timeout fires before the
+        # first step, as for `asyncio.wait_for`.
+        task = asyncio.Task(
+            awaitable, loop=asyncio.get_running_loop(), eager_start=True
+        )
+    else:
+        # `ensure_future` takes every awaitable, where a task insists on a
+        # coroutine.
+        task = asyncio.ensure_future(awaitable)
+    if task.done():
+        return task.result()
     try:
         if timeout_s > 0:
             await _tasks.wait_at_most({task}, timeout_s)

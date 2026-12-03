@@ -563,7 +563,7 @@ def snapshot(value: typing.Any) -> typing.Any:
 
 
 #: The built-in number types whose values are plain as they are.
-_PLAIN_TYPES: frozenset[type] = frozenset(
+PLAIN_TYPES: frozenset[type] = frozenset(
     {int, float, complex, decimal.Decimal}
 )
 
@@ -585,7 +585,7 @@ def plain_number(value: typing.Any) -> typing.Any:
     >>> plain_number('text')
     'text'
     """
-    if type(value) in _PLAIN_TYPES:
+    if type(value) in PLAIN_TYPES:
         return value
     if _is(value, (int, float, complex, decimal.Decimal)):
         return snapshot(value)

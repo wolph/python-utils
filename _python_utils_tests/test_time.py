@@ -3507,3 +3507,20 @@ def test_timedelta_to_seconds_reads_stored_fields(
 
     assert delta == datetime.timedelta(seconds=2)
     assert convert(delta) == 2
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_element_after_a_wait() -> None:
+    """Yield the elements of a source that waits before each, in time."""
+
+    async def waiting() -> types.AsyncGenerator[int, None]:
+        """Give the event loop a turn before every element."""
+        for i in range(3):
+            await asyncio.sleep(0)
+            yield i
+
+    detector: types.AsyncGenerator[int, None] = (
+        python_utils.aio_generator_timeout_detector(waiting(), timeout=60)
+    )
+
+    assert [element async for element in detector] == [0, 1, 2]

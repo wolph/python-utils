@@ -429,7 +429,12 @@ def batcher(
         ...
     ValueError: batch_size must be an integer of at least 1: 2.5
     """
-    size: int = _checked_batch_size(batch_size, _size_number(batch_size))
+    size: int
+    if type(batch_size) is int and batch_size >= 1:
+        # A plain int of at least 1, the usual size, is that size.
+        size = batch_size
+    else:
+        size = _checked_batch_size(batch_size, _size_number(batch_size))
 
     batch: list[_T] = []
     for item in iterable:
