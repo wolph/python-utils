@@ -8816,11 +8816,11 @@ def test_fraction_classes_are_not_kept_alive(
     # The cache of recognised classes held every class strongly and never
     # let one go, one per load of `fractions` and any class made with the
     # same name, module and slots (CONT-R20-FRACTION-CACHE). It holds weak
-    # references now, an entry goes with its class, and the cache is
-    # emptied at its limit.
+    # references now, and an entry goes with its class. This test runs on
+    # the strong cache as well, where it fails at the collection
+    # (CONT-R21-FRACTION-BEFORE-EVIDENCE).
     recognised: dict[int, typing.Any] = {}
     monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
-    monkeypatch.setattr(containers, '_FRACTION_CLASSES_LIMIT', 2)
     find: collections.abc.Callable[[type], type | None] = vars(containers)[
         '_fraction_class'
     ]
@@ -8834,16 +8834,29 @@ def test_fraction_classes_are_not_kept_alive(
     assert reference() is None
     assert key not in recognised
 
+
+def test_fraction_classes_are_emptied_at_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty the cache of recognised Fraction classes at its limit."""
+    # The cache is emptied when it holds `_FRACTION_CLASSES_LIMIT` classes,
+    # and a class that was emptied out leaves the entry of another class
+    # when it goes (CONT-R20-FRACTION-CACHE).
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES_LIMIT', 2)
+    find: collections.abc.Callable[[type], type | None] = vars(containers)[
+        '_fraction_class'
+    ]
     second: type = fraction_like()
     third: type = fraction_like()
     fourth: type = fraction_like()
     cls: type
     for cls in (second, third, fourth):
-        found = find(cls)
+        found: type | None = find(cls)
         assert found is cls
     # The fourth class emptied the full cache, which holds it alone.
     assert list(recognised) == [id(fourth)]
-    # A class that was emptied out leaves the entry of another class.
     del second, cls
     gc.collect()
     assert list(recognised) == [id(fourth)]
