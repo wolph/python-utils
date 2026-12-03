@@ -123,7 +123,8 @@ def test_logurud_keeps_class_body_logger() -> None:
     assert Parent.logger is custom
     assert Child.logger is custom
     assert Other.logger is not custom
-    assert Other.logger is Other().logger
+    made: typing.Any = Other()
+    assert Other.logger is made.logger
 
 
 @pytest.mark.parametrize('message', BRACE_MESSAGES)
@@ -1992,7 +1993,8 @@ def test_logurud_new_keeps_the_error_of_int_with_init() -> None:
         def __init__(self, value: object) -> None:
             """Accept the value that ``int`` gets."""
 
-    assert Number(5) == 5
+    made: typing.Any = Number(5)
+    assert made == 5
     with pytest.raises(TypeError):
         Number(None)
 
@@ -2029,7 +2031,8 @@ def test_logurud_new_keeps_the_error_of_a_conversion_method() -> None:
     with pytest.raises(TypeError, match='no int for you'):
         Number(Unconvertible())
 
-    assert Number(5) == 5
+    made: typing.Any = Number(5)
+    assert made == 5
 
 
 def cls_only(cls: type[typing.Any]) -> typing.Any:
@@ -2174,13 +2177,16 @@ def test_logurud_default_logger_after_an_assignment_is_deleted(
     custom: loguru_lib.Logger = loguru_lib.logger.bind(spam='eggs')
     loguru.Logurud.logger = custom
     assert Child.logger is custom
-    assert Child().logger is custom
+    made: typing.Any = Child()
+    assert made.logger is custom
     del loguru.Logurud.logger
     assert Child.logger is not custom
     assert isinstance(Child.logger, type(custom))
-    assert Child().logger is Child.logger
+    made = Child()
+    assert made.logger is Child.logger
     assert loguru.Logurud.logger is not Child.logger
-    assert loguru.Logurud().logger is loguru.Logurud.logger
+    made = loguru.Logurud()
+    assert made.logger is loguru.Logurud.logger
 
 
 def test_logurud_messages_run_no_code_of_the_caller() -> None:
@@ -2261,7 +2267,8 @@ def test_logurud_new_with_an_allocator_object(kind: str) -> None:
     )
 
     if kind == 'object':
-        assert logged_child(loguru.Logurud, Allocator())(5).value == 5
+        made: typing.Any = logged_child(loguru.Logurud, Allocator())(5)
+        assert made.value == 5
     else:
         with pytest.raises(TypeError, match='rejected in the body'):
             logged_child(loguru.Logurud, Rejecting())(5)
