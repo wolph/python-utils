@@ -232,15 +232,17 @@ def _find_tput() -> str | None:
 def _stop(process: subprocess.Popen[bytes]) -> None:
     """Kill ``process`` and reap it, waiting ``_TPUT_TIMEOUT`` at most.
 
-    A process that does not end once it is killed is left behind.
+    A process that does not end once it is killed is left behind. An error
+    of the kill or of the wait is suppressed, so that the exception that
+    made the caller stop the process is the one that is raised, and the
+    wait follows even a kill that failed (PR85-R9-PIPE-INTERRUPT).
 
     Args:
         process: The child process.
     """
-    import subprocess
-
-    process.kill()
-    with contextlib.suppress(subprocess.TimeoutExpired):
+    with contextlib.suppress(Exception):
+        process.kill()
+    with contextlib.suppress(Exception):
         process.wait(timeout=_TPUT_TIMEOUT)
 
 
@@ -255,13 +257,13 @@ def _wait(process: subprocess.Popen[bytes]) -> int:
 
     Raises:
         subprocess.TimeoutExpired: When the process does not end in time.
-            It is killed and reaped with the same limit first.
+        BaseException: Whatever else the wait raises, such as
+            ``KeyboardInterrupt``. Either way the process is killed and
+            reaped with the same limit first (PR85-R9-PIPE-INTERRUPT).
     """
-    import subprocess
-
     try:
         return process.wait(timeout=_TPUT_TIMEOUT)
-    except subprocess.TimeoutExpired:
+    except BaseException:
         _stop(process)
         raise
 
