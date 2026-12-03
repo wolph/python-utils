@@ -3393,6 +3393,101 @@ def test_remap_decimal_reads_a_sequence_by_its_items(triple: object) -> None:
     assert _LIES == []
 
 
+class _Mutating:
+    """A number whose conversion changes a Fraction that was read before.
+
+    ``__float__`` and ``__index__`` set the stored numerator of
+    ``fraction`` to 3 before they answer.
+    """
+
+    def __init__(self, fraction: Fraction, answer: int) -> None:
+        self.fraction: Fraction = fraction
+        self.answer: int = answer
+
+    def _mutate(self) -> None:
+        vars(Fraction)['_numerator'].__set__(self.fraction, 3)
+
+    def __float__(self) -> float:
+        self._mutate()
+        return float(self.answer)
+
+    def __index__(self) -> int:
+        self._mutate()
+        return self.answer
+
+
+def test_remap_snapshots_a_fraction_before_later_operands() -> None:
+    """Copy a Fraction before the next argument is read (CVF-R10-01, R2).
+
+    The snapshot of an exact Fraction was the Fraction itself, so a later
+    argument could change it before the arithmetic. 4.2.2 converted the
+    value to float before it read the bounds.
+    """
+    value: Fraction = Fraction(1, 2)
+    bound: typing.Any = _Mutating(value, 0)
+    assert _remap(value, bound, 1, 0, 100.0) == 50.0
+    assert value == Fraction(3, 2)
+
+
+def test_scale_1024_reads_x_before_n_prefixes() -> None:
+    """Read ``x`` completely before ``n_prefixes`` (CVF-R10-01, R2).
+
+    4.2.2 took the logarithm of ``x`` before it read ``n_prefixes``.
+    """
+    value: Fraction = Fraction(2048)
+    count: typing.Any = _Mutating(value, 9)
+    assert _scale_1024(value, count) == (2.0, 1)
+
+
+def test_scale_1024_keeps_the_order_of_its_errors() -> None:
+    """Raise the error of ``n_prefixes`` before the nan of ``x`` (R10-01).
+
+    ``x`` is now read before ``n_prefixes``, and an error of reading it
+    waits until ``n_prefixes`` has been checked, as before.
+    """
+    with pytest.raises(TypeError, match='n_prefixes must be an integer'):
+        _scale_1024(math.nan, 2.5)
+    with pytest.raises(ValueError, match=r'^cannot scale nan$'):
+        _scale_1024(decimal.Decimal('NaN'), 3)
+
+
+class _LyingNegative(Fraction):
+    """A Fraction that says it is greater than zero."""
+
+    def __le__(self, b: object) -> bool:
+        return False
+
+
+class _BareFraction(Fraction):
+    """A Fraction subclass whose ``__new__`` stores no parts."""
+
+    def __new__(cls) -> '_BareFraction':
+        return object.__new__(cls)
+
+    @property
+    def numerator(self) -> int:
+        return 1
+
+    @property
+    def denominator(self) -> int:
+        return 2
+
+
+def test_remap_fraction_without_stored_parts() -> None:
+    """Read a Fraction that stored no parts through its properties."""
+    assert _remap(_BareFraction(), 0, 1, 0, 100.0) == 50.0
+
+
+def test_scale_1024_overflow_sign_of_a_fraction_snapshot() -> None:
+    """Take the sign of a large Fraction from its snapshot (CVF-R10-01).
+
+    The sign was asked of the caller's object with ``<=`` after the
+    conversion of the number overflowed, so a lying comparison gave the
+    wrong infinity (C9, C17).
+    """
+    assert _scale_1024(_LyingNegative(-(10**400)), 9) == (-math.inf, 8)
+
+
 class _HidingMeta(_UnhashableMeta):
     """An unhashable metaclass that refuses to give the ``__mro__``."""
 
