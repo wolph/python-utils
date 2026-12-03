@@ -832,3 +832,65 @@ def test_describe_decimal_subclass_in_a_container() -> None:
     )
 
     assert _special.describe([HookedDecimal('1.5')]) == expected
+
+
+class HookedText(str):
+    """A class name whose hooks record their calls.
+
+    They do not raise, because pytest writes the class name of a value in
+    its report of a failure.
+    """
+
+    def __format__(self, spec: str) -> str:
+        """Record the call and format as usual."""
+        _Hooked.calls.append('name.__format__')
+        return str.__format__(self, spec)
+
+    def __str__(self) -> str:
+        """Record the call and copy as usual."""
+        _Hooked.calls.append('name.__str__')
+        return str.__getitem__(self, slice(None))
+
+    def __len__(self) -> int:
+        """Record the call and give no length."""
+        _Hooked.calls.append('name.__len__')
+        return 0
+
+    def __iter__(self) -> types.Iterator[str]:
+        """Record the call and give nothing."""
+        _Hooked.calls.append('name.__iter__')
+        return iter(())
+
+
+def _named(base: type, name: str) -> type:
+    """Return a subclass of ``base`` named by a ``HookedText``."""
+    cls: type = type(str.__str__(name), (base,), {})
+    cls.__name__ = HookedText(name)
+    cls.__qualname__ = HookedText(name)
+    return cls
+
+
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        (_named(object, 'Spam')(), '<Spam object>'),
+        (_named(datetime.timedelta, 'Spam')(1), 'Spam(days=1)'),
+        (
+            _named(fractions.Fraction, 'Spam')(
+                10 ** (sys.get_int_max_str_digits() + 1)
+            ),
+            '<Spam with too many digits to show>',
+        ),
+    ],
+    ids=['object', 'timedelta', 'Fraction'],
+)
+def test_describe_copies_a_class_name_without_its_hooks(
+    value: object, expected: str
+) -> None:
+    """Copy a class name of a ``str`` subclass by the methods of ``str``."""
+    if PURE_PYTHON and _special.is_a(value, datetime.timedelta):
+        # The fields are properties that read the instance there.
+        expected = '<Spam object>'
+
+    assert _special.describe(value) == expected
+    assert type(_special.describe(value)) is str
