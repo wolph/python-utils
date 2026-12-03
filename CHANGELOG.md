@@ -31,7 +31,9 @@
   2024-10-27 in `Europe/Amsterdam`, which is `+01:00`, gives
   `'2024-10-27 00:00:00+01:00'` for a precision of one day, and so the
   result keeps the offset that the input was written with. A naive
-  datetime is written as before. One whose `tzinfo` gives no offset raised
+  datetime is still written without an offset. Its truncation changed
+  separately, as the entry on naive datetimes below describes.
+  One whose `tzinfo` gives no offset raised
   `TypeError` in 4.2.2 and is now written from its wall clock without an
   offset. One with a fixed offset is no longer converted either: under
   `TZ=UTC`, `format_time(datetime.datetime(2000, 1, 2, 3, 45,
