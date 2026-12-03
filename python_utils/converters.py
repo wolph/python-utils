@@ -1027,25 +1027,24 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     so hashes the class of ``value``, and compares it on a collision. A
     metaclass of the caller with ``__hash__`` or ``__eq__`` of its own runs
     its code there, which can raise anything (review CVF-R9-4 and
-    CVF-R12-02). Such a class is only asked through its bases: every base
-    whose metaclass runs no code of the caller is asked in turn, which
-    finds ``int`` for ``numbers.Integral``. A class with such a metaclass
-    that was registered with an abstract class is found in the registries,
-    see ``_registered``.
+    CVF-R12-02). Such a class is not asked at all. Its classes, read with
+    the descriptor of ``type`` and not through the metaclass (review
+    CVF-R10-05), are compared with ``class_`` by identity, which finds a
+    subclass, and with what the registries of the number classes hold,
+    which finds ``int`` for ``numbers.Integral`` and a class registered
+    with a number class, see ``_registered``. ``issubclass`` on one of its
+    bases is not called either: on a base it has not seen, ``abc.ABCMeta``
+    asks every class registered with ``class_``, whose metaclass can run
+    code of its own (review CVF-R20-03). A class registered through an
+    abstract class of the caller is not found, and neither is any
+    registration where ``abc._get_dump`` is missing.
     """
     kind: type[object] = type(value)
     if _plain_metaclass(kind):
         return issubclass(kind, class_)
 
-    # The bases are read with the descriptor of ``type``, not through the
-    # metaclass, whose attribute lookup is the caller's code (review
-    # CVF-R10-05).
-    base: type[object]
-    for base in _type_mro(kind):
-        if _plain_metaclass(base) and issubclass(base, class_):
-            return True
-
-    return _registered(_type_mro(kind), class_)
+    mro: tuple[type[object], ...] = _type_mro(kind)
+    return any(base is class_ for base in mro) or _registered(mro, class_)
 
 
 #: The reader of the registry of an abstract class.

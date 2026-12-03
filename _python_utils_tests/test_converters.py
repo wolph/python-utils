@@ -4561,6 +4561,61 @@ def test_numbers_registered_by_a_class_whose_metaclass_hooks(
     assert _METACLASS_HOOKS == []
 
 
+#: The calls of ``_CheckingMeta.__subclasscheck__`` while armed.
+_SUBCLASS_CHECKS: list[str] = []
+_SUBCLASS_CHECKS_ARMED: list[bool] = [False]
+
+
+class _CheckingMeta(type):
+    """A metaclass whose ``__subclasscheck__`` records once armed."""
+
+    def __subclasscheck__(cls, subclass: type) -> bool:
+        if _SUBCLASS_CHECKS_ARMED[0]:
+            _SUBCLASS_CHECKS.append('__subclasscheck__')
+        return type.__subclasscheck__(cls, subclass)
+
+
+class _CheckingReal(metaclass=_CheckingMeta):
+    """A class registered with ``numbers.Real`` that runs code when asked."""
+
+
+numbers.Real.register(_CheckingReal)
+
+
+def test_registration_found_before_asking_other_registered_classes() -> None:
+    """Ask no class registered with ``numbers.Real`` (CVF-R20-03).
+
+    A number whose metaclass has hooks was asked through its bases with
+    ``issubclass``, and on a base it had not seen ``abc.ABCMeta`` asked
+    every class registered with ``numbers.Real``, also one whose metaclass
+    runs ``__subclasscheck__`` of its own. The classes of the number are
+    compared by identity now, with ``numbers.Real`` and with what the
+    registries hold, so a number registered directly is found without
+    asking anything.
+    """
+
+    class FreshBase:
+        """A base that ``numbers.Real`` has not seen yet."""
+
+    class Registered(FreshBase, metaclass=_RegistryHookMeta):
+        def __float__(self) -> float:
+            return 0.5
+
+    numbers.Real.register(Registered)
+    _SUBCLASS_CHECKS.clear()
+    _REGISTRY_HOOKS.clear()
+    _SUBCLASS_CHECKS_ARMED[0] = True
+    _REGISTRY_ARMED[0] = True
+    try:
+        result: object = _remap(Registered(), 0, 1, 0, 100)
+    finally:
+        _SUBCLASS_CHECKS_ARMED[0] = False
+        _REGISTRY_ARMED[0] = False
+    assert result == 50.0
+    assert _SUBCLASS_CHECKS == []
+    assert _REGISTRY_HOOKS == []
+
+
 def _remap_armed(value: object) -> None:
     """Remap ``value`` with the hooks of ``_RegistryHookMeta`` armed."""
     _REGISTRY_HOOKS.clear()
