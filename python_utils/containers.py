@@ -61,6 +61,7 @@ Examples:
 import abc
 import collections
 import collections.abc
+import contextvars
 import itertools
 import operator
 import sys
@@ -271,6 +272,12 @@ _SCALARS: tuple[tuple[type, typing.Any], ...] = (
     (str, str.__repr__),
     (bytes, bytes.__repr__),
     (bytearray, bytearray.__repr__),
+)
+#: The lists whose write was taken back inside a write of several steps,
+#: by `id`, see `UniqueList._as_one_write`. A context variable, so that
+#: threads and tasks that write at the same time do not share it.
+_UNDONE: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar(
+    'python_utils.containers._UNDONE', default=None
 )
 #: The scalars whose length grows with the value, see `_Labeller.scalar`.
 _SEQUENCE_SCALARS: tuple[type, ...] = (str, bytes, bytearray)
@@ -2561,9 +2568,29 @@ class UniqueList(list[HT]):
             ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
         """
         self.on_duplicate = _checked_on_duplicate(on_duplicate)
-        if type(self) is not UniqueList and self._base_defines('__init__'):
-            # The `__init__` of a base can store items of its own, and the
-            # membership follows it as for any write, see `_through_base`.
+        if type(self) is not UniqueList and (
+            self._base_defines('__init__') or self._base_defines('append')
+        ):
+            self._as_one_write(lambda: self._init_through_base(args))
+            return
+
+        _LIST_INIT(self)
+        self._set = set()
+        for arg in args:
+            self.append(arg)
+
+    def _init_through_base(self, args: tuple[HT, ...]) -> None:
+        """
+        Fills the list when a list base after this class writes it.
+
+        The `__init__` of a base can store items of its own, and the
+        membership follows it as for any write, see `_through_base`.
+        Without such an `__init__` the list is emptied as by `list`.
+
+        Args:
+            args (tuple[HT, ...]): The values to append.
+        """
+        if self._base_defines('__init__'):
             # Written out, so that the call of the base is plain to see.
             before: list[HT] = _LIST_COPY(self)
             members: set[HT] = self._set
@@ -2581,6 +2608,38 @@ class UniqueList(list[HT]):
 
         for arg in args:
             self.append(arg)
+
+    def _as_one_write(self, write: collections.abc.Callable[[], None]) -> None:
+        """
+        Runs a write of several steps as one, for a list base that writes.
+
+        Each step is reconciled on its own, see `_through_base`. When the
+        membership cannot follow one of them, that step is put back, and
+        so is everything the steps before it did: the list of before the
+        first step, by position with the methods of `list`, and the
+        membership set of before. The error is raised. An error of a step
+        that the membership did follow is raised with the list as that
+        step left it, as for a single write. Used by `extend`, `+=` and
+        `__init__` when a list base after this class writes the list.
+
+        Args:
+            write (Callable[[], None]): The steps of the write.
+        """
+        before: list[HT] = _LIST_COPY(self)
+        members: set[HT] = self._set
+        saved: set[HT] = members.copy()
+        undone: set[int] = set()
+        token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
+        try:
+            write()
+        except BaseException:
+            if id(self) in undone:
+                _LIST_SETITEM(self, slice(None), before)
+                self._reinstate(members, saved)
+
+            raise
+        finally:
+            _UNDONE.reset(token)
 
     def __setstate__(self, state: typing.Any) -> None:
         """
@@ -2929,6 +2988,12 @@ class UniqueList(list[HT]):
         except BaseException as failure:
             _LIST_SETITEM(self, slice(None), before)
             self._reinstate(members, saved)
+            undone: set[int] | None = _UNDONE.get()
+            if undone is not None:
+                # The write was taken back, and so is the rest of a write
+                # of several steps around it, see `_as_one_write`.
+                undone.add(id(self))
+
             if error is None:
                 raise
 
@@ -3045,6 +3110,12 @@ class UniqueList(list[HT]):
         Args:
             values (Iterable[HT]): The values to append.
 
+        When a list base after this class writes the list and the
+        membership cannot follow it for one of the values, the list and
+        the membership of before the first value are put back, see
+        `_as_one_write`. Otherwise the values before one that failed stay,
+        as for a `list`.
+
         Raises:
             ValueError: If `on_duplicate` is set to 'raise' and a value is
                 already in the list or occurs more than once in `values`.
@@ -3056,7 +3127,20 @@ class UniqueList(list[HT]):
             if duplicates:
                 raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
-        for value in new_values:
+        if type(self) is not UniqueList and self._base_defines('append'):
+            self._as_one_write(lambda: self._append_all(new_values))
+        else:
+            self._append_all(new_values)
+
+    def _append_all(self, values: list[HT]) -> None:
+        """
+        Appends the values one by one, see `extend`.
+
+        Args:
+            values (list[HT]): The values to append.
+        """
+        value: HT
+        for value in values:
             self.append(value)
 
     # `list.__iadd__` accepts any iterable while `list.__add__` only accepts

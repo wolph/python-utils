@@ -367,6 +367,13 @@
   membership now loses the object that left the list while `pop` still
   returns what the base returned. A base whose `__init__` stores an item
   of its own left it out of the membership, and it is a member now.
+  `extend`, `+=` and the values of `__init__` are one write through such
+  a base: when the membership cannot follow the write of one value, the
+  list and the membership of before the first value are put back and the
+  error is raised. With a base whose `append` stores 4 twice,
+  `l.extend([3, 4])` on `UniqueList(1, 2)` now raises with `[1, 2]` left,
+  where the write of 4 alone was taken back and `[1, 2, 3]` stayed. 4.2.2
+  did not notice the duplicate and stored `[1, 2, 3, 4, 4]`.
   `UniqueList` now defines `reverse`, which calls `list.reverse` without
   such a base. `__setstate__`, which `pickle` and `copy` call, builds the
   membership from the stored items when the `__setstate__` of such a base
