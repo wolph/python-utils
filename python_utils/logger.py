@@ -204,7 +204,12 @@ def _is_python_function(function: object) -> bool:
     return issubclass(type(code), types.CodeType)
 
 
-def _class_attribute(kind: type, name: str) -> object:
+#: What ``_class_attribute`` gives for a name that is not defined,
+#: so that an attribute which holds ``None`` differs from it.
+_ABSENT: object = object()
+
+
+def _class_attribute(kind: type, name: str, default: object = None) -> object:
     """Return the attribute ``name`` as the namespace of a class holds it.
 
     It is looked up along the method resolution order of ``kind``, as
@@ -214,9 +219,10 @@ def _class_attribute(kind: type, name: str) -> object:
     Args:
         kind: The class.
         name: The name of the attribute, such as ``__call__``.
+        default: What to return when no class defines it.
 
     Returns:
-        The attribute, or ``None`` when no class defines it.
+        The attribute, or ``default`` when no class defines it.
     """
     order: tuple[type, ...] = type.__dict__['__mro__'].__get__(kind)
     for owner in order:
@@ -226,7 +232,7 @@ def _class_attribute(kind: type, name: str) -> object:
         if name in namespace:
             return namespace[name]
 
-    return None
+    return default
 
 
 def _runs_python_first(function: object) -> bool:
@@ -340,24 +346,56 @@ def _itself(found: object) -> object:
     return found
 
 
-#: The ``__get__`` of the descriptors that ``_raw_init`` looks through, and
-#: what each gives for the object that holds it, compared by identity, so
-#: no ``__hash__`` or ``__eq__`` of a caller runs. ``functools.partial``
-#: has a ``__get__`` from Python 3.14 on. Before that its entry holds
-#: ``None``, which ``_raw_init`` never compares, as it returns an object
-#: without a ``__get__`` first.
-_KNOWN_BINDERS: tuple[tuple[object, _Unwrap], ...] = (
-    (types.FunctionType.__dict__['__get__'], _itself),
+#: The ``__get__`` of the descriptors that ``_raw_init`` looks through, the
+#: type that the object which holds it has to be an instance of, and what
+#: the call of that object runs first. The ``__get__`` is compared by
+#: identity, so no ``__hash__`` or ``__eq__`` of a caller runs, and the
+#: type is checked as well, as a class can take the ``__get__`` of another
+#: type, whose descriptors refuse its objects (PR85-R20-INIT-BINDER-RECEIVER).
+#: ``functools.partial`` has a ``__get__`` from Python 3.14 on. Before that
+#: its entry holds ``_ABSENT``, which ``_raw_init`` never compares, as it
+#: returns an object without a ``__get__`` first.
+_KNOWN_BINDERS: tuple[tuple[object, type, _Unwrap], ...] = (
+    (types.FunctionType.__dict__['__get__'], types.FunctionType, _itself),
     (
         staticmethod.__dict__['__get__'],
+        staticmethod,
         staticmethod.__dict__['__func__'].__get__,
     ),
     (
         classmethod.__dict__['__get__'],
+        classmethod,
         classmethod.__dict__['__func__'].__get__,
     ),
-    (functools.partial.__dict__.get('__get__'), _itself),
+    (
+        functools.partial.__dict__.get('__get__', _ABSENT),
+        functools.partial,
+        _itself,
+    ),
 )
+
+
+def _known_callable(found: object) -> object | None:
+    """Return what the call of ``found`` runs first, if its type tells.
+
+    Args:
+        found: The ``__init__``.
+
+    Returns:
+        ``found`` itself when it has no ``__get__``, the function that a
+        function, ``staticmethod``, ``classmethod`` or ``functools.partial``
+        holds, or ``None`` for any other descriptor, a ``__get__`` that is
+        ``None`` included, whose ``__get__`` would have to run to find out.
+    """
+    binder: object = _class_attribute(type(found), '__get__', _ABSENT)
+    if binder is _ABSENT:
+        return found
+
+    for known, owner, unwrap in _KNOWN_BINDERS:
+        if binder is known and issubclass(type(found), owner):
+            return unwrap(found)
+
+    return None
 
 
 def _raw_init(cls: type) -> object | None:
@@ -378,15 +416,7 @@ def _raw_init(cls: type) -> object | None:
         find out.
     """
     found: object = _class_attribute(cls, '__init__')
-    binder: object = _class_attribute(type(found), '__get__')
-    if binder is None:
-        return found
-
-    for known, unwrap in _KNOWN_BINDERS:
-        if binder is known:
-            return unwrap(found)
-
-    return None
+    return _known_callable(found)
 
 
 def _create_instance(

@@ -1281,6 +1281,57 @@ def test_new_reads_no_init_descriptor_for_its_decision(mixin: type) -> None:
     assert ExitingInit.calls == []
 
 
+def python_new_of_the_class_only(kind: type[object]) -> object:
+    """A ``__new__`` in Python that takes no constructor argument."""
+    return object.__new__(kind)
+
+
+class _BorrowedBinder:
+    """An ``__init__`` descriptor that borrows the ``__get__`` of another type.
+
+    Its ``__get__`` is the one of ``staticmethod`` or ``classmethod``,
+    which refuses an object that is not of its own type, or ``None``. Its
+    ``__call__`` is written in Python, so it would count as an initialiser
+    that takes the arguments if it were called as it is.
+    """
+
+    def __call__(self, *args: object) -> None:
+        """Take any arguments."""
+
+
+@pytest.mark.parametrize('borrowed', ['staticmethod', 'classmethod', 'none'])
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_keeps_its_error_for_a_borrowed_binder(
+    mixin: type, borrowed: str
+) -> None:
+    """Keep the error of ``__new__`` for an ``__init__`` of a foreign binder.
+
+    A descriptor whose ``__get__`` is the one of ``staticmethod`` matched
+    that binder by identity, and the read of its ``__func__`` raised a
+    ``TypeError`` of its own in place of the error of the allocator. An
+    explicit ``__get__ = None`` counted as no ``__get__`` at all
+    (PR85-R20-INIT-BINDER-RECEIVER). The type of the object has to be the
+    one of the binder now, and ``None`` is a descriptor that is not known.
+    """
+    binder: object = {
+        'staticmethod': staticmethod.__dict__['__get__'],
+        'classmethod': classmethod.__dict__['__get__'],
+        'none': None,
+    }[borrowed]
+    descriptor_class: type = type(
+        '_Borrowed', (_BorrowedBinder,), {'__get__': binder}
+    )
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': descriptor_class()}
+    )
+    with pytest.raises(TypeError, match='takes 1 positional argument'):
+        child_class(2)
+
+
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
 def test_logger_lookup_reads_no_namespace_through_a_metaclass(
     mixin: type,
