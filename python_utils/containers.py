@@ -2534,21 +2534,29 @@ class UniqueList(list[HT]):
         cls, *args: typing.Any, **kwargs: typing.Any
     ) -> 'typing_extensions.Self':
         """
-        Creates the list with an empty membership set.
+        Creates the list with its membership set.
 
         `pickle` and `copy` create the list through `__new__` and refill it
         through `extend` or `append` without calling `__init__`, so the
-        membership set has to exist before `__init__` runs.
+        membership set has to exist before `__init__` runs. The `__new__`
+        of a list base after this class can store items already, and they
+        are the members then. Items that cannot all be members raise the
+        error of `_strict_members`.
 
         Args:
             *args (typing.Any): Ignored, handled by `__init__`.
             **kwargs (typing.Any): Ignored, handled by `__init__`.
 
         Returns:
-            typing_extensions.Self: The new, empty list.
+            typing_extensions.Self: The new list, empty unless a base
+                stored items.
         """
         instance: typing_extensions.Self = super().__new__(cls)
-        instance._set = set()
+        if _LIST_LEN(instance):
+            instance._set = _strict_members(_LIST_COPY(instance))
+        else:
+            instance._set = set()
+
         return instance
 
     def __init__(
