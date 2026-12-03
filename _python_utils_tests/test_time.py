@@ -5104,6 +5104,169 @@ async def test_aio_generator_timeout_detector_takes_a_future_like_as_is(
     assert elements == [7]
 
 
+class _OptedOutFuture:
+    """An awaitable of 3 whose instance opts out of its class's marker."""
+
+    _asyncio_future_blocking: types.Optional[bool] = False
+
+    def __init__(self) -> None:
+        self._asyncio_future_blocking = None
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3."""
+        yield None
+        return 3
+
+
+class _OptedInFuture:
+    """A done future of 7 whose instance sets the marker its class lacks."""
+
+    _asyncio_future_blocking: types.Optional[bool] = None
+
+    def __init__(self) -> None:
+        self._asyncio_future_blocking = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_instance_marker(
+    timeout: float,
+) -> None:
+    """Tell a future by the marker its instance holds (TIME-R20-05).
+
+    ``asyncio.isfuture`` reads ``_asyncio_future_blocking`` from the value:
+    None opts an awaitable out of the marker of its class, and a value
+    other than None makes a future of an instance whose class holds None.
+    The awaitable is awaited, and the future gives its result.
+    """
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(_OptedOutFuture())), timeout=timeout
+    )
+    if timeout < 0:
+        # A request that is no future is cancelled at once.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    else:
+        assert await asyncio.wait_for(_collect_ints(detector), timeout=5) == [
+            3
+        ]
+    future_detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(_OptedInFuture())), timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(future_detector), timeout=5
+    )
+
+    assert elements == [7]
+
+
+class _SlotFuture:
+    """A done future of 7 that keeps its marker in a slot."""
+
+    __slots__ = ('_asyncio_future_blocking',)
+
+    def __init__(self, marked: bool) -> None:
+        if marked:
+            self._asyncio_future_blocking = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3, as an awaitable."""
+        yield None
+        return 3
+
+
+class _SlottedClassFuture:
+    """A done future of 7 whose class gives the marker, without a dict."""
+
+    __slots__ = ()
+    _asyncio_future_blocking: bool = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+
+class _PropertyMarker:
+    """An awaitable whose marker is a property, which is not run."""
+
+    @property
+    def _asyncio_future_blocking(self) -> bool:
+        """Claim to be a future."""
+        raise AssertionError('property run')
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3."""
+        yield None
+        return 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('request_', 'future'),
+    [
+        (lambda: _SlotFuture(marked=True), True),
+        (lambda: _SlotFuture(marked=False), False),
+        (_SlottedClassFuture, True),
+        (_PropertyMarker, False),
+    ],
+    ids=['slot', 'empty_slot', 'no_dict', 'property'],
+)
+async def test_aio_generator_timeout_detector_reads_a_stored_marker(
+    request_: types.Callable[[], object], future: bool
+) -> None:
+    """Read the marker of a slot and of a class without running a property.
+
+    A marker in a slot is read by the slot, an empty slot is no marker, a
+    marker of a class whose instances have no ``__dict__`` is the one of
+    the class, and a property is not run, so its value is no future
+    (TIME-R20-05). A future gives its result at a negative timeout, and
+    anything else is cancelled at once.
+    """
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(request_())), timeout=-1
+    )
+    collected: types.Any = asyncio.wait_for(_collect_ints(detector), timeout=5)
+
+    if future:
+        assert await collected == [7]
+    else:
+        with pytest.raises(asyncio.TimeoutError):
+            await collected
+
+
 @pytest.mark.asyncio
 async def test_aio_generator_timeout_detector_cancels_pending_py_future() -> (
     None

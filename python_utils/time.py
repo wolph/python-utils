@@ -968,9 +968,10 @@ def _read_task(
     the future that is waited for, as `asyncio.ensure_future` returned it
     as it is to `asyncio.wait_for` in 4.2.2: a done one gives its result
     at once and a pending one is cancelled itself (TIME-FINAL-01). So is
-    any other future, whose class defines ``_asyncio_future_blocking``
-    (TIME-R14-30). Its class is told by its MRO and the namespaces in it,
-    so no ``__class__`` of the caller runs. A future of another loop than
+    any other future, whose class defines ``_asyncio_future_blocking`` and
+    whose own value of it is not None (TIME-R14-30, TIME-R20-05). Its
+    class is told by its MRO and the namespaces in it, so no ``__class__``
+    of the caller runs. A future of another loop than
     the running one raises ``ValueError`` and is left alone, as
     `asyncio.ensure_future` refused it (TIME-R11-02). A request that is
     neither a future nor can be awaited raises ``TypeError``
@@ -993,17 +994,17 @@ def _read_task(
 
     cls: type = type(awaitable)
     # A future that is no `asyncio.Future`, such as the pure Python one or
-    # one of another library, is told by the `_asyncio_future_blocking`
-    # its class defines, as `asyncio.isfuture` tells it, but read from the
-    # namespaces of the classes, so neither the future nor its
-    # `__class__` is asked (TIME-R14-30).
+    # one of another library, is told by its `_asyncio_future_blocking`, as
+    # `asyncio.isfuture` tells it, but read from the namespaces, so neither
+    # a hook of the future nor its `__class__` runs (TIME-R14-30,
+    # TIME-R20-05).
     future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
     if _special.has_base(cls, asyncio.Future):
         # The loop the Future stores, past a `get_loop` of a subclass.
         get_loop: typing.Any = vars(asyncio.Future)['get_loop']
         _check_loop(get_loop(future))
         return future
-    if _special.class_attribute(cls, '_asyncio_future_blocking') is not None:
+    if _future_marker(awaitable, cls):
         if sys.version_info < (3, 12):
             # Asked as `asyncio.ensure_future` asked it for `wait_for`
             # there, with the running loop.
@@ -1028,6 +1029,59 @@ def _read_task(
             'An asyncio.Future, a coroutine or an awaitable is required'
         )
     return asyncio.ensure_future(coroutine)
+
+
+def _future_marker(value: object, cls: type) -> bool:
+    """Tell whether a value is a future, as ``asyncio.isfuture`` tells it.
+
+    That is a value whose class has ``_asyncio_future_blocking`` and whose
+    own value of it is not None: an instance can store None to opt out of
+    a marker its class gives, and set one its class gives as None
+    (TIME-R20-05). The value is read without running a descriptor of the
+    caller: a slot by the descriptor of the slot, and any other value from
+    the namespace of the instance, or else of its class. A marker that is
+    a descriptor of another kind, such as a property, is not run, and the
+    value counts as no future.
+    """
+    import types
+
+    name: str = '_asyncio_future_blocking'
+    if not _special.type_has(cls, name):
+        return False
+    marker: typing.Any = _special.class_attribute(cls, name)
+    if type(marker) is types.MemberDescriptorType:
+        try:
+            return marker.__get__(value) is not None
+        except AttributeError:
+            # An empty slot, which `asyncio.isfuture` fails on.
+            return False
+    kind: type[object] = type(typing.cast(object, marker))
+    if _special.type_has(kind, '__set__') or _special.type_has(
+        kind, '__delete__'
+    ):
+        return False
+    namespace: dict[str, object] | None = _instance_namespace(value, cls)
+    # The methods of `dict` itself, past those of a subclass of it.
+    read: typing.Any = dict
+    if namespace is not None and read.__contains__(namespace, name):
+        marker = read.__getitem__(namespace, name)
+    return marker is not None
+
+
+def _instance_namespace(value: object, cls: type) -> dict[str, object] | None:
+    """Return the ``__dict__`` of an instance, read by its own descriptor.
+
+    The descriptor is the one ``type`` made for the class, so no property
+    of the caller runs. None for an instance without one.
+    """
+    import types
+
+    descriptor: typing.Any = _special.class_attribute(cls, '__dict__')
+    if type(descriptor) is not types.GetSetDescriptorType:
+        return None
+    # `type` stores only a dict there.
+    namespace: dict[str, object] = descriptor.__get__(value)
+    return namespace
 
 
 def _iterable_coroutine(value: object) -> bool:
