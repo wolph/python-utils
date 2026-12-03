@@ -70,6 +70,16 @@ _BOTTOM_DEPTH: int = 3
 _Method: typing.TypeAlias = typing.Literal[
     'debug', 'info', 'warning', 'error', 'critical', 'log'
 ]
+#: The level that each severity method of `loguru` passes on.
+_METHOD_LEVELS: dict[str, str] = {
+    'debug': 'DEBUG',
+    'info': 'INFO',
+    'warning': 'WARNING',
+    'error': 'ERROR',
+    'critical': 'CRITICAL',
+}
+#: The class of ``loguru.logger``, whose private state ``_rejected`` reads.
+_LOGGER_CLASS: type = type(loguru.logger)
 
 
 def _render(
@@ -175,7 +185,7 @@ def _extra_pairs(extra: object) -> list[tuple[str, object]]:
     for key, value in list(mapping.items()):
         if not issubclass(type(key), str):
             raise TypeError(f'extra key {shown(key)} is not a str')
-        # The stored text, so the check of `_bind_extra` and `bind` see the
+        # The stored text, so the check of `_bind_values` and `bind` see the
         # same name and no `__hash__` or `__eq__` of a `str` subclass runs.
         # A plain `str` is that text already.
         text: typing.Any = key
@@ -185,10 +195,10 @@ def _extra_pairs(extra: object) -> list[tuple[str, object]]:
     return pairs
 
 
-def _bind_extra(
+def _bind_values(
     target: loguru.Logger, pairs: list[tuple[str, object]]
-) -> loguru.Logger:
-    """Return ``target`` with ``pairs`` bound to its records.
+) -> tuple[collections.abc.Callable[..., loguru.Logger], dict[str, object]]:
+    """Return the ``bind`` of ``target`` and the values to bind with it.
 
     ``bind`` puts the values into the record before any patcher runs, so a
     patcher of the core or of ``target`` sees every one of them and can
@@ -201,7 +211,8 @@ def _bind_extra(
         pairs: The entries of ``extra`` from ``_extra_pairs``.
 
     Returns:
-        A logger for this one call.
+        The ``bind`` method, looked up once, and the keyword arguments for
+        it. ``bind(**values)`` is the logger for this one call.
 
     Raises:
         TypeError: When a key is the name of a parameter of ``bind``,
@@ -219,7 +230,44 @@ def _bind_extra(
             )
         values[name] = value
 
-    return bind(**values)
+    return bind, values
+
+
+def _rejected(target: object, level: int | str) -> bool:
+    """Return whether `loguru` drops a record of ``level`` before building it.
+
+    These are the first checks of ``Logger._log`` in `loguru`: no sink at
+    all, or a level below the lowest level of every sink. `loguru` returns
+    from them without looking at the message, its arguments, the options
+    or the bound values, so a translated call that they reject needs no
+    ``bind()`` and no ``opt()`` either.
+
+    The checks read private attributes of `loguru`, so they are made only
+    for a logger of the exact class of ``loguru.logger``. A level that
+    `loguru` has not seen yet is left to `loguru`, which checks it and
+    remembers it. Any other shape of those attributes counts as not
+    rejected, and the call takes the full path.
+
+    Args:
+        target: The logger of the class.
+        level: The level that the `loguru` method passes on: the name of
+            the level of a severity method, or the level of ``log``.
+
+    Returns:
+        ``True`` only when `loguru` would drop the record unseen.
+    """
+    if type(target) is not _LOGGER_CLASS:
+        return False
+
+    logger: typing.Any = target
+    try:
+        core: typing.Any = logger._core
+        if not core.handlers:
+            return True
+        number: typing.Any = core.levels_lookup[level][2]
+        return bool(number < core.min_level)
+    except (AttributeError, KeyError, TypeError, IndexError):
+        return False
 
 
 def _is_forwarded(
@@ -733,8 +781,21 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 record is emitted, or when a key of ``extra`` is the name
                 of a parameter of ``bind``.
         """
+        bind: collections.abc.Callable[..., loguru.Logger] | None = None
+        values: dict[str, object] = {}
         if pairs:
-            target = _bind_extra(target, pairs)
+            bind, values = _bind_values(target, pairs)
+
+        # A record that `loguru` drops before it builds one needs no
+        # `bind()` and no `opt()`, which cost more than the rest of the
+        # call. The checks above still run, so the same errors are raised.
+        if _rejected(target, level[0] if level else _METHOD_LEVELS[method]):
+            # The truth value of `exc_info` is read on every path.
+            _: object = exc_info or None
+            return
+
+        if bind is not None:
+            target = bind(**values)
 
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):
