@@ -43,6 +43,25 @@ def _is(value: typing.Any, cls: typing.Any) -> bool:
     return issubclass(type(value), cls)
 
 
+_T = typing.TypeVar('_T')
+
+
+def is_a(
+    value: object, cls: type[_T] | tuple[type[_T], ...]
+) -> typing.TypeGuard[_T]:
+    """Tell whether a value is an instance of a class, by its type alone.
+
+    ``isinstance`` asks a value for its ``__class__`` when its type is no
+    subclass of ``cls``, and believes the answer, so a ``__class__``
+    property of the caller runs in the check and can pass a value off as
+    another type. Here the type is asked nothing.
+
+    >>> is_a(True, int), is_a(1, (str, bytes))
+    (True, False)
+    """
+    return issubclass(type(value), cls)
+
+
 def type_label(value: typing.Any) -> str:
     """Return the label of a value that is shown by its type alone.
 

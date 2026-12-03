@@ -70,7 +70,7 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
     is read by the days, seconds and microseconds it stores.
     """
     if type(delta) is not _TIMEDELTA:
-        if not isinstance(delta, datetime.timedelta):
+        if not _special.is_a(delta, datetime.timedelta):
             raise TypeError(
                 'delta must be a timedelta, not '
                 f'{_special.describe_class(delta)}: '
@@ -105,9 +105,14 @@ def delta_to_seconds(interval: _aliases.delta_type) -> _aliases.Number:
         ...
     TypeError: Unknown type ...
     """
-    if isinstance(interval, datetime.timedelta):
+    # The common plain values first, before the checks by class.
+    if type(interval) is datetime.timedelta:
         return timedelta_to_seconds(interval)
-    elif isinstance(interval, (int, float)):
+    elif type(interval) is float or type(interval) is int:
+        return interval
+    elif _special.is_a(interval, datetime.timedelta):
+        return timedelta_to_seconds(interval)
+    elif _special.is_a(interval, (int, float)):
         return interval
     else:
         raise TypeError(
@@ -392,7 +397,7 @@ def _truncate_wall_clock(
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
     if (
-        isinstance(remainder, datetime.timedelta)
+        _special.is_a(remainder, datetime.timedelta)
         and _subtracts_as(datetime.datetime, timestamp, remainder)
         and _plain_timedelta(remainder)
         > datetime.datetime.__sub__(wall_clock, datetime.datetime.min)
@@ -415,7 +420,7 @@ def _truncate_wall_clock(
 
 def _check_precision(precision: datetime.timedelta) -> None:
     """Raise for a precision that is not a positive timedelta."""
-    if not isinstance(precision, datetime.timedelta):
+    if not _special.is_a(precision, datetime.timedelta):
         raise TypeError(
             'precision must be a timedelta, not '
             f'{_special.describe_class(precision)}: '
@@ -443,7 +448,7 @@ def _truncate_timedelta(
     remainder: datetime.timedelta = delta % precision
     # Only a timedelta above zero can take `delta` below the smallest one.
     # A `%` of a subclass can give anything, which is subtracted as it is.
-    if isinstance(remainder, datetime.timedelta) and _subtracts_as(
+    if _special.is_a(remainder, datetime.timedelta) and _subtracts_as(
         datetime.timedelta, delta, remainder
     ):
         plain_remainder: datetime.timedelta = _plain_timedelta(remainder)
@@ -521,16 +526,13 @@ def format_time(
     if precision is not _ONE_SECOND:
         _check_precision(precision)
 
-    if isinstance(timestamp, str):
-        timestamp = float(timestamp)
-
-    if isinstance(timestamp, (int, float)):
-        try:
-            timestamp = datetime.timedelta(seconds=timestamp)
-        except (OverflowError, ValueError):
-            # Too large for a timedelta, or not a number at all: nan raises
-            # a ValueError where infinity raises an OverflowError.
-            timestamp = None
+    # The common plain values first, before the checks by class.
+    if type(timestamp) is float or type(timestamp) is int:
+        timestamp = _seconds_to_timedelta(timestamp)
+    elif type(timestamp) is datetime.datetime:
+        return str(_truncate_wall_clock(timestamp, precision))
+    elif type(timestamp) is not datetime.timedelta and timestamp is not None:
+        timestamp = _number_to_timedelta(timestamp)
 
     # Truncate the number to the given precision. A timedelta counts in
     # whole microseconds, which keeps the modulo exact. In float seconds
@@ -543,12 +545,38 @@ def format_time(
             return str(timestamp - timestamp % precision)
         except OverflowError:
             return str(_TIMEDELTA.min)
-    elif isinstance(timestamp, datetime.timedelta):
+    elif _special.is_a(timestamp, datetime.timedelta):
         return str(_truncate_timedelta(timestamp, precision))
     elif timestamp is None:
         return '--:--:--'
     else:
         return _format_date(timestamp, precision)
+
+
+def _number_to_timedelta(timestamp: typing.Any) -> typing.Any:
+    """Return a number of seconds, or its text, as a timedelta.
+
+    None for a number out of the timedelta range, and nan. Any other value
+    is returned as it is.
+    """
+    if _special.is_a(timestamp, str):
+        timestamp = float(timestamp)
+    elif not _special.is_a(timestamp, (int, float)):
+        return timestamp
+    return _seconds_to_timedelta(timestamp)
+
+
+def _seconds_to_timedelta(seconds: float) -> datetime.timedelta | None:
+    """Return a number of seconds as a timedelta.
+
+    None for a number out of the timedelta range, and for nan.
+    """
+    try:
+        return datetime.timedelta(seconds=seconds)
+    except (OverflowError, ValueError):
+        # Too large for a timedelta, or not a number at all: nan raises a
+        # ValueError where infinity raises an OverflowError.
+        return None
 
 
 def _format_date(timestamp: object, precision: datetime.timedelta) -> str:
@@ -557,9 +585,9 @@ def _format_date(timestamp: object, precision: datetime.timedelta) -> str:
     Raises:
         TypeError: If ``timestamp`` is neither.
     """
-    if isinstance(timestamp, datetime.datetime):
+    if _special.is_a(timestamp, datetime.datetime):
         return str(_truncate_wall_clock(timestamp, precision))
-    elif isinstance(timestamp, datetime.date):
+    elif _special.is_a(timestamp, datetime.date):
         return str(timestamp)
     else:
         raise TypeError(
@@ -973,7 +1001,7 @@ async def aio_generator_timeout_detector(
                 )
                 # A coroutine function hands back something to await, a
                 # plain function has already done its work by now.
-                if isinstance(result, collections.abc.Awaitable):
+                if _special.is_a(result, collections.abc.Awaitable):
                     await result
             break
 

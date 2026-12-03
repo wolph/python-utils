@@ -34,14 +34,14 @@ def _is_finite(value: typing.Any) -> bool:
     ``is_finite`` or ordering of a subclass says.
     """
     value = _special.plain_number(value)
-    if isinstance(value, int):
+    if _special.is_a(value, int):
         # An int is always finite, and it can be too large for `isfinite`.
         return True
-    if isinstance(value, decimal.Decimal):
+    if _special.is_a(value, decimal.Decimal):
         # Asked without a float in between: `Decimal('1e400')` is finite
         # where its float is infinity, and a signalling nan has no float.
         return decimal.Decimal.is_finite(value)
-    if isinstance(value, complex):
+    if _special.is_a(value, complex):
         # Finite only when both parts are: `complex(inf, 0)` is infinite.
         # The float check refuses a complex number with `TypeError`.
         return math.isfinite(value.real) and math.isfinite(value.imag)
@@ -176,9 +176,9 @@ def _exact_fraction(value: typing.Any) -> typing.Any:
     # Imported lazily, only a count with a float needs it.
     import fractions
 
-    if isinstance(value, float):
+    if _special.is_a(value, float):
         return fractions.Fraction(*float.as_integer_ratio(value))
-    if isinstance(value, int):
+    if _special.is_a(value, int):
         return fractions.Fraction(*int.as_integer_ratio(value))
     return fractions.Fraction(value)
 
@@ -198,12 +198,12 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
     # Imported lazily, only a count with a float needs it.
     import fractions
 
-    if isinstance(stop, (fractions.Fraction, decimal.Decimal)):
+    if _special.is_a(stop, (fractions.Fraction, decimal.Decimal)):
         return stop
-    if isinstance(stop, float) and not math.isfinite(float.__float__(stop)):
+    if _special.is_a(stop, float) and not math.isfinite(float.__float__(stop)):
         # Infinity has no ratio, and a plain one compares with a Fraction.
         return float.__float__(stop)
-    if isinstance(stop, (int, float)):
+    if _special.is_a(stop, (int, float)):
         return _exact_fraction(stop)
     return None
 
@@ -355,9 +355,9 @@ def _decimal_item(
     # The types that `Context.fma` takes and computes the way `+` and `*`
     # do. A subclass of one of them gets here only when it inherits its
     # sums and products, so it is computed the same way.
-    if isinstance(start, (int, decimal.Decimal)) and isinstance(
-        step, (int, decimal.Decimal)
-    ):
+    if (
+        _special.is_a(start, int) or _special.is_a(start, decimal.Decimal)
+    ) and (_special.is_a(step, int) or _special.is_a(step, decimal.Decimal)):
         return context.fma(index, step, start)
     with decimal.localcontext(_wide_context(context)):
         return start + index * step
@@ -399,12 +399,12 @@ def _decimal_digits(value: typing.Any) -> tuple[int, int] | None:
         are not asked.
     """
     value = _special.plain_number(value)
-    if isinstance(value, decimal.Decimal):
+    if _special.is_a(value, decimal.Decimal):
         if not value.is_finite():
             return None
         exponent: int = typing.cast(int, value.as_tuple().exponent)
         return value.adjusted(), exponent
-    if isinstance(value, int):
+    if _special.is_a(value, int):
         # log10(2) is just below 0.30103, so this is never too small.
         return value.bit_length() * 30103 // 100000, 0
     return None
@@ -578,7 +578,7 @@ def _has_builtin_arithmetic(value: object) -> bool:
     # A float converts exactly whatever arithmetic its class defines, so a
     # float subclass such as `numpy.float64` keeps the exact float count,
     # which ends where adding the step to a large float changes nothing.
-    if isinstance(value, float):
+    if _special.is_a(value, float):
         return True
     # Imported lazily, only a number of another type needs it.
     import fractions
@@ -586,7 +586,7 @@ def _has_builtin_arithmetic(value: object) -> bool:
     cls: type[object] = type(value)
     base: type
     for base in (*_BUILTIN_NUMBERS, fractions.Fraction):
-        if isinstance(value, base):
+        if _special.is_a(value, base):
             return all(
                 getattr(cls, name) is getattr(base, name)
                 for name in _ARITHMETIC
@@ -616,9 +616,9 @@ def _count(
     descending: bool = _descending(step, stop)
     if not arithmetic:
         return _additive_count(start, step, stop, descending)
-    if isinstance(start, int) and isinstance(step, int):
+    if _special.is_a(start, int) and _special.is_a(step, int):
         return _additive_count(start, step, stop, descending)
-    if isinstance(start, complex) or isinstance(step, complex):
+    if _special.is_a(start, complex) or _special.is_a(step, complex):
         # Counted as `itertools.count` counts it, once both parts of `start`
         # and `step` are known to be finite. The product of the formula
         # leaves the float range where the sum does not: `2 * step` is
@@ -630,7 +630,9 @@ def _count(
     plain_start: typing.Any = _special.plain_number(start)
     plain_step: typing.Any = _special.plain_number(step)
     values: collections.abc.Iterator[typing.Any]
-    if isinstance(start, decimal.Decimal) or isinstance(step, decimal.Decimal):
+    if _special.is_a(start, decimal.Decimal) or _special.is_a(
+        step, decimal.Decimal
+    ):
         values = _decimal_count(plain_start, plain_step, stop, descending)
     else:
         values = _generic_count(plain_start, plain_step, stop, descending)
@@ -651,9 +653,9 @@ def _counts_in_floats(start: typing.Any, step: typing.Any) -> bool:
 
     exact: tuple[type, ...] = (int, float, fractions.Fraction)
     return (
-        (isinstance(start, float) or isinstance(step, float))
-        and isinstance(start, exact)
-        and isinstance(step, exact)
+        (_special.is_a(start, float) or _special.is_a(step, float))
+        and _special.is_a(start, exact)
+        and _special.is_a(step, exact)
     )
 
 
