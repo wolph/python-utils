@@ -95,13 +95,17 @@
 - Scale an `int` beyond the float range in `scale_1024`. The int is divided
   with int true division instead of being converted to `float` first.
   `scale_1024(2**1024, 200)` raised `OverflowError` in 4.2.2 and now returns
-  `(16.0, 102)`. Ints inside the float range give the result they gave.
+  `(16.0, 102)`. Ints inside the float range give the result they gave, and
+  an int whose quotient is beyond it still raises `OverflowError`.
 - Choose the prefix in `scale_1024` exactly for every `numbers.Integral`,
   not only for `int`. `scale_1024(numpy.int64(2**60 - 1), 9)` returned
   `(1.0, 6)` in 4.2.2 and now returns `(1024.0, 5)`, as the equal `int` does.
 - Give `scale_1024` one outcome for infinity, nan and numbers that round to
   zero. A number that is not a `numbers.Integral` is converted to `float`
-  once, and a number too large for a float counts as infinity. A number with
+  once, and such a number too large for a float counts as infinity. A
+  `numbers.Integral` is divided exactly first, and one whose quotient is
+  still beyond the float range raises `OverflowError`, as in 4.2.2:
+  `scale_1024(2**2000, 9)`. A number with
   `__index__` but without `__float__` is read as the int that `__index__`
   returns, which also gives the sign of one beyond the float range. Such a
   number without comparisons raised `TypeError` in 4.2.2 and now scales. So

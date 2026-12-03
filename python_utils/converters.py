@@ -785,9 +785,11 @@ def scale_1024(
     Every ``numbers.Integral`` counts as an integer input, which includes the
     integer scalars of numpy. Any other number is converted to ``float``
     first. Infinity takes the largest prefix, a positive number that rounds
-    to ``0.0`` is not scaled, and nan raises ``ValueError``. A number too
-    large for a ``float`` counts as infinity with its sign, which the int of
-    its ``__index__`` gives where it has one, and ``<=`` otherwise. A
+    to ``0.0`` is not scaled, and nan raises ``ValueError``. Such a number
+    too large for a ``float`` counts as infinity with its sign, which the
+    int of its ``__index__`` gives where it has one, and ``<=`` otherwise.
+    An integer input is divided exactly first, and one whose quotient is
+    still beyond the float range raises ``OverflowError``, as in 4.2.2. A
     subclass of ``Decimal`` is read as the plain ``Decimal`` it holds:
 
     >>> scale_1024(float('inf'), 9)
