@@ -21,46 +21,48 @@
   iteration as well. They now return `None`, because the lazy value cast
   skips a stored `None`. This also changes `LazyCastedDict(None, str)`, which
   returned `'None'` for a stored `None` and now returns `None`.
-- Cast in every read of a `LazyCastedDict`, as `d[key]` and `d.get(key)`
-  already did. With `d = LazyCastedDict(int, int)` holding `'1': '10'`,
-  `d.pop(1)`, `d.popitem()` and `d.setdefault('1', '99')` returned the raw
-  `'10'` in 4.2.2 and now return `10`, or `(1, 10)` for `popitem`. The key
-  of `in`, `del` and `pop` is cast like the key of an indexed read: `'1' in d`
-  was `False` and is now `True`, and `del d['1']` and `d.pop('1')` raised
-  `KeyError` and now remove the item. A key that the key cast rejects with
-  a `TypeError`, a `ValueError` or an `ArithmeticError` is missing, so
-  `'spam' in d` stays `False` and `del d['spam']` stays a `KeyError`. Such a
+- Cast in every read of a `LazyCastedDict`, as `d[key]` and `d.get(key)` already
+  did. With `d = LazyCastedDict(int, int)` holding `'1': '10'`, `d.pop(1)`,
+  `d.popitem()` and `d.setdefault('1', '99')` returned the raw `'10'` in 4.2.2
+  and now return `10`, or `(1, 10)` for `popitem`. The key of `in`, `del` and
+  `pop` is cast like the key of an indexed read: `'1' in d` was `False` and is
+  now `True`, and `del d['1']` and `d.pop('1')` raised `KeyError` and now remove
+  the item. A dict base after `LazyCastedDict` with a `__contains__` of its own
+  gets the cast key, as its `__setitem__` did in 4.2.2, where `in` handed it the
+  key as it was given, and a `__delitem__`, `pop` or `popitem` of such a base is
+  not called: the item is removed by `dict` itself. A key that the key cast
+  rejects with a `TypeError`, a `ValueError` or an `ArithmeticError` is missing,
+  so `'spam' in d` stays `False` and `del d['spam']` stays a `KeyError`. Such a
   key is no longer looked up as it is, in `get` either. With
-  `d = LazyCastedDict(lambda key: int(key, 10), int)` holding `'1': '10'`,
-  the cast rejects the stored key `1` itself: `1 in d` was `True` and is now
+  `d = LazyCastedDict(lambda key: int(key, 10), int)` holding `'1': '10'`, the
+  cast rejects the stored key `1` itself: `1 in d` was `True` and is now
   `False`, `d.get(1)` returned the raw `'10'` and now returns `None`, and
   `del d[1]` and `d.pop(1)` removed the item and now raise `KeyError`. A
   rejected key that cannot be hashed is missing as well: `[1] in d` and
-  `d.get([1])` raised `TypeError` and are now `False` and `None`. `del`
-  and `pop` remove the item with a single `dict.pop`, which hashes the cast
-  key once, as the `del` and `pop` of 4.2.2 did. `popitem` removes the last
-  item with `dict.popitem`, as 4.2.2 did, so the key is not hashed and a
-  key that can no longer be hashed goes like any other. `pop` and
-  `popitem` cast the value after the item is removed, and what the cast
-  stores in the dictionary stays. A value cast that raises puts the item
-  back with `dict.setdefault` and passes its error on. The item is then
-  the last one, after any entry that the cast added, and `pop` puts it
-  back under the key it was given after the key cast, which can be another
-  object than the stored key: with `d = LazyCastedDict(None, int)` holding
-  `1: 'bad'`, `d.pop(1.0)` raises `ValueError` and leaves the key `1.0`. A
-  value that the cast stored under the same key itself stays. Putting the
-  item back hashes the key, so a key whose `__hash__` raises at that point
-  is lost, because a `dict` cannot store an item without hashing its key.
-  The error of the cast is raised in that case as well, with the error of
-  the `__hash__` as its context.
-  `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
-  returned it. It now raises the `ValueError` of the value cast and stores
-  nothing. A value that a cast stores under the missing key itself is kept
-  and returned by `setdefault`, for a `CastedDict` as well. A dict base after
-  the class with a `__contains__`, `__getitem__`, `__setitem__` or
-  `setdefault` of its own gets the calls of 4.2.2 with the cast key, and not
-  its `setdefault`, so a base whose `__setitem__` refuses a negative value
-  still refuses `setdefault('1', '-2')` on a `CastedDict(int, int)`.
+  `d.get([1])` raised `TypeError` and are now `False` and `None`. `del` and
+  `pop` remove the item with a single `dict.pop`, which hashes the cast key
+  once, as the `del` and `pop` of 4.2.2 did. `popitem` removes the last item
+  with `dict.popitem`, as 4.2.2 did, so the key is not hashed and a key that can
+  no longer be hashed goes like any other. `pop` and `popitem` cast the value
+  after the item is removed, and what the cast stores in the dictionary stays. A
+  value cast that raises puts the item back with `dict.setdefault` and passes
+  its error on. The item is then the last one, after any entry that the cast
+  added, and `pop` puts it back under the key it was given after the key cast,
+  which can be another object than the stored key: with
+  `d = LazyCastedDict(None, int)` holding `1: 'bad'`, `d.pop(1.0)` raises
+  `ValueError` and leaves the key `1.0`. A value that the cast stored under the
+  same key itself stays. Putting the item back hashes the key, so a key whose
+  `__hash__` raises at that point is lost, because a `dict` cannot store an item
+  without hashing its key. The error of the cast is raised in that case as well,
+  with the error of the `__hash__` as its context.
+  `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and returned
+  it. It now raises the `ValueError` of the value cast and stores nothing. A
+  value that a cast stores under the missing key itself is kept and returned by
+  `setdefault`, for a `CastedDict` as well. A dict base after the class with a
+  `__contains__`, `__getitem__`, `__setitem__` or `setdefault` of its own gets
+  the calls of 4.2.2 with the cast key, and not its `setdefault`, so a base
+  whose `__setitem__` refuses a negative value still refuses
+  `setdefault('1', '-2')` on a `CastedDict(int, int)`.
 - Return a casted dict from `copy()` and `|` on a `CastedDict` and a
   `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in 4.2.2,
   which no longer cast what was stored in it afterwards. Both now return the
@@ -372,12 +374,14 @@
   list order, and the error of a comparison is raised only when that search
   meets it, as `list.remove` raises it, with the list untouched: when the value
   itself is stored before the item whose comparison raises, it is found by
-  identity and removed, as in 4.2.2. A value the membership does not hold, one
-  that cannot be hashed or equals an item of another hash, is searched item by
-  item as well. A list base after `UniqueList` with a `pop` of its own decides
-  which item `pop` removes: it gets the index object as it was given and the
-  item it returns leaves the membership, as in 4.2.2. That item is hashed after
-  the write, because it is not known before.
+  identity and removed, as in 4.2.2. A comparison may run in both searches, so
+  an `__eq__` that answers otherwise for the same pair the second time is not
+  supported, as for writes. A value the membership does not hold, one that
+  cannot be hashed or equals an item of another hash, is searched item by item
+  as well. A list base after `UniqueList` with a `pop` of its own decides which
+  item `pop` removes: it gets the index object as it was given and the item it
+  returns leaves the membership, as in 4.2.2. That item is hashed after the
+  write, because it is not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that, `l[index] = 9`
