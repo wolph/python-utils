@@ -2843,17 +2843,19 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             # not called for one.
             cast: typing.Any = self._key_cast
             kind: type = type(key)
-            if cast is None or (kind is cast and (kind is int or kind is str)):
+            if kind is cast and (kind is int or kind is str):
                 found: bool = _DICT_CONTAINS(self, key)
                 return found
 
-            try:
-                key = cast(key)
-            except (TypeError, ValueError, ArithmeticError):
-                return False
+            if cast is not None:
+                try:
+                    key = cast(key)
+                except (TypeError, ValueError, ArithmeticError):
+                    return False
 
-            cast_found: bool = _DICT_CONTAINS(self, key)
-            return cast_found
+            # `_cast_lookup_key` answers `_MISSING` for a rejected key, so
+            # that object is missing whichever way it arrives.
+            return key is not _MISSING and _DICT_CONTAINS(self, key)
 
         lookup: typing.Any = self._cast_lookup_key(key)
         return lookup is not _MISSING and super().__contains__(lookup)
@@ -3018,6 +3020,10 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
                     key = key_cast(key)
                 except (TypeError, ValueError, ArithmeticError):
                     return default
+
+            # As in `__contains__`, `_MISSING` is a missing key.
+            if key is _MISSING:
+                return default
 
             stored: typing.Any = _DICT_GET(self, key, _MISSING)
             if stored is _MISSING:
