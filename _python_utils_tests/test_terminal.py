@@ -498,7 +498,8 @@ def assert_pipes_closed(fake: FakeTerminal) -> None:
 def test_terminal_on_stdout(fake: FakeTerminal) -> None:
     """Report the terminal on standard output, minus one column."""
     fake.stdout = (132, 50)
-    assert terminal.get_terminal_size() == (131, 50)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (131, 50)
     assert fake.tput_calls == []
 
 
@@ -517,14 +518,16 @@ def test_terminal_with_redirected_stdout(
     for descriptor in descriptors:
         fake.descriptors[descriptor] = (50, 132)
 
-    assert terminal.get_terminal_size() == (131, 50)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (131, 50)
     assert fake.tput_calls == []
 
 
 def test_controlling_terminal(fake: FakeTerminal) -> None:
     """Measure the controlling terminal when every stream is redirected."""
     fake.controlling = (50, 132)
-    assert terminal.get_terminal_size() == (131, 50)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (131, 50)
     assert fake.descriptors == {}
 
 
@@ -535,7 +538,8 @@ def test_no_terminal_gives_the_default(fake: FakeTerminal) -> None:
     so asking it would turn the default width of 79 into 80.
     """
     fake.tput = (b'80\n', b'24\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.tput_calls == []
 
 
@@ -551,12 +555,14 @@ def test_tput_where_the_ioctl_does_not_exist(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (100, 40)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (100, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     assert [process.timeouts for process in fake.processes] == [[1.0], [1.0]]
 
     fake.tput = None
-    assert terminal.get_terminal_size() == (79, 24)
+    reported = terminal.get_terminal_size()
+    assert reported == (79, 24)
 
 
 @pytest.mark.parametrize('ttys', [(), (0,), (1,), (2,), (0, 1, 2)], ids=str)
@@ -575,10 +581,12 @@ def test_tput_needs_a_stream_that_is_a_terminal(
     fake.ttys = set(ttys)
     fake.tput = (b'100\n', b'40\n')
     if ttys:
-        assert terminal.get_terminal_size() == (100, 40)
+        reported: tuple[int, int] = terminal.get_terminal_size()
+        assert reported == (100, 40)
         assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     else:
-        assert terminal.get_terminal_size() == (79, 24)
+        reported = terminal.get_terminal_size()
+        assert reported == (79, 24)
         assert fake.tput_calls == []
 
 
@@ -597,7 +605,8 @@ def test_tput_for_a_terminal_behind_pipes(
     monkeypatch.setitem(sys.modules, 'termios', None)
     monkeypatch.setenv('TERM', term)
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (100, 40)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (100, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     assert [process.timeouts for process in fake.processes] == [[1.0], [1.0]]
 
@@ -618,7 +627,8 @@ def test_tput_stays_unused_for_pipes_without_term(
         monkeypatch.setenv('TERM', term)
 
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.tput_calls == []
 
 
@@ -631,7 +641,8 @@ def test_tput_that_hangs_behind_pipes_is_given_up(
     monkeypatch.setenv('TERM', 'xterm')
     fake.tput = (b'100\n', b'40\n')
     fake.tput_hangs = 1
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     (process,) = fake.processes
     assert process.killed
     assert process.timeouts == [1.0, 1.0]
@@ -668,7 +679,8 @@ def test_tput_answers_through_a_pipe(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (100, 40)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (100, 40)
     assert len(fake.processes) == 2
     assert all(
         (descriptor >= MemoryPipes.FIRST) == (control_pipes == 'memory')
@@ -720,7 +732,8 @@ def test_tput_in_the_working_directory_is_never_started(
     fake.tput = (b'100\n', b'40\n')
     find_tput: typing.Any = vars(terminal)['_find_tput']
     assert find_tput() is None
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.tput_calls == []
 
 
@@ -765,7 +778,8 @@ def test_tput_is_started_by_its_absolute_path(
     fake.tput = (b'100\n', b'40\n')
     find_tput: typing.Any = vars(terminal)['_find_tput']
     assert find_tput() == fake.tput_path
-    assert terminal.get_terminal_size() == (100, 40)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (100, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     assert [process.command[0] for process in fake.processes] == [
         fake.tput_path,
@@ -910,7 +924,8 @@ def test_tput_output_is_read_up_to_a_limit(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (output, b'40\n')
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
     assert_pipes_closed(fake)
 
 
@@ -928,7 +943,8 @@ def test_tput_with_an_error_status_is_no_answer(
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
     fake.tput_status = status
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     (process,) = fake.processes
     assert process.timeouts == [1.0]
     assert not process.killed
@@ -950,7 +966,8 @@ def test_tput_that_hangs_is_reaped_and_its_pipe_closed(
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
     fake.tput_hangs = hangs
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     (process,) = fake.processes
     assert process.killed
     assert process.timeouts == [1.0, 1.0]
@@ -966,7 +983,8 @@ def test_tput_stays_unused_where_the_ioctl_exists(
     monkeypatch.setenv('TERM', 'xterm')
     fake.ttys = {0, 1, 2}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.tput_calls == []
 
 
@@ -985,7 +1003,8 @@ def test_tput_that_hangs_is_given_up(
     fake.ttys = {1}
     fake.tput = (b'100\n', b'40\n')
     fake.tput_hangs = hangs
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.tput_calls == [['tput', 'cols']]
     (process,) = fake.processes
     assert process.killed
@@ -1081,7 +1100,8 @@ def test_capture_does_not_wait_for_a_descendant(
     pid_file: pathlib.Path = tmp_path / 'descendant.pid'
     started: float = time.monotonic()
     try:
-        assert capture(DESCENDANT, str(pid_file)) == b'132\n'
+        captured: bytes = capture(DESCENDANT, str(pid_file))
+        assert captured == b'132\n'
         assert time.monotonic() - started < REAL_TIMEOUT / 2
     finally:
         os.kill(int(pid_file.read_text()), signal.SIGTERM)
@@ -1115,7 +1135,8 @@ def test_capture_of_a_real_helper(
         monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
 
     if isinstance(expected, bytes):
-        assert capture(code) == expected
+        captured: bytes = capture(code)
+        assert captured == expected
     else:
         with pytest.raises(expected):
             capture(code)
@@ -1142,7 +1163,8 @@ def test_tput_whose_reader_does_not_start(
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     (process,) = fake.processes
     assert process.killed
     assert process.timeouts == [1.0]
@@ -1193,7 +1215,8 @@ def test_tput_whose_reader_cannot_be_made(
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.processes == []
     assert_pipes_closed(fake)
 
@@ -1219,7 +1242,8 @@ def test_tput_whose_reading_fails_to_end(
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     (process,) = fake.processes
     assert not process.killed
     assert_pipes_closed(fake)
@@ -1264,7 +1288,8 @@ def test_tput_whose_reader_fails_to_finish(
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = answers
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     deadline: float = time.monotonic() + REAL_TIMEOUT
     while not all(
         descriptor in fake.closed
@@ -1311,7 +1336,8 @@ def test_tput_whose_output_does_not_end(
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     (process,) = fake.processes
     assert not process.killed
     deadline: float = time.monotonic() + REAL_TIMEOUT
@@ -1346,7 +1372,8 @@ def test_pipe_reader_keeps_the_limit_and_drains_the_rest() -> None:
     reader, writer = pipe_reader(4, True)
     reader.start(lambda: killed.append(True))
     os.write(writer, b'12345' * 100_000)
-    assert reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert finished
     os.close(writer)
     assert bytes(reader.data) == b'1234'
     assert reader.overflow
@@ -1381,7 +1408,8 @@ def test_pipe_reader_finds_a_token_across_reads(split: int) -> None:
     reader.thread.join(REAL_TIMEOUT)
     assert reader.done
     assert bytes(reader.data) == b'13' + token[:1] + b'2'
-    assert reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert finished
     os.close(writer)
 
 
@@ -1392,7 +1420,8 @@ def test_pipe_reader_that_never_started(shared: bool) -> None:
     The control pipe is closed as well (R9-PIPE-01).
     """
     reader, writer = pipe_reader(64, shared)
-    assert not reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert not finished
     os.close(writer)
     descriptors: list[int] = [reader.descriptor]
     if not shared:
@@ -1413,7 +1442,8 @@ def test_pipe_reader_that_is_given_up() -> None:
     reader, writer = pipe_reader(64, True)
     other_reader, other_writer = os.pipe()
     reader.start(lambda: None)
-    assert not reader.finish(other_writer)
+    finished: bool = reader.finish(other_writer)
+    assert not finished
     assert reader.abandoned
     os.close(other_writer)
     os.close(other_reader)
@@ -1432,7 +1462,8 @@ def test_pipe_reader_that_fails() -> None:
     reader.start(lambda: None)
     reader.thread.join(REAL_TIMEOUT)
     assert reader.failed
-    assert not reader.finish(writer_end)
+    finished: bool = reader.finish(writer_end)
+    assert not finished
     os.close(reader_end)
 
 
@@ -1502,7 +1533,8 @@ def test_capture_of_a_helper_that_writes_and_exits(
     use_mode(monkeypatch, shared)
     monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
     code: str = f'import sys; sys.stdout.buffer.write({output!r})'
-    assert capture(code) == output
+    captured: bytes = capture(code)
+    assert captured == output
 
 
 def test_capture_does_not_wait_for_a_descendant_on_a_shared_pipe(
@@ -1517,7 +1549,8 @@ def test_capture_does_not_wait_for_a_descendant_on_a_shared_pipe(
     pid_file: pathlib.Path = tmp_path / 'descendant.pid'
     started: float = time.monotonic()
     try:
-        assert capture(DESCENDANT, str(pid_file)) == b'132\n'
+        captured: bytes = capture(DESCENDANT, str(pid_file))
+        assert captured == b'132\n'
         assert time.monotonic() - started < REAL_TIMEOUT / 2
     finally:
         os.kill(int(pid_file.read_text()), signal.SIGTERM)
@@ -1542,7 +1575,8 @@ def test_pipe_reader_with_the_signal_before_the_output(
     reader.thread.join(REAL_TIMEOUT)
     assert reader.done
     assert bytes(reader.data) == b'132\n'
-    assert reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert finished
     if not ended:
         os.close(writer)
 
@@ -1556,16 +1590,19 @@ def test_pipe_reader_up_to_the_end_of_the_output(control_pipes: str) -> None:
     reader.thread.join(REAL_TIMEOUT)
     assert reader.done
     assert bytes(reader.data) == b'132\n'
-    assert reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert finished
 
 
 def test_pipe_reader_without_output_yet(control_pipes: str) -> None:
     """Read nothing, without waiting, from a pipe that holds nothing."""
     reader, writer = pipe_reader(64, False)
     os.set_blocking(reader.descriptor, False)
-    assert not reader.read_available()
+    at_end: bool = reader.read_available()
+    assert not at_end
     assert reader.total == 0
-    assert not reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert not finished
     os.close(writer)
 
 
@@ -1579,7 +1616,8 @@ def test_pipe_reader_stops_reading_at_the_deadline(control_pipes: str) -> None:
     reader.thread.join(REAL_TIMEOUT)
     assert reader.cut_short
     assert reader.total == 0
-    assert not reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert not finished
     os.close(writer)
 
 
@@ -1595,7 +1633,8 @@ def test_pipe_reader_with_a_control_pipe_holds_the_limit(
     reader, writer = pipe_reader(4, False)
     reader.start(lambda: killed.append(True))
     os.write(writer, b'12345' * 100_000)
-    assert reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert finished
     os.close(writer)
     assert bytes(reader.data) == b'1234'
     assert reader.overflow
@@ -1615,7 +1654,8 @@ def test_pipe_reader_with_a_control_pipe_that_fails(
     reader.start(lambda: None)
     reader.thread.join(REAL_TIMEOUT)
     assert reader.failed
-    assert not reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert not finished
     os.close(writer)
 
 
@@ -1649,7 +1689,8 @@ def test_pipe_reader_lags_less_than_a_token(
     os.write(writer, b'Z')
     wait_for(lambda: bool(killed))
     assert reader.total == 18
-    assert reader.finish(writer)
+    finished: bool = reader.finish(writer)
+    assert finished
     os.close(writer)
     assert bytes(reader.data) == b'12' + TOKEN[:14]
     assert killed == [True]
@@ -1676,7 +1717,8 @@ def test_tput_that_stops_on_the_start_of_the_token(
     without_ioctl(monkeypatch)
     fake.ttys = {0}
     fake.tput = (b'13' + TOKEN[:15], b'40\n')
-    assert terminal.get_terminal_size() == (79, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert bytes(readers[0].data) == b'13' + TOKEN[:15]
     assert not fake.processes[0].killed
     assert_pipes_closed(fake)
@@ -1699,7 +1741,8 @@ def test_pipe_reader_that_stops_on_the_start_of_the_token(
     wait_for(lambda: reader.total + len(reader.pending) == 17)
     other_reader, other_writer = os.pipe()
     try:
-        assert not reader.finish(other_writer)
+        finished: bool = reader.finish(other_writer)
+        assert not finished
     finally:
         os.close(other_writer)
         os.close(other_reader)
@@ -1740,7 +1783,8 @@ def test_pipe_reader_bounds_a_token_write_by_the_deadline(
     monkeypatch.setattr(os, 'write', write)
     started: float = time.monotonic()
     try:
-        assert not reader.finish(writer)
+        finished: bool = reader.finish(writer)
+        assert not finished
         assert time.monotonic() - started < 2.0
     finally:
         released.set()
@@ -1809,7 +1853,8 @@ def test_environment_without_terminal(
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
 
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 @pytest.mark.parametrize(
@@ -1835,7 +1880,8 @@ def test_environment_overrides_a_measured_size(
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
 
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 #: Whether this platform can give a child process a pseudo-terminal.
@@ -1943,7 +1989,8 @@ def test_pseudo_terminal_on_standard_streams(
     In 4.2.2 only the terminal on standard output was measured (S5).
     """
     sizes: dict[int, tuple[int, int]] = dict.fromkeys(streams, (50, 132))
-    assert size_in_child(sizes) == repr(expected)
+    child_size: str = size_in_child(sizes)
+    assert child_size == repr(expected)
 
 
 @pytest.mark.parametrize(
@@ -1970,17 +2017,20 @@ def test_width_never_becomes_zero(
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
 
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
     for name in environment:
         monkeypatch.delenv(name)
 
     fake.stdout = (int(environment['COLUMNS']), expected[1])
-    assert terminal.get_terminal_size() == expected
+    reported = terminal.get_terminal_size()
+    assert reported == expected
 
     fake.stdout = None
     fake.descriptors[2] = (expected[1], int(environment['COLUMNS']))
-    assert terminal.get_terminal_size() == expected
+    reported = terminal.get_terminal_size()
+    assert reported == expected
 
 
 @pytest.mark.parametrize(
@@ -1998,14 +2048,17 @@ def test_unusable_descriptor_does_not_hide_the_next(
     terminal on standard error was never asked.
     """
     fake.descriptors = {0: unusable, 2: (50, 132)}
-    assert terminal.get_terminal_size() == (131, 50)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (131, 50)
 
     fake.descriptors = {0: unusable, 1: unusable, 2: unusable}
     fake.controlling = (40, 100)
-    assert terminal.get_terminal_size() == (99, 40)
+    reported = terminal.get_terminal_size()
+    assert reported == (99, 40)
 
     fake.controlling = unusable
-    assert terminal.get_terminal_size() == (79, 24)
+    reported = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.descriptors == {0: unusable, 1: unusable, 2: unusable}
 
 
@@ -2046,10 +2099,12 @@ def test_incomplete_size_on_stdout_is_not_a_request(
         monkeypatch.setenv(name, value)
 
     fake.stdout = stdout
-    assert terminal.get_terminal_size() == without_stderr
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == without_stderr
 
     fake.descriptors[2] = (50, 132)
-    assert terminal.get_terminal_size() == with_stderr
+    reported = terminal.get_terminal_size()
+    assert reported == with_stderr
     assert fake.tput_calls == []
 
 
@@ -2079,11 +2134,13 @@ def test_environment_is_read_as_shutil_reads_it(
     monkeypatch.setenv('COLUMNS', value)
     fake.stdout = (132, 50)
     assert shutil.get_terminal_size(fallback=(0, 0)).columns == expected + 1
-    assert terminal.get_terminal_size() == (expected, 50)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (expected, 50)
 
     fake.stdout = None
     fake.descriptors[2] = (50, 132)
-    assert terminal.get_terminal_size() == (expected, 50)
+    reported = terminal.get_terminal_size()
+    assert reported == (expected, 50)
 
 
 @pytest.mark.parametrize('stream', [None, 'closed', 'detached'])
@@ -2105,22 +2162,25 @@ def test_one_request_without_a_standard_output(
     monkeypatch.setattr(sys, '__stdout__', stream and Unusable())
     monkeypatch.setenv('COLUMNS', '100')
     fake.stdout = (132, 50)
-    assert terminal.get_terminal_size() == (99, 24)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (99, 24)
 
     fake.descriptors[2] = (40, 132)
-    assert terminal.get_terminal_size() == (99, 40)
+    reported = terminal.get_terminal_size()
+    assert reported == (99, 40)
 
 
 @needs_pty
 def test_pseudo_terminal_with_half_a_size_on_stdout() -> None:
     """Skip a real terminal on standard output that has no rows (R4-07)."""
-    assert size_in_child({1: (0, 100), 2: (50, 132)}) == '(131, 50)'
-    assert size_in_child({1: (0, 100)}) == '(79, 24)'
-    assert size_in_child({1: (40, 0), 2: (50, 132)}) == '(131, 50)'
-    assert (
-        size_in_child({1: (0, 100), 2: (50, 132)}, {'LINES': '30'})
-        == '(131, 30)'
-    )
+    child_size: str = size_in_child({1: (0, 100), 2: (50, 132)})
+    assert child_size == '(131, 50)'
+    child_size = size_in_child({1: (0, 100)})
+    assert child_size == '(79, 24)'
+    child_size = size_in_child({1: (40, 0), 2: (50, 132)})
+    assert child_size == '(131, 50)'
+    child_size = size_in_child({1: (0, 100), 2: (50, 132)}, {'LINES': '30'})
+    assert child_size == '(131, 30)'
 
 
 #: Window sizes as ``(rows, columns)`` with a number above 32,767, the
@@ -2153,7 +2213,8 @@ def test_window_size_above_a_signed_short(
     else:
         fake.descriptors[descriptor] = size
 
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 @needs_pty
@@ -2166,16 +2227,21 @@ def test_pseudo_terminal_wider_than_a_signed_short(
     Standard output is redirected, so the size comes from the ioctl on
     standard error or standard input.
     """
-    assert size_in_child({2: size}) == repr(expected)
-    assert size_in_child({0: size}) == repr(expected)
-    assert size_in_child({0: (0, 0), 2: size}) == repr(expected)
+    child_size: str = size_in_child({2: size})
+    assert child_size == repr(expected)
+    child_size = size_in_child({0: size})
+    assert child_size == repr(expected)
+    child_size = size_in_child({0: (0, 0), 2: size})
+    assert child_size == repr(expected)
 
 
 @needs_pty
 def test_pseudo_terminal_without_a_size_on_stdin() -> None:
     """Skip a real zero-size terminal on standard input (S6)."""
-    assert size_in_child({0: (0, 0), 2: (50, 132)}) == '(131, 50)'
-    assert size_in_child({0: (0, 0), 2: (0, 0)}) == '(79, 24)'
+    child_size: str = size_in_child({0: (0, 0), 2: (50, 132)})
+    assert child_size == '(131, 50)'
+    child_size = size_in_child({0: (0, 0), 2: (0, 0)})
+    assert child_size == '(79, 24)'
 
 
 @needs_pty
@@ -2193,7 +2259,8 @@ def test_pseudo_terminal_free_environment(
     environment: dict[str, str], expected: tuple[int, int]
 ) -> None:
     """Check the environment in a real process without a terminal (S6)."""
-    assert size_in_child({}, environment) == repr(expected)
+    child_size: str = size_in_child({}, environment)
+    assert child_size == repr(expected)
 
 
 @pytest.mark.parametrize(
@@ -2232,7 +2299,8 @@ def test_environment_branch_needs_positive_sizes(
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
 
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 @pytest.mark.parametrize(
@@ -2260,10 +2328,12 @@ def test_ioctl_probe_checks_its_environment_fallback(
         monkeypatch.setenv(name, value)
 
     probe: typing.Any = vars(terminal)['_get_terminal_size_linux']
-    assert probe() == expected
+    probed: tuple[int, int] | None = probe()
+    assert probed == expected
 
     fake.descriptors[1] = (50, 132)
-    assert probe() == (132, 50)
+    probed = probe()
+    assert probed == (132, 50)
 
 
 def fake_blessings(
@@ -2297,7 +2367,8 @@ def test_blessings_needs_positive_sizes(
 ) -> None:
     """Accept the size from ``blessings`` only when both are positive."""
     monkeypatch.setitem(sys.modules, 'blessings', fake_blessings(*size))
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 @pytest.mark.parametrize(
@@ -2323,7 +2394,8 @@ def test_tput_needs_positive_sizes(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = output
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 #: The handle that the stub of ``GetStdHandle`` returns for standard error.
@@ -2451,7 +2523,8 @@ def test_windows_console_window_is_inclusive(
     console: FakeConsole = FakeConsole(window)
     monkeypatch.setattr(ctypes, 'windll', console.windll, raising=False)
     probe: typing.Any = vars(terminal)['_get_terminal_size_windows']
-    assert probe() == expected
+    probed: tuple[int, int] | None = probe()
+    assert probed == expected
     assert console.handles == [-12]
     assert console.closed == []
 
@@ -2466,17 +2539,20 @@ def test_windows_console_through_get_terminal_size(
         ctypes, 'windll', FakeConsole((0, 0, 119, 29)).windll, raising=False
     )
     fake.tput = (b'80', b'24')
-    assert terminal.get_terminal_size() == (119, 30)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (119, 30)
     assert fake.tput_calls == []
 
     monkeypatch.setattr(
         ctypes, 'windll', FakeConsole(None).windll, raising=False
     )
-    assert terminal.get_terminal_size() == (79, 24)
+    reported = terminal.get_terminal_size()
+    assert reported == (79, 24)
     assert fake.tput_calls == []
 
     fake.ttys = {2}
-    assert terminal.get_terminal_size() == (80, 24)
+    reported = terminal.get_terminal_size()
+    assert reported == (80, 24)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
 
 
@@ -2511,7 +2587,8 @@ def test_windows_console_of_redirected_outputs(
     stub.broken = broken
     monkeypatch.setattr(ctypes, 'windll', stub.windll, raising=False)
     probe: typing.Any = vars(terminal)['_get_terminal_size_windows']
-    assert probe() == expected
+    probed: tuple[int, int] | None = probe()
+    assert probed == expected
     assert stub.handles == [-12]
     assert stub.opened == [('CONOUT$', *CONOUT_ARGUMENTS)]
     assert stub.closed == closed
@@ -2531,7 +2608,8 @@ def test_windows_console_of_redirected_outputs_in_get_terminal_size(
     fake.ttys = {0}
     stub: FakeConsole = FakeConsole(None, (0, 0, 119, 29))
     monkeypatch.setattr(ctypes, 'windll', stub.windll, raising=False)
-    assert terminal.get_terminal_size() == (119, 30)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (119, 30)
     assert fake.tput_calls == []
     assert stub.closed == [CONOUT_HANDLE]
 
@@ -2563,7 +2641,8 @@ def test_terminal_size_imports_no_ipython(
     monkeypatch.delitem(sys.modules, 'IPython')
     monkeypatch.setattr(sys, 'meta_path', [recorder, *sys.meta_path])
     fake.stdout = (132, 50)
-    assert terminal.get_terminal_size() == (131, 50)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (131, 50)
     assert 'IPython' not in recorder.names
 
 
@@ -2588,7 +2667,8 @@ def test_terminal_size_in_a_notebook(
     monkeypatch.setitem(sys.modules, 'ipykernel.zmqshell', zmqshell)
     fake.stdout = (132, 50)
     expected: tuple[int, int] = (79, 24) if notebook else (131, 50)
-    assert terminal.get_terminal_size() == expected
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == expected
 
 
 @pytest.mark.parametrize(
@@ -2737,7 +2817,8 @@ def test_blessings_and_tput_sizes_are_returned_as_they_are(
         monkeypatch.setitem(sys.modules, 'termios', None)
         fake.ttys = {0}
         fake.tput = (b'100', b'40')
-    assert terminal.get_terminal_size() == (100, 40)
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (100, 40)
 
 
 def test_shared_reader_ends_by_the_deadline_without_its_signal(
