@@ -2721,3 +2721,77 @@ def test_class_with_both_mixins_keeps_an_explicit_logger(
             (record.name, record.getMessage()) for record in caplog.records
         ] == [('python_utils_tests.custom_both', 'value: 1')]
         assert records == []
+
+
+def _cooperative(bases: tuple[type, ...], method: str) -> typing.Any:
+    """Return a class of ``bases`` whose ``method`` calls the inherited one.
+
+    The override is built with ``type``, as the type checkers refuse two
+    bases whose ``logger`` annotations differ, and calls ``super()`` with
+    explicit arguments for the same reason.
+    """
+    holder: list[typing.Any] = []
+
+    def override(cls: typing.Any, *args: object) -> None:
+        owner: typing.Any = holder[0]
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(owner, cls)
+        inherited: typing.Any = getattr(proxy, method)
+        inherited(*args)
+
+    both: type = type('Both', bases, {method: classmethod(override)})
+    holder.append(both)
+    return both
+
+
+@pytest.mark.parametrize(
+    ('order', 'kind'),
+    [('Logged, Logurud', 'loguru'), ('Logurud, Logged', 'logging')],
+)
+@pytest.mark.parametrize(
+    'method',
+    ['debug', 'info', 'warning', 'error', 'critical', 'exception', 'log'],
+)
+@pytest.mark.parametrize('when', ['class', 'instance'])
+def test_class_with_both_mixins_and_a_cooperative_override(
+    records: list[typing.Any],
+    caplog: pytest.LogCaptureFixture,
+    order: str,
+    kind: str,
+    method: str,
+    when: str,
+) -> None:
+    """Log through the last mixin from ``super()`` (PR85-R11-LOGGER-SUPER).
+
+    A log method of the class itself that calls ``super()`` reached
+    ``Logurud.info`` for ``(Logurud, Logged)``, whose logger is the one of
+    ``logging``, and failed at ``target.opt``. In 4.2.2 the call reached
+    ``LoggerBase.info`` with that logger. The ``Logurud`` methods now hand
+    the call on to ``LoggerBase`` when ``Logged`` comes last, and the
+    record names the caller of the override, as in 4.2.2.
+    """
+    mixins: dict[str, type] = {
+        'Logged': logger_module.Logged,
+        'Logurud': loguru.Logurud,
+    }
+    bases: tuple[type, ...] = tuple(mixins[part] for part in order.split(', '))
+    both: typing.Any = _cooperative(bases, method)
+    caplog.set_level(logging.DEBUG, logger=both.__module__)
+    target: typing.Any = both() if when == 'instance' else both
+    arguments: tuple[object, ...] = ('value: %s', 1)
+    if method == 'log':
+        arguments = (logging.INFO, *arguments)
+    getattr(target, method)(*arguments)
+
+    loguru_messages: list[str] = [record['message'] for record in records]
+    logging_records: list[logging.LogRecord] = [
+        record for record in caplog.records if record.name.endswith('Both')
+    ]
+    if kind == 'loguru':
+        assert (loguru_messages, logging_records) == (['value: 1'], [])
+    else:
+        assert loguru_messages == []
+        assert [record.getMessage() for record in logging_records] == [
+            'value: 1'
+        ]
+        assert logging_records[0].funcName == 'override'

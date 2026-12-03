@@ -14,7 +14,7 @@ import collections.abc
 import types
 import typing
 
-__all__ = ['ClassLogger', 'DefaultLogger']
+__all__ = ['ClassLogger', 'DefaultLogger', 'backend']
 
 #: Name of the class attribute that caches the default logger of a class.
 LOGGER_CACHE: str = '_python_utils_logger'
@@ -23,6 +23,10 @@ LOGGER_CACHE: str = '_python_utils_logger'
 #: they were taken from. The namespaces are live views, so a ``logger``
 #: that is assigned to such a class later is still seen.
 LATER_CACHE: str = '_python_utils_logger_later'
+#: Name of the class attribute that holds the logging mixin that comes last
+#: in the method resolution order of a class, ``Logged`` or ``Logurud``,
+#: whose logger and methods the class uses.
+BACKEND: str = '_python_utils_backend'
 
 #: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
 #: of the classes after the holder of the lookup in it.
@@ -149,6 +153,7 @@ class DefaultLogger:
         mixins: list[type] = [
             klass for klass in order if DefaultLogger in klass.__bases__
         ]
+        setattr(cls, BACKEND, mixins[-1])
         for mixin in mixins[:-1]:
             for name, value in vars(mixin).items():
                 # The methods only: no special names and no state, such
@@ -164,6 +169,24 @@ class DefaultLogger:
                 )
                 if later is not None:
                     setattr(cls, name, vars(later)[name])
+
+
+def backend(cls: type) -> type:
+    """Return the logging mixin whose logger and methods ``cls`` uses.
+
+    A method of an earlier mixin that is reached anyway, through a
+    ``super()`` call of a method that the class defines itself, asks this
+    to hand the call on (PR85-R11-LOGGER-SUPER).
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+
+    Returns:
+        The last of ``Logged`` and ``Logurud`` in the method resolution
+        order of ``cls``.
+    """
+    found: type = getattr(cls, BACKEND)
+    return found
 
 
 def _definer(order: tuple[type, ...], name: str) -> type | None:
