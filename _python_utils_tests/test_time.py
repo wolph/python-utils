@@ -11,6 +11,7 @@ import gc
 import importlib.util
 import itertools
 import os
+import subprocess
 import sys
 import time
 import types as types_module
@@ -5671,3 +5672,53 @@ def test_time_imports_while_datetime_is_replaced(
     assert formatted == '2001-02-03 04:05:06'
     assert hours == '2001-02-03 04:00:00'
     assert zone is datetime.timezone.utc
+
+
+#: Import the package, replace the date classes as freezegun does, then
+#: load every exported name, which imports the lazy modules.
+_LAZY_IMPORT_WHILE_REPLACED: str = """
+import datetime
+import sys
+
+import python_utils
+
+assert 'python_utils.time' not in sys.modules, 'time loaded eagerly'
+
+
+class _FrozenDate(datetime.date):
+    pass
+
+
+_FrozenDatetime = type('_FrozenDatetime', (datetime.datetime, _FrozenDate), {})
+datetime.datetime = _FrozenDatetime
+datetime.date = _FrozenDate
+for name in python_utils.__all__:
+    getattr(python_utils, name)
+print(python_utils.format_time(_FrozenDatetime(2001, 2, 3, 4, 5, 6)))
+"""
+
+
+def test_lazy_imports_while_datetime_is_replaced() -> None:
+    """Load the lazy modules after the date classes are replaced.
+
+    ``freezegun.freeze_time`` walks the attributes of every loaded module
+    when it starts, so with ``python_utils`` imported before it, the
+    package ``__getattr__`` imports ``python_utils.time`` and the other
+    lazy modules while ``datetime.datetime`` is the replacement
+    (TIME-R13-FG-01). That runs in a fresh interpreter, where none of
+    them is loaded yet.
+    """
+    env: dict[str, str] = {
+        **os.environ,
+        'PYTHONPATH': os.pathsep.join(sys.path),
+    }
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-c', _LAZY_IMPORT_WHILE_REPLACED],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == '2001-02-03 04:05:06\n'
