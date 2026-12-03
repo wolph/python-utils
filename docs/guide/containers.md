@@ -159,11 +159,12 @@ value, a class or a container of those is written by its type, as
 `<Spam object>`.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list` with
-a write of its own, still gets that write through `super()`, and its `sort` gets
-the positional and keyword arguments the caller passed and no others. Which
-writes a base has is read once, when the subclass is created, so a method given
-to a base later is not used, and neither is a list base of a subclass created
-below a class whose `__init_subclass__` does not call
+a write of its own, still gets that write through `super()` with the arguments
+of 4.2.2: the index or slice as the caller gave it, the value for `remove`, and
+for `sort` the positional and keyword arguments the caller passed and no others.
+Which writes a base has is read once, when the subclass is created, so a method
+given to a base later is not used, and neither is a list base of a subclass
+created below a class whose `__init_subclass__` does not call
 `super().__init_subclass__()`. The internal `set` then follows what really left
 and entered the list, compared by identity, whether the base returns or raises.
 For a write that adds, replaces or reorders items, when the `set` cannot follow,

@@ -5744,6 +5744,10 @@ class RefusingRemovalMixin(list[typing.Any]):
         """Refuse the removal."""
         self.refuse()
 
+    def remove(self, value: typing.Any) -> None:
+        """Refuse the removal, which reaches the base as in 4.2.2."""
+        self.refuse()
+
 
 class RefusingRemovalUniqueList(
     containers.UniqueList[typing.Any], RefusingRemovalMixin
@@ -6662,7 +6666,10 @@ def test_unique_list_pop_releases_what_a_list_base_pops() -> None:
 
 
 def test_unique_list_pop_passes_the_index_to_a_list_base() -> None:
-    """Hand the index to the ``pop`` of a base as given, read once."""
+    """Hand the index to the ``pop`` of a base as given, unread."""
+    # The base gets the index object itself, as in 4.2.2, and this one
+    # never reads it. The index was read once before and handed on as an
+    # int, which R13-G replaces on the path of a base.
     index: SteppingIndex = SteppingIndex()
     values: TailPopUniqueList = TailPopUniqueList(1, 2, 3, 4)
 
@@ -6672,9 +6679,13 @@ def test_unique_list_pop_passes_the_index_to_a_list_base() -> None:
     assert popped == 3
     popped = values.pop()
     assert popped == 2
-    assert index.uses == 1
-    assert vars(values)['indexes'] == [-4, 0, -1]
-    assert [type(seen) for seen in vars(values)['indexes']] == [int] * 3
+    assert index.uses == 0
+    assert vars(values)['indexes'] == [-4, index, -1]
+    assert [type(seen) for seen in vars(values)['indexes']] == [
+        int,
+        SteppingIndex,
+        int,
+    ]
     assert list(values) == [1]
     assert sorted(vars(values)['_set']) == [1]
 
@@ -7037,6 +7048,11 @@ class WaywardListMixin(list[typing.Any]):
 
     def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
         """Delete the last item."""
+        LIST_BASE.__delitem__(self, -1)
+        self.done()
+
+    def remove(self, value: typing.Any) -> None:
+        """Remove the last item, whatever the value."""
         LIST_BASE.__delitem__(self, -1)
         self.done()
 
@@ -10409,6 +10425,111 @@ def test_reduction_of_a_base_after_the_class_is_kept(
 
     assert type(restored) is type(original)
     assert restored == expected
+
+
+class Slot(enum.IntEnum):
+    """A named position, which a list base receives as it is."""
+
+    SECOND = 1
+
+
+def recording_write(name: str) -> typing.Any:
+    """Return a list method that records its arguments, then runs."""
+    write: typing.Any = vars(list)[name]
+
+    def method(self: list[typing.Any], *args: typing.Any) -> typing.Any:
+        calls: list[tuple[str, tuple[typing.Any, ...]]] = vars(
+            self
+        ).setdefault('calls', [])
+        calls.append((name, args))
+        return write(self, *args)
+
+    return method
+
+
+#: A list base that records the arguments of its writes by position.
+IndexRecordingList: type[list[typing.Any]] = type(
+    'IndexRecordingList',
+    (list,),
+    {
+        name: recording_write(name)
+        for name in ('insert', '__setitem__', '__delitem__', 'remove', 'pop')
+    },
+)
+
+
+def test_unique_list_hands_a_base_the_arguments_as_given() -> None:
+    """Hand a list base the index object and ``remove`` as in 4.2.2."""
+    # The index was read and handed on as an int, and `remove` reached
+    # the base as a deletion by position (CONT-R6-02, R13-F). Under R13-G
+    # a base gets the call of 4.2.2: the index as given, and `remove`
+    # with the value. A duplicate is still refused before the base.
+    kind: type[containers.UniqueList[int]] = type(
+        'IndexRecordingUniqueList',
+        (containers.UniqueList, IndexRecordingList),
+        {},
+    )
+    values: containers.UniqueList[int] = kind(1, 2, 3, on_duplicate='raise')
+    values.insert(Slot.SECOND, 9)
+    values[Slot.SECOND] = 8
+    with pytest.raises(ValueError, match='Duplicate value: 3'):
+        values[Slot.SECOND] = 3
+    values.on_duplicate = 'ignore'
+    values[Slot.SECOND] = 3
+    values.on_duplicate = 'raise'
+    del values[Slot.SECOND]
+    values.remove(2)
+    popped: object = values.pop(Slot.SECOND)
+    values[Slot.SECOND :] = [5, 6]
+    del values[Slot.SECOND :]
+
+    calls: list[tuple[str, tuple[typing.Any, ...]]] = vars(values)['calls']
+    part: slice = slice(Slot.SECOND, None)
+    assert calls == [
+        ('insert', (Slot.SECOND, 9)),
+        ('__setitem__', (Slot.SECOND, 8)),
+        ('__delitem__', (Slot.SECOND,)),
+        ('remove', (2,)),
+        ('pop', (Slot.SECOND,)),
+        ('__setitem__', (part, [5, 6])),
+        ('__delitem__', (part,)),
+    ]
+    given: list[object] = [
+        args[0].start if type(args[0]) is slice else args[0]
+        for name, args in calls
+        if name != 'remove'
+    ]
+    assert [type(index) for index in given] == [Slot] * 6
+    assert popped == 3
+    assert list(values) == [1]
+    assert sorted(vars(values)['_set']) == [1]
+
+
+#: A list base that records its deletions by position, and has no
+#: ``remove`` of its own.
+DeletionRecordingList: type[list[typing.Any]] = type(
+    'DeletionRecordingList',
+    (list,),
+    {'__delitem__': recording_write('__delitem__')},
+)
+
+
+def test_unique_list_remove_leaves_out_the_deletion_of_a_base() -> None:
+    """Remove with ``list.remove`` when a base only deletes by position."""
+    # 4.2.2 called `list.remove`, which does not reach a `__delitem__`,
+    # and so does this class again under R13-G (CONT-R6-02 handed it the
+    # position).
+    kind: type[containers.UniqueList[int]] = type(
+        'DeletionRecordingUniqueList',
+        (containers.UniqueList, DeletionRecordingList),
+        {},
+    )
+    values: containers.UniqueList[int] = kind(1, 2, 3)
+    values.remove(2)
+
+    assert 'calls' not in vars(values)
+    assert list(values) == [1, 3]
+    assert sorted(vars(values)['_set']) == [1, 3]
 
 
 class NonNegativeDict(dict[typing.Any, typing.Any]):

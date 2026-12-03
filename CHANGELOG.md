@@ -360,8 +360,10 @@
   with the item on the left, never by `!=`: with an `__ne__` that answers
   False, `l[0] = b` on `UniqueList(a, b)` stored `b` twice in 4.2.2 and now
   treats `b` as a duplicate. `remove` searches the stored items once, as
-  `list.remove` does, and deletes the item it finds by its position, so such a
-  list base sees a deletion where 4.2.2 called its `remove`. The error of a
+  `list.remove` does, and deletes the item it finds by its position. A list
+  base after `UniqueList` with a `remove` of its own gets the value instead, as
+  in 4.2.2, and one with only a `__delitem__` of its own is not called by
+  `remove`, as in 4.2.2. The error of a
   comparison is raised as it is, a `StopIteration` included, and a value that
   is not in the list raises the error of `list.remove`, as in 4.2.2. `remove`
   asks the membership first, which hashes the value, and a value it holds is
@@ -370,27 +372,29 @@
   untouched. A value it does not hold, one that cannot be hashed or equals an
   item of another hash, is searched item by item. A list base after
   `UniqueList` with a `pop` of its own decides which item `pop` removes: it
-  gets the index as it was given, read once, and the item it returns leaves the
+  gets the index object as it was given and the item it returns leaves the
   membership, as in 4.2.2. That item is hashed after the write, because it is
   not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
-  `__index__` method returns 0 the first time and 1 after that,
-  `l[index] = 9` left `[1, 9, 3]` in 4.2.2, with 2 still a member and 1 no
-  longer one, so `l.append(1)` added a second 1. It now leaves `[9, 2, 3]`
-  with those three as members. `del l[index]` left `[1, 3]` with 2 and 3 as
-  members and now leaves `[2, 3]`. `del l[index:]` left `[1]` without any
-  member and now leaves an empty list. An index that was out of range the
-  second time it was read made the assignment and the deletion raise
-  `IndexError` in 4.2.2, and both now use the position of the one read.
-  `l.insert(index, 9)` with an `__index__` method that calls `l.clear()`
-  left `[9]` without any member, and 9 is a member now. `insert` reads the
-  index before it looks at the value, as a `list` does, so an `__index__`
-  method runs for a duplicate value as well, where 4.2.2 ignored or refused
-  the duplicate first. The `__index__` method is looked up in the
-  namespaces of the class of the index and its bases, where the
-  interpreter finds it, so a metaclass that hides it from `hasattr` does
-  not make an assignment, a deletion, `pop` or a slice read it twice.
+  `__index__` method returns 0 the first time and 1 after that, `l[index] = 9`
+  left `[1, 9, 3]` in 4.2.2, with 2 still a member and 1 no longer one, so
+  `l.append(1)` added a second 1. It now leaves `[9, 2, 3]` with those three as
+  members. `del l[index]` left `[1, 3]` with 2 and 3 as members and now leaves
+  `[2, 3]`. `del l[index:]` left `[1]` without any member and now leaves an
+  empty list. An index that was out of range the second time it was read made
+  the assignment and the deletion raise `IndexError` in 4.2.2, and both now use
+  the position of the one read. `l.insert(index, 9)` with an `__index__` method
+  that calls `l.clear()` left `[9]` without any member, and 9 is a member now.
+  `insert` reads the index before it looks at the value, as a `list` does, so an
+  `__index__` method runs for a duplicate value as well, where 4.2.2 ignored or
+  refused the duplicate first. The `__index__` method is looked up in the
+  namespaces of the class of the index and its bases, where the interpreter
+  finds it, so a metaclass that hides it from `hasattr` does not make an
+  assignment, a deletion, `pop` or a slice read it twice. A list base after
+  `UniqueList` with an `insert`, `__setitem__`, `__delitem__` or `pop` of its
+  own gets the index object as it was given, as in 4.2.2, so that it can read it
+  itself: on that path the index is read as in 4.2.2.
 - Keep the membership of a `UniqueList` in step with a list base after it in
   the bases that does its own write. Such a base, a mixin between `UniqueList`
   and `list` with an `insert` of its own, still gets the write through
@@ -462,8 +466,8 @@
   raises `ValueError` for the 1, and the list and its membership hold no
   duplicate, but the 3 can stay. 4.2.2 did not notice that duplicate. `sort`
   hands such a base the positional and keyword arguments of the caller
-  unchanged. A write by index or slice hands it the index read once, as an int
-  or a slice of ints.
+  unchanged. A write by index or slice and `pop` hand it the index or slice as
+  it was given, and `remove` hands it the value, as in 4.2.2.
 - Write the value in an error message of `UniqueList`, `CastedDict` and
   `LazyCastedDict` without calling a method of the value. The duplicate messages
   called `str` on the value, or `repr` on the set of duplicates, and the

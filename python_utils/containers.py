@@ -2963,6 +2963,7 @@ _COOPERATIVE_WRITES: frozenset[str] = frozenset(
         'append',
         'insert',
         'pop',
+        'remove',
         'clear',
         'sort',
         'reverse',
@@ -3026,9 +3027,8 @@ class UniqueList(list[HT]):
     `reverse`, `sort`, item and slice assignment and deletion. A `pop` of
     such a base decides which item leaves and what `pop` returns. `sort`
     hands the base the positional and keyword arguments of the caller
-    unchanged. A write by index or slice hands it the index read once, as
-    an int, or a slice of ints, so that the `__index__` of the caller runs
-    once.
+    unchanged. A write by index or slice and `pop` hand it the index or
+    the slice as the caller gave it, and `remove` the value, as in 4.2.2.
 
     Putting back the list and the membership of before the write covers a
     write of such a base that does not run another compound write,
@@ -3709,9 +3709,16 @@ class UniqueList(list[HT]):
             ValueError: If the value is a duplicate and `on_duplicate` is set
                 to 'raise'.
         """
-        # The index first, as a list reads it. Its `__index__` method can
-        # change the list, and the check below has to see the result.
-        if type(index) is not int:
+        # A list base after this class gets the index as it was given, as
+        # in 4.2.2, and reads it itself.
+        kind: type[UniqueList[HT]] = type(self)
+        cooperative: bool = kind is not UniqueList and 'insert' in (
+            kind._cooperative
+        )
+        # Otherwise the index first, as a list reads it. Its `__index__`
+        # method can change the list, and the check below has to see the
+        # result.
+        if not cooperative and type(index) is not int:
             index = _resolved_index(index)
 
         members: set[HT] = self._set
@@ -3721,7 +3728,7 @@ class UniqueList(list[HT]):
                 _refuse(value, policy)
             return
 
-        if type(self) is not UniqueList and self._base_defines('insert'):
+        if cooperative:
             self._base_call('insert', index, value)
             return
 
@@ -3865,9 +3872,9 @@ class UniqueList(list[HT]):
         The item leaves the list first and the membership after that, see
         `_released`. An index that the list refuses is passed on to the
         list, which raises its own error. A base between this class and
-        `list` with a `pop` of its own gets the index as it was given,
-        read once, and decides which item leaves and what is returned,
-        see `_through_base`.
+        `list` with a `pop` of its own gets the index as it was given, as
+        in 4.2.2, and decides which item leaves and what is returned, see
+        `_through_base`.
 
         A removal that the list made is kept and its result returned: no
         `Exception` while the membership follows it reaches the caller,
@@ -3881,14 +3888,15 @@ class UniqueList(list[HT]):
         Returns:
             HT: The removed item.
         """
-        if type(index) is not int:
-            index = _resolved_index(index)
-
         kind: type[UniqueList[HT]] = type(self)
         if kind is not UniqueList and 'pop' in kind._cooperative:
-            # The base decides which item leaves and what is returned.
+            # The base reads the index and decides which item leaves and
+            # what is returned.
             popped: HT = self._base_call('pop', index, removal=True)
             return popped
+
+        if type(index) is not int:
+            index = _resolved_index(index)
 
         # As `_released` for one item, written out because `pop` is a
         # frequent write: one write of the list, which raises its own error
@@ -3922,6 +3930,11 @@ class UniqueList(list[HT]):
         see `_released`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
 
+        A list base after this class with a `remove` of its own gets the
+        value, as in 4.2.2, and searches for it and removes it itself, see
+        `_through_base`. A `__delitem__` of such a base is not called, as
+        in 4.2.2.
+
         A removal that the list made is kept and its result returned: no
         `Exception` while the membership follows it reaches the caller,
         and an interruption that is not an `Exception`, such as
@@ -3933,6 +3946,11 @@ class UniqueList(list[HT]):
         Raises:
             ValueError: If the value is not in the list.
         """
+        kind: type[UniqueList[HT]] = type(self)
+        if kind is not UniqueList and 'remove' in kind._cooperative:
+            self._base_call('remove', value, removal=True)
+            return
+
         position: int
         item: HT
         known: bool
@@ -3956,10 +3974,6 @@ class UniqueList(list[HT]):
             item = _LIST_GETITEM(self, position)
         else:
             position, item = self._position_of(value)
-
-        if type(self) is not UniqueList and self._base_defines('__delitem__'):
-            self._base_call('__delitem__', position, removal=True)
-            return
 
         _LIST_DELITEM(self, position)
         self._released([item])
@@ -4242,6 +4256,10 @@ class UniqueList(list[HT]):
             self._set_slice(
                 indices, typing.cast(collections.abc.Iterable[HT], values)
             )
+        elif type(self) is not UniqueList and self._base_defines(
+            '__setitem__'
+        ):
+            self._set_index_through_base(indices, typing.cast(HT, values))
         else:
             self._set_index(indices, typing.cast(HT, values))
 
@@ -4269,11 +4287,16 @@ class UniqueList(list[HT]):
                 'behaviour and is therefore not supported'
             )
 
-        # The slice first. A list reports a slice it cannot use, a zero
-        # step for example, before it looks at the values. Every part of
-        # the slice is read once, so that the read and the write below
-        # select the same positions.
-        indices = _resolved_slice(indices)
+        # A list base after this class gets the slice as it was given, as
+        # in 4.2.2, which read its parts for the lookup below as well.
+        cooperative: bool = self._base_defines('__setitem__')
+        # Otherwise the slice first. A list reports a slice it cannot use,
+        # a zero step for example, before it looks at the values. Every
+        # part of the slice is read once, so that the read and the write
+        # below select the same positions.
+        if not cooperative:
+            indices = _resolved_slice(indices)
+
         # The values next, because producing them can change the list. The
         # items to replace are read after that, through the `__getitem__` of
         # `list` itself. A subclass, or a list base after this class, can
@@ -4289,7 +4312,7 @@ class UniqueList(list[HT]):
         if duplicates:
             raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
-        if self._base_defines('__setitem__'):
+        if cooperative:
             self._base_call('__setitem__', indices, new_values)
             return
 
@@ -4307,6 +4330,31 @@ class UniqueList(list[HT]):
         _LIST_SETITEM(self, indices, new_values)
         # Nothing is hashed or compared from here on.
         self._set = members
+
+    def _set_index_through_base(
+        self, index: typing.SupportsIndex, value: HT
+    ) -> None:
+        """
+        Replaces a single item through the `__setitem__` of a list base.
+
+        As in 4.2.2: the old item is looked up with the index as it was
+        given, a duplicate is refused or ignored, and the base gets the
+        index as it was given, so that it reads it itself. The membership
+        follows what the base wrote, see `_through_base`.
+
+        Args:
+            index (typing.SupportsIndex): The index to replace.
+            value (HT): The value to store.
+
+        Raises:
+            ValueError: If the value is a duplicate of another item and
+                `on_duplicate` is set to 'raise'.
+        """
+        old_value: HT = _LIST_GETITEM(self, index)
+        if value in self._set and self._duplicate_of_another(old_value, value):
+            return
+
+        self._base_call('__setitem__', index, value)
 
     def _set_index(self, index: typing.SupportsIndex, value: HT) -> None:
         """
@@ -4354,10 +4402,6 @@ class UniqueList(list[HT]):
         )
         known: bool = value in self._set
         if known and self._duplicate_of_another(old_value, value):
-            return
-
-        if type(self) is not UniqueList and self._base_defines('__setitem__'):
-            self._base_call('__setitem__', index, value)
             return
 
         if known:
@@ -4553,6 +4597,15 @@ class UniqueList(list[HT]):
             index (typing.SupportsIndex | slice): The index or slice
                 to delete the item(s) at.
         """
+        if type(self) is not UniqueList and self._base_defines('__delitem__'):
+            # A list base after this class gets the index or the slice as
+            # it was given, as in 4.2.2, which looked the items up with it
+            # first, so that an index the list refuses raises before the
+            # base is called.
+            _LIST_GETITEM(self, index)
+            self._base_call('__delitem__', index, removal=True)
+            return
+
         # The index or the parts of the slice are read once, so that the
         # lookup and the deletion below select the same items. The items
         # are read from the list itself, as in `_set_slice`.
@@ -4565,10 +4618,6 @@ class UniqueList(list[HT]):
                 index = _resolved_index(index)
 
             removed = [_LIST_GETITEM(self, index)]
-
-        if type(self) is not UniqueList and self._base_defines('__delitem__'):
-            self._base_call('__delitem__', index, removal=True)
-            return
 
         _LIST_DELITEM(self, index)
         self._released(removed)
