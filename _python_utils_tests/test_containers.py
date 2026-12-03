@@ -8866,3 +8866,122 @@ def test_label_shows_a_fold_that_is_no_int_by_its_type(
     moment: object = module.time(1, 2, fold=1.0)
 
     assert label(moment) == '<time object>'
+
+
+def peak_allocation(call: collections.abc.Callable[[], object]) -> int:
+    """Return the most memory the call allocated, as `tracemalloc` sees it.
+
+    PyPy has no `tracemalloc`, so there the call runs and 0 is returned,
+    and only the labels it wrote are checked.
+    """
+    if importlib.util.find_spec('_tracemalloc') is None:
+        call()
+        return 0
+
+    tracer: typing.Any = importlib.import_module('tracemalloc')
+    tracer.start()
+    try:
+        call()
+        peak: int = tracer.get_traced_memory()[1]
+    finally:
+        tracer.stop()
+
+    return peak
+
+
+#: A name far longer than any label, which no error path may copy whole.
+LONG_NAME: str = 'n' * 2_000_000
+
+
+def long_named_values() -> list[tuple[str, object, str]]:
+    """Return values whose label has a long name in it, and its start."""
+    zone: datetime.timezone = datetime.timezone(
+        datetime.timedelta(hours=1), LONG_NAME
+    )
+    named: type = type(LONG_NAME, (), {})
+    in_module: type = type('Spam', (), {'__module__': LONG_NAME})
+    day: type = type(LONG_NAME, (datetime.date,), {})
+    # Where the fields are properties, as on PyPy, a subclass is shown by
+    # its type, see `test_label_datetime_subclass_whose_hooks_raise`.
+    native: bool = isinstance(
+        vars(datetime.date)['year'], types.GetSetDescriptorType
+    )
+    return [
+        (
+            'datetime zone',
+            datetime.datetime(2000, 1, 2, tzinfo=zone),
+            (
+                'datetime.datetime(2000, 1, 2, 0, 0, tzinfo=datetime.timezone('
+                "datetime.timedelta(seconds=3600), 'nnn"
+            ),
+        ),
+        (
+            'time zone',
+            datetime.time(3, 4, tzinfo=zone),
+            'datetime.time(3, 4, tzinfo=datetime.timezone(',
+        ),
+        ('class', named, f"<class '{__name__}.nnn"),
+        ('module', in_module, "<class 'nnn"),
+        ('instance', named(), '<nnn'),
+        ('date subclass', day(2000, 1, 2), 'nnn' if native else '<nnn'),
+    ]
+
+
+@pytest.mark.parametrize(
+    ('value', 'start'),
+    [(value, start) for _, value, start in long_named_values()],
+    ids=[name for name, _, _ in long_named_values()],
+)
+def test_label_cuts_a_long_name_before_writing_it(
+    value: object, start: str
+) -> None:
+    """Write no more of a name than the label can show (CONT-R10-07)."""
+    # The name is cut to what is left of the budget before the label is
+    # written around it, so the error path copies none of its 2,000,000
+    # characters.
+    shown: list[str] = []
+    peak: int = peak_allocation(lambda: shown.append(label(value)))
+
+    assert peak < 100_000
+    assert shown[0].startswith(start[:180])
+    assert shown[0].endswith('...')
+    assert len(shown[0]) <= 183
+
+
+@pytest.mark.parametrize(
+    'module', [decimal, pydecimal], ids=['decimal', 'pydecimal']
+)
+def test_label_shows_a_huge_decimal_by_its_size(
+    module: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write no Decimal with more digits than an int may have (CONT-R10-07)."""
+    # The C version counts its digits by its size, the Python version
+    # keeps them as text.
+    monkeypatch.setitem(sys.modules, 'decimal', module)
+    # From its digits, which the Python version does not read as an int.
+    huge: object = module.Decimal((0, (1,) * 1_000_000, 0))
+    shown: list[str] = []
+    peak: int = peak_allocation(
+        lambda: shown.extend((label(huge), text(huge)))
+    )
+
+    assert peak < 100_000
+    assert shown == ['<Decimal with too many digits to show>'] * 2
+    # The digits of an int under its default limit are written and cut.
+    assert label(module.Decimal('1' * 4000)).startswith("Decimal('111")
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        fractions.Fraction(10**5000, 3),
+        fractions.Fraction(3, 10**5000 + 1),
+    ],
+    ids=['numerator', 'denominator'],
+)
+def test_label_shows_a_huge_fraction_as_4_2_2_did(value: object) -> None:
+    """Keep the wording of 4.2.2 for a Fraction with a huge part."""
+    # The shared label rule of the round 10 lead ruling, as converters
+    # writes it: the wording that 4.2.2 gave when `repr` refused.
+    assert label(value) == '<Fraction with too many digits to show>'
+    assert text(value) == '<Fraction with too many digits to show>'
