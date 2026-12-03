@@ -92,6 +92,31 @@ _DICT_CONTAINS: typing.Any = vars(dict)['__contains__']
 
 #: The keywords that `list.sort` takes, see `UniqueList.sort`.
 _SORT_KEYWORDS: frozenset[str] = frozenset(('key', 'reverse'))
+
+
+def _list_sort_signature(
+    self: list[typing.Any],
+    /,
+    *,
+    key: collections.abc.Callable[[typing.Any], typing.Any] | None = None,
+    reverse: bool = False,
+) -> None:
+    """
+    Shows the signature of `list.sort` for `UniqueList.sort`.
+
+    Never called: `UniqueList.sort` takes any arguments, so that it can
+    hand them to a list base as they are, and `inspect.signature` follows
+    its `__wrapped__` to this function.
+
+    Args:
+        self (list[typing.Any]): The list.
+        key (Callable[[typing.Any], typing.Any] | None, optional): Returns
+            the value to compare an item by. Defaults to the item itself.
+        reverse (bool, optional): Sort in descending order. Defaults to
+            False.
+    """
+
+
 #: A type alias for a dictionary with keys of type KT and values of type VT.
 DT = dict[KT, VT]
 #: A type alias for the casted type of a dictionary key.
@@ -4184,8 +4209,13 @@ class UniqueList(list[HT]):
 
     # `inspect.signature` follows `__wrapped__`, so it shows the keywords
     # and defaults of `list.sort`, as it did in 4.2.2, where `UniqueList`
-    # had no `sort`. Nothing else of `list.sort` is copied.
-    functools.update_wrapper(sort, _LIST_SORT, assigned=(), updated=())
+    # had no `sort`. They come from `_list_sort_signature`, written in
+    # Python, and not from `list.sort` itself, whose signature PyPy 3.10
+    # shows without defaults and which `doctest` of Python 3.11 cannot
+    # unwrap to code. Nothing else is copied.
+    functools.update_wrapper(
+        sort, _list_sort_signature, assigned=(), updated=()
+    )
 
     def _sort_through_base(
         self, args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
