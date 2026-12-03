@@ -5,6 +5,7 @@ import functools
 import inspect
 import io
 import logging
+import sys
 import types
 import typing
 
@@ -1368,6 +1369,50 @@ def test_new_retries_for_a_partialmethod_of_any_callable(
         assert written.getvalue().endswith(' 1 2\n')
     else:
         assert child.seen == (1, 2)
+
+
+def _takes_a_value(value: object) -> None:
+    """An ``__init__`` that a ``staticmethod`` holds, given the value only."""
+
+
+def _takes_the_class(kind: type, value: object) -> None:
+    """An ``__init__`` that a ``classmethod`` holds, given the class."""
+
+
+def _takes_anything(*args: object) -> None:
+    """An ``__init__`` that a ``functools.partial`` holds."""
+
+
+#: The wrappers of an ``__init__`` that the decision looks through. A
+#: ``functools.partial`` binds like a method from Python 3.14 on. On 3.13
+#: Python warns when a class calls one as its ``__init__``, and before that
+#: it is called without the instance.
+_WRAPPED_INITS: list[object] = [
+    staticmethod(_takes_a_value),
+    classmethod(_takes_the_class),
+]
+if sys.version_info >= (3, 14):
+    _WRAPPED_INITS.append(functools.partial(_takes_anything))
+
+
+@pytest.mark.parametrize('wrapped', _WRAPPED_INITS)
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_retries_for_a_wrapped_init(mixin: type, wrapped: object) -> None:
+    """Retry the allocator for an ``__init__`` in a known wrapper, as 4.2.2.
+
+    The function that the wrapper holds is written in Python, so the
+    arguments that the allocator rejected can be for it
+    (PR85-R20-INIT-BINDER-RECEIVER).
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': wrapped}
+    )
+    child: object = child_class(2)
+    assert type(child) is child_class
 
 
 class _SubclassedPartialmethod(functools.partialmethod[typing.Any]):
