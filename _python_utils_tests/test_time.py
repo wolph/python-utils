@@ -4011,3 +4011,26 @@ def test_timeout_generator_compares_classes_by_identity(base: type) -> None:
     )
 
     assert items == [0, 1]
+
+
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        (
+            pretend.scanned(datetime.datetime)(2024, 1, 1, 13, 30),
+            '2024-01-01 13:00:00',
+        ),
+        (
+            pretend.scanned(datetime.timedelta)(hours=1, minutes=30),
+            '1:00:00',
+        ),
+    ],
+    ids=['datetime', 'timedelta'],
+)
+def test_format_time_reads_the_subtraction_past_the_metaclass(
+    value: object, expected: str
+) -> None:
+    """Read ``__sub__`` and the bases of a class directly (R13-C)."""
+    result: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert result == expected

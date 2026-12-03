@@ -798,6 +798,39 @@ def type_has(cls: type, name: str) -> bool:
     return any(name in _read_namespace(base) for base in _read_mro(cls))
 
 
+def class_attribute(cls: type, name: str) -> object:
+    """Return the value a class or its first base with the name stores.
+
+    The value is the one stored, as ``__dict__`` holds it, from the first
+    class in the MRO whose namespace has the name. Neither a
+    ``__getattribute__`` nor a ``__getattr__`` of a metaclass takes part,
+    where ``getattr`` on the class would run them. None when no class has
+    the name.
+
+    >>> class_attribute(bool, '__add__') is int.__dict__['__add__']
+    True
+    """
+    base: type
+    for base in _read_mro(cls):
+        namespace: typing.Any = _read_namespace(base)
+        if name in namespace:
+            value: object = namespace[name]
+            return value
+    return None
+
+
+def has_base(cls: type, base: type) -> bool:
+    """Tell whether a class is ``base`` or derives from it, by its MRO.
+
+    The classes are compared by identity, so no ``__subclasscheck__`` and
+    no ``__eq__`` of a metaclass runs.
+
+    >>> has_base(bool, int), has_base(int, bool)
+    (True, False)
+    """
+    return any(known is base for known in _read_mro(cls))
+
+
 #: The slots a ``Fraction`` stores its numerator and denominator in.
 _FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
 #: The ``Fraction`` classes recognised so far, compared by identity. A

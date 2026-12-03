@@ -594,9 +594,15 @@ def _has_builtin_arithmetic(value: object) -> bool:
 
 
 def _same_arithmetic(cls: type, base: type) -> bool:
-    """Tell whether a class has the arithmetic of its built-in base."""
+    """Tell whether a class has the arithmetic of its built-in base.
+
+    The methods are read from the namespaces of the classes, so no hook of
+    a metaclass runs.
+    """
     return all(
-        getattr(cls, name) is getattr(base, name) for name in _ARITHMETIC
+        _special.class_attribute(cls, name)
+        is _special.class_attribute(base, name)
+        for name in _ARITHMETIC
     )
 
 

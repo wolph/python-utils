@@ -361,17 +361,19 @@ def _subtracts_as(
     then does the subtraction depend on nothing but the stored values, so
     its result can be settled in advance.
     """
-    left_type: typing.Any = type(left)
-    right_type: type[datetime.timedelta] = type(right)
-    if left_type.__sub__ is not base.__sub__:
+    left_type: type = type(left)
+    right_type: type = type(right)
+    # Read from the namespaces of the classes, past any metaclass.
+    if _special.class_attribute(
+        left_type, '__sub__'
+    ) is not _special.class_attribute(base, '__sub__'):
         return False
-    reflected_first: bool = right_type is not left_type and issubclass(
+    reflected_first: bool = right_type is not left_type and _special.has_base(
         right_type, left_type
     )
-    return (
-        not reflected_first
-        or right_type.__rsub__ is datetime.timedelta.__rsub__
-    )
+    return not reflected_first or _special.class_attribute(
+        right_type, '__rsub__'
+    ) is _special.class_attribute(datetime.timedelta, '__rsub__')
 
 
 def _truncate_wall_clock(
