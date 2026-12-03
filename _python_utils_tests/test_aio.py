@@ -2493,9 +2493,9 @@ async def test_acount_fraction_of_any_load(make: types.Any) -> None:
         fractions.Fraction(1, 2),
         fractions.Fraction(3, 2),
     ]
-    outcome = [i async for i in aio.acount(0, 0.5, stop=make(3, 2))]
+    outcome = [i async for i in aio.acount(0.0, 0.5, stop=make(3, 2))]
     assert outcome == [
-        0,
+        0.0,
         0.5,
         1.0,
     ]

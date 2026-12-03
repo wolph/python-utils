@@ -4043,7 +4043,7 @@ def test_timeout_generator_compares_classes_by_identity(base: type) -> None:
     ids=['datetime', 'timedelta'],
 )
 def test_format_time_reads_the_subtraction_past_the_metaclass(
-    value: object, expected: str
+    value: datetime.datetime | datetime.timedelta, expected: str
 ) -> None:
     """Read ``__sub__`` and the bases of a class directly (R13-C)."""
     result: str = python_utils.format_time(value, datetime.timedelta(hours=1))
