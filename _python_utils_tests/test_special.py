@@ -973,6 +973,7 @@ def _refuse(*args: types.Any, **kwargs: types.Any) -> types.NoReturn:
         ('_exp', True),
         ('_exp', 10**6),
         ('_exp', -(10**6)),
+        pytest.param('_exp', 10**5000, id='_exp-past-the-int-limit'),
         ('_exp', 'x'),
         ('_sign', 2),
         ('_sign', True),

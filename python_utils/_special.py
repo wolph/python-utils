@@ -166,8 +166,8 @@ def _builtin_text(value: typing.Any) -> str | None:
 #: The names of a special pure Python ``Decimal`` by its stored exponent.
 _SPECIAL_DECIMALS: dict[str, str] = {'F': 'Infinity', 'n': 'NaN', 'N': 'sNaN'}
 
-#: The largest exponent, in decimal digits, that a label writes.
-_MAX_EXPONENT_DIGITS: int = 6
+#: The bound of the exponents a label writes: at most six decimal digits.
+_EXPONENT_BOUND: int = 10**6
 
 
 def _decimal_fields(value: typing.Any) -> tuple[typing.Any, ...] | None:
@@ -221,9 +221,11 @@ def _pure_decimal_text(value: typing.Any) -> str | None:
         return f"Decimal('{sign}{_SPECIAL_DECIMALS[fields[2]]}{payload}')"
     exponent: int = fields[2]
     limit: int = sys.get_int_max_str_digits()
-    if (limit and str.__len__(digits) > limit) or str.__len__(
-        int.__repr__(abs(exponent))
-    ) > _MAX_EXPONENT_DIGITS:
+    # The exponent is compared, not written: an int past the int string
+    # limit cannot be written as text.
+    if (limit and str.__len__(digits) > limit) or not (
+        -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND
+    ):
         return None
     return f"Decimal('{sign}{_decimal_digits_text(digits, exponent)}')"
 
