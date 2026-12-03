@@ -31,6 +31,9 @@ TIOCGWINSZ: int = 0x5413
 #: The file descriptor that the stub of ``os.open`` returns for the
 #: controlling terminal.
 CONTROLLING_FD: int = 987654
+#: The ``PATHEXT`` of the ``fake`` fixture, spelled as the extension of its
+#: Windows ``tput``.
+WINDOWS_PATHEXT: str = '.exe'
 
 
 class FakeTerminal:
@@ -280,6 +283,12 @@ def fake(
     monkeypatch.delenv('LINES', raising=False)
     monkeypatch.delenv('TERM', raising=False)
     monkeypatch.setenv('PATH', str(directory))
+    # The extension of the fixture file as it is spelled, so the search on
+    # Windows finds `tput.exe` and not the `tput.EXE` of the default
+    # `PATHEXT`, which a case-insensitive file system accepts as well and
+    # which the exact comparisons of the path would reject
+    # (PR85-R13-TEST-WINDOWS-PATHEXT-CASE).
+    monkeypatch.setenv('PATHEXT', WINDOWS_PATHEXT)
     monkeypatch.setitem(sys.modules, 'IPython', None)
     monkeypatch.setitem(sys.modules, 'blessings', None)
     monkeypatch.setitem(sys.modules, 'fcntl', fcntl)
@@ -898,6 +907,23 @@ def test_tput_names_that_are_searched(
     """Look for ``tput`` with the extensions of ``PATHEXT`` on Windows."""
     executable_names: typing.Any = vars(terminal)['_executable_names']
     assert executable_names('tput', windows, pathext) == names
+
+
+def test_fixture_pathext_names_the_windows_tput(fake: FakeTerminal) -> None:
+    """Spell the ``PATHEXT`` of the fixture as its Windows ``tput`` file.
+
+    Without it a Windows search used the default ``.EXE`` and found the
+    fixture file as ``tput.EXE`` on a case-insensitive file system, which
+    the exact path comparisons of ``FakeTerminal.popen`` and the tests
+    then rejected (PR85-R13-TEST-WINDOWS-PATHEXT-CASE).
+    """
+    executable_names: typing.Any = vars(terminal)['_executable_names']
+    names: list[str] = executable_names('tput', True, os.environ['PATHEXT'])
+    assert names == ['tput.exe']
+    windows_tput: pathlib.Path = pathlib.Path(
+        os.path.dirname(fake.tput_path), names[0]
+    )
+    assert windows_tput.is_file()
 
 
 @pytest.mark.parametrize(
