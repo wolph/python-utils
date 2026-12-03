@@ -4142,6 +4142,75 @@ def test_lazy_casted_dict_delitem_rejected_key() -> None:
     assert raw_items(values) == {}
 
 
+class PlainLazyCastedDict(containers.LazyCastedDict[typing.Any, typing.Any]):
+    """A subclass that adds nothing, so its reads take the general path."""
+
+
+def read_outcome(
+    read: collections.abc.Callable[..., object], *args: object
+) -> object:
+    """Return what a read returns, or the type and arguments of its error."""
+    try:
+        return ('value', read(*args))
+    except (KeyError, TypeError, ValueError, ArithmeticError) as error:
+        return ('error', type(error), error.args)
+
+
+def lazy_read_outcomes(
+    klass: type[containers.LazyCastedDict[typing.Any, typing.Any]],
+    key_cast: typing.Any,
+    value_cast: typing.Any,
+) -> list[object]:
+    """Read a dictionary of ``klass`` in every way and record the outcomes."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        key_cast, value_cast
+    )
+    stored: dict[typing.Any, typing.Any] = {1: '10', '2': '20', 3: None}
+    stored['x'] = 'bad'
+    dict[typing.Any, typing.Any].update(values, stored)
+    keys: list[object] = [1, '1', 2, '2', 3, '3', 4, 'x', 'y', 1.0, [1], None]
+    reads: list[collections.abc.Callable[[typing.Any], object]] = [
+        lambda key: key in values,
+        lambda key: values[key],
+        values.get,
+        lambda key: values.get(key, 'default'),
+    ]
+    outcomes: list[object] = [
+        read_outcome(read, key) for key in keys for read in reads
+    ]
+    outcomes.append(read_outcome(lambda: list(values.items())))
+    outcomes.append(read_outcome(lambda: list(values.values())))
+    return outcomes
+
+
+@pytest.mark.parametrize(
+    ('key_cast', 'value_cast'),
+    [
+        (int, int),
+        (str, str),
+        (None, None),
+        (None, int),
+        (int, None),
+        (decimal_text, int),
+        (float, str),
+    ],
+)
+def test_lazy_casted_dict_reads_match_a_subclass(
+    key_cast: typing.Any, value_cast: typing.Any
+) -> None:
+    """Read the class itself as a subclass without overrides reads it."""
+    # `LazyCastedDict` reads from `dict` directly and casts inline, a
+    # subclass goes through `super()` and the cast methods.
+    expected: list[object] = lazy_read_outcomes(
+        PlainLazyCastedDict, key_cast, value_cast
+    )
+    found: list[object] = lazy_read_outcomes(
+        containers.LazyCastedDict, key_cast, value_cast
+    )
+
+    assert found == expected
+
+
 def create_dict(slotted: typing.Any) -> typing.Any:
     """Create a casted dict of the given class with one item."""
     return slotted(int, int, {'1': '2'})
