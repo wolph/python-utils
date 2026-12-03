@@ -563,7 +563,12 @@ class _Labeller:
         self.seen.add(id(value))
         self.used += 1
         if brackets == '{}':
-            items = self.pairs(typing.cast(dict[object, object], value), depth)
+            # A string cast: subscripting `dict` at run time imports a
+            # helper on PyPy through any import hook of the caller
+            # (PR4-R9-11).
+            items = self.pairs(
+                typing.cast('dict[object, object]', value), depth
+            )
         else:
             items = self.sequence(
                 typing.cast(collections.abc.Sequence[object], value),
