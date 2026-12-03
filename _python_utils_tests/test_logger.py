@@ -18,6 +18,7 @@ import typing
 import loguru as loguru_lib
 import pytest
 
+from _python_utils_tests import colliding
 from python_utils import (
     logger as logger_module,
     loguru,
@@ -4225,6 +4226,137 @@ def test_super_reaches_the_callable_of_the_subclass() -> None:
     child: typing.Any = child_class()
     child.reach('via super')
     assert calls == [('other', 'via super')]
+
+
+def _shadowed_info(case: str, skip: bool) -> typing.Any:
+    """Return a ``Child`` whose ``info`` after a copy is a plain method.
+
+    ``Mid.info`` is a property, which ``Both(Logurud, Mid)`` gets a data
+    copy of. For ``shadow`` the next ``info`` of ``Child(Both, Other)`` is
+    the method of ``Other(Mid)``. For ``between`` it is the method of
+    ``X(Logurud)``, which sits between ``Both`` and ``Logurud`` in the order
+    of ``Child(Both, X)``. With ``skip`` the class is not resolved when it
+    is made.
+    """
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _noted_property('mid', [])}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+
+    def info(self: object, msg: object) -> object:
+        return (case, msg)
+
+    after: type = (
+        type('Other', (mid,), {'info': info})
+        if case == 'shadow'
+        else type('X', (loguru.Logurud,), {'info': info})
+    )
+    bases: tuple[type, ...] = (both_class, after)
+    if skip:
+        bases = (_SkipsTheHook, *bases)
+    return type('Child', bases, {})
+
+
+@pytest.mark.parametrize('super_first', [False, True], ids=['direct', 'super'])
+@pytest.mark.parametrize('skip', [False, True], ids=['resolved', 'unresolved'])
+@pytest.mark.parametrize('case', ['shadow', 'between'])
+def test_super_read_after_the_instance_shadows_the_name(
+    case: str, skip: bool, super_first: bool
+) -> None:
+    """Read ``info`` directly and through ``super()`` on one instance.
+
+    The instance dictionary holds ``info``. A direct read gives that
+    value, as in 4.2.2. A ``super()`` read gives it as well, which is the
+    documented limit of the copy on ``Both``: ``super()`` and a direct
+    read reach the copy in the same way, so it cannot tell them apart.
+    4.2.2 gave the method of the class after ``Both`` instead, bound
+    (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    child_class: typing.Any = _shadowed_info(case, skip)
+    child: typing.Any = object.__new__(child_class) if skip else child_class()
+    vars(child)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    reads: list[object] = []
+    for through_super in (super_first, not super_first, super_first):
+        found: typing.Any = (
+            make_proxy(child_class, child).info
+            if through_super
+            else child.info
+        )
+        reads.append(found('spam') if callable(found) else found)
+    # The documented limit: 4.2.2 gave `(case, 'spam')` for each
+    # `super()` read.
+    assert reads == ['replacement'] * 3
+
+
+@pytest.mark.parametrize('case', ['shadow', 'between'])
+def test_super_read_after_the_class_is_resolved_again(case: str) -> None:
+    """Read ``info`` through ``super()`` after the class is resolved again.
+
+    New bases, even the same ones, give the class a new order, so the next
+    use resolves it again. The ``super()`` read gives the value of the
+    instance, the documented limit, where 4.2.2 gave the method of the
+    class after ``Both`` (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    child_class: typing.Any = _shadowed_info(case, skip=False)
+    child_class.__bases__ = child_class.__bases__
+    child: typing.Any = child_class()
+    vars(child)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    through_super: object = make_proxy(child_class, child).info
+    direct: object = child.info
+    # The documented limit: 4.2.2 gave the method for the `super()` read.
+    assert (through_super, direct) == ('replacement', 'replacement')
+
+
+def test_super_read_past_a_class_with_its_own_info() -> None:
+    """Read ``info`` past a subclass that defines it itself.
+
+    ``GrandChild(Own)`` finds the ``info`` of ``Own`` itself. A
+    ``super()`` read past ``Own`` reaches the entry of the resolved
+    ``Child``, which is no data descriptor and gives the method of
+    ``Other``, bound, as in 4.2.2 (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    child_class: typing.Any = _shadowed_info('shadow', skip=False)
+
+    def info(self: object, msg: object) -> object:
+        return ('child', msg)
+
+    own_class: typing.Any = type('Own', (child_class,), {'info': info})
+    grandchild_class: typing.Any = type('GrandChild', (own_class,), {})
+    grandchild: typing.Any = grandchild_class()
+    vars(grandchild)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    reads: list[object] = [
+        grandchild.info,
+        make_proxy(grandchild_class, grandchild).info('spam'),
+        make_proxy(own_class, grandchild).info('spam'),
+    ]
+    assert reads == ['replacement', ('child', 'spam'), ('shadow', 'spam')]
+
+
+def test_super_read_compares_no_key_of_a_subclass_of_str() -> None:
+    """Read through ``super()`` without comparing a colliding key.
+
+    ``Child`` holds a key of a ``str`` subclass with the hash of ``info``,
+    whose ``__eq__`` a lookup by name would run. The ``super()`` read past
+    ``Child`` does not read its namespace, as in 4.2.2. It gives the value
+    of the instance, the documented limit, where 4.2.2 gave the method of
+    ``Other`` (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    calls: list[str] = []
+    base: typing.Any = _shadowed_info('shadow', skip=False)
+    child_class: typing.Any = colliding.make_class(
+        'Child', (base,), {}, 'info', calls
+    )
+    child: typing.Any = child_class()
+    vars(child)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    found: object = make_proxy(base, child).info
+    # The documented limit: 4.2.2 gave the method of `Other`.
+    assert found == 'replacement'
+    assert calls == []
 
 
 def test_unresolved_subclass_reaches_its_attribute_without_get() -> None:
