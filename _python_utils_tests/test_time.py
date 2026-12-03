@@ -3524,3 +3524,35 @@ async def test_aio_generator_timeout_detector_element_after_a_wait() -> None:
     )
 
     assert [element async for element in detector] == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
+    """Make the task of a timed read with the task factory of the loop."""
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    made: types.List[str] = []
+
+    def factory(
+        loop: asyncio.AbstractEventLoop,
+        coroutine: types.Any,
+        **kwargs: types.Any,
+    ) -> 'asyncio.Task[types.Any]':
+        """Record the name of the coroutine and make a plain task."""
+        made.append(type(coroutine).__name__)
+        return asyncio.Task(coroutine, loop=loop, **kwargs)
+
+    async def source() -> types.AsyncGenerator[int, None]:
+        """Yield two ints."""
+        yield 1
+        yield 2
+
+    loop.set_task_factory(factory)
+    try:
+        detector: types.AsyncGenerator[int, None] = (
+            python_utils.aio_generator_timeout_detector(source(), timeout=60)
+        )
+        assert [element async for element in detector] == [1, 2]
+    finally:
+        loop.set_task_factory(None)
+
+    assert made

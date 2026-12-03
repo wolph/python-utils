@@ -839,22 +839,23 @@ async def _next_within(
     from python_utils import _tasks
 
     awaitable: collections.abc.Awaitable[_T] = generator.__anext__()
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     task: asyncio.Future[_T]
     if (
         sys.version_info >= (3, 12)
         and timeout_s > 0
         and asyncio.iscoroutine(awaitable)
+        and loop.get_task_factory() is None
     ):
         # Started at once, in a context of its own: an element that is
         # ready takes no turn of the event loop, as an `await` in the task
         # of the consumer did not. A negative timeout fires before the
         # first step, as for `asyncio.wait_for`.
-        task = asyncio.Task(
-            awaitable, loop=asyncio.get_running_loop(), eager_start=True
-        )
+        task = asyncio.Task(awaitable, loop=loop, eager_start=True)
     else:
         # `ensure_future` takes every awaitable, where a task insists on a
-        # coroutine.
+        # coroutine, and it asks the task factory of the loop, which a
+        # task made here directly would pass by.
         task = asyncio.ensure_future(awaitable)
     if task.done():
         return task.result()
