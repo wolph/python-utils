@@ -136,7 +136,9 @@ def _import_error_text(error: ImportError) -> str:
     return shown(error)
 
 
-def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
+def _package(
+    globals_: dict[str, typing.Any],
+) -> tuple[str, object, object]:
     """Return the package that a relative import in ``globals_`` starts from.
 
     This is the rule of the import system, with the reads that it makes:
@@ -156,7 +158,8 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
         The dotted name of the package, which is empty for a scope at the
         top level, which the import rejects. Next to it the parent of
         ``__spec__`` as it was read, and the package when the spec was not
-        read.
+        read, and the ``__spec__`` that was read, ``None`` when the scope
+        has none.
 
     Raises:
         TypeError: When the name that is found is not a string.
@@ -176,7 +179,7 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
         text: str = str.__add__(typing.cast(str, package), '')
         # The import system compares the two and warns, with the category
         # and the message of the running interpreter.
-        return text, text if spec is None else spec.parent
+        return text, text if spec is None else spec.parent, spec
 
     if spec is not None:
         parent: object = spec.parent
@@ -184,7 +187,7 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
             raise TypeError('__spec__.parent must be a string')
 
         text = str.__add__(typing.cast(str, parent), '')
-        return text, text
+        return text, text, spec
 
     # The warning of the import system, from the frame of `import_global`,
     # which called `__import__` and got this warning from it in 4.2.2.
@@ -204,7 +207,7 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
         if _DICT.__contains__(globals_, '__path__')
         else text.rpartition('.')[0]
     )
-    return package, package
+    return package, package, None
 
 
 class _SpecView:
@@ -256,8 +259,21 @@ class _SpecView:
         return getattr(spec, name)
 
 
+#: The names that the import system reads from the scope of a relative
+#: import.
+_IMPORT_KEYS: tuple[str, ...] = (
+    '__package__',
+    '__spec__',
+    '__name__',
+    '__path__',
+)
+
+
 def _relative_scope(
-    globals_: dict[str, typing.Any], package: str, parent: object
+    globals_: dict[str, typing.Any],
+    package: str,
+    parent: object,
+    spec: object,
 ) -> dict[str, typing.Any]:
     """Return the scope that ``__import__`` gets for a relative import.
 
@@ -267,19 +283,26 @@ def _relative_scope(
     reads the package from there, and the lookup in ``sys.modules`` uses
     the same answer. A ``__spec__`` other than ``None`` is a ``_SpecView``
     in the copy, whose ``parent`` is the one that was read once and whose
-    other attributes are those of the spec.
+    other attributes are those of the spec. The spec is the one that the
+    resolution of the package read, and a ``__name__`` or ``__path__``
+    is the one that a lookup in the scope finds, never a key that only
+    becomes one of those names when it is copied to its stored text
+    (PR85-R11-IMPORT-SCOPE).
 
     Args:
         globals_: The global scope of the relative import.
         package: The package that the import starts from.
         parent: The parent of ``__spec__`` as it was read once.
+        spec: The ``__spec__`` that was read, or ``None``.
 
     Returns:
         A new dict for the ``globals`` argument of ``__import__``.
     """
     scope: dict[str, typing.Any] = _scope_copy(globals_)
+    for key in ('__name__', '__path__'):
+        if key not in scope and _DICT.__contains__(globals_, key):
+            scope[key] = _DICT.__getitem__(globals_, key)
     scope['__package__'] = package
-    spec: object = scope.get('__spec__')
     if spec is not None:
         scope['__spec__'] = _SpecView(spec, parent)
 
@@ -298,7 +321,10 @@ def _scope_copy(globals_: dict[str, typing.Any]) -> dict[str, typing.Any]:
     own, so a subclass is read from its storage by the items view of
     ``dict`` instead (PR4-R9-12). Every string key of it goes in as the
     text that it stores, which ``str`` hashes itself, and a key that is no
-    string, which no import hook looks up by name, is left out.
+    string, which no import hook looks up by name, is left out. So is a
+    ``str`` subclass key whose text is one of the names that the import
+    system reads, which ``_relative_scope`` takes from the reads of the
+    resolution instead (PR85-R11-IMPORT-SCOPE).
 
     Args:
         globals_: The global scope of the relative import.
@@ -314,7 +340,9 @@ def _scope_copy(globals_: dict[str, typing.Any]) -> dict[str, typing.Any]:
         if type(key) is str:
             scope[key] = value
         elif issubclass(type(key), str):
-            scope[str.__add__(key, '')] = value
+            text: str = str.__add__(key, '')
+            if text not in _IMPORT_KEYS:
+                scope[text] = value
 
     return scope
 
@@ -615,8 +643,8 @@ def import_global(  # noqa: C901
                 _check_level(level, globals_)
                 scope: dict[str, typing.Any] = globals_
                 if level > 0:
-                    package, parent = _package(globals_)
-                    scope = _relative_scope(globals_, package, parent)
+                    package, parent, spec = _package(globals_)
+                    scope = _relative_scope(globals_, package, parent, spec)
 
                 module = __import__(
                     name=name_parts[0] or '.',

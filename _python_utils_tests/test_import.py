@@ -2597,3 +2597,68 @@ def test_import_global_unhashable_name_that_is_no_string(
             module_name, requested, locals_={}, globals_=scope
         )
     assert scope == {}
+
+
+class _OtherHashKey(str):
+    """A key whose hash differs from the hash of the text it stores."""
+
+    def __hash__(self) -> int:
+        return str.__hash__(self) + 1
+
+
+@pytest.mark.parametrize('kind', ['dict', 'subclass'])
+@pytest.mark.parametrize('reserved', ['__spec__', '__name__'])
+def test_import_global_relative_scope_adds_no_import_metadata(
+    monkeypatch: pytest.MonkeyPatch, kind: str, reserved: str
+) -> None:
+    """Give a hook only the metadata that was read (PR85-R11-IMPORT-SCOPE).
+
+    A ``str`` subclass key that stores ``'__spec__'`` under another hash is
+    not found by the lookup of the import system, so the package comes
+    from ``__package__`` alone. The copy of a subclass scope turned it into
+    the plain key ``'__spec__'``, and the hook got a spec that the
+    resolution never saw. The import keys of the copy now come from the
+    reads of the resolution, never from a key copied to its stored text.
+    """
+    values: dict[typing.Any, object] = {
+        '__name__': 'python_utils.spam',
+        '__package__': 'python_utils',
+        _OtherHashKey(reserved): 'unrelated',
+    }
+    scope: dict[typing.Any, object] = (
+        values if kind == 'dict' else type('_Scope', (dict,), {})(values)
+    )
+    seen: list[HookCall] = watch_imports(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+    )
+
+    relative: list[HookCall] = [call for call in seen if call[1] == 1]
+    hook_scope: dict[str, typing.Any] = relative[0][2]
+    assert '__spec__' not in hook_scope
+    assert hook_scope['__name__'] == 'python_utils.spam'
+    assert dict(_DICT.items(scope))['camel_to_underscore'] is (
+        formatters.camel_to_underscore
+    )
+
+
+def test_import_global_relative_scope_keeps_a_name_that_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hand a hook the ``__name__`` that is found (PR85-R11-IMPORT-SCOPE).
+
+    A ``str`` subclass key with the hash of its text is what a lookup of
+    ``'__name__'`` finds, so the hook gets it as the plain key, as the
+    import system reads it.
+    """
+    name_key: typing.Any = type('_PlainKey', (str,), {})('__name__')
+    scope: dict[typing.Any, object] = type('_Scope', (dict,), {})(
+        {name_key: 'python_utils.spam', '__package__': 'python_utils'}
+    )
+    seen: list[HookCall] = watch_imports(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+    )
+
+    relative: list[HookCall] = [call for call in seen if call[1] == 1]
+    assert relative[0][2]['__name__'] == 'python_utils.spam'
