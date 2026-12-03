@@ -3186,3 +3186,39 @@ def test_class_whose_hook_is_bypassed_keeps_its_own_attributes(
     assert calls == [('value %s', 1)]
     assert [record.getMessage() for record in caplog.records] == ['value 1']
     assert caplog.records[0].funcName == 'override'
+
+
+def test_instance_method_override_reaches_an_intervening_override() -> None:
+    """Hand on through ``super()`` of an instance.
+
+    PR85-R13-LOGGER-KEYWORD-MESSAGE.
+
+    An override that is a plain method calls ``super()`` with the
+    instance, so the ``Logurud`` method is looked up with the instance
+    and the next class is found from it. A lookup without the class
+    finds the same method.
+    """
+    received: list[dict[str, object]] = []
+    holder: list[typing.Any] = []
+
+    def intermediate(cls: type[typing.Any], /, **kwargs: object) -> None:
+        received.append(kwargs)
+
+    def override(self: typing.Any, /, **kwargs: object) -> None:
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(holder[0], self)
+        proxy.info(**kwargs)
+
+    middle: type = type(
+        'Intermediate',
+        (logger_module.Logged,),
+        {'info': classmethod(intermediate)},
+    )
+    both: typing.Any = type(
+        'Both', (loguru.Logurud, middle), {'info': override}
+    )
+    holder.append(both)
+    instance: typing.Any = both()
+    instance.info(msg='ready')
+    vars(loguru.Logurud)['info'].__get__(instance)(msg='direct')
+    assert received == [{'msg': 'ready'}, {'msg': 'direct'}]
