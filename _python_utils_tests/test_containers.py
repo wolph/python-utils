@@ -7788,6 +7788,49 @@ def test_label_fraction_subclass_whose_hooks_raise(calls: Calls) -> None:
     assert calls.names == []
 
 
+def fresh_fractions() -> types.ModuleType:
+    """Load the ``fractions`` module a second time, apart from the first."""
+    spec: typing.Any = importlib.util.find_spec('fractions')
+    module: types.ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize('loaded', ['again', 'missing'])
+def test_label_fraction_of_another_load(
+    loaded: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write a Fraction whatever load of ``fractions`` is current (R13-B)."""
+    # A Fraction was told by identity with the class in `sys.modules`, so
+    # one made before the module was loaded again, or while it was out of
+    # `sys.modules`, was labelled by its type.
+    old: object = fractions.Fraction(-1, 3)
+    if loaded == 'again':
+        monkeypatch.setitem(sys.modules, 'fractions', fresh_fractions())
+    else:
+        monkeypatch.delitem(sys.modules, 'fractions')
+
+    assert [label(old), text(old)] == ['Fraction(-1, 3)', '-1/3']
+
+
+@pytest.mark.parametrize(
+    'namespace',
+    [
+        {'__module__': 'fractions'},
+        {'__module__': 'spam', '__slots__': ('_numerator', '_denominator')},
+        {'__module__': 'fractions', '_numerator': 1, '_denominator': 3},
+    ],
+    ids=['no-slots', 'other-module', 'plain-attributes'],
+)
+def test_label_fraction_lookalike_by_type(
+    namespace: dict[str, object],
+) -> None:
+    """Write a class named Fraction without its slots by its type."""
+    lookalike: object = type('Fraction', (), namespace)()
+
+    assert label(lookalike) == '<Fraction object>'
+
+
 def test_label_fraction_without_its_slots() -> None:
     """Show a Fraction whose slots were never set by its type."""
     empty: object = object.__new__(

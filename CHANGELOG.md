@@ -460,7 +460,9 @@
   `<Decimal with too many digits to show>`, and a `Fraction` with a numerator
   or denominator of more as `<Fraction with too many digits to show>`, the
   wording of the converters of this package, so the work of an error message
-  does not grow with the value. A class name, a module name, the name of a
+  does not grow with the value. A `Fraction` is told by the slots of the class
+  of that name in a `fractions` module, so one made before that module was
+  loaded again is written the same way. A class name, a module name, the name of a
   `datetime` or `bytearray` subclass, however short the `bytearray`, and the
   name of a `timezone` are cut to what is left of the 180 characters before the
   message is written. The fields of a `datetime` value are read without calling
