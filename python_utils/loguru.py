@@ -80,6 +80,20 @@ _METHOD_LEVELS: dict[str, str] = {
 }
 #: The class of ``loguru.logger``, whose private state ``_rejected`` reads.
 _LOGGER_CLASS: type = type(loguru.logger)
+#: The readers of ``__func__`` of a bound method and ``__code__`` of a
+#: function, taken from the descriptors of the builtin types once.
+_method_function: collections.abc.Callable[[object], object] = (
+    types.MethodType.__dict__['__func__'].__get__
+)
+_function_code: collections.abc.Callable[[object], object] = (
+    types.FunctionType.__dict__['__code__'].__get__
+)
+#: The last code object of a ``bind`` that ``_bind_parameters`` read, and
+#: the names that it reserves.
+_last_bind_parameters: tuple[types.CodeType | None, frozenset[str]] = (
+    None,
+    frozenset(),
+)
 
 
 def _render(
@@ -136,18 +150,28 @@ def _bind_parameters(bind: object) -> frozenset[str]:
         ``bind`` is not a Python function or a bound method of one by its
         type, whatever ``__class__`` it reports (PR4-R9-8).
     """
+    global _last_bind_parameters
     # The types decide and their own descriptors are read, so a `__class__`
     # or `__code__` that an object reports does not count (PR4-R9-8).
     if issubclass(type(bind), types.MethodType):
-        bind = types.MethodType.__dict__['__func__'].__get__(bind)
+        bind = _method_function(bind)
     if not issubclass(type(bind), types.FunctionType):
         return frozenset()
-    code: typing.Any = types.FunctionType.__dict__['__code__'].__get__(bind)
+    code: typing.Any = _function_code(bind)
     if not issubclass(type(code), types.CodeType):
         return frozenset()
 
+    # A code object never changes, so the names of the last one are kept.
+    last: tuple[types.CodeType | None, frozenset[str]] = _last_bind_parameters
+    if last[0] is code:
+        return last[1]
+
     count: int = code.co_argcount + code.co_kwonlyargcount
-    return frozenset(code.co_varnames[code.co_posonlyargcount : count])
+    names: frozenset[str] = frozenset(
+        code.co_varnames[code.co_posonlyargcount : count]
+    )
+    _last_bind_parameters = (code, names)
+    return names
 
 
 def _extra_pairs(extra: object) -> list[tuple[str, object]]:
@@ -171,26 +195,28 @@ def _extra_pairs(extra: object) -> list[tuple[str, object]]:
             is not a ``str``, before anything is logged (PR4-R9-1).
     """
     # The real class decides, as `isinstance` would ask for `__class__`.
-    if not issubclass(type(extra), collections.abc.Mapping):
+    # A plain `dict` is a mapping without asking the ABC.
+    kind: type = type(extra)
+    if kind is not dict and not issubclass(kind, collections.abc.Mapping):
         raise TypeError(
             f'extra must be a mapping, got {type_name(extra)}: {shown(extra)}'
         )
 
-    mapping: collections.abc.Mapping[object, object] = typing.cast(
-        collections.abc.Mapping[object, object], extra
-    )
+    # `Any` instead of a cast, which would cost a call on every use.
+    mapping: typing.Any = extra
     pairs: list[tuple[str, object]] = []
     # A list first, so no key is hashed before it is a plain `str`, and the
     # entries are read once.
     for key, value in list(mapping.items()):
+        # A plain `str` is the text it stores already.
+        if type(key) is str:
+            pairs.append((key, value))
+            continue
         if not issubclass(type(key), str):
             raise TypeError(f'extra key {shown(key)} is not a str')
         # The stored text, so the check of `_bind_values` and `bind` see the
         # same name and no `__hash__` or `__eq__` of a `str` subclass runs.
-        # A plain `str` is that text already.
-        text: typing.Any = key
-        name: str = text if type(text) is str else str.__add__(text, '')
-        pairs.append((name, value))
+        pairs.append((str.__add__(key, ''), value))
 
     return pairs
 
