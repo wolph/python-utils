@@ -8564,3 +8564,56 @@ def test_unique_list_slice_deletion_keeps_the_membership_whole() -> None:
     a.trap = lambda: False
     assert list(values) == [a, d]
     assert member_ids(values) == members
+
+
+class PlaceholderPop(list[typing.Any]):
+    """A list base whose ``pop`` leaves an unhashable placeholder behind."""
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Remove the item, then store a placeholder that cannot be hashed."""
+        removed: typing.Any = LIST_BASE.pop(self, index)
+        LIST_BASE.append(self, [])
+        return removed
+
+
+class PlaceholderUniqueList(containers.UniqueList[typing.Any], PlaceholderPop):
+    """A UniqueList whose base leaves a placeholder after ``pop``."""
+
+
+def test_unique_list_removal_through_a_base_keeps_its_result() -> None:
+    """Return what a base removed although its storage cannot be members."""
+    # The placeholder cannot be hashed, so the membership cannot follow
+    # the storage. The removal stands and returns its item, and the
+    # membership of before stays, as for any removal (CONT-R10-03).
+    values: PlaceholderUniqueList = PlaceholderUniqueList(1, 2, 3)
+    members: list[int] = member_ids(values)
+
+    assert values.pop() == 3
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, []]
+    assert member_ids(values) == members
+
+
+class DuplicatePop(list[typing.Any]):
+    """A list base whose ``pop`` stores a copy of the first item after."""
+
+    def pop(self, index: typing.SupportsIndex = -1) -> typing.Any:
+        """Remove the item, then store the first item a second time."""
+        removed: typing.Any = LIST_BASE.pop(self, index)
+        LIST_BASE.append(self, next(LIST_BASE.__iter__(self)))
+        return removed
+
+
+class DuplicateUniqueList(containers.UniqueList[typing.Any], DuplicatePop):
+    """A UniqueList whose base repeats an item after ``pop``."""
+
+
+def test_unique_list_removal_through_a_base_that_repeats_an_item() -> None:
+    """Keep a removal whose base put a duplicate in, with its survivors."""
+    # The duplicate cannot enter, but the removal stands and returns its
+    # item, and the membership is built from what the list stores
+    # (CONT-R10-03).
+    values: DuplicateUniqueList = DuplicateUniqueList(1, 2, 3)
+
+    assert values.pop() == 3
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 1]
+    assert member_ids(values) == sorted([id(1), id(2)])
