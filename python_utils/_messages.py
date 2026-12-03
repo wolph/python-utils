@@ -607,25 +607,28 @@ def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
     The C ``decimal`` allocates its digits in words, exactly once they need
     more than ``_LEAST_WORDS``, so the size of the value counts them. The
     pure Python ``decimal`` keeps them as text, read from its slot of an
-    exact ``Decimal``. A subclass there is labelled by its type. Text that
-    is longer than ``room`` or than the int string limit is measured by
-    its length alone, so it is never scanned (review CVF-FINAL-02 and
-    CVF-R20-04).
+    exact ``Decimal``. A subclass there is labelled by its type, and so is
+    a value whose sign, exponent or special flag cannot be written, which
+    is told first. Other text that is longer than ``room`` or than the int
+    string limit is measured by its length alone, so it is never scanned
+    (review CVF-FINAL-02, CVF-R20-04 and CVF-R21-05).
     """
     if not _c_decimal(decimal_class):
         if type(value) is not decimal_class:
             return 0
+        # The fields of a fixed size come first: when they give the label
+        # of the type, that label is what is measured (review CVF-R21-05).
+        slots: _DecimalFields | None = _decimal_slots(value, decimal_class)
+        if slots is None:
+            return 0
         # Digits that are longer than the room, or beyond the int string
         # limit and so never written, do not fit: their length alone tells,
         # without reading them, also when the limit is off.
-        digits: object = _field_reader(decimal_class, '_int').__get__(value)
-        if type(digits) is str and (
-            str.__len__(digits) > room or not _within_int_digits(digits)
-        ):
+        digits: str = slots[1]
+        if str.__len__(digits) > room or not _within_int_digits(digits):
             return str.__len__(digits)
 
-        fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
-        return 0 if fields is None else str.__len__(fields[1])
+        return str.__len__(digits) if _plain_digits(digits) else 0
 
     sizer: typing.Any = _NAMESPACE.__get__(decimal_class)['__sizeof__']
     size: int = sizer(value)
@@ -774,6 +777,27 @@ def _decimal_fields(
     only through slots (review PR85-R15-LABEL-CLASS-TRUST). Anything else
     gives ``None``.
     """
+    fields: _DecimalFields | None = _decimal_slots(value, decimal_class)
+    if (
+        fields is None
+        or not _within_int_digits(fields[1])
+        or not _plain_digits(fields[1])
+    ):
+        return None
+
+    return fields
+
+
+def _decimal_slots(
+    value: typing.Any, decimal_class: type
+) -> _DecimalFields | None:
+    """Return the fields of a pure Python Decimal, all but its digits checked.
+
+    The sign, the exponent and the special flag have a size of their own,
+    and of the digits only the type is checked, so nothing here reads more
+    than a few characters (review CVF-R21-05). Anything else gives
+    ``None``.
+    """
     if type(value) is not decimal_class:
         return None
 
@@ -793,9 +817,6 @@ def _decimal_fields(
         or type(digits) is not str
         or type(special) is not bool
         or not (sign == 0 or sign == 1)
-        or not _within_int_digits(digits)
-        or not str.isascii(digits)
-        or not (str.isdecimal(digits) or not digits)
     ):
         return None
 
@@ -810,6 +831,11 @@ def _decimal_fields(
         return None
 
     return sign, digits, exponent, special
+
+
+def _plain_digits(digits: str) -> bool:
+    """Tell whether stored digits are ASCII digits, or none at all."""
+    return str.isascii(digits) and (str.isdecimal(digits) or not digits)
 
 
 def _within_int_digits(digits: str) -> bool:

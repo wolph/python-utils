@@ -1234,6 +1234,36 @@ def test_label_of_a_long_pure_decimal_without_a_digit_limit(
     assert _messages.shown([pure.Decimal('12.5')]) == "[Decimal('12.5')]"
 
 
+@pytest.mark.parametrize('limit', ['off', 'on'])
+@pytest.mark.parametrize(
+    'text',
+    ['1' * 250 + 'e1000000', '-' + '1' * 250 + 'e-1000000'],
+    ids=['large exponent', 'small exponent'],
+)
+def test_label_of_a_long_pure_decimal_with_an_exponent_out_of_range(
+    monkeypatch: pytest.MonkeyPatch, limit: str, text: str
+) -> None:
+    """Measure the type label of a long Decimal it gets (CVF-R21-05).
+
+    An exponent of more than six digits gives a pure Python Decimal the
+    label of its type, which fits in a container. The length of the
+    coefficient cut the value to ``...`` before the exponent was checked.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    monkeypatch.setattr(
+        sys,
+        'get_int_max_str_digits',
+        (lambda: 0) if limit == 'off' else (lambda: 4300),
+        raising=False,
+    )
+    value: typing.Any = pure.Decimal(text)
+    alone: str = _messages.shown(value)
+    inside: str = _messages.shown([value])
+    assert alone == '<Decimal object>'
+    assert inside == '[<Decimal object>]'
+
+
 def _recorded_property(name: str, calls: _Calls) -> object:
     """Return a property that records that it was read, and raises."""
 
