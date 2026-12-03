@@ -1363,6 +1363,33 @@ def pipe_reader(limit: int, shared: bool) -> tuple[typing.Any, int]:
     return reader, writer_end
 
 
+def file_identity(descriptor: int) -> tuple[int, int]:
+    """Return the device and inode of the file that ``descriptor`` opens."""
+    status: os.stat_result = os.fstat(descriptor)
+    return status.st_dev, status.st_ino
+
+
+def is_closed(descriptor: int, identity: tuple[int, int]) -> bool:
+    """Return whether ``descriptor`` no longer opens the file ``identity``.
+
+    The number of a closed descriptor can go to another file at once, in
+    any thread, so asking only whether the number is open could see that
+    other file, and closing the number to find out would close it. The
+    identity of the file decides.
+
+    Args:
+        descriptor: The number of the descriptor.
+        identity: What ``file_identity`` gave for it while it was open.
+
+    Returns:
+        Whether the number is closed or opens another file.
+    """
+    try:
+        return file_identity(descriptor) != identity
+    except OSError:
+        return True
+
+
 def test_pipe_reader_keeps_the_limit_and_drains_the_rest() -> None:
     """Hold no more than the limit, read the rest, kill once (PR4-R6-02).
 
@@ -1420,15 +1447,17 @@ def test_pipe_reader_that_never_started(shared: bool) -> None:
     The control pipe is closed as well (R9-PIPE-01).
     """
     reader, writer = pipe_reader(64, shared)
-    finished: bool = reader.finish(writer)
-    assert not finished
-    os.close(writer)
     descriptors: list[int] = [reader.descriptor]
     if not shared:
         descriptors += reader.control
-    for descriptor in descriptors:
-        with pytest.raises(OSError):
-            os.fstat(descriptor)
+    identities: list[tuple[int, int]] = [
+        file_identity(descriptor) for descriptor in descriptors
+    ]
+    finished: bool = reader.finish(writer)
+    assert not finished
+    os.close(writer)
+    for descriptor, identity in zip(descriptors, identities, strict=True):
+        assert is_closed(descriptor, identity)
 
 
 def test_pipe_reader_that_is_given_up() -> None:
@@ -1440,6 +1469,7 @@ def test_pipe_reader_that_is_given_up() -> None:
     pipe.
     """
     reader, writer = pipe_reader(64, True)
+    opened: tuple[int, int] = file_identity(reader.descriptor)
     other_reader, other_writer = os.pipe()
     reader.start(lambda: None)
     finished: bool = reader.finish(other_writer)
@@ -1450,8 +1480,7 @@ def test_pipe_reader_that_is_given_up() -> None:
     os.close(writer)
     reader.thread.join(REAL_TIMEOUT)
     assert reader.done
-    with pytest.raises(OSError):
-        os.fstat(reader.descriptor)
+    assert is_closed(reader.descriptor, opened)
 
 
 def test_pipe_reader_that_fails() -> None:
@@ -1736,6 +1765,7 @@ def test_pipe_reader_that_stops_on_the_start_of_the_token(
     use_mode(monkeypatch, True)
     monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.05)
     reader, writer = pipe_reader(64, True)
+    opened: tuple[int, int] = file_identity(reader.descriptor)
     reader.start(lambda: None)
     os.write(writer, b'13' + TOKEN[:15])
     wait_for(lambda: reader.total + len(reader.pending) == 17)
@@ -1751,8 +1781,7 @@ def test_pipe_reader_that_stops_on_the_start_of_the_token(
     os.close(writer)
     reader.thread.join(REAL_TIMEOUT)
     assert bytes(reader.data) == b'13' + TOKEN[:15]
-    with pytest.raises(OSError):
-        os.fstat(reader.descriptor)
+    assert is_closed(reader.descriptor, opened)
 
 
 def test_pipe_reader_bounds_a_token_write_by_the_deadline(
@@ -1779,6 +1808,7 @@ def test_pipe_reader_bounds_a_token_write_by_the_deadline(
         return real_write(descriptor, data)
 
     reader, writer = pipe_reader(64, True)
+    opened: tuple[int, int] = file_identity(reader.descriptor)
     reader.start(lambda: None)
     monkeypatch.setattr(os, 'write', write)
     started: float = time.monotonic()
@@ -1792,8 +1822,7 @@ def test_pipe_reader_bounds_a_token_write_by_the_deadline(
 
     reader.thread.join(REAL_TIMEOUT)
     assert reader.done
-    with pytest.raises(OSError):
-        os.fstat(reader.descriptor)
+    assert is_closed(reader.descriptor, opened)
 
 
 def test_pipe_reader_whose_signal_thread_cannot_start(
@@ -1813,20 +1842,21 @@ def test_pipe_reader_whose_signal_thread_cannot_start(
         raise RuntimeError("can't start new thread")
 
     reader, writer = pipe_reader(64, True)
+    opened: tuple[int, int] = file_identity(reader.descriptor)
+    written: tuple[int, int] = file_identity(writer)
     reader.start(lambda: None)
     monkeypatch.setattr(os, 'dup', dup)
     monkeypatch.setattr(threading.Thread, 'start', fail)
     with pytest.raises(RuntimeError):
         reader.finish(writer)
 
+    # The copy of the write end opens the same file as the write end.
     (duplicate,) = duplicates
-    with pytest.raises(OSError):
-        os.fstat(duplicate)
+    assert is_closed(duplicate, written)
     assert reader.abandoned
     os.close(writer)
     reader.thread.join(REAL_TIMEOUT)
-    with pytest.raises(OSError):
-        os.fstat(reader.descriptor)
+    assert is_closed(reader.descriptor, opened)
 
 
 @pytest.mark.parametrize(
