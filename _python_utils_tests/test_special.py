@@ -1040,13 +1040,16 @@ def test_fraction_of_another_load(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_fraction_without_asking_its_metaclass() -> None:
     """Recognise a ``Fraction`` without hashing its class (R13-B)."""
-    value: types.Any = pretend.compared(fractions.Fraction)(1, 2)
-
-    assert _special.describe(value) == 'Fraction(1, 2)'
-    assert _special.describe([value]) == '[Fraction(1, 2)]'
-    assert type(_special.snapshot(value)) is fractions.Fraction
-    assert type(_special.plain_number(value)) is fractions.Fraction
-    assert not _special.is_nan(value)
+    compared: type = pretend.compared(fractions.Fraction)
+    value: types.Any = compared(1, 2)
+    try:
+        assert _special.describe(value) == 'Fraction(1, 2)'
+        assert _special.describe([value]) == '[Fraction(1, 2)]'
+        assert type(_special.snapshot(value)) is fractions.Fraction
+        assert type(_special.plain_number(value)) is fractions.Fraction
+        assert not _special.is_nan(value)
+    finally:
+        pretend.disarm(compared)
 
 
 @pytest.mark.parametrize(

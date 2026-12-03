@@ -73,14 +73,39 @@ def asked_outside(info: typing.Any, package: str) -> bool:
     return f'/{package}/' not in path
 
 
+#: Classes of ``compared`` whose hooks no longer raise, by identity.
+_disarmed: list[type] = []
+
+
+def disarm(cls: type) -> None:
+    """Let a class of ``compared`` be compared and hashed from now on.
+
+    A subclass of an abstract class such as ``Fraction`` stays in the
+    ``__subclasses__`` that every later ``isinstance`` against the
+    abstract class may walk, the pure Python ``abc`` of PyPy comparing
+    each with ``==``, so a test disarms it when it is done.
+    """
+    _disarmed.append(cls)
+
+
+def _armed(cls: type) -> bool:
+    """Tell whether the hooks of a class of ``compared`` still raise."""
+    return not any(cls is known for known in _disarmed)
+
+
 def _compare(cls: type, other: object) -> bool:
     """Raise instead of comparing a class."""
-    raise ClassAskedError('__eq__ of the class')
+    if _armed(cls):
+        raise ClassAskedError('__eq__ of the class')
+    same: bool = object.__eq__(cls, other) is True
+    return same
 
 
 def _hash(cls: type) -> int:
     """Raise instead of hashing a class."""
-    raise ClassAskedError('__hash__ of the class')
+    if _armed(cls):
+        raise ClassAskedError('__hash__ of the class')
+    return object.__hash__(cls)
 
 
 def compared(base: type) -> type:
