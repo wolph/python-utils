@@ -35,7 +35,6 @@ import logging
 import sys
 import types
 import typing
-import weakref
 
 if typing.TYPE_CHECKING:
     import typing_extensions
@@ -351,7 +350,8 @@ def _arguments_can_be_for_init(
     if not _runs_python_first(new):
         return False
 
-    return _init_runs_python_first(cls)
+    init: object = _raw_init(cls)
+    return init is not None and _runs_python_first(init)
 
 
 #: What ``_raw_init`` calls to look through a descriptor it knows.
@@ -512,120 +512,6 @@ def _known_callable(found: object) -> object | None:
             return unwrap(found)
 
     return None
-
-
-#: The classes whose decision ``_init_runs_python_first`` keeps, by ``id``,
-#: each held by a weak reference and compared by identity, so the class is
-#: never hashed, as in ``converters``. An entry goes with its class, and the
-#: cache is emptied at ``_INIT_DECISIONS_LIMIT`` classes. The decision itself
-#: is kept on the class, under ``_INIT_DECISION``, with the method
-#: resolution order and the ``__init__`` entry that it was made for, as the
-#: order holds the class and would keep it alive here
-#: (PR85-R22-LOGGER-RETRY-PERFORMANCE).
-_INIT_DECISIONS: dict[int, weakref.ref[type]] = {}
-_INIT_DECISIONS_LIMIT: int = 64
-_INIT_DECISION: str = '_python_utils_init_decision'
-#: The types of an ``__init__`` entry whose decision is kept: a function,
-#: ``staticmethod`` or ``classmethod`` of exactly that type, whose function
-#: cannot be replaced, so the decision cannot change.
-_STABLE_INITS: tuple[type, ...] = (
-    types.FunctionType,
-    staticmethod,
-    classmethod,
-)
-#: What ``_INIT_DECISION`` holds: the order, the ``__init__`` entry, the
-#: decision and whether the class itself holds the entry.
-_Decision = tuple[tuple[type, ...], object, bool, bool]
-
-
-def _init_entry(order: tuple[type, ...]) -> object:
-    """Return the first ``__init__`` entry along ``order``.
-
-    Only called for an order whose namespaces ``_class_attribute`` read
-    before, so their keys are exact ``str``: a class gets no other key
-    after it is made.
-
-    Args:
-        order: The method resolution order of a class.
-
-    Returns:
-        The entry, as the namespace of its class holds it.
-    """
-    # `object` defines an `__init__`, so one is always found.
-    return next(
-        namespace['__init__']
-        for namespace in map(type.__dict__['__dict__'].__get__, order)
-        if '__init__' in namespace
-    )
-
-
-def _keep_decision(
-    cls: type, order: tuple[type, ...], found: object, verdict: bool
-) -> None:
-    """Keep the decision for ``cls`` while it lives.
-
-    Args:
-        cls: The class that is being instantiated.
-        order: Its method resolution order.
-        found: The ``__init__`` entry that decided.
-        verdict: The decision.
-    """
-    key: int = id(cls)
-
-    # The reference lives only in the cache, so its callback finds it
-    # there, unless the cache was emptied, which drops the reference and
-    # its callback with it.
-    def forget(reference: weakref.ref[type]) -> None:
-        _INIT_DECISIONS.pop(key, None)
-
-    own: bool = type.__dict__['__dict__'].__get__(cls).get('__init__') is found
-    decision: _Decision = order, found, verdict, own
-    type.__setattr__(cls, _INIT_DECISION, decision)
-    if len(_INIT_DECISIONS) >= _INIT_DECISIONS_LIMIT:
-        _INIT_DECISIONS.clear()
-    _INIT_DECISIONS[key] = weakref.ref(cls, forget)
-
-
-def _init_runs_python_first(cls: type) -> bool:
-    """Return whether the ``__init__`` of ``cls`` runs Python code first.
-
-    The decision is kept for a class whose ``__init__`` entry cannot
-    change it, and used again while the class has the same order and the
-    same entry, so a construction that retries the allocator does not read
-    the namespaces again (PR85-R22-LOGGER-RETRY-PERFORMANCE).
-
-    Args:
-        cls: The class that is being instantiated.
-
-    Returns:
-        Whether the ``__init__`` can take the arguments that the allocator
-        rejected, as ``_raw_init`` and ``_runs_python_first`` decide.
-    """
-    order: tuple[type, ...] = type.__dict__['__mro__'].__get__(cls)
-    # Inlined, as it runs on every construction that retries.
-    reference: weakref.ref[type] | None = _INIT_DECISIONS.get(id(cls))
-    if reference is not None and reference() is cls:
-        # The namespace of the class was read before its decision was
-        # kept, so its keys are exact `str`.
-        space: typing.Any = type.__dict__['__dict__'].__get__(cls)
-        kept: _Decision | None = space.get(_INIT_DECISION)
-        # The entry of the class itself comes first, which is the common
-        # case, and saves walking the order.
-        if (
-            kept is not None
-            and kept[0] is order
-            and (space.get('__init__') if kept[3] else _init_entry(order))
-            is kept[1]
-        ):
-            return kept[2]
-
-    found: object = _class_attribute(cls, '__init__')
-    init: object = _raw_init(cls)
-    verdict: bool = init is not None and _runs_python_first(init)
-    kind: type = type(found)
-    if any(kind is stable for stable in _STABLE_INITS):
-        _keep_decision(cls, order, found, verdict)
-    return verdict
 
 
 def _raw_init(cls: type) -> object | None:
