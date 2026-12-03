@@ -1005,11 +1005,14 @@ async def aio_generator_timeout_detector(
 
     For both, `None`, `0` and `timedelta(0)` mean that there is no such
     timeout, and nan raises `ValueError` when the first element is
-    requested. A negative timeout fires at once. An int that is too large
-    for a float, such as `10**400`, is read as infinity, and an infinite
-    timeout never fires. A `timeout` shorter than one turn of the event
-    loop races with an element that arrives in the same turn, as it did in
-    4.2.2, so which of the two comes first depends on the loop.
+    requested. A negative timeout fires at once, unless the request for the
+    element is done already, as a done future from `__anext__` or a task
+    of an eager task factory can be, as with `asyncio.wait_for`. An int
+    that is too large for a float, such as `10**400`, is read as infinity,
+    and an infinite timeout never fires. A `timeout` shorter than one turn
+    of the event loop races with an element that arrives in the same turn,
+    as it did in 4.2.2, so which of the two comes first depends on the
+    loop.
 
     Without a `timeout`, and with an infinite one, the generator is awaited
     in the task of the consumer. A `contextvars.ContextVar` that the
@@ -1124,8 +1127,14 @@ def aio_generator_timeout_detector_decorator(
     Args:
         timeout: Per-item timeout. If a single yield takes longer,
             ``on_timeout`` fires. ``None`` or ``0`` disables the per-item
-            check. A finite one reads each item in a task of its own and
-            waits at most five seconds for its cancellation, as
+            check, and then, as with an infinite one, each item is read in
+            the task of the consumer. On Python 3.12 and later a positive
+            one reads in the task of the consumer as well, under
+            ``asyncio.timeout``, so a generator that catches its
+            cancellation keeps the consumer waiting, as in 4.2.2. On 3.10
+            and 3.11, and for a negative one on every version, each item
+            is read in a task of its own, and once the timeout fires the
+            detector waits at most five seconds for its cancellation, as
             ``aio_generator_timeout_detector`` describes.
         total_timeout: Overall timeout across the whole generator. It is
             checked between items, so a read that never returns needs a

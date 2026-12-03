@@ -401,9 +401,10 @@
   sets, or resets with its token, is set for the consumer as well. The
   bound of five seconds does not hold on that path: a generator that
   catches its cancellation keeps the consumer waiting, as in 4.2.2. A
-  timeout of zero or below still makes a task there, cancelled at once,
-  as `asyncio.wait_for` did. Without a timeout, or with an infinite one,
-  the generator still runs in the task of the consumer.
+  timeout below zero still makes a task there, with a copy of the
+  context, and cancels it at once unless it is done already, as
+  `asyncio.wait_for` did. Without a timeout, or with an infinite one, the
+  generator still runs in the task of the consumer.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the
   fields its own sums use. A subclass whose `seconds` property said `7`
