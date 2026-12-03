@@ -14,8 +14,12 @@ import datetime
 import typing
 
 
-def classes() -> tuple[typing.Any, typing.Any]:
+def classes(*, delegating: bool = False) -> tuple[typing.Any, typing.Any]:
     """Return a replacement of ``datetime.date`` and of ``datetime.datetime``.
+
+    With ``delegating`` the datetime replacement has a ``__sub__`` of its
+    own that delegates through ``super()``, which raises for a ``self``
+    outside its hierarchy, such as a plain datetime.
 
     They are made by calling their metaclass, since a class statement makes
     the type checkers compare ``min`` and ``max`` of the two bases of the
@@ -51,8 +55,16 @@ def classes() -> tuple[typing.Any, typing.Any]:
             """Tell a subclass of the replaced class."""
             return issubclass(subclass, real_datetime)
 
+    def subtract(self: typing.Any, other: typing.Any) -> typing.Any:
+        """Subtract through the base class, as a replacement can."""
+        base: typing.Any = typing.cast(
+            typing.Any, super(frozen_datetime, self)
+        )
+        return base.__sub__(other)
+
+    namespace: dict[str, object] = {'__sub__': subtract} if delegating else {}
     frozen_date: typing.Any = DateMeta('FrozenDate', (real_date,), {})
     frozen_datetime: typing.Any = DatetimeMeta(
-        'FrozenDatetime', (real_datetime, frozen_date), {}
+        'FrozenDatetime', (real_datetime, frozen_date), namespace
     )
     return frozen_date, frozen_datetime

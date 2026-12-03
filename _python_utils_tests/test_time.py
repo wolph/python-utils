@@ -5718,3 +5718,27 @@ def test_lazy_imports_while_datetime_is_replaced() -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == '2001-02-03 04:05:06\n'
+
+
+def test_format_time_leaves_a_delegating_replacement_to_its_instances(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Count the range with the class that defines the fields.
+
+    A replacement of ``datetime.datetime`` whose ``__sub__`` delegates
+    through ``super()`` raises for a plain datetime as ``self``. The wall
+    clock, the comparison of the subtraction and the range arithmetic use
+    the class that defines the fields, so that method runs only for the
+    instance of a subclass it belongs to (TIME-R25-01).
+    """
+    frozen_date, frozen_datetime = frozen_classes.classes(delegating=True)
+    child: types.Any = type(frozen_datetime)('Child', (frozen_datetime,), {})
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
+    value: datetime.datetime = child(2001, 2, 3, 4, 5, 6, 7)
+
+    seconds: str = python_utils.format_time(value)
+    hours: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert seconds == '2001-02-03 04:05:06'
+    assert hours == '2001-02-03 04:00:00'

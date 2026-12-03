@@ -375,6 +375,13 @@ def _subtracts_as(
     ) is _special.class_attribute(datetime.timedelta, '__rsub__')
 
 
+#: The ``datetime`` class that defines the fields, past a subclass that
+#: replaced ``datetime.datetime`` in its module, as ``freezegun.freeze_time``
+#: does. The truncation reads the wall clock, compares the subtraction and
+#: counts the range with it, so a method of the replacement is never
+#: called on a plain datetime (TIME-R25-01).
+_DATETIME: type[datetime.datetime] = _special.date_classes(datetime)[2]
+
 #: The ``tzinfo`` a datetime stores, read past a property of a subclass.
 #: The descriptor is the one of the class in the MRO that holds it, so a
 #: subclass that replaced ``datetime.datetime`` in its module while this
@@ -418,18 +425,18 @@ def _truncate_wall_clock(
     # can give another wall clock than the one its own sums use.
     wall_clock: datetime.datetime = (
         timestamp.replace(tzinfo=None)
-        if type(timestamp) is datetime.datetime
-        else _special.stored_wall_clock(timestamp)
+        if type(timestamp) is _DATETIME
+        else _special.stored_wall_clock(timestamp, _DATETIME)
     )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
     by_base: bool = _special.is_a(
         remainder, datetime.timedelta
-    ) and _subtracts_as(datetime.datetime, timestamp, remainder)
-    if by_base and _plain_timedelta(remainder) > datetime.datetime.__sub__(
-        wall_clock, datetime.datetime.min
+    ) and _subtracts_as(_DATETIME, timestamp, remainder)
+    if by_base and _plain_timedelta(remainder) > _DATETIME.__sub__(
+        wall_clock, _DATETIME.min
     ):
-        result = datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
+        result = _DATETIME.min.replace(tzinfo=timestamp.tzinfo)
     else:
         result = timestamp - remainder
     if type(timestamp) is datetime.datetime and (
@@ -458,7 +465,7 @@ def _truncate_wall_clock(
                 else datetime.timezone(_plain_timedelta(offset))
             )
             return truncated.replace(tzinfo=kept, fold=timestamp.fold)
-    if type(result) is datetime.datetime:
+    if type(result) is _DATETIME:
         if offset is None:
             return result.replace(tzinfo=None, fold=timestamp.fold)
         zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
@@ -479,11 +486,9 @@ def _truncated(
     """
     if _special.is_a(remainder, datetime.timedelta):
         plain: datetime.timedelta = _plain_timedelta(remainder)
-        room: datetime.timedelta = datetime.datetime.__sub__(
-            wall_clock, datetime.datetime.min
-        )
+        room: datetime.timedelta = _DATETIME.__sub__(wall_clock, _DATETIME.min)
         if _NO_TIME <= plain <= room:
-            return datetime.datetime.__sub__(wall_clock, plain)
+            return _DATETIME.__sub__(wall_clock, plain)
     return None
 
 
@@ -513,7 +518,7 @@ def _put_back(
     elif zoned:
         changes['tzinfo'] = None
     if by_base and _special.is_a(result, datetime.datetime):
-        return datetime.datetime.replace(result, **changes)
+        return _DATETIME.replace(result, **changes)
     replaced: datetime.datetime = result.replace(**changes)
     return replaced
 

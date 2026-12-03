@@ -418,12 +418,17 @@ _DATE_NAMES: tuple[str, ...] = ('year', 'month', 'day')
 _TIME_NAMES: tuple[str, ...] = ('hour', 'minute', 'second', 'microsecond')
 
 
-def stored_wall_clock(value: typing.Any) -> typing.Any:
+def stored_wall_clock(
+    value: typing.Any, base: type | None = None
+) -> typing.Any:
     """Return the naive plain datetime of the fields that a datetime stores.
 
-    The fields are read through the descriptors of ``datetime.date`` and
-    ``datetime.datetime``, so neither a ``replace`` nor a field property of
-    a subclass takes part. The ``tzinfo`` and the ``fold`` are left out.
+    The fields are read through the descriptors of ``base``, the
+    ``datetime`` class that defines them, which is resolved from the
+    ``datetime`` module when it is not given. So neither a ``replace`` nor
+    a field property of a subclass takes part, and the result is an
+    instance of ``base`` (TIME-R25-01). The ``tzinfo`` and the ``fold`` are
+    left out.
 
     >>> import datetime
     >>> class Lying(datetime.datetime):
@@ -432,10 +437,11 @@ def stored_wall_clock(value: typing.Any) -> typing.Any:
     >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
     datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
     """
-    date, _, datetime, _ = date_classes(sys.modules['datetime'])
+    datetime: typing.Any = (
+        date_classes(sys.modules['datetime'])[2] if base is None else base
+    )
     return datetime(
-        *[_field(date, name, value) for name in _DATE_NAMES],
-        *[_field(datetime, name, value) for name in _TIME_NAMES],
+        *[_field(datetime, name, value) for name in _DATE_NAMES + _TIME_NAMES]
     )
 
 
