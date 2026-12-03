@@ -28,7 +28,7 @@ from . import (
     decorators,
     logger as logger_module,
 )
-from ._class_logger import BACKEND, DefaultLogger, Marker, marker
+from ._class_logger import DefaultLogger, Marker, marker
 from ._shown import shown, type_name
 
 __all__ = ['Logurud']
@@ -425,16 +425,21 @@ class _AsideMethod(_ClassMethod):
             class logs through another backend, otherwise this method
             bound to the class.
         """
-        klass: type = type(instance) if owner is None else owner
+        # `Any`, so the attribute that `BACKEND` names is read without a
+        # call of `getattr`.
+        klass: typing.Any = type(instance) if owner is None else owner
         # `marker` inlined: this runs on every log call.
-        found: Marker = getattr(klass, BACKEND)
+        found: Marker = klass._python_utils_backend
         if found[0] is not klass.__mro__:
             found = marker(klass)
-        # Mostly no class sits between `Logurud` and `LoggerBase`.
-        if found[1] is Logurud and not (
-            found[2] and _overridden(found[2], self._name)
-        ):
-            return super().__get__(instance, klass)
+        if found[1] is Logurud:
+            # Mostly no class sits between `Logurud` and `LoggerBase`. The
+            # method is bound as `classmethod` binds a function, without
+            # the cost of `super()`.
+            if not found[2]:
+                return types.MethodType(self.__func__, klass)
+            if not _overridden(found[2], self._name):
+                return super().__get__(instance, klass)
 
         subject: typing.Any = klass if instance is None else instance
         return getattr(super(Logurud, subject), self._name)
