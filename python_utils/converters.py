@@ -953,6 +953,17 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     if _plain_metaclass(kind):
         return issubclass(kind, class_)
 
+    return _is_guarded_subclass(kind, class_)
+
+
+def _is_guarded_subclass(kind: type[object], class_: type[object]) -> bool:
+    """Tell whether a class whose metaclass has hooks counts as ``class_``.
+
+    The test of ``_is_instance`` for such a class, kept apart from it: the
+    generator here refers to ``class_``, which makes it a cell of the
+    function that holds it, and making that cell on every call cost
+    ``_is_instance`` about 10 ns on its common path.
+    """
     mro: tuple[type[object], ...] = _type_mro(kind)
     return any(base is class_ for base in mro) or _registered(mro, class_)
 
