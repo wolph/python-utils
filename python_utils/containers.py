@@ -1165,6 +1165,8 @@ _LIST_INIT: typing.Any = vars(list)['__init__']
 #: subclass.
 _DEQUE_LEN: typing.Any = vars(collections.deque)['__len__']
 _DEQUE_GETITEM: typing.Any = vars(collections.deque)['__getitem__']
+_DEQUE_POP: typing.Any = vars(collections.deque)['pop']
+_DEQUE_POPLEFT: typing.Any = vars(collections.deque)['popleft']
 
 
 def _class_chain(klass: type) -> tuple[type, ...]:
@@ -3806,7 +3808,9 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         first and the last item, each by its positive and its negative
         index: 0 or `-len(self)`, and `len(self) - 1` or -1. The length is
         the number of items the deque stores, whatever a `__len__` of a
-        subclass reports.
+        subclass reports, and removed by the `pop` and `popleft` of
+        `collections.deque` itself, whatever a deque base after this class
+        defines.
 
         Args:
             index (int, optional): The index of the item to remove. Defaults to
@@ -3832,11 +3836,15 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         """
         position: int = operator.index(index)
         # The first item and the default first, as 4.2.2 checked them,
-        # without the length.
+        # without the length. The methods of `collections.deque` itself
+        # remove the end that the index names, where a deque base after
+        # this class could take another item with a method of its own.
         if position == 0:
-            return super().popleft()
+            first: T = _DEQUE_POPLEFT(self)
+            return first
         elif position == -1:
-            return super().pop()
+            last: T = _DEQUE_POP(self)
+            return last
 
         # The length that the deque stores, not one that a `__len__` of a
         # subclass reports: an index of the first or the last item has to
@@ -3844,9 +3852,11 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         # remove.
         length: int = _DEQUE_LEN(self)
         if position == -length:
-            return super().popleft()
+            front: T = _DEQUE_POPLEFT(self)
+            return front
         elif position == length - 1:
-            return super().pop()
+            back: T = _DEQUE_POP(self)
+            return back
         else:
             raise IndexError(
                 'Only index 0 and the last index (`N-1` or `-1`) are supported'
