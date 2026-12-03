@@ -822,16 +822,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         # call. The checks above still run, so the same errors are raised.
         # Only a call that nothing can change is dropped here. Keywords go
         # to `loguru`, which binds them and can fail on a duplicate
-        # argument first (PR85-R16-LOGURU-KEYWORD).
+        # argument first (PR85-R16-LOGURU-KEYWORD). The truth test of an
+        # `exc_info` other than `None`, a `bool` or an exact `tuple` can run
+        # code, such as adding a sink, before `loguru` checks its sinks
+        # (PR85-R16-LOGURU-REENTRANT-SINK).
         if (
             type(keywords) is dict
             and not keywords
+            and (
+                exc_info is None
+                or type(exc_info) is bool
+                or type(exc_info) is tuple
+            )
             and _rejected(
                 target, level[0] if level else _METHOD_LEVELS[method]
             )
         ):
-            # The truth value of `exc_info` is read on every path.
-            _: object = exc_info or None
             return
 
         if bind is not None:
