@@ -1310,6 +1310,11 @@ def without_a_template_scenario() -> None:
     collected.clear()
     test_logurud_hands_a_message_object_on_as_it_is(collected)
     assert all('template' not in record for record in collected)
+    for keywords in ({'extra': {'tag': 2}}, {'exc_info': ValueError('spam')}):
+        collected.clear()
+        test_logurud_formats_the_stored_brace_text(collected, keywords)
+        assert collected
+        assert all('template' not in record for record in collected)
 
 
 def test_logurud_template_checks_without_a_template() -> None:
@@ -2826,11 +2831,12 @@ def test_logurud_formats_the_stored_brace_text(
 
     Child.info(_RefusingTemplate('value: {}'), 1, **keywords)
     (record,) = records
-    assert (record['message'], record['template']) == (
-        'value: 1',
-        'value: {}',
-    )
-    assert type(record['template']) is str
+    assert record['message'] == 'value: 1'
+    # `record['template']` came with loguru 0.8.0 (PR4-R3-08,
+    # PR85-R12-TEST-LOGURU-TEMPLATE).
+    if 'template' in record:
+        assert record['template'] == 'value: {}'
+        assert type(record['template']) is str
     if 'extra' in keywords:
         assert record['extra'] == {'tag': 2}
 
