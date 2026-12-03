@@ -30,6 +30,7 @@ import operator
 import re
 import sys
 import typing
+import weakref
 
 from python_utils import _aliases, _messages
 
@@ -535,13 +536,64 @@ _type_namespace: _NamespaceOf = type.__dict__['__dict__'].__get__
 _type_name: typing.Callable[[type[object]], str] = type.__dict__[
     '__name__'
 ].__get__
-#: The getter of ``type.__flags__``, and the flag of a class made at run
-#: time, ``Py_TPFLAGS_HEAPTYPE``, whose namespace can hold a key of a
-#: ``str`` subclass. CPython and PyPy set it alike.
-_type_flags: typing.Callable[[type[object]], int] = type.__dict__[
-    '__flags__'
-].__get__
+#: The descriptor of ``type.__flags__``, or ``None`` on an interpreter
+#: without it, and the flag of a class made at run time,
+#: ``Py_TPFLAGS_HEAPTYPE``, whose namespace can hold a key of a ``str``
+#: subclass. CPython and PyPy set it alike. Without the descriptor every
+#: class is scanned as one made at run time (review CVF-R20-02).
+_TYPE_FLAGS: typing.Any = vars(type).get('__flags__')
 _HEAP_TYPE: int = 1 << 9
+
+
+def _built_in(base: type[object]) -> bool:
+    """Tell whether a class is built into the interpreter or an extension.
+
+    Such a class refuses new attributes, so its namespace holds the exact
+    ``str`` keys it was built with.
+    """
+    return _TYPE_FLAGS is not None and not (
+        _TYPE_FLAGS.__get__(base) & _HEAP_TYPE
+    )
+
+
+#: The classes whose namespaces hold only exact ``str`` keys, by their
+#: ``id``, each held by a weak reference and compared by identity, so it is
+#: neither hashed through its metaclass nor kept alive (review CVF-R20-05).
+#: ``setattr`` on a class stores an exact ``str``, so a class keeps the
+#: verdict for its life. The cache is emptied when it holds
+#: ``_EXACT_KEYS_LIMIT`` classes.
+_EXACT_KEYS: dict[int, weakref.ref[type[object]]] = {}
+_EXACT_KEYS_LIMIT: int = 256
+
+
+def _exact_keys(base: type[object]) -> bool:
+    """Tell whether every key of the namespace of ``base`` is an exact str.
+
+    Only then can a name be looked up there without running the ``__eq__``
+    of a key of a ``str`` subclass (review CVF-FINAL-01). The keys of a
+    class made at run time are read one by one once, and the verdict is
+    kept for the class, which makes the test of an ``IntEnum`` or another
+    class of ordinary use about as fast as a lookup.
+    """
+    reference: weakref.ref[type[object]] | None = _EXACT_KEYS.get(id(base))
+    if reference is not None and reference() is base:
+        return True
+    if not _built_in(base) and not all(
+        type(key) is str for key in _type_namespace(base)
+    ):
+        return False
+
+    key: int = id(base)
+
+    def forget(reference: weakref.ref[type[object]]) -> None:
+        # The class is gone, so no other class has its ``id`` yet. An
+        # entry dropped from a full cache takes its callback with it.
+        _EXACT_KEYS.pop(key, None)
+
+    if len(_EXACT_KEYS) >= _EXACT_KEYS_LIMIT:
+        _EXACT_KEYS.clear()
+    _EXACT_KEYS[key] = weakref.ref(base, forget)
+    return True
 
 
 def _type_defines(kind: type[object], name: str) -> bool:
@@ -551,29 +603,56 @@ def _type_defines(kind: type[object], name: str) -> bool:
     method resolution order, never through the metaclass, and so does this
     test. ``hasattr`` on the class would run a ``__getattr__`` or
     ``__getattribute__`` of the caller's metaclass (review R9-ERROR-03).
+    Whether a class defines the name does not depend on where in the order
+    it does, so ``int``, ``float``, ``bool`` and ``object``, told by
+    identity, are looked up first, directly: an ``IntEnum`` or another
+    ``int`` subclass is answered by ``int`` without reading its own
+    namespace (review CVF-R20-02).
     """
-    # A lookup would run the ``__eq__`` of a key of a ``str`` subclass with
-    # the same hash, so the namespace of a class made at run time is
-    # scanned for the exact name (review CVF-FINAL-01). A class built into
-    # the interpreter or an extension, such as ``int`` or a NumPy scalar,
-    # refuses new attributes and holds exact ``str`` keys only, so it is
-    # looked up directly. The common bases are told by identity first,
-    # which is faster than reading their flags. A loop that stops at the
-    # first match is faster here than ``any()``.
-    found: bool = False
+    mro: tuple[type[object], ...] = _type_mro(kind)
     base: type[object]
-    for base in _type_mro(kind):
+    for base in mro:
+        if (
+            base is int or base is float or base is bool or base is object
+        ) and name in _type_namespace(base):
+            return True
+
+    for base in mro:
+        if base is int or base is float or base is bool or base is object:
+            continue
         namespace: typing.Mapping[str, object] = _type_namespace(base)
         if (
-            base is not object
-            and base is not int
-            and base is not bool
-            and base is not float
-            and _type_flags(base) & _HEAP_TYPE
+            name in namespace
+            if _exact_keys(base)
+            else _has_name(namespace, name)
         ):
-            found = _messages.namespace_has(namespace, name)
+            return True
+
+    return False
+
+
+def _has_name(namespace: typing.Iterable[object], name: str) -> bool:
+    """Tell whether the namespace of a class made at run time has ``name``.
+
+    A lookup would run the ``__eq__`` of a key of a ``str`` subclass with
+    the hash of ``name`` (review CVF-FINAL-01). The keys are compared as
+    text instead, with ``str.__eq__``, which a subclass cannot override, so
+    a ``__float__`` stored under a ``str`` subclass key counts, as it does
+    for Python, which installs it by a lookup with that key (review
+    CVF-R20-02). A key that is no ``str`` at all is passed over. A loop
+    that stops at the first match takes half the time of ``any()``.
+    """
+    found: bool = False
+    key: object
+    for key in namespace:
+        if type(key) is str:
+            found = key == name
         else:
-            found = name in namespace
+            # ``str.__eq__`` refuses a key that is no ``str`` by its type.
+            try:
+                found = str.__eq__(typing.cast(str, key), name) is True
+            except TypeError:
+                found = False
         if found:
             break
 
@@ -1046,14 +1125,19 @@ def _plain_metaclass(kind: type[object]) -> bool:
         if base is type or base is abc.ABCMeta or base is object:
             continue
 
-        # The keys are read one by one and only an exact ``str`` is
-        # compared, so the ``__eq__`` of a key of a ``str`` subclass never
-        # runs (review CVF-FINAL-01). Such a key can stand for any of the
-        # hooks, because Python fills the slots of a new class by lookups
-        # that compare it, so it counts as one.
-        key: object
-        for key in _type_namespace(base):
-            if type(key) is not str or key in _METACLASS_HOOKS:
+        # A key of a ``str`` subclass would run its ``__eq__`` in a lookup
+        # (review CVF-FINAL-01). Such a key can stand for any of the hooks,
+        # because Python fills the slots of a new class by lookups that
+        # compare it, so it counts as one. Otherwise the hooks are looked
+        # up, which finds a hook added later too. The cache of
+        # ``_exact_keys`` is read here first, which saves a call.
+        known: weakref.ref[type[object]] | None = _EXACT_KEYS.get(id(base))
+        if (known is None or known() is not base) and not _exact_keys(base):
+            return False
+        namespace: typing.Mapping[str, object] = _type_namespace(base)
+        name: str
+        for name in _METACLASS_HOOKS:
+            if name in namespace:
                 return False
 
     return True

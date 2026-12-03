@@ -299,24 +299,6 @@ def exact_names(namespace: typing.Any) -> bool:
     return all(type(key) is str for key in namespace)
 
 
-def namespace_has(namespace: typing.Any, name: str) -> bool:
-    """Tell whether a class namespace has the exact ``str`` key ``name``.
-
-    Keys of another type are passed over unread, so the ``__eq__`` of a
-    ``str`` subclass key never runs (review CVF-FINAL-01). Python finds a
-    special method by its exact name as well. A loop that stops at the
-    first match takes half the time of ``any()`` over a generator here.
-    """
-    found: bool = False
-    key: object
-    for key in namespace:
-        if type(key) is str and key == name:
-            found = True
-            break
-
-    return found
-
-
 def _class_entry(cls: object, name: str) -> object:
     """Return the entry ``name`` of the namespace of a library class.
 

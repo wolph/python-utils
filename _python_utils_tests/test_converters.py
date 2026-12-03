@@ -4,6 +4,7 @@ import abc
 import array
 import contextlib
 import decimal
+import enum
 import gc
 import importlib
 import importlib.util
@@ -16,6 +17,8 @@ import sys
 import time
 import types
 import typing
+import warnings
+import weakref
 from fractions import Fraction
 
 import pytest
@@ -4698,6 +4701,122 @@ def test_scale_1024_of_a_class_with_a_colliding_key(target: str) -> None:
     with pytest.raises(TypeError, match=r'^x must be a number, got <Spam'):
         converters.scale_1024(kind(), 3)
     assert calls == []
+
+
+class _PlainName(str):
+    """A ``str`` subclass with the hash and equality of ``str``."""
+
+
+def _half(self: object) -> float:
+    return 0.5
+
+
+def _below(self: object, other: object) -> bool:
+    return True
+
+
+def test_scale_1024_of_a_method_under_a_str_subclass_key() -> None:
+    """Count a special method stored under a ``str`` subclass key.
+
+    Python installs ``__float__`` by a lookup that finds a key of a plain
+    ``str`` subclass, so such a class is a number, as in 4.2.2, where
+    ``scale_1024`` gave ``(0.5, 0)``. The scan for the exact name of
+    CVF-FINAL-01 passed the key over and refused the number. The keys are
+    compared as text with ``str.__eq__`` now (review CVF-R20-02). PyPy
+    stores the key as an exact ``str``.
+    """
+    kind: typing.Any = type(
+        'Spam', (), {_PlainName('__float__'): _half, '__le__': _below}
+    )
+    assert converters.scale_1024(kind(), 3) == (0.5, 0)
+
+
+def test_scale_1024_of_a_class_with_a_key_that_is_no_str() -> None:
+    """Pass over a key of a class namespace that is no ``str``.
+
+    CPython keeps such a key, with a warning, and PyPy refuses it, so there
+    the class is made without it.
+    """
+    namespace: dict[typing.Any, object] = {
+        '__float__': _half,
+        '__le__': _below,
+    }
+    kind: typing.Any
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        try:
+            with_number: typing.Any = {1: None, **namespace}
+            kind = type('Spam', (), with_number)
+        except TypeError:
+            kind = type('Spam', (), namespace)
+    assert converters.scale_1024(kind(), 3) == (0.5, 0)
+
+
+class _Colour(enum.IntEnum):
+    """An ``int`` subclass of ordinary use."""
+
+    RED = 2048
+
+
+class _Sized(int):
+    """A plain ``int`` subclass."""
+
+
+@pytest.mark.parametrize(
+    'value',
+    [_Colour.RED, _Sized(2048), True],
+    ids=['IntEnum', 'int subclass', 'bool'],
+)
+def test_scale_1024_without_the_type_flags(
+    monkeypatch: pytest.MonkeyPatch, value: int
+) -> None:
+    """Scan every class where ``type.__flags__`` is missing (CVF-R20-02).
+
+    The flags only tell which namespaces are looked up directly, so an
+    interpreter without them gives the same results.
+    """
+    expected: object = converters.scale_1024(value, 9)
+    monkeypatch.setattr(converters, '_TYPE_FLAGS', None)
+    assert converters.scale_1024(value, 9) == expected
+    calls: list[str] = []
+    kind: typing.Any = colliding.make_class('Spam', (), {}, '__float__', calls)
+    with pytest.raises(TypeError, match=r'^x must be a number, got <Spam'):
+        converters.scale_1024(kind(), 3)
+    assert calls == []
+
+
+def test_exact_key_verdicts_are_weak_and_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the verdict on the keys of a class only while it lives.
+
+    The namespace of a class made at run time is read key by key once, and
+    the verdict is kept by a weak reference, so a class that goes takes
+    its entry along, and the cache is emptied at its limit (review
+    CVF-R20-02 and CVF-R20-05).
+    """
+    verdicts: dict[int, typing.Any] = {}
+    monkeypatch.setattr(converters, '_EXACT_KEYS', verdicts)
+    monkeypatch.setattr(converters, '_EXACT_KEYS_LIMIT', 2)
+    first: typing.Any = type(
+        'Spam', (), {'__float__': _half, '__le__': _below}
+    )
+    assert converters.scale_1024(first(), 3) == (0.5, 0)
+    assert id(first) in verdicts
+    reference: weakref.ref[type] = weakref.ref(first)
+    key: int = id(first)
+    del first
+    gc.collect()
+    assert reference() is None
+    assert key not in verdicts
+
+    classes: list[typing.Any] = [
+        type('Spam', (), {'__float__': _half, '__le__': _below})
+        for _ in range(3)
+    ]
+    for kind in classes:
+        assert converters.scale_1024(kind(), 3) == (0.5, 0)
+    assert list(verdicts) == [id(classes[2])]
 
 
 @pytest.mark.parametrize(
