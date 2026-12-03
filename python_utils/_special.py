@@ -439,17 +439,13 @@ _C_FIELD_TYPES: tuple[type, ...] = (
 )
 
 
-def stored_wall_clock(
-    value: typing.Any, base: type | None = None
-) -> typing.Any:
+def stored_wall_clock(value: typing.Any) -> typing.Any:
     """Return the naive plain datetime of the fields that a datetime stores.
 
-    The fields are read through the descriptors of ``base``, the
-    ``datetime`` class that defines them, which is resolved from the
-    ``datetime`` module when it is not given. So neither a ``replace`` nor
-    a field property of a subclass takes part, and the result is an
-    instance of ``base`` (TIME-R25-01). The ``tzinfo`` and the ``fold`` are
-    left out.
+    The fields are read through the descriptors of the ``datetime`` class
+    that defines them, as ``wall_clock_reader`` reads them, so neither a
+    ``replace`` nor a field property of a subclass takes part. The
+    ``tzinfo`` and the ``fold`` are left out.
 
     >>> import datetime
     >>> class Lying(datetime.datetime):
@@ -458,12 +454,32 @@ def stored_wall_clock(
     >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
     datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
     """
-    datetime: typing.Any = (
-        date_classes(sys.modules['datetime'])[2] if base is None else base
+    datetime: type = date_classes(sys.modules['datetime'])[2]
+    return wall_clock_reader(datetime)(value)
+
+
+def wall_clock_reader(
+    datetime: type,
+) -> typing.Callable[[typing.Any], typing.Any]:
+    """Return a function that reads the wall clock a datetime stores.
+
+    ``datetime`` is the class that defines the fields. Their descriptors
+    are looked up once, here, and the function reads the fields through
+    them into a naive instance of ``datetime``, so the wall clock, the
+    comparisons and the arithmetic of a caller can all use that one class
+    (TIME-R25-01). Looking the descriptors up once keeps a call as fast as
+    the lookup in the namespace of 4.2.2 was (TIME-R25-03).
+    """
+    getters: tuple[typing.Any, ...] = tuple(
+        _field_descriptor(datetime, name).__get__
+        for name in _DATE_NAMES + _TIME_NAMES
     )
-    return datetime(
-        *[_field(datetime, name, value) for name in _DATE_NAMES + _TIME_NAMES]
-    )
+
+    def read(value: typing.Any) -> typing.Any:
+        """Return the naive wall clock that ``value`` stores."""
+        return datetime(*[get(value) for get in getters])
+
+    return read
 
 
 def _date_text(value: typing.Any) -> str | None:

@@ -28,7 +28,7 @@ from _python_utils_tests import (
     pretend,
     tasks,
 )
-from python_utils import _durations, _tasks, types
+from python_utils import _durations, _special, _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
 #: this long is always interrupted first.
@@ -5742,3 +5742,34 @@ def test_format_time_leaves_a_delegating_replacement_to_its_instances(
 
     assert seconds == '2001-02-03 04:05:06'
     assert hours == '2001-02-03 04:00:00'
+
+
+def test_format_time_looks_up_the_wall_clock_fields_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the fields of a subclass through descriptors looked up once.
+
+    The descriptors of the class that defines the fields are looked up
+    when the module is imported, so formatting a datetime of an ordinary
+    subclass does not walk the MRO of that class for each field again
+    (TIME-R25-03). The result stays the one of the stored fields.
+    """
+
+    class Stamp(datetime.datetime):
+        """An ordinary datetime subclass."""
+
+    lookups: list[str] = []
+    look_up: types.Any = _special.class_attribute
+
+    def recording(cls: type, name: str) -> object:
+        """Record a lookup of a class attribute."""
+        lookups.append(name)
+        return look_up(cls, name)
+
+    value: Stamp = Stamp(2001, 2, 3, 4, 5, 6, 7)
+    monkeypatch.setattr(_special, 'class_attribute', recording)
+
+    text: str = python_utils.format_time(value)
+
+    assert text == '2001-02-03 04:05:06'
+    assert not set(lookups) & {'year', 'month', 'day', 'hour', 'microsecond'}

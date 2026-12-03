@@ -382,6 +382,11 @@ def _subtracts_as(
 #: called on a plain datetime (TIME-R25-01).
 _DATETIME: type[datetime.datetime] = _special.date_classes(datetime)[2]
 
+#: Read the wall clock a datetime stores, as an instance of ``_DATETIME``.
+_read_wall_clock: typing.Callable[[datetime.datetime], datetime.datetime] = (
+    _special.wall_clock_reader(_DATETIME)
+)
+
 #: The ``tzinfo`` a datetime stores, read past a property of a subclass.
 #: The descriptor is the one of the class in the MRO that holds it, so a
 #: subclass that replaced ``datetime.datetime`` in its module while this
@@ -426,7 +431,7 @@ def _truncate_wall_clock(
     wall_clock: datetime.datetime = (
         timestamp.replace(tzinfo=None)
         if type(timestamp) is _DATETIME
-        else _special.stored_wall_clock(timestamp, _DATETIME)
+        else _read_wall_clock(timestamp)
     )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
