@@ -802,6 +802,28 @@ def _stdout_size() -> OptionalDimensions:
     return size.columns, size.lines
 
 
+def _as_reported(
+    size: tuple[int | None, int | None] | None,
+) -> OptionalDimensions:
+    """Return the size that ``blessings`` or ``tput`` reports, if usable.
+
+    These report a size of their own, as 4.2.2 returned it: no column is
+    taken off, and ``COLUMNS`` and ``LINES``, which both read themselves,
+    replace nothing (PR85-R10-DOCS-01). Only a size whose width and height
+    are both positive counts (S6).
+
+    Args:
+        size: The ``(width, height)``, or ``None`` when there is none.
+
+    Returns:
+        ``size``, or ``None`` when it is not usable.
+    """
+    if size is None or not _is_usable(size):
+        return None
+
+    return size[0] or 0, size[1] or 0
+
+
 def _measured(
     size: tuple[int | None, int | None] | None, requested: Dimensions
 ) -> OptionalDimensions:
@@ -860,7 +882,9 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     The terminal on standard output is asked first. When standard output is
     redirected, the terminal on standard input or standard error is
     measured instead, and after those the controlling terminal. A measured
-    width is reported minus one column. Without any terminal the result is
+    width is reported minus one column. The optional ``blessings`` library
+    and ``tput`` report a size of their own, which is returned as they
+    report it, as in 4.2.2. Without any terminal the result is
     ``(79, 24)``, where ``COLUMNS`` and ``LINES`` replace the dimension
     they give. Only those two variables do: a terminal that reports one
     number and a zero for the other is not usable, and its one number is
@@ -935,7 +959,7 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         import blessings  # type: ignore[import-untyped]
 
         terminal = blessings.Terminal()
-        size = _measured((terminal.width, terminal.height), requested)
+        size = _as_reported((terminal.width, terminal.height))
         if size is not None:
             return size
     with contextlib.suppress(Exception):
@@ -958,7 +982,7 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         # asked when a standard stream is a terminal or `TERM` is set. In
         # that xterm the streams can be pipes, and `TERM` is all there is.
         with contextlib.suppress(Exception):
-            size = _measured(_get_terminal_size_tput(), requested)
+            size = _as_reported(_get_terminal_size_tput())
             if size is not None:
                 return size
 
