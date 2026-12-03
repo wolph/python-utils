@@ -3707,3 +3707,71 @@ def test_decimal_operand_copies_an_exact_pure_decimal(
     copy: object = operand('value', value)
     assert copy is not value
     assert copy == value
+
+
+def _pure_decimal_with(pure: typing.Any, slot: str, part: object) -> object:
+    """Return a pure Python Decimal of 2048 whose ``slot`` holds ``part``."""
+    slots: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', vars(pure.Decimal)
+    )
+    value: object = pure.Decimal('2048')
+    slots[slot].__set__(value, part)
+    return value
+
+
+class _RecordedText(str):
+    """Text whose methods record each call."""
+
+    def __len__(self) -> int:
+        _DECIMAL_HOOKS.append('__len__')
+        return str.__len__(self)
+
+    def __getitem__(self, index: typing.Any) -> str:
+        _DECIMAL_HOOKS.append('__getitem__')
+        return str.__getitem__(self, index)
+
+    def __add__(self, other: str) -> str:
+        _DECIMAL_HOOKS.append('__add__')
+        return str.__add__(self, other)
+
+
+def test_scale_1024_copies_the_parts_of_a_pure_decimal(
+    pure_decimal: typing.Any,
+) -> None:
+    """Copy the stored parts of an exact pure Decimal (CVF-R11-03).
+
+    The slots of the pure Python ``decimal`` can hold a str subclass, whose
+    methods ``is_nan`` and ``float()`` would call.
+    """
+    value: object = _pure_decimal_with(
+        pure_decimal, '_int', _RecordedText('2048')
+    )
+    assert _scale_1024(value, 9) == (2.0, 1)
+    assert _DECIMAL_HOOKS == []
+
+
+@pytest.mark.parametrize(
+    ('slot', 'part'),
+    [('_int', ['2048']), ('_exp', 0.5), ('_sign', '0')],
+    ids=['digits', 'exponent', 'sign'],
+)
+def test_scale_1024_rejects_a_pure_decimal_with_parts_of_another_type(
+    pure_decimal: typing.Any, slot: str, part: object
+) -> None:
+    """Reject a pure Decimal whose stored part is of another type."""
+    value: object = _pure_decimal_with(pure_decimal, slot, part)
+    with pytest.raises(
+        TypeError, match=r'^Decimal holds parts that are no number$'
+    ):
+        _scale_1024(value, 9)
+
+
+def test_scale_1024_rejects_a_pure_decimal_without_parts(
+    pure_decimal: typing.Any,
+) -> None:
+    """Reject a pure Decimal whose slots were never set."""
+    value: object = object.__new__(pure_decimal.Decimal)
+    with pytest.raises(
+        TypeError, match=r'^Decimal holds parts that are no number$'
+    ):
+        _scale_1024(value, 9)

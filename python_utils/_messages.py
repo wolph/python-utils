@@ -472,7 +472,7 @@ def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
     """
     namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
     if hasattr(namespace['__str__'], '__code__'):
-        if type(value) is not decimal_class:
+        if not _plain_decimal(value, decimal_class, namespace):
             return 0
         return str.__len__(namespace['_int'].__get__(value))
 
@@ -569,11 +569,44 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     the value, which a subclass can intercept, so there a subclass raises
     ``TypeError`` and gets the label of its type.
     """
-    writer: typing.Any = _NAMESPACE.__get__(decimal_class)['__str__']
-    if hasattr(writer, '__code__') and type(value) is not decimal_class:
-        raise TypeError('a subclass of the pure Python Decimal')
+    namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
+    writer: typing.Any = namespace['__str__']
+    if hasattr(writer, '__code__') and not _plain_decimal(
+        value, decimal_class, namespace
+    ):
+        raise TypeError('a pure Python Decimal that cannot be written')
 
     return str.__str__(writer(value))
+
+
+def _plain_decimal(
+    value: typing.Any, decimal_class: type, namespace: typing.Any
+) -> bool:
+    """Tell whether a pure Python Decimal can be written without hooks.
+
+    Its ``__str__`` reads the parts through attribute lookup and calls
+    their methods, so only an exact ``Decimal`` whose stored parts are
+    plain builtins qualifies. The slots can be written, so a part of
+    another type is possible (review CVF-R11-03).
+    """
+    if type(value) is not decimal_class:
+        return False
+
+    try:
+        exponent: object = namespace['_exp'].__get__(value)
+        digits: object = namespace['_int'].__get__(value)
+        sign: object = namespace['_sign'].__get__(value)
+        special: object = namespace['_is_special'].__get__(value)
+    except AttributeError:
+        # A slot that was never set.
+        return False
+
+    return (
+        type(digits) is str
+        and type(sign) is int
+        and type(special) is bool
+        and (type(exponent) is int or type(exponent) is str)
+    )
 
 
 def _fraction_parts(

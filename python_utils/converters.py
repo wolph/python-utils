@@ -579,10 +579,16 @@ def _scale_float(
         # A subclass is copied into a plain Decimal from its stored parts,
         # so the nan test and the conversion read the same number and no
         # property of the subclass (review CVF-R9-2 and CVF-R10-01). An
-        # exact Decimal runs only the code of ``decimal``. ``float()``
+        # exact C Decimal runs only the code of ``decimal``, but the parts
+        # of a pure Python one can be of any type (review CVF-R11-03), so
+        # it is copied too. ``float()``
         # refuses a signalling nan with an error of its own, so the Decimal
         # is asked first and every nan gets one message.
-        number = x if kind is decimal.Decimal else _decimal_snapshot(x)
+        number = (
+            x
+            if kind is decimal.Decimal and not _PURE_DECIMAL
+            else _decimal_snapshot(x)
+        )
         if number.is_nan():
             raise ValueError('cannot scale nan')
     elif not quick and _is_fraction(x):
@@ -1283,27 +1289,41 @@ def _decimal_snapshot(number: typing.Any) -> decimal.Decimal:
     The C ``decimal`` copies the stored value. The pure Python ``decimal``
     of PyPy copies a Decimal by reading ``_exp``, ``_int``, ``_sign`` and
     ``_is_special`` through attribute lookup, which a property of the
-    subclass answers (review CVF-R10-01). There the four parts are read
-    through the slots of ``Decimal`` instead, copied into builtin types,
-    and set on a new plain Decimal.
+    subclass answers (review CVF-R10-01). There the parts are read through
+    the slots of ``Decimal`` instead, copied into builtin types, and set on
+    a new plain Decimal. The slots can be written, so a part may be of any
+    type: digits that are no text, or an exponent or sign that is no int
+    or text, raise ``TypeError`` before any of their code runs (review
+    CVF-R11-03).
     """
     if not _PURE_DECIMAL:
         return decimal.Decimal(number)
 
     namespace: typing.Any = vars(decimal.Decimal)
+    try:
+        exponent: object = namespace['_exp'].__get__(number)
+        digits: object = namespace['_int'].__get__(number)
+        sign: object = namespace['_sign'].__get__(number)
+    except AttributeError:
+        exponent = digits = sign = None
 
-    exponent: typing.Any = _builtin_scalar(namespace['_exp'].__get__(number))
+    if not (
+        issubclass(type(digits), str)
+        and issubclass(type(exponent), (int, str))
+        and issubclass(type(sign), int)
+    ):
+        raise TypeError(
+            f'{_messages.type_name(number)} holds parts that are no number'
+        )
+
+    copied: typing.Any = _builtin_scalar(exponent)
     snapshot: decimal.Decimal = object.__new__(decimal.Decimal)
-    namespace['_exp'].__set__(snapshot, exponent)
-    namespace['_int'].__set__(
-        snapshot, _builtin_scalar(namespace['_int'].__get__(number))
-    )
-    namespace['_sign'].__set__(
-        snapshot, _builtin_scalar(namespace['_sign'].__get__(number))
-    )
+    namespace['_exp'].__set__(snapshot, copied)
+    namespace['_int'].__set__(snapshot, _builtin_scalar(digits))
+    namespace['_sign'].__set__(snapshot, _builtin_scalar(sign))
     # Only the special values, infinity and the two nans, have a text
     # exponent, so the flag follows from the copied exponent.
-    namespace['_is_special'].__set__(snapshot, issubclass(type(exponent), str))
+    namespace['_is_special'].__set__(snapshot, issubclass(type(copied), str))
     return snapshot
 
 
