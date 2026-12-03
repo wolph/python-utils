@@ -6,6 +6,7 @@ import datetime
 import decimal
 import fractions
 import itertools
+import numbers
 import time
 
 import pytest
@@ -2543,3 +2544,160 @@ async def test_acount_reads_a_fraction_once_at_entry(role: str) -> None:
     # The first value of a count from a `Fraction` is that object itself.
     assert first is (value if role == 'start' else 0)
     assert rest == ([1, 2] if role == 'stop' else [4, 5])
+
+
+class _LyingStep:
+    """A step of one by its float and its sum, below zero by its ordering."""
+
+    def __float__(self) -> float:
+        """Give the size of the step."""
+        return 1.0
+
+    def __radd__(self, other: int) -> int:
+        """Add one."""
+        return other + 1
+
+    def __lt__(self, other: object) -> bool:
+        """Claim to be below everything, zero included."""
+        return True
+
+
+class _MovingStop:
+    """A stop that converts to its current value and orders by it."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        """Give the current value."""
+        return self.value
+
+    def __le__(self, other: float) -> bool:
+        """Order by the current value."""
+        return self.value <= other
+
+    def __ge__(self, other: float) -> bool:
+        """Order by the current value."""
+        return self.value >= other
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_the_direction_of_a_convertible_step_once() -> None:
+    """Tell the direction by the number a step converts to (TIME-R10-03).
+
+    The step is read once at entry, as the number its ``__float__`` gives,
+    and that number tells the direction, as it told that the step is
+    finite. Its own ordering is not asked, and its own sum still makes the
+    values.
+    """
+    step: types.Any = _LyingStep()
+
+    values: types.List[int] = [i async for i in aio.acount(0, step, stop=3)]
+
+    assert values == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_a_convertible_stop_once() -> None:
+    """Compare with the number a stop converted to at entry (TIME-R10-03).
+
+    The stop is read once, as the number its ``__float__`` gives, which
+    the nan check read as well, so a change of the stop after the first
+    value changes nothing.
+    """
+    stop: types.Any = _MovingStop(3.0)
+    counter: types.AsyncIterator[int] = aio.acount(0, 1, stop=stop)
+    first: int = await counter.__anext__()
+    stop.value = 1.0
+
+    rest: types.List[int] = [i async for i in counter]
+
+    assert [first, *rest] == [0, 1, 2]
+
+
+class _IndexStop:
+    """A stop that converts to an int only, as ``numpy.int64`` does."""
+
+    def __index__(self) -> int:
+        """Give a bound past the float precision."""
+        return 2**60 + 3
+
+
+class _UnconvertibleStop:
+    """A stop whose ``__float__`` refuses, ordered by its own methods."""
+
+    def __float__(self) -> float:
+        """Refuse to convert."""
+        raise TypeError('no float')
+
+    def __le__(self, other: int) -> bool:
+        """Lie at or below 2."""
+        return other >= 2
+
+    def __ge__(self, other: int) -> bool:
+        """Lie at or above 2."""
+        return other <= 2
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_an_index_stop_exactly() -> None:
+    """Compare with the exact int that an index-only stop gives.
+
+    The int of its ``__index__`` is the bound, exactly, where its float
+    would round it (TIME-R10-03).
+    """
+    stop: types.Any = _IndexStop()
+    start: int = 2**60
+
+    values: types.List[int] = [
+        i async for i in aio.acount(start, 1, stop=stop)
+    ]
+
+    assert values == [start, start + 1, start + 2]
+
+
+@pytest.mark.asyncio
+async def test_acount_orders_a_stop_that_does_not_convert() -> None:
+    """Keep the ordering of a stop whose conversion fails (TIME-R10-03)."""
+    stop: types.Any = _UnconvertibleStop()
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1]
+
+
+class _HugeRational:
+    """A rational too large for a float, ordered by its own methods."""
+
+    def __float__(self) -> float:
+        """Refuse, as the float of ``10**400`` overflows."""
+        raise OverflowError('too large for a float')
+
+    def __le__(self, other: int) -> bool:
+        """Lie above every int."""
+        return False
+
+    def __ge__(self, other: int) -> bool:
+        """Lie above every int."""
+        return True
+
+
+numbers.Rational.register(_HugeRational)
+
+
+@pytest.mark.asyncio
+async def test_acount_orders_a_stop_too_large_for_a_float() -> None:
+    """Keep the ordering of a stop whose float overflows (TIME-R10-03).
+
+    Such a stop, a registered rational for one, is compared as it is, as
+    in 4.2.2, instead of raising the ``OverflowError`` of its float.
+    """
+    stop: types.Any = _HugeRational()
+    values: types.List[int] = []
+
+    async for i in aio.acount(0, 1, stop=stop):
+        values.append(i)
+        if len(values) == 3:
+            break
+
+    assert values == [0, 1, 2]

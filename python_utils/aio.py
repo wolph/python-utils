@@ -7,9 +7,11 @@ into a concrete container.
 
 import asyncio
 import collections.abc
+import contextlib
 import decimal
 import itertools
 import math
+import operator
 import typing
 
 from python_utils import _special
@@ -95,31 +97,59 @@ def _check_count_arguments(
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
 
 
+def _entry_number(value: typing.Any) -> typing.Any:
+    """Read a ``step`` or a ``stop`` once, as the number it stands for.
+
+    A number of a built-in type is the plain value it stores. A number of
+    another type whose class converts it, such as ``numpy.int64``, is the
+    int its ``__index__`` gives, exactly, or else the float its
+    ``__float__`` gives, the float the finiteness and nan checks read
+    (TIME-R10-03). Any other value, and one whose conversion fails, is
+    returned as it is and keeps its own ordering.
+    """
+    if value is None or _special.is_plain(value):
+        return value
+    plain: typing.Any = _special.plain_number(value)
+    if plain is not value:
+        return plain
+    cls: type[object] = type(typing.cast(object, value))
+    # A float out of range overflows: `float(gmpy2.mpq(10**400))` for one.
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        if _special.type_has(cls, '__index__'):
+            return int.__add__(operator.index(value), 0)
+        if _special.type_has(cls, '__float__'):
+            return float.__float__(float(value))
+    return value
+
+
 def _is_zero(step: typing.Any) -> bool:
     """Tell whether a step is zero by the value it stores, not its truth.
 
     ``bool()`` asks a subclass for its own ``__bool__``, which can call a
     step of one false. The plain value of a built-in number type is the
-    one that its sums add up. A number of any other type is asked as it
-    is. The exact float count does not ask here: it reads the step by its
-    exact ratio.
+    one that its sums add up, and a number of another type is the number
+    it converts to, read once by ``_entry_number``. Any other value is
+    asked as it is. The exact float count does not ask here: it reads the
+    step by its exact ratio.
     """
-    return not _special.plain_number(step)
+    return not _entry_number(step)
 
 
 def _descending(step: typing.Any, stop: typing.Any) -> bool:
     """Tell once whether a count with a ``stop`` counts down.
 
     The sign of a step of a built-in number type is read from its plain
-    value, so the ordering of a subclass is never asked. A number of
-    another type is compared with 0 once, here, and not again for every
-    value. A complex step raises the ``TypeError`` of that comparison, as
-    it always did with a ``stop``. Without a ``stop`` the direction is not
+    value, and that of a number of another type from the number it
+    converts to, the one its finiteness was read from, so the ordering of
+    the step is never asked (TIME-R10-03). A value that converts to no
+    number is compared with 0 once, here, and not again for every value.
+    A complex step raises the ``TypeError`` of that comparison, as it
+    always did with a ``stop``. Without a ``stop`` the direction is not
     needed and nothing is compared.
     """
     if stop is None:
         return False
-    descending: bool = _special.plain_number(step) < 0
+    descending: bool = _entry_number(step) < 0
     return descending
 
 
@@ -612,11 +642,12 @@ def _count(
     """Yield the values of ``acount``, in the arithmetic that fits them.
 
     The checks, the direction and the bound are read once, here: a
-    ``stop`` of a built-in number type is the plain value it stores, and
-    every value of the count is compared with that.
+    ``stop`` of a built-in number type is the plain value it stores, one
+    of another type the number it converts to, and every value of the
+    count is compared with that.
     """
     _check_count_arguments(start, step, stop)
-    stop = _special.plain_number(stop)
+    stop = _entry_number(stop)
     arithmetic: bool = _has_builtin_arithmetic(
         start
     ) and _has_builtin_arithmetic(step)

@@ -1619,6 +1619,12 @@
   always says `True`, yielded nothing in 4.2.2 and now yields `0`, `1` and
   `2`. A count in the arithmetic of a caller's class compares each of its
   values with `stop` the same way, as the plain number that value stores.
+  A `step` or `stop` of a class that is not built in but converts as a
+  number, such as `numpy.int64`, is read once as well, as the exact int of
+  its `__index__` or else the float of its `__float__`, the number its
+  checks read. Its own ordering no longer decides the direction of the
+  count, and a `stop` that changes after the first value no longer moves
+  the bound. The sums still use the caller's own step.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0` to `0.9`. The values
