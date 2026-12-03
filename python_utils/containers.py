@@ -2552,7 +2552,8 @@ class UniqueList(list[HT]):
                 stored items.
         """
         instance: typing_extensions.Self = super().__new__(cls)
-        if _LIST_LEN(instance):
+        # `list.__new__` itself stores nothing.
+        if cls is not UniqueList and _LIST_LEN(instance):
             instance._set = _strict_members(_LIST_COPY(instance))
         else:
             instance._set = set()
@@ -3142,8 +3143,11 @@ class UniqueList(list[HT]):
 
         if type(self) is not UniqueList and self._base_defines('append'):
             self._as_one_write(lambda: self._append_all(new_values))
-        else:
-            self._append_all(new_values)
+            return
+
+        value: HT
+        for value in new_values:
+            self.append(value)
 
     def _append_all(self, values: list[HT]) -> None:
         """
