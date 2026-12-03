@@ -43,8 +43,15 @@
   them, and not from the `replace(tzinfo=None)` of a subclass. Where the
   subtraction of `datetime.datetime` made the result, the zone and `fold`
   of the input are put back with its `replace` as well. A subclass with a
-  subtraction of its own, such as `pandas.Timestamp`, is asked for its own
-  `replace`.
+  subtraction of its own, such as `pandas.Timestamp`, still has it called,
+  so its error is raised, but the result is written from the truncated
+  wall clock, as `datetime.datetime` counts it. 4.2.2 wrote
+  `'2024-06-15 13:45:30'` for
+  `pandas.Timestamp('2024-06-15 13:45:30.123456789')` and so does 5.0: the
+  nanoseconds the `Timestamp` keeps past the fields are not written, and
+  its count in absolute time does not move an aware result across a
+  transition of its zone. `pandas.NaT`, whose subtraction gives itself
+  back, is written as `'NaT'`, where 4.2.2 raised `ValueError`.
 - Reject a precision in `format_time` that is not a positive `timedelta`,
   before the timestamp is looked at. `format_time(1.234,
   datetime.timedelta(0))` raised `ZeroDivisionError` in 4.2.2 and now raises

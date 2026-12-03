@@ -3246,12 +3246,11 @@ class _OwnConstructor(datetime.datetime):
 def test_format_time_keeps_the_replace_of_a_subclass_with_its_own_subtraction(
     tzinfo: datetime.tzinfo | None, expected: str
 ) -> None:
-    """Ask the own ``replace`` where the own ``-`` ran (TIME-R9-6).
+    """Truncate a subclass that the base class cannot make (TIME-R9-6).
 
-    Only a result of the subtraction of ``datetime.datetime`` is put back
-    with its ``replace``. A subclass with a subtraction of its own, as
-    ``pandas.Timestamp`` has, makes its result itself, and its ``replace``
-    is the one that can make another.
+    The ``replace`` and the ``-`` of ``datetime.datetime`` cannot make one
+    of this class. Its own ``-`` runs, and since TIME-R10-01 the result is
+    written from the truncated wall clock, so no ``replace`` is asked.
     """
     value: datetime.datetime = _OwnConstructor(
         value=datetime.datetime(2024, 7, 1, 13, 30, 15, tzinfo=tzinfo)
@@ -4283,3 +4282,262 @@ async def test_aio_generator_timeout_detector_negative_eager_factory() -> None:
             assert elements == [1, 2]
     finally:
         loop.set_task_factory(None)
+
+
+class _NanoStamp(datetime.datetime):
+    """A datetime that keeps nanoseconds, as ``pandas.Timestamp`` does.
+
+    Its own ``-`` counts an aware value in absolute time, keeps the
+    nanoseconds and makes one of the class. Its ``replace`` keeps them as
+    well, and its text shows them, all as ``pandas.Timestamp`` does.
+    """
+
+    #: The nanoseconds past the microsecond, which the fields do not hold.
+    nanosecond: int = 0
+
+    @classmethod
+    def of(cls, value: datetime.datetime, nanosecond: int) -> '_NanoStamp':
+        """Make one with the fields of ``value`` and ``nanosecond``."""
+        stamp: _NanoStamp = cls(
+            value.year,
+            value.month,
+            value.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+            value.tzinfo,
+            fold=value.fold,
+        )
+        stamp.nanosecond = nanosecond
+        return stamp
+
+    def _plain(self) -> datetime.datetime:
+        """Return the plain datetime of the same fields."""
+        return datetime.datetime(
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+            self.microsecond,
+            self.tzinfo,
+            fold=self.fold,
+        )
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract a timedelta in absolute time, keeping the nanoseconds."""
+        if not isinstance(other, datetime.timedelta):
+            return NotImplemented
+        plain: datetime.datetime = self._plain()
+        moved: datetime.datetime
+        if plain.tzinfo is None:
+            moved = plain - other
+        else:
+            in_utc: datetime.datetime = plain.astimezone(datetime.timezone.utc)
+            moved = (in_utc - other).astimezone(plain.tzinfo)
+        return _NanoStamp.of(moved, self.nanosecond)
+
+    def replace(self, *args: types.Any, **kwargs: types.Any) -> types.Any:
+        """Replace on the plain datetime, keeping the nanoseconds."""
+        plain: datetime.datetime = self._plain().replace(*args, **kwargs)
+        return _NanoStamp.of(plain, self.nanosecond)
+
+    def __str__(self) -> str:
+        """Show the nanoseconds after the microseconds, if there are any."""
+        if not self.nanosecond:
+            return str(self._plain())
+        text: str = self._plain().isoformat(sep=' ', timespec='microseconds')
+        return f'{text[:26]}{self.nanosecond:03d}{text[26:]}'
+
+
+@pytest.mark.parametrize(
+    'value,precision,expected',
+    [
+        (
+            _NanoStamp.of(
+                datetime.datetime(2024, 6, 15, 13, 45, 30, 123456), 789
+            ),
+            datetime.timedelta(seconds=1),
+            '2024-06-15 13:45:30',
+        ),
+        (
+            _NanoStamp.of(
+                datetime.datetime(2024, 6, 15, 13, 45, 30, 123456), 789
+            ),
+            datetime.timedelta(hours=1),
+            '2024-06-15 13:00:00',
+        ),
+        (
+            _NanoStamp.of(
+                datetime.datetime(
+                    2024, 6, 15, 13, 45, 30, tzinfo=datetime.timezone.utc
+                ),
+                789,
+            ),
+            datetime.timedelta(seconds=1),
+            '2024-06-15 13:45:30+00:00',
+        ),
+        (
+            _NanoStamp.of(
+                datetime.datetime(
+                    2024, 3, 31, 3, 30, tzinfo=_AmsterdamSpring2024()
+                ),
+                0,
+            ),
+            datetime.timedelta(days=1),
+            '2024-03-31 00:00:00+02:00',
+        ),
+        (
+            _NanoStamp.of(
+                datetime.datetime(
+                    2024, 3, 31, 3, 30, tzinfo=_AmsterdamSpring2024()
+                ),
+                0,
+            ),
+            datetime.timedelta(hours=2),
+            '2024-03-31 02:00:00+02:00',
+        ),
+    ],
+    ids=[
+        'nanoseconds',
+        'nanoseconds_hour',
+        'nanoseconds_utc',
+        'dst_day',
+        'dst_gap',
+    ],
+)
+def test_format_time_writes_the_truncated_wall_clock_of_a_subclass(
+    value: datetime.datetime, precision: datetime.timedelta, expected: str
+) -> None:
+    """Write the truncated wall clock of a ``pandas.Timestamp`` (TIME-R10-01).
+
+    The own ``-`` of the subclass is still called, so an error of it is
+    raised, but the result is written from the truncated wall clock with
+    the offset of the input. The nanoseconds the subclass keeps past the
+    fields fall away, as in 4.2.2, and its count in absolute time no
+    longer moves the result across the transition of 31 March, which put
+    3.5 hours before 03:30 on the day before.
+    """
+    assert python_utils.format_time(value, precision) == expected
+
+
+class _GivesItsLeft:
+    """A remainder that is no timedelta: subtracted, it gives the left side."""
+
+    def __rsub__(self, other: types.Any) -> types.Any:
+        """Return a copy of the value it is subtracted from."""
+        return other.replace()
+
+
+class _RemainderOfNoDelta(datetime.timedelta):
+    """A precision whose reflected ``%`` gives no timedelta."""
+
+    def __rmod__(self, other: types.Any) -> types.Any:
+        """Return a ``_GivesItsLeft``."""
+        return _GivesItsLeft()
+
+
+class _RemainderBelowZero(datetime.timedelta):
+    """A precision whose reflected ``%`` gives a negative remainder."""
+
+    def __rmod__(self, other: types.Any) -> types.Any:
+        """Return five seconds below zero, which no plain ``%`` gives."""
+        return datetime.timedelta(seconds=-5)
+
+
+@pytest.mark.parametrize(
+    'precision,expected',
+    [
+        (_RemainderOfNoDelta(seconds=1), '2024-06-15 13:45:30.123456789'),
+        (_RemainderBelowZero(seconds=1), '2024-06-15 13:45:35.123456789'),
+    ],
+    ids=['no_timedelta', 'below_zero'],
+)
+def test_format_time_leaves_an_odd_remainder_to_the_subclass(
+    precision: datetime.timedelta, expected: str
+) -> None:
+    """Keep the result of the subclass where no wall clock is truncated.
+
+    A remainder that is no timedelta, or one below zero, truncates no wall
+    clock, so the result of the own ``-`` of the subclass stays, with what
+    it keeps past the fields (TIME-R10-01).
+    """
+    value: datetime.datetime = _NanoStamp.of(
+        datetime.datetime(2024, 6, 15, 13, 45, 30, 123456), 789
+    )
+
+    assert python_utils.format_time(value, precision) == expected
+
+
+class _PlainAbsoluteStamp(datetime.datetime):
+    """A datetime whose own ``-`` counts in absolute time, as a plain one."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract a timedelta in UTC and return a plain datetime."""
+        plain: datetime.datetime = datetime.datetime(
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            tzinfo=self.tzinfo,
+            fold=self.fold,
+        )
+        in_utc: datetime.datetime = plain.astimezone(datetime.timezone.utc)
+        moved: datetime.datetime = (in_utc - other).astimezone(plain.tzinfo)
+        return moved
+
+
+def test_format_time_writes_the_wall_clock_over_a_plain_result() -> None:
+    """Write the truncated wall clock over a plain result too (TIME-R10-01).
+
+    The own ``-`` of the subclass gives a plain datetime, counted in
+    absolute time, so 3.5 hours before 03:30 on 31 March is 23:00 the day
+    before. The truncated wall clock is midnight on 31 March.
+    """
+    value: datetime.datetime = _PlainAbsoluteStamp(
+        2024, 3, 31, 3, 30, tzinfo=_AmsterdamSpring2024()
+    )
+
+    result: str = python_utils.format_time(value, datetime.timedelta(days=1))
+
+    assert result == '2024-03-31 00:00:00+02:00'
+
+
+class _NotATime(datetime.datetime):
+    """A datetime that stands for no time, as ``pandas.NaT`` does.
+
+    Its fields say 0001-01-01, and its ``-`` and ``replace`` give itself.
+    """
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Give itself back."""
+        return self
+
+    def replace(self, *args: types.Any, **kwargs: types.Any) -> types.Any:
+        """Give itself back."""
+        return self
+
+    def __str__(self) -> str:
+        """Write no time."""
+        return 'NaT'
+
+
+@pytest.mark.parametrize(
+    'precision',
+    [datetime.timedelta(seconds=1), datetime.timedelta(days=7)],
+    ids=['second', 'week'],
+)
+def test_format_time_keeps_a_subclass_that_gives_itself_back(
+    precision: datetime.timedelta,
+) -> None:
+    """Write ``NaT`` for a stand-in of ``pandas.NaT`` (TIME-R10-01).
+
+    Its ``-`` gives the input itself, which is no wall clock, so the
+    fields it stores are not written as the date 0001-01-01.
+    """
+    value: datetime.datetime = _NotATime(1, 1, 1)
+
+    assert python_utils.format_time(value, precision) == 'NaT'
