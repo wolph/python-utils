@@ -283,9 +283,9 @@
   they are hashed or compared, so `import_global('os', [Name('sep')])`
   with `class Name(str): __hash__ = None` imports `sep`, where 4.2.2
   raised `TypeError` from `set(modules)`, and no `__hash__` or `__eq__`
-  of such a name runs. An entry that is no string is left out before it
-  is hashed, so `import_global('os', ['sep', ['x']])` imports `sep`,
-  where 4.2.2 raised `TypeError` for the list (PR85-R10-IMPORT-01). A
+  of such a name runs (PR85-R10-IMPORT-01). An entry that is no string is
+  hashed and skipped as in 4.2.2, so `import_global('os', ['sep', ['x']])`
+  raises the `TypeError` of the list, as it did there. A
   scope that is
   a `dict` subclass is read for a relative import with the methods of
   `dict`, as `__import__` reads it, so none of the subclass runs

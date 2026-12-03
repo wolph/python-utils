@@ -447,8 +447,10 @@ def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
 
     A ``str`` subclass is copied to its stored text before anything hashes
     or compares it, so its own ``__hash__`` and ``__eq__`` never run and a
-    subclass without a hash counts like any other name. Anything that is no
-    string is left out before it is hashed (PR85-R10-IMPORT-01). When every
+    subclass without a hash counts like any other name (PR85-R10-IMPORT-01).
+    Anything that is no string is hashed and left out, as ``set()`` hashed
+    it in 4.2.2, so one without a hash, such as a list, raises
+    ``TypeError`` as it did there (IMPORT-NONSTR). When every
     name is a plain ``str``, which is the usual case, the names go into the
     set as they are. The types are compared by identity, so the check runs
     no code of a metaclass either.
@@ -476,6 +478,8 @@ def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
             exact.add(item)
         elif issubclass(type(item), str):
             exact.add(str.__add__(typing.cast(str, item), ''))
+        else:
+            hash(item)
 
     return exact
 
