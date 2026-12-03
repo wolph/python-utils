@@ -179,6 +179,21 @@ def _is_subclass(kind: type, base: type | None) -> bool:
     return base is not None and type.__subclasscheck__(base, kind)
 
 
+def _is_text(value: object) -> 'typing_extensions.TypeIs[str]':
+    """
+    Tells whether a value is a `str`, by its type and the bases of it.
+
+    `isinstance` reads a `__class__` attribute of the value when its type
+    is not a subclass, which can run code of the caller.
+    """
+    return _is_subclass(type(value), str)
+
+
+def _is_integer(value: object) -> 'typing_extensions.TypeIs[int]':
+    """Tells whether a value is an `int`, as `_is_text` does for `str`."""
+    return _is_subclass(type(value), int)
+
+
 def _loaded_class(module_name: str, class_name: str) -> type | None:
     """
     Returns a class of a standard module that is loaded already, or None.
@@ -261,7 +276,7 @@ def _class_text(value: type) -> str:
     """Returns `<class 'module.name'>` from the stored names of a class."""
     qualname: str = _type_text(value, _TYPE_QUALNAME)
     module: object = _TYPE_MODULE.__get__(value)
-    if isinstance(module, str) and _plain_text(module) != 'builtins':
+    if _is_text(module) and _plain_text(module) != 'builtins':
         qualname = f'{_plain_text(module)}.{qualname}'
 
     return f"<class '{qualname}'>"
@@ -935,7 +950,7 @@ def _reconciled(
         rebuilt: set[HT] | None
         interrupt: BaseException | None
         rebuilt, interrupt = _survivor_members(after)
-        if not isinstance(error, Exception):
+        if not _is_subclass(type(error), Exception):
             interrupt = error
 
         return rebuilt, interrupt
@@ -984,7 +999,8 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     if on_duplicate is _RAISE:
         return _RAISE
 
-    if isinstance(on_duplicate, str):
+    # The type itself, as `isinstance` would read a `__class__` attribute.
+    if _is_text(on_duplicate):
         # Compared as plain text, without the `__eq__` of a subclass.
         if str.__eq__(on_duplicate, _IGNORE):
             return _IGNORE
@@ -2681,7 +2697,7 @@ class UniqueList(list[HT]):
                 than an `Exception`.
         """
         self._rebuild()
-        if not isinstance(error, Exception):
+        if not _is_subclass(type(error), Exception):
             raise error
 
     def _rebuild(self) -> None:
@@ -3075,7 +3091,9 @@ class UniqueList(list[HT]):
             return popped
 
         length: int = _LIST_LEN(self)
-        if not isinstance(index, int) or not -length <= index < length:
+        if not (type(index) is int or _is_integer(index)) or not (
+            -length <= index < length
+        ):
             # The list raises its own error for such an index.
             return typing.cast(HT, _LIST_POP(self, index))
 
@@ -3349,7 +3367,7 @@ class UniqueList(list[HT]):
             ValueError: If the value(s) are duplicates and `on_duplicate` is
                 set to 'raise'.
         """
-        if isinstance(indices, slice):
+        if type(indices) is slice:
             self._set_slice(
                 indices, typing.cast(collections.abc.Iterable[HT], values)
             )
@@ -3512,7 +3530,7 @@ class UniqueList(list[HT]):
         # lookup and the deletion below select the same items. The items
         # are read from the list itself, as in `_set_slice`.
         removed: list[HT]
-        if isinstance(index, slice):
+        if type(index) is slice:
             index = _resolved_slice(index)
             removed = _LIST_GETITEM(self, index)
         else:
@@ -3598,7 +3616,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         if type(index) is int:
             # Its own index, and reading it runs no code.
             position = index
-        elif isinstance(index, slice):
+        elif type(index) is slice:
             # Every part of the slice is read before the length. A part
             # with an `__index__` method can change the deque, and the
             # positions have to fit the deque as it is after that.

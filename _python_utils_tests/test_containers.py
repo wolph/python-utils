@@ -7969,3 +7969,75 @@ def test_sliceable_deque_pop_removes_the_validated_end(
     taken: object = queue.pop(index)
     assert taken == popped
     assert list(queue) == kept
+
+
+def class_probe(calls: Calls, base: type = object) -> type:
+    """Return a subclass of ``base`` whose ``__class__`` records its reads.
+
+    `isinstance` reads `__class__` from an object whose type is not a
+    subclass of the class it checks, so a check by `isinstance` runs it.
+    It does not raise, so that pytest can still show the object.
+    """
+
+    def read_class(self: object) -> type:
+        calls.names.append('__class__')
+        return type(self)
+
+    return type('ClassProbe', (base,), {'__class__': property(read_class)})
+
+
+def test_unique_list_messages_read_no_class_attribute(calls: Calls) -> None:
+    """Check a module name and a policy without their `__class__` (R1)."""
+    module: object = class_probe(calls)()
+    odd: type = type('Odd', (), {'__module__': module})
+    values: containers.UniqueList[type] = containers.UniqueList(
+        odd, on_duplicate='raise'
+    )
+    policy: object = class_probe(calls)()
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.append(odd)
+    with pytest.raises(ValueError, match='on_duplicate must be'):
+        containers.UniqueList(on_duplicate=typing.cast(typing.Any, policy))
+    with pytest.raises(TypeError):
+        values.pop(typing.cast(typing.Any, policy))
+
+    assert calls.names == []
+
+
+class CollidingItem:
+    """An item of a fixed hash whose `__eq__` raises once armed."""
+
+    def __init__(self, error: BaseException) -> None:
+        """Keep the error to raise."""
+        self.error: BaseException = error
+        self.armed: bool = False
+
+    def __hash__(self) -> int:
+        """Collide with every other such item."""
+        return 7
+
+    def __eq__(self, other: object) -> bool:
+        """Raise the error once armed, else compare by identity."""
+        if self.armed:
+            raise self.error
+
+        return self is other
+
+
+def test_unique_list_removal_reads_no_class_of_an_interrupt(
+    calls: Calls,
+) -> None:
+    """Pass an interrupt on without reading its `__class__` (R1, R6)."""
+    halt: BaseException = class_probe(calls, Halt)()
+    first: CollidingItem = CollidingItem(halt)
+    second: CollidingItem = CollidingItem(halt)
+    values: containers.UniqueList[CollidingItem] = containers.UniqueList(
+        first, second
+    )
+    first.armed = True
+    second.armed = True
+    with pytest.raises(Halt):
+        values.pop()
+
+    assert calls.names == []
+    assert list(values) == [first]
