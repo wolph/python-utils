@@ -4220,3 +4220,45 @@ def test_numbers_of_a_class_whose_metaclass_hashes(
     _METACLASS_HOOKS.clear()
     assert call() == expected
     assert _METACLASS_HOOKS == []
+
+
+def test_exact_digits_reads_no_digits_of_a_pure_decimal(
+    pure_decimal: typing.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Count the exact digits without the coefficient (CVF-R12-03).
+
+    The exact pass of the Decimal recovery counted the digits with
+    ``as_tuple()``, which builds a tuple of every digit of a number of a
+    million digits before the budget turns it away. The count needs only
+    the exponent and the position of the leading digit.
+    """
+    built: list[int] = []
+    as_tuple: typing.Any = pure_decimal.Decimal.as_tuple
+
+    def recorded(number: typing.Any) -> typing.Any:
+        built.append(len(as_tuple(number).digits))
+        return as_tuple(number)
+
+    monkeypatch.setattr(pure_decimal.Decimal, 'as_tuple', recorded)
+    long: typing.Any = pure_decimal.Decimal((0, (1,) * 1_000_000, -999_999))
+    huge: typing.Any = pure_decimal.Decimal('1E+1000000')
+    zero: typing.Any = pure_decimal.Decimal(0)
+    count: typing.Any = vars(converters)['_exact_digits']
+    expected: int = 2 * (1_000_000 + 999_999 + 2) + 1
+    assert count((long, zero, huge, zero, huge)) == expected
+    assert built == []
+
+
+@pytest.mark.parametrize(
+    'text',
+    ['1', '-0', '0E-7', '1.5E+20', '123.456', '1E-1000000', '9' * 300],
+)
+def test_exact_digits_of_ordinary_decimals(text: str) -> None:
+    """Count the exact digits from the exponent as ``as_tuple()`` gives it."""
+    number: decimal.Decimal = decimal.Decimal(text)
+    exponent: int = typing.cast(int, number.as_tuple().exponent)
+    one: decimal.Decimal = decimal.Decimal(1)
+    count: typing.Any = vars(converters)['_exact_digits']
+    top: int = max(number.adjusted(), 0)
+    bottom: int = min(exponent, 0)
+    assert count((number, one)) == 2 * (top - bottom + 2) + 1

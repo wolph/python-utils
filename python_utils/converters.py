@@ -1960,6 +1960,28 @@ def _exact_fraction(
     return numerator, exact.scaleb(old_range, -shift)
 
 
+def _decimal_exponent(number: decimal.Decimal) -> int:
+    """Return the exponent of a finite Decimal without copying its digits.
+
+    The pure Python ``decimal`` stores it in the slot ``_exp``, a plain int
+    in a snapshot. Elsewhere the difference of the number with itself is an
+    exact zero with the exponent of the number, which only its exponent and
+    a single digit describe. The context has the widest exponent range and
+    precision, so that zero is neither rounded nor clamped.
+    """
+    if _PURE_DECIMAL:
+        exponent: int = vars(decimal.Decimal)['_exp'].__get__(number)
+        return exponent
+
+    probe: decimal.Context = decimal.Context(
+        prec=decimal.MAX_PREC,
+        Emax=decimal.MAX_EMAX,
+        Emin=decimal.MIN_EMIN,
+        traps=[],
+    )
+    return typing.cast(int, probe.subtract(number, number).as_tuple().exponent)
+
+
 def _exact_digits(numbers_: tuple[decimal.Decimal, ...]) -> int:
     """Count the digits that the exact terms of ``remap`` can need at most.
 
@@ -1968,11 +1990,10 @@ def _exact_digits(numbers_: tuple[decimal.Decimal, ...]) -> int:
     and a product at most the digits of both factors together.
     """
     top: int = max(number.adjusted() for number in numbers_)
-    # The exponent of a finite number, without the text forms of a NaN.
-    bottom: int = min(
-        number.adjusted() - len(number.as_tuple().digits) + 1
-        for number in numbers_
-    )
+    # The exponents are read without the digits, which ``as_tuple()`` would
+    # copy into a tuple of their own before the budget is checked (review
+    # CVF-R12-03).
+    bottom: int = min(_decimal_exponent(number) for number in numbers_)
     span: int = top - bottom + 2
     return 2 * span + 1
 
