@@ -725,30 +725,6 @@ def _restore_attributes(
             setattr(instance, name, value)
 
 
-def _settle(
-    change: collections.abc.Callable[[], object],
-    undo: collections.abc.Callable[[], object],
-) -> None:
-    """
-    Changes the membership of a list after its write, or takes the write back.
-
-    `change` is a single change of a set, which happens completely or not
-    at all. When it raises, `undo` takes the write of the list back by
-    position, with the methods of `list` itself, and the error of the
-    change is raised as it is. Taking a write back hashes and compares
-    nothing, so no method of an item runs for it.
-
-    Args:
-        change (Callable[[], object]): Changes the membership set.
-        undo (Callable[[], object]): Takes the write of the list back.
-    """
-    try:
-        change()
-    except BaseException:
-        undo()
-        raise
-
-
 def _put_back(
     error: BaseException, step: collections.abc.Callable[[], object]
 ) -> None:
@@ -1051,7 +1027,8 @@ def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
     An object without an `__index__` method is returned as it is, so that
     the list refuses it with its own error. Whether it has one is read
     from the namespaces of its class and bases, see `_has_index`, and the
-    method runs once.
+    method runs once. The callers skip this for an int, which is its own
+    index.
 
     Args:
         index (typing.SupportsIndex): The index as it was given.
@@ -1060,10 +1037,6 @@ def _resolved_index(index: typing.SupportsIndex) -> typing.SupportsIndex:
         typing.SupportsIndex: The index as an integer, or the object
             itself when it cannot be an index.
     """
-    if type(index) is int:
-        # Its own index, and reading it runs no code.
-        return index
-
     if _has_index(index):
         return operator.index(index)
 
@@ -2399,7 +2372,7 @@ class UniqueList(list[HT]):
     - An addition, `insert`, `append` and the new value of an item
       assignment, enters the membership with `set.add`. When that raises,
       the write of the list is taken back by position, which hashes and
-      compares nothing, and the error is raised, see `_settle`. `extend`
+      compares nothing, and the error is raised. `extend`
       and `+=` append one value after the other.
     - A removal, `pop`, `del` with an index or a slice, `remove` and the
       old item of an item assignment, succeeds whatever the membership
@@ -3166,15 +3139,11 @@ class UniqueList(list[HT]):
             )
             missing(value)
 
-        if self._base_defines('__delitem__'):
-            parent: typing.Any = super()
-            self._through_base(
-                lambda: parent.__delitem__(position), removal=True
-            )
+        if type(self) is not UniqueList and self._base_defines('__delitem__'):
+            self._base_call('__delitem__', position, removal=True)
             return
 
-        delete: typing.Any = vars(list)['__delitem__']
-        self._remove_at(position, item, lambda: delete(self, position))
+        self._remove_at(position, item, lambda: _LIST_DELITEM(self, position))
 
     def clear(self) -> None:
         """
@@ -3183,12 +3152,11 @@ class UniqueList(list[HT]):
         A list base after this class with a `clear` of its own decides
         what leaves, and the membership follows, see `_through_base`.
         """
-        if self._base_defines('clear'):
-            parent: typing.Any = super()
-            self._through_base(parent.clear, removal=True)
+        if type(self) is not UniqueList and self._base_defines('clear'):
+            self._base_call('clear', removal=True)
             return
 
-        vars(list)['clear'](self)
+        _LIST_CLEAR(self)
         self._set.clear()
 
     def reverse(self) -> None:
@@ -3453,7 +3421,7 @@ class UniqueList(list[HT]):
 
         The list is written first. The new value enters the membership
         after that, and when it cannot, the old item goes back to its
-        position and the error is raised, see `_settle`. The old item
+        position and the error is raised, as in `append`. The old item
         leaves the membership last, as a removal does, see `_released`.
 
         Args:
@@ -3467,21 +3435,22 @@ class UniqueList(list[HT]):
         # Read once, so that the lookup and the assignment below use the
         # same position. The item is read from the list itself, as in
         # `_set_slice`.
-        index = _resolved_index(index)
-        lookup: typing.Any = vars(list)['__getitem__']
-        old_value: HT = lookup(self, index)
+        if type(index) is not int:
+            index = _resolved_index(index)
+
+        old_value: HT = _LIST_GETITEM(self, index)
         # The position of the old item, for taking the write back. It is
         # taken right after the lookup, before any method of an item runs.
-        length: int = vars(list)['__len__'](self)
-        position: int = range(length)[index]
+        # The lookup accepted the index, so it is an int within the list.
+        position: int = index if index >= 0 else index + _LIST_LEN(self)
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
-            if self._duplicate_policy() == 'raise':
-                raise ValueError(f'Duplicate value: {_text(value)}')
-            else:
-                return
+            policy: object = self.on_duplicate
+            if policy is not _IGNORE:
+                _refuse(value, policy)
+            return
 
-        if self._base_defines('__setitem__'):
+        if type(self) is not UniqueList and self._base_defines('__setitem__'):
             parent: typing.Any = super()
             self._through_base(lambda: parent.__setitem__(index, value))
             return
@@ -3507,10 +3476,12 @@ class UniqueList(list[HT]):
         leaving: set[HT] | None = self._leaving([old_value])
         members: set[HT] = self._set
         assign(self, index, value)
-        _settle(
-            lambda: members.add(value),
-            lambda: assign(self, position, old_value),
-        )
+        try:
+            members.add(value)
+        except BaseException:
+            assign(self, position, old_value)
+            raise
+
         if value is old_value:
             # The item itself with a hash that changed after it was added.
             # Taking it out would take the entry it just got out as well.
@@ -3532,22 +3503,22 @@ class UniqueList(list[HT]):
         # The index or the parts of the slice are read once, so that the
         # lookup and the deletion below select the same items. The items
         # are read from the list itself, as in `_set_slice`.
-        lookup: typing.Any = vars(list)['__getitem__']
         removed: list[HT]
         if isinstance(index, slice):
             index = _resolved_slice(index)
-            removed = lookup(self, index)
+            removed = _LIST_GETITEM(self, index)
         else:
-            index = _resolved_index(index)
-            removed = [lookup(self, index)]
+            if type(index) is not int:
+                index = _resolved_index(index)
 
-        if self._base_defines('__delitem__'):
-            parent: typing.Any = super()
-            self._through_base(lambda: parent.__delitem__(index), removal=True)
+            removed = [_LIST_GETITEM(self, index)]
+
+        if type(self) is not UniqueList and self._base_defines('__delitem__'):
+            self._base_call('__delitem__', index, removal=True)
             return
 
         leaving: set[HT] | None = self._leaving(removed)
-        vars(list)['__delitem__'](self, index)
+        _LIST_DELITEM(self, index)
         self._released(leaving)
 
 
