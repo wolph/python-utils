@@ -546,11 +546,15 @@ def _additive_count(
     ``itertools.count`` ever asked of it.
     """
     counter: itertools.count[typing.Any] = itertools.count(start, step)
-    while True:
-        item: typing.Any = next(counter)
-        if _reached(item, descending, stop):
-            return
-        yield item
+    if stop is None:
+        # Nothing to compare with, so every value is yielded as it comes.
+        yield from counter
+    else:
+        while True:
+            item: typing.Any = next(counter)
+            if _reached(item, descending, stop):
+                return
+            yield item
 
 
 #: The methods that the formula ``start + index * step`` calls.
