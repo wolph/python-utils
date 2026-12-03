@@ -3878,17 +3878,22 @@ class UniqueList(list[HT]):
         Replaces a single item and keeps the membership in sync.
 
         A replacement is one write: when the membership cannot follow it,
-        the list and the membership of before stay and the error is
-        raised. The new membership is built aside, in a copy of the set:
-        the old item leaves it, by the hash it got before anything is
-        written, and the new value enters it. Only then is the list
-        written and the copy installed, so a comparison that raises in
-        either step leaves the list and the membership set of before, with
-        its members, and nothing has to be put back. The copy costs the
-        length of the set and compares nothing. When the old item cannot
-        be hashed or is not found, because its hash changed, the
-        membership is built from the stored items after the write instead,
-        and when that fails the old item goes back to its position.
+        the list and the membership of before stay and the first error is
+        raised. Every step is one operation on the membership set, so it
+        takes the same time on a list of any length:
+
+        1. The new value enters the set. When that raises, nothing has
+           changed.
+        2. The old item leaves it, by the hash it got before anything was
+           written. When that raises, the new value leaves the set again,
+           see `_withdraw`.
+        3. The list is written.
+
+        Every comparison runs before the write, so none of them sees the
+        list with the new value in it. When the old item cannot be hashed
+        or is not found, because its hash changed, the list is written and
+        the membership is built from the stored items instead, see
+        `_replace_and_rebuild`.
 
         Args:
             index (typing.SupportsIndex): The index to replace.
@@ -3924,43 +3929,73 @@ class UniqueList(list[HT]):
             self._through_base(lambda: parent.__setitem__(index, value))
             return
 
-        assign: typing.Any = _LIST_SETITEM
-        if known and value is old_value:
-            # The item replaces itself and stays a member the whole time.
-            assign(self, index, value)
-            return
-
         if known:
-            # An equal object of its own becomes the member that stands for
-            # the item, because the list stores it and the old item can
-            # change once it has left. The new set is built before the
-            # write, as for a slice.
-            swapped: set[HT] = self._set.copy()
-            swapped.discard(value)
-            swapped.add(value)
-            assign(self, index, value)
-            self._set = swapped
+            self._assign_known(index, old_value, value)
             return
 
         leaving: set[HT] | None = self._leaving([old_value])
-        if leaving is not None and value is not old_value:
-            # The new membership is built aside, before the list is
-            # written, and installed after it. When the old item cannot
-            # leave it or the new value cannot enter it, nothing is written
-            # and the membership of before stays, with its members.
-            staged: set[HT] = self._set.copy()
-            remaining: int = len(staged) - 1
-            staged.difference_update(leaving)
-            if len(staged) == remaining:
-                staged.add(value)
-                assign(self, index, value)
-                self._set = staged
-                return
+        if leaving is None or value is old_value:
+            self._replace_and_rebuild(index, position, old_value, value)
+            return
 
-        self._replace_and_rebuild(index, position, old_value, value)
+        members: set[HT] = self._set
+        members.add(value)
+        remaining: int = len(members) - 1
+        try:
+            members.difference_update(leaving)
+        except BaseException as error:
+            self._withdraw(value, error)
+            raise
+
+        if len(members) != remaining:
+            self._replace_and_rebuild(
+                index, position, old_value, value, added=True
+            )
+            return
+
+        try:
+            _LIST_SETITEM(self, index, value)
+        except BaseException as error:
+            # Only when a method of an item that ran above shortened the
+            # list. The list is as it was, so the membership follows it.
+            self._follow_storage(error)
+            raise
+
+    def _assign_known(
+        self, index: typing.SupportsIndex, old_value: HT, value: HT
+    ) -> None:
+        """
+        Stores a value that the membership holds over the item it equals.
+
+        Args:
+            index (typing.SupportsIndex): The index to replace.
+            old_value (HT): The item that is replaced, the value itself or
+                an object equal to it.
+            value (HT): The value to store.
+        """
+        if value is old_value:
+            # The item replaces itself and stays a member the whole time.
+            _LIST_SETITEM(self, index, value)
+            return
+
+        # An equal object of its own becomes the member that stands for
+        # the item, because the list stores it and the old item can change
+        # once it has left. The new set is built before the write, as for
+        # a slice.
+        swapped: set[HT] = self._set.copy()
+        swapped.discard(value)
+        swapped.add(value)
+        _LIST_SETITEM(self, index, value)
+        self._set = swapped
 
     def _replace_and_rebuild(
-        self, index: typing.SupportsIndex, position: int, old: HT, value: HT
+        self,
+        index: typing.SupportsIndex,
+        position: int,
+        old: HT,
+        value: HT,
+        *,
+        added: bool = False,
     ) -> None:
         """
         Replaces an item whose membership entry cannot be found.
@@ -3968,23 +4003,64 @@ class UniqueList(list[HT]):
         The old item cannot be hashed, or its hash changed after it was
         added, or it is the value itself with a changed hash. The list is
         written and a new membership is built from the stored items. When
-        that fails, the old item goes back to its position and the error is
-        raised, with the membership untouched.
+        that fails, the old item goes back to its position, the value
+        leaves the membership when it entered it, and the error is raised.
 
         Args:
             index (typing.SupportsIndex): The index to replace.
             position (int): The same position, counted from the start.
             old (HT): The item that is replaced.
             value (HT): The value to store.
+            added (bool, optional): Whether the value entered the
+                membership already. Defaults to False.
         """
         _LIST_SETITEM(self, index, value)
         try:
             rebuilt: set[HT] = _strict_members(_LIST_COPY(self))
-        except BaseException:
+        except BaseException as error:
             _LIST_SETITEM(self, position, old)
+            if added:
+                self._withdraw(value, error)
             raise
 
         self._set = rebuilt
+
+    def _withdraw(self, value: HT, error: BaseException) -> None:
+        """
+        Takes a value out of the membership again after a failed write.
+
+        The list does not store the value, so the membership must not hold
+        it. Taking it out is one `discard`, and when that raises, the
+        membership is built from the stored items, see `_follow_storage`.
+        When that raises as well, the value stays a member, which is the
+        accepted limit of an item assignment. The caller raises `error`
+        after this, and every later failure is attached to it as its
+        context, see `_chain`.
+
+        Args:
+            value (HT): The value that entered the membership.
+            error (BaseException): The error the caller raises.
+        """
+        try:
+            self._set.discard(value)
+        except BaseException as failure:
+            _chain(error, failure)
+            self._follow_storage(error)
+
+    def _follow_storage(self, error: BaseException) -> None:
+        """
+        Builds the membership from the stored items after a failed write.
+
+        When that raises, the membership stays as it is and the failure is
+        attached to `error`, which the caller raises, see `_chain`.
+
+        Args:
+            error (BaseException): The error the caller raises.
+        """
+        try:
+            self._set = _strict_members(_LIST_COPY(self))
+        except BaseException as failure:
+            _chain(error, failure)
 
     def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
         """

@@ -5333,11 +5333,12 @@ def test_unique_list_index_assignment_with_a_late_comparison() -> None:
 
 
 def test_unique_list_index_assignment_adds_the_member_before_writing() -> None:
-    """Build the new membership aside, before the list is written."""
+    """Change the membership before the list is written."""
     # The replacement shares the hash of `first`, whose comparison raises
-    # once position 1 holds the replacement. The new membership is built
-    # before the write, while every comparison still returns, so the
-    # assignment succeeds with the membership of the stored items. Round 9
+    # once position 1 holds the replacement. The replacement enters the
+    # membership and the old item leaves it before the write, while every
+    # comparison still returns, so the assignment succeeds with the
+    # membership of the stored items. Round 9
     # added the member after the write and put the old item back when that
     # raised (CONT-R9-REVIEW-01), which CONT-R10-01 replaces.
     first: CollidingTrap = CollidingTrap(1)
@@ -5394,9 +5395,9 @@ def test_unique_list_index_assignment_keeps_the_members_it_had() -> None:
     # comparison of `first` with `second`, which putting `second` back or
     # building the membership again would make, raises `restored`, which
     # used to replace `added` and leave `second` out of the membership.
-    # The new membership is built aside, so nothing is written, the
-    # membership set of before stays with its members, and `added` is the
-    # error raised (CONT-R10-01).
+    # The replacement enters the membership first, in one operation, so
+    # nothing is written, the membership set of before stays with its
+    # members, and `added` is the error raised (CONT-R10-01).
     first: CountingTrap = CountingTrap(1)
     second: CountingTrap = CountingTrap(1)
     third: CountingTrap = CountingTrap(1)
@@ -5422,6 +5423,162 @@ def test_unique_list_index_assignment_keeps_the_members_it_had() -> None:
     ]
     assert vars(values)['_set'] is members
     assert member_ids(values) == before
+
+
+def colliding_list() -> tuple[
+    containers.UniqueList[CountingTrap], list[CountingTrap], CountingTrap
+]:
+    """Return a list of three items of one hash, its items and a fourth."""
+    items: list[CountingTrap] = [CountingTrap(1) for _ in range(3)]
+    values: containers.UniqueList[CountingTrap] = containers.UniqueList(*items)
+    return values, items, CountingTrap(1)
+
+
+def test_unique_list_index_assignment_withdraws_a_value_that_entered() -> None:
+    """Take the new value out again when the old item cannot leave."""
+    # The value enters the membership first. Taking `second` out compares
+    # it with `first`, which raises `left`, and the value leaves the set
+    # again, so the list and the set of before stay, with their members
+    # (CONT-R10-01, host ruling).
+    values, (first, second, third), replacement = colliding_list()
+    members: set[CountingTrap] = vars(values)['_set']
+    before: list[int] = member_ids(values)
+    left: RuntimeError = RuntimeError('left')
+    first.faults[id(second)] = [left]
+
+    with pytest.raises(RuntimeError) as raised:
+        values[1] = replacement
+
+    assert raised.value is left
+    assert [id(item) for item in values] == [id(first), id(second), id(third)]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == before
+
+
+def test_unique_list_index_assignment_rebuilds_when_the_value_stays() -> None:
+    """Build the membership from the items when the value cannot leave."""
+    # Taking the value out again raises `withdrawn` as well. The membership
+    # is built from the stored items, and `left` is raised with `withdrawn`
+    # as its context.
+    values, (first, second, third), replacement = colliding_list()
+    before: list[int] = member_ids(values)
+    left: RuntimeError = RuntimeError('left')
+    withdrawn: RuntimeError = RuntimeError('withdrawn')
+    first.faults[id(second)] = [left]
+    first.faults[id(replacement)] = [None, None, withdrawn]
+
+    with pytest.raises(RuntimeError) as raised:
+        values[1] = replacement
+
+    assert raised.value is left
+    assert left.__context__ is withdrawn
+    assert [id(item) for item in values] == [id(first), id(second), id(third)]
+    assert member_ids(values) == before
+
+
+def test_unique_list_index_assignment_keeps_the_value_as_a_limit() -> None:
+    """Keep the value a member when every way back raises."""
+    # The membership cannot be built from the items either, which raises
+    # `rebuilt`. The list stays as it was and `left` is raised, but the
+    # value stays a member: the accepted limit of an item assignment.
+    values, (first, second, third), replacement = colliding_list()
+    members: set[CountingTrap] = vars(values)['_set']
+    left: RuntimeError = RuntimeError('left')
+    withdrawn: RuntimeError = RuntimeError('withdrawn')
+    rebuilt: RuntimeError = RuntimeError('rebuilt')
+    first.faults[id(second)] = [left, rebuilt]
+    first.faults[id(replacement)] = [None, None, withdrawn]
+
+    with pytest.raises(RuntimeError) as raised:
+        values[1] = replacement
+
+    assert raised.value is left
+    assert left.__context__ is rebuilt
+    assert rebuilt.__context__ is withdrawn
+    assert [id(item) for item in values] == [id(first), id(second), id(third)]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == sorted(
+        map(id, (first, second, third, replacement))
+    )
+
+
+def test_unique_list_index_assignment_after_a_hash_change_takes_back() -> None:
+    """Withdraw the value when the build after a changed hash fails."""
+    # The hash of `point` changed, so it is not found and the membership
+    # is built from the items after the write. Adding `third` to it
+    # compares it with the replacement, which raises `built`. The old item
+    # goes back to its position and the value leaves the membership.
+    point: Point = Point(1)
+    third: CountingTrap = CountingTrap(7)
+    replacement: CountingTrap = CountingTrap(7)
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        point, third
+    )
+    before: list[int] = member_ids(values)
+    built: RuntimeError = RuntimeError('built')
+    replacement.faults[id(third)] = [built]
+    point.x = 2
+
+    with pytest.raises(RuntimeError) as raised:
+        values[0] = replacement
+
+    assert raised.value is built
+    assert [id(item) for item in values] == [id(point), id(third)]
+    assert member_ids(values) == before
+
+
+def test_unique_list_index_assignment_of_unhashable_items_takes_back() -> None:
+    """Put the old item back when no member can be hashed any more."""
+    # The old item cannot be hashed, so the membership is built from the
+    # items after the write, and the other item cannot be hashed either.
+    # The old item goes back and the membership stays as it was.
+    old: BrokenHash = BrokenHash()
+    other: BrokenHash = BrokenHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        old, other
+    )
+    before: list[int] = member_ids(values)
+    old.broken = True
+    other.broken = True
+
+    with pytest.raises(ValueError, match='broken hash'):
+        values[0] = 3
+
+    assert [id(item) for item in values] == [id(old), id(other)]
+    assert member_ids(values) == before
+
+
+class ShorteningHash:
+    """A value whose second ``__hash__`` empties a list."""
+
+    def __init__(self, target: list[typing.Any]) -> None:
+        """Store the list to empty."""
+        self.target: list[typing.Any] = target
+        self.calls: int = 0
+
+    def __hash__(self) -> int:
+        """Empty the list on the second call."""
+        self.calls += 1
+        if self.calls == 2:
+            LIST_BASE.clear(self.target)
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity."""
+        return self is other
+
+
+def test_unique_list_index_assignment_to_a_list_emptied_meanwhile() -> None:
+    """Follow the list when a hash emptied it before the write."""
+    # The hash that adds the value empties the list, so the write raises
+    # `IndexError` and the membership is built from what the list stores.
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(1, 2)
+
+    with pytest.raises(IndexError):
+        values[1] = ShorteningHash(values)
+
+    assert list(values) == []
+    assert_membership_follows(values)
 
 
 def test_unique_list_index_assignment_refused_before_the_write() -> None:
