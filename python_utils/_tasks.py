@@ -11,6 +11,8 @@ import asyncio
 import collections.abc
 import typing
 
+from python_utils import _special
+
 #: The longest time, in seconds, that cleanup waits for a task it cancelled.
 #: A source that delays or ignores its cancellation longer is left running:
 #: its task stays referenced in ``ABANDONED`` and its outcome is retrieved
@@ -36,7 +38,7 @@ def report_outcome(future: asyncio.Future[typing.Any], message: str) -> None:
     if future.cancelled():
         return
     error: BaseException | None = future.exception()
-    if error is None or isinstance(error, StopAsyncIteration):
+    if error is None or _special.is_a(error, StopAsyncIteration):
         return
     future.get_loop().call_exception_handler(
         {'message': message, 'exception': error}

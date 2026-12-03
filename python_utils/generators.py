@@ -65,13 +65,13 @@ def _size_number(batch_size: typing.Any) -> typing.Any:
     Raises:
         TypeError: If the size is not a number, or has an imaginary part.
     """
-    if isinstance(batch_size, complex):
+    if _special.is_a(batch_size, complex):
         number: complex = _special.snapshot(batch_size)
         if number.imag:
             raise _wrong_batch_size_type(batch_size)
         # `2 + 0j` equals 2 and always batched by two. `int()` refuses it.
         return number.real
-    is_text: bool = isinstance(batch_size, (str, bytes, bytearray))
+    is_text: bool = _special.is_a(batch_size, (str, bytes, bytearray))
     if is_text or not _has_int_method(batch_size):
         raise _wrong_batch_size_type(batch_size)
     try:
@@ -105,7 +105,7 @@ def _number_to_int(number: typing.Any) -> int:
     """Convert a plain int, float or ``Fraction`` to an int."""
     import fractions
 
-    if isinstance(number, fractions.Fraction):
+    if _special.is_a(number, fractions.Fraction):
         # Always plain here, so this is the stored value either way.
         return fractions.Fraction.__trunc__(number)
     return int(number)
@@ -121,7 +121,7 @@ def _batch_size_to_int(number: typing.Any) -> int | None:
         None for a size that equals no such int: one with a fraction, one
         below 1, nan and the infinities.
     """
-    if isinstance(number, decimal.Decimal):
+    if _special.is_a(number, decimal.Decimal):
         return _decimal_to_size(number)
     size: int
     try:

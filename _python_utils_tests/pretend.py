@@ -1,0 +1,72 @@
+"""Values whose ``__class__`` raises, for the tests of type checks.
+
+``isinstance`` asks a value for its ``__class__`` when its type is no
+subclass of the class it is checked against, and believes the answer, so a
+``__class__`` property is code of the caller that runs in the check. A check
+by the type alone never asks it. These values raise ``ClassAskedError``
+when it is asked.
+"""
+
+import typing
+
+
+class ClassAskedError(Exception):
+    """Raised when the ``__class__`` of a value is asked."""
+
+
+def _ask(value: object) -> typing.NoReturn:
+    """Raise instead of naming the class."""
+    raise ClassAskedError('__class__')
+
+
+#: A plain class with a ``__class__`` that raises. Made with ``type()``,
+#: because a ``__class__`` property in a class body overrides the one of
+#: ``object`` with another signature.
+Pretender: type = type(
+    'Pretender', (), {'__class__': property(_ask), '__slots__': ()}
+)
+
+
+def _ask_when_armed(error: BaseException) -> type:
+    """Raise once the error is armed, else name its class.
+
+    The pure Python ``asyncio`` of PyPy asks an error for its class when a
+    future takes it, so the error is armed only after that.
+    """
+    if BaseException.__getattribute__(error, '__dict__').get('armed'):
+        _ask(error)
+    return type(error)
+
+
+#: An error with a ``__class__`` that raises once it is armed.
+PretendingError: type = type(
+    'PretendingError',
+    (RuntimeError,),
+    {'__class__': property(_ask_when_armed)},
+)
+
+
+def value() -> typing.Any:
+    """Return a ``Pretender``, typed to pass where any argument goes."""
+    return Pretender()
+
+
+def error() -> BaseException:
+    """Return a ``PretendingError``, not armed yet."""
+    error: BaseException = PretendingError('failure')
+    return error
+
+
+def arm(error: BaseException) -> None:
+    """Make the ``__class__`` of a ``PretendingError`` raise from now on."""
+    BaseException.__getattribute__(error, '__dict__')['armed'] = True
+
+
+def asked_outside(info: typing.Any, package: str) -> bool:
+    """Tell whether a ``ClassAskedError`` came from code outside a package.
+
+    ``info`` is the ``pytest.ExceptionInfo`` of the error. The frame before
+    the property is the one whose ``isinstance`` asked.
+    """
+    path: str = str(info.traceback[-2].path)
+    return f'/{package}/' not in path

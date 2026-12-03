@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import python_utils
-from _python_utils_tests import loud, tasks
+from _python_utils_tests import loud, pretend, tasks
 from python_utils import _tasks, types
 
 
@@ -1683,3 +1683,21 @@ def test_batcher_reads_an_int_only_size_once(
             list(python_utils.batcher(range(3), size))
     else:
         assert list(python_utils.batcher(range(3), size)) == expected
+
+
+def test_batcher_judges_the_size_by_its_type() -> None:
+    """Refuse a size of another type without asking its ``__class__``."""
+    with pytest.raises(TypeError):
+        list(python_utils.batcher(range(3), pretend.value()))
+
+
+@pytest.mark.asyncio
+async def test_abatcher_judges_the_size_by_its_type() -> None:
+    """Refuse a size of another type without asking its ``__class__``."""
+
+    async def source() -> types.AsyncGenerator[int, None]:
+        """Yield one item."""
+        yield 0
+
+    with pytest.raises(TypeError):
+        await python_utils.abatcher(source(), pretend.value()).__anext__()

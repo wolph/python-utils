@@ -14,7 +14,7 @@ import time
 import pytest
 
 import python_utils
-from _python_utils_tests import clock, loud, tasks
+from _python_utils_tests import clock, loud, pretend, tasks
 from python_utils import _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
@@ -3556,3 +3556,97 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
         loop.set_task_factory(None)
 
     assert made
+
+
+class _PretendingRemainder(datetime.timedelta):
+    """A precision whose reflected ``%`` gives a ``Pretender``."""
+
+    def __rmod__(self, other: object) -> types.Any:
+        """Give a value whose ``__class__`` raises."""
+        return pretend.value()
+
+
+class _PretendingDelta(datetime.timedelta):
+    """A timedelta whose ``%`` gives a ``Pretender``."""
+
+    def __mod__(self, other: object) -> types.Any:
+        """Give a value whose ``__class__`` raises."""
+        return pretend.value()
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        lambda: python_utils.timedelta_to_seconds(pretend.value()),
+        lambda: python_utils.delta_to_seconds(pretend.value()),
+        lambda: python_utils.delta_to_seconds_or_none(pretend.value()),
+        lambda: python_utils.format_time(pretend.value()),
+        lambda: python_utils.format_time(1, precision=pretend.value()),
+        lambda: python_utils.format_time(
+            datetime.datetime(2000, 1, 2), precision=_PretendingRemainder(1)
+        ),
+        lambda: python_utils.format_time(_PretendingDelta(1)),
+        lambda: next(
+            iter(python_utils.timeout_generator(pretend.value(), iterable=[0]))
+        ),
+    ],
+    ids=[
+        'timedelta_to_seconds',
+        'delta_to_seconds',
+        'delta_to_seconds_or_none',
+        'format_time timestamp',
+        'format_time precision',
+        'format_time datetime remainder',
+        'format_time timedelta remainder',
+        'timeout_generator',
+    ],
+)
+def test_type_checks_never_ask_for_the_class(
+    call: types.Callable[[], object],
+) -> None:
+    """Refuse a value of another type without asking its ``__class__``."""
+    with pytest.raises((TypeError, pretend.ClassAskedError)) as info:
+        call()
+
+    if info.type is pretend.ClassAskedError:
+        # The `-` of the pure Python `datetime` of PyPy asks the remainder
+        # of a subclass, which is subtracted as 4.2.2 subtracted it.
+        assert pretend.asked_outside(info, 'python_utils')
+
+
+@pytest.mark.asyncio
+async def test_detector_judges_the_timeout_result_by_its_type() -> None:
+    """Never ask the result of ``on_timeout`` for its ``__class__``."""
+
+    async def source() -> types.AsyncGenerator[int, None]:
+        """Never yield."""
+        await asyncio.Event().wait()
+        yield 0
+
+    def on_timeout(*args: object) -> object:
+        """Return a value whose ``__class__`` raises."""
+        return pretend.value()
+
+    items: types.List[int] = [
+        item
+        async for item in python_utils.aio_generator_timeout_detector(
+            source(), timeout=0.001, on_timeout=on_timeout
+        )
+    ]
+
+    assert items == []
+
+
+class _Seconds(float):
+    """A float subclass of seconds."""
+
+
+@pytest.mark.parametrize(
+    'timestamp,expected',
+    [(True, '0:00:01'), (_Seconds(61.5), '0:01:01'), ('61.5', '0:01:01')],
+)
+def test_format_time_number_of_another_class(
+    timestamp: types.Any, expected: str
+) -> None:
+    """Format a bool, a float subclass and text as seconds, as 4.2.2 did."""
+    assert python_utils.format_time(timestamp) == expected

@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from _python_utils_tests import loud
+from _python_utils_tests import loud, pretend
 from python_utils import aio, types
 
 
@@ -2405,3 +2405,22 @@ async def test_acount_own_arithmetic_compares_its_values_plain() -> None:
     ]
     assert [type(item) for item in items] == [_LyingAccumulating] * 3
     assert _LYING_CALLS == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        {'start': pretend.value()},
+        {'step': pretend.value()},
+        {'stop': pretend.value()},
+        {'start': 0.5, 'stop': pretend.value()},
+    ],
+    ids=['start', 'step', 'stop', 'stop of a float count'],
+)
+async def test_acount_judges_numbers_by_their_type(
+    arguments: types.Dict[str, types.Any],
+) -> None:
+    """Refuse a value of another type without asking its ``__class__``."""
+    with pytest.raises(TypeError):
+        await aio.acount(**arguments).__anext__()

@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from _python_utils_tests import pretend
 from python_utils import _tasks, types
 
 
@@ -81,3 +82,19 @@ async def test_cancel_within_returns_the_futures_done_in_time() -> None:
 
     assert finished == futures
     assert all(future.cancelled() for future in futures)
+
+
+@pytest.mark.asyncio
+async def test_report_outcome_judges_the_error_by_its_type() -> None:
+    """Report an error without asking its ``__class__``."""
+    reported: types.List[types.Dict[str, types.Any]] = []
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: reported.append(context))
+    future: asyncio.Future[types.Any] = loop.create_future()
+    error: BaseException = pretend.error()
+    future.set_exception(error)
+    pretend.arm(error)
+
+    _tasks.report_outcome(future, 'cleanup failed')
+
+    assert [context['exception'] for context in reported] == [error]
