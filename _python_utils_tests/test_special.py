@@ -1439,8 +1439,14 @@ def test_date_labels_verify_a_replacement_before_its_fields(
     listed: str = _special.describe([value, 'a' * 300])
     with pytest.raises(TypeError) as raised:
         python_utils.delta_to_seconds(value)
+    # A label that reads no field of the replacement keeps its text.
+    with pytest.raises(ValueError) as zero:
+        python_utils.format_time(1, datetime.timedelta(0))
 
     label: str = _special.type_label(value)
+    assert str(zero.value) == (
+        'precision must be positive, not datetime.timedelta(0)'
+    )
     assert reads == []
     assert text == label
     assert listed.startswith(f'[{label}, ')

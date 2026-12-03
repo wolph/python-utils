@@ -346,7 +346,7 @@ def _timedelta_text(value: typing.Any, classes: _DateClasses) -> str:
     return f'{_class_name(value, classes)}({", ".join(parts) or "0"})'
 
 
-def _tzinfo_text(tzinfo: typing.Any, classes: _DateClasses) -> str:
+def _tzinfo_text(tzinfo: typing.Any, label: '_DateLabel') -> str:
     """Return the ``tzinfo`` of a date or a time without asking it anything.
 
     It is never asked for its ``repr`` or its offset. The UTC zone and any
@@ -362,8 +362,8 @@ def _tzinfo_text(tzinfo: typing.Any, classes: _DateClasses) -> str:
     stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     parts: list[str] = [
-        _timedelta_text(offset, classes)
-        if type(offset) is classes[3]
+        _timedelta_text(offset, label.classes)
+        if _writes_offset(offset, label)
         else type_label(offset)
     ]
     parts += [str.__repr__(name) for name in stored[1:]]
@@ -386,7 +386,7 @@ def _with_zone(
     value: typing.Any,
     fields: typing.Any,
     arguments: str,
-    trusted: tuple[bool, _DateClasses],
+    label: '_DateLabel',
 ) -> str:
     """Add the ``tzinfo`` and the ``fold`` to the arguments of a time.
 
@@ -394,14 +394,13 @@ def _with_zone(
     ``fold`` first, the C ``datetime.time`` and the pure Python module
     write ``tzinfo`` first.
     """
-    native, classes = trusted
     tzinfo: typing.Any = _field(fields, 'tzinfo', value)
     words: list[str] = []
     if tzinfo is not None:
-        words.append(f'tzinfo={_tzinfo_text(tzinfo, classes)}')
+        words.append(f'tzinfo={_tzinfo_text(tzinfo, label)}')
     (fold,) = _numbers(value, fields, ('fold',))
     if fold != '0':
-        fold_first: bool = native and fields is classes[2]
+        fold_first: bool = label.native and fields is label.classes[2]
         words.insert(0 if fold_first else len(words), f'fold={fold}')
     return arguments + ''.join(f', {word}' for word in words)
 
@@ -485,9 +484,9 @@ def wall_clock_reader(
 def _date_text(value: typing.Any) -> str | None:
     """Return a date, time, datetime or timedelta as its ``repr`` writes it.
 
-    The fields are read through the descriptors of the built-in classes,
-    once ``label_classes`` has verified them, and a value is shown by its
-    type when it cannot. Where those are properties that read the
+    The fields are read through the descriptors of the built-in classes
+    that ``date_label`` has verified for the value, and a value is shown by
+    its type when they cannot be. Where those are properties that read the
     instance, as on PyPy, only an instance of the built-in class itself is
     written that way, because no hook of a subclass can run for it, and a
     subclass is shown by its type. None for a value of any other type.
@@ -499,11 +498,8 @@ def _date_text(value: typing.Any) -> str | None:
     date, time, datetime, timedelta = classes
     if not _is(value, (date, time, timedelta)):
         return None
-    trusted: tuple[bool, _DateClasses] | None = label_classes(classes)
-    if trusted is None:
-        return type_label(value)
-    native: bool = trusted[0]
-    if not native and not is_one_of(value, classes):
+    label: _DateLabel | None = date_label(value, classes)
+    if label is None:
         return type_label(value)
     if _is(value, timedelta):
         return _timedelta_text(value, classes)
@@ -518,7 +514,7 @@ def _date_text(value: typing.Any) -> str | None:
     if fields is None:
         return f'{_class_name(value, classes)}({", ".join(numbers)})'
     numbers += _time_fields(value, fields)
-    arguments: str = _with_zone(value, fields, ', '.join(numbers), trusted)
+    arguments: str = _with_zone(value, fields, ', '.join(numbers), label)
     return f'{_class_name(value, classes)}({arguments})'
 
 
@@ -744,12 +740,11 @@ def _date_length(
     before either is written, as ``_date_text`` reads them.
     """
     _, time, datetime, _ = classes
-    trusted: tuple[bool, _DateClasses] | None = label_classes(classes)
-    exact: bool = is_one_of(value, classes)
-    if trusted is None or not (exact or trusted[0]):
+    label: _DateLabel | None = date_label(value, classes)
+    if label is None:
         # Shown by its type, as ``_date_text`` does.
         return _qualname_length(value)
-    length: int = 0 if exact else _qualname_length(value)
+    length: int = 0 if is_one_of(value, classes) else _qualname_length(value)
     fields: typing.Any = None
     if _is(value, time):
         fields = time
@@ -757,10 +752,13 @@ def _date_length(
         fields = datetime
     if fields is None:
         return length
-    return length + _zone_length(_field(fields, 'tzinfo', value), module)
+    tzinfo: typing.Any = _field(fields, 'tzinfo', value)
+    return length + _zone_length(tzinfo, module, label)
 
 
-def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
+def _zone_length(
+    tzinfo: typing.Any, datetime: typing.Any, label: '_DateLabel'
+) -> int:
     """Return at most the length of the text of a ``tzinfo``."""
     if tzinfo is None or tzinfo is datetime.timezone.utc:
         return 0
@@ -769,7 +767,7 @@ def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
     stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     length: int = (
-        0 if type(offset) is datetime.timedelta else _qualname_length(offset)
+        0 if _writes_offset(offset, label) else _qualname_length(offset)
     )
     return length + sum(str.__len__(name) for name in stored[1:])
 
@@ -802,43 +800,106 @@ def date_classes(module: typing.Any) -> tuple[type, type, type, type]:
     )
 
 
-def label_classes(
-    classes: _DateClasses,
-) -> tuple[bool, _DateClasses] | None:
-    """Return whether the date classes are C classes, and the classes.
+class _DateLabel(typing.NamedTuple):
+    """How the label of a date, time, datetime or timedelta reads it."""
 
-    None when they cannot be verified, so a label shows a value of them by
-    its type and no field descriptor of a caller's class runs while an
-    error message is built (TIME-R25-02). C classes are, by identity, the
-    ones ``date_classes`` resolves from the loaded C module ``_datetime``,
-    and each of their fields is a descriptor that C code made for that
-    class itself, as ``__objclass__`` tells. Such a descriptor reads the
-    stored value in C. The classes of the pure Python module, as on PyPy,
-    derive from none of the C classes and hold each field as a
-    ``property`` in their own namespace. So a class that took the place of
-    one in the ``datetime`` module and inherits or replaces part of the
-    fields qualifies as neither.
+    #: ``date``, ``time``, ``datetime`` and ``timedelta``, as resolved.
+    classes: _DateClasses
+    #: What ``label_kinds`` verified each of them as.
+    kinds: tuple[str | None, ...]
+    #: Whether the classes the value is read through are C classes.
+    native: bool
+
+
+def date_label(value: typing.Any, classes: _DateClasses) -> _DateLabel | None:
+    """Return how to read a value of the date classes, or None.
+
+    Only the classes whose descriptors the label of the value reads have
+    to be verified: ``timedelta`` for a timedelta, ``time`` for a time,
+    ``date`` for a date, and ``date`` and ``datetime`` for a datetime. A
+    class that fails, while the label reads none of its fields, keeps no
+    other value from its label (TIME-R26-03). None where one of them
+    fails, or where they are pure Python classes and the value is of a
+    subclass, so the value is shown by its type. ``_date_text`` and
+    ``_date_length`` both ask here, so the measure and the text agree.
+    """
+    read: tuple[int, ...] = _read_classes(value, classes)
+    kinds: tuple[str | None, ...] = label_kinds(classes)
+    if any(kinds[index] is None for index in read):
+        return None
+    native: bool = all(kinds[index] == 'c' for index in read)
+    if not native and not is_one_of(value, classes):
+        return None
+    return _DateLabel(classes, kinds, native)
+
+
+def _read_classes(value: typing.Any, classes: _DateClasses) -> tuple[int, ...]:
+    """Return the indexes of the date classes whose fields a label reads."""
+    _, time, datetime, timedelta = classes
+    if _is(value, timedelta):
+        return (3,)
+    if _is(value, time):
+        return (1,)
+    if _is(value, datetime):
+        return (0, 2)
+    return (0,)
+
+
+def _writes_offset(offset: object, label: _DateLabel) -> bool:
+    """Tell whether the offset of a zone is written from its fields.
+
+    That is so for an exact ``timedelta`` whose class is verified.
+    """
+    return type(offset) is label.classes[3] and label.kinds[3] is not None
+
+
+def label_kinds(classes: _DateClasses) -> tuple[str | None, ...]:
+    """Return what each of the date classes is verified as.
+
+    ``'c'`` for a C class, ``'pure'`` for a class of the pure Python
+    module, and None for a class that cannot be verified, so a label
+    shows a value read through it by its type and no field descriptor of
+    a caller's class runs while an error message is built (TIME-R25-02).
+    A C class is, by identity, the one ``date_classes`` resolves from the
+    loaded C module ``_datetime``, and each of its fields is a descriptor
+    that C code made for that class itself, as ``__objclass__`` tells.
+    Such a descriptor reads the stored value in C. A class of the pure
+    Python module, as on PyPy, derives from none of the C classes and
+    holds each field as a ``property`` in its own namespace. So a class
+    that took the place of one in the ``datetime`` module and inherits or
+    replaces part of the fields is neither. Each class is verified on its
+    own (TIME-R26-03).
     """
     c_module: object = sys.modules.get('_datetime')
     c_classes: tuple[type, ...] = (
         date_classes(c_module) if type(c_module) is types.ModuleType else ()
     )
-    native: bool = bool(c_classes) and all(
-        cls is c_cls for cls, c_cls in zip(classes, c_classes, strict=True)
+    return tuple(
+        _class_kind(
+            cls, names, c_classes[index] if c_classes else None, c_classes
+        )
+        for index, (cls, names) in enumerate(
+            zip(classes, _OWN_FIELDS, strict=True)
+        )
     )
-    for cls, names in zip(classes, _OWN_FIELDS, strict=True):
-        if not native and any(has_base(cls, c_cls) for c_cls in c_classes):
-            return None
-        namespace: typing.Any = _read_namespace(cls)
-        for name in names:
-            descriptor: object = namespace.get(name)
-            if not (
-                _c_field_of(descriptor, cls)
-                if native
-                else type(descriptor) is property
-            ):
-                return None
-    return native, classes
+
+
+def _class_kind(
+    cls: type,
+    names: tuple[str, ...],
+    c_cls: type | None,
+    c_classes: tuple[type, ...],
+) -> str | None:
+    """Return what one date class is verified as, as ``label_kinds`` tells."""
+    namespace: typing.Any = _read_namespace(cls)
+    descriptors: list[object] = [namespace.get(name) for name in names]
+    if cls is c_cls:
+        native: bool = all(_c_field_of(field, cls) for field in descriptors)
+        return 'c' if native else None
+    if any(has_base(cls, known) for known in c_classes):
+        return None
+    pure: bool = all(type(field) is property for field in descriptors)
+    return 'pure' if pure else None
 
 
 def _c_field_of(descriptor: object, cls: type) -> bool:
