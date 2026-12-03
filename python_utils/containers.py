@@ -3051,6 +3051,20 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         if self._value_cast is None:
             yield from super().items()
+        elif type(self) is LazyCastedDict:
+            # The class has no subclass that can override
+            # `_cast_read_value`, so each value is cast as it does, without
+            # a method call per item.
+            stored: typing.Any
+            read: VT
+            value_cast: typing.Any
+            for key, stored in super().items():
+                read = stored
+                value_cast = self._value_cast
+                if stored is not None and value_cast is not None:
+                    read = value_cast(stored)
+
+                yield key, read
         else:
             for key, value in super().items():
                 yield key, self._cast_read_value(value)
@@ -3066,6 +3080,18 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         if self._value_cast is None:
             yield from super().values()
+        elif type(self) is LazyCastedDict:
+            # As in `items`, without a method call per item.
+            stored: typing.Any
+            read: VT
+            value_cast: typing.Any
+            for stored in super().values():
+                read = stored
+                value_cast = self._value_cast
+                if stored is not None and value_cast is not None:
+                    read = value_cast(stored)
+
+                yield read
         else:
             for value in super().values():
                 yield self._cast_read_value(value)
