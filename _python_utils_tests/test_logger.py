@@ -3654,3 +3654,68 @@ def test_override_assigned_below_logurud_after_the_first_call(
         'first',
         'prefix second',
     ]
+
+
+def test_subclass_of_a_mixed_class_reaches_its_own_override() -> None:
+    """Follow the MRO of the subclass to the next override of a method.
+
+    In ``class Child(Both, Other)``, with ``Both(Logurud, Mid)`` and
+    ``Other(Mid)``, the MRO is ``Child, Both, Logurud, Other, Mid`` and
+    4.2.2 reached ``Other.info``. The resolution of ``Both`` copied
+    ``Mid.info`` onto ``Both``, and ``Child`` found that copy first. The
+    copies of a class are known as such now, and the resolution of a
+    subclass looks past them (PR85-R15-INHERITED-DISPATCH).
+    """
+    calls: list[tuple[str, object]] = []
+
+    class Mid(logger_module.Logged):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Mid``."""
+            calls.append(('mid', msg))
+
+    class Other(Mid):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Other``."""
+            calls.append(('other', msg))
+
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, Mid), {})
+    child_class: typing.Any = type('Child', (both_class, Other), {})
+    both: typing.Any = both_class()
+    child: typing.Any = child_class()
+    both.info('both')
+    child.info('ready')
+    child_class.info('class')
+    child_logger: object = child.logger
+    assert calls == [('mid', 'both'), ('other', 'ready'), ('other', 'class')]
+    assert type(child_logger) is logging.Logger
+
+
+def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
+    """Remove the methods of an earlier resolution with the bases changed.
+
+    ``Flip(Logurud, Mid)`` gets the ``info`` of ``Mid`` copied onto it,
+    which a later ``Flip.__bases__ = (Logged, Logurud)`` makes wrong: the
+    class now logs through ``loguru``, and its ``info`` is the one of
+    ``Logurud`` again once the class is resolved for its new order
+    (PR85-R15-INHERITED-DISPATCH).
+    """
+
+    class Mid(logger_module.Logged):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Take the call and log nothing."""
+
+    # Built by `type`, as the type checkers reject the mixed bases.
+    flip: typing.Any = type('Flip', (loguru.Logurud, Mid), {})
+    flip_class: type = flip
+    copied: object = vars(flip_class)['info']
+    assert copied is vars(Mid)['info']
+    flip.__bases__ = (logger_module.Logged, loguru.Logurud)
+    resolved: type = backend(flip_class)
+    assert resolved is loguru.Logurud
+    assert 'info' not in vars(flip_class)
+    factory: object = vars(flip_class)['_create_logger']
+    assert factory is vars(loguru.Logurud)['_create_logger']

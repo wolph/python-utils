@@ -27,6 +27,11 @@ LOGGER_CACHE: str = '_python_utils_logger'
 LATER_CACHE: str = '_python_utils_logger_later'
 #: Name of the class attribute that holds the ``Marker`` of a class.
 BACKEND: str = '_python_utils_backend'
+#: Name of the class attribute that holds the methods that ``_resolve``
+#: assigned to a class, by name. A class that finds such a copy in a base
+#: looks past it to the class that defines the method
+#: (PR85-R15-INHERITED-DISPATCH).
+COPIES: str = '_python_utils_copies'
 
 #: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
 #: of the classes after the holder of the lookup in it.
@@ -272,8 +277,37 @@ def _resolve(cls: type) -> Marker:
     mixins: list[type] = [
         klass for klass in order if DefaultLogger in klass.__bases__
     ]
+    if len(mixins) > 1:
+        _copy_methods(cls, order, mixins)
+
+    last: type = mixins[-1]
+    found: Marker = (order, last, _between(order, last))
+    setattr(cls, BACKEND, found)
+    return found
+
+
+def _copy_methods(
+    cls: type, order: tuple[type, ...], mixins: list[type]
+) -> None:
+    """Assign the methods of the earlier mixins that ``cls`` would find.
+
+    Each comes from the first class after its mixin in ``order`` that
+    defines it. A method that ``_resolve`` assigned to a class before, to
+    ``cls`` or to one of its bases, does not count as defined there, so
+    ``class Child(Both, Other)`` gets the override of ``Other`` that
+    comes first after the mixin in its own MRO, not the one that was
+    copied onto ``Both`` for the MRO of ``Both``
+    (PR85-R15-INHERITED-DISPATCH). A copy of an earlier resolution of
+    ``cls`` that is no longer needed is removed.
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+        order: The method resolution order of ``cls``.
+        mixins: The logging mixins in ``order``, more than one.
+    """
+    copies: dict[str, object] = {}
     for mixin in mixins[:-1]:
-        for name, value in list(vars(mixin).items()):
+        for name, value in list(_namespace(mixin).items()):
             # The methods only: no special names and no state, such as
             # the `_abc_impl` that `abc.ABCMeta` sets after this. The
             # type decides, never the `__class__` that the value reports
@@ -289,12 +323,16 @@ def _resolve(cls: type) -> Marker:
                 order[order.index(mixin) + 1 :], name
             )
             if later is not None:
-                setattr(cls, name, vars(later)[name])
+                copies[name] = _namespace(later)[name]
 
-    last: type = mixins[-1]
-    found: Marker = (order, last, _between(order, last))
-    setattr(cls, BACKEND, found)
-    return found
+    own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
+    earlier: dict[str, object] = own.get(COPIES, {})
+    for name, value in earlier.items():
+        if name not in copies and own.get(name) is value:
+            delattr(cls, name)
+    for name, value in copies.items():
+        setattr(cls, name, value)
+    setattr(cls, COPIES, copies)
 
 
 def _between(
@@ -327,7 +365,10 @@ def _between(
 
 
 def _definer(order: tuple[type, ...], name: str) -> type | None:
-    """Return the first class in ``order`` whose namespace holds ``name``.
+    """Return the first class in ``order`` whose namespace defines ``name``.
+
+    A method that ``_resolve`` copied onto a class is not a definition of
+    that class, while an attribute that replaced the copy is.
 
     Args:
         order: Classes, in the order in which they are searched.
@@ -337,7 +378,11 @@ def _definer(order: tuple[type, ...], name: str) -> type | None:
         The class, or ``None`` when none holds it.
     """
     for klass in order:
-        if name in vars(klass):
+        space: collections.abc.Mapping[str, typing.Any] = _namespace(klass)
+        if name not in space:
+            continue
+        copies: dict[str, object] = space.get(COPIES, {})
+        if name not in copies or copies[name] is not space[name]:
             return klass
 
     return None

@@ -921,7 +921,10 @@
   `class Both(Logurud, Logged)`, now also before the first instance
   (PR85-R10-LOGGER-01). The methods taken that way are found by the type
   of each attribute of the mixin, never by the `__class__` it reports
-  (R13-C). A class for which that hook does not run, because a base
+  (R13-C). They are taken for each class from its own `__mro__`, so in
+  `class Child(Both, Other)`, with `Both(Logurud, Mid)` and `Other(Mid)`
+  each overriding `info`, `Child().info` reaches `Other.info` as in 4.2.2
+  instead of the `Mid.info` taken for `Both` (PR85-R15-INHERITED-DISPATCH). A class for which that hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping
   what was assigned to it (PR85-R13-LOGGER-INIT-SUBCLASS). A log method that such a class defines itself and
