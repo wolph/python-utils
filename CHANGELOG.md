@@ -164,21 +164,25 @@
   the deque, so a part whose `__index__` method changes the deque gives the
   slice of the deque as it is after that, where 4.2.2 looked up positions
   of the old length and could raise `IndexError`.
-- Read the index of `SliceableDeque.pop` as an integer.
-  `SliceableDeque([10, 20, 30]).pop(0.0)` returned `10` in 4.2.2 and
-  `pop(None)` raised `IndexError`. Both now raise `TypeError`, as
-  `list.pop` does, and an object with an `__index__` method is accepted.
-  `pop(-3)` on that deque, the negative index of the first item, raised
-  `IndexError` and now returns `10`. Every other integer still raises the
-  documented `IndexError`. The first and the last item are found by the
-  number of items the deque stores, not by a length that a `__len__` of a
-  subclass reports: with a subclass that reports a length of 2 and stores
-  `[10, 20, 30, 40]`, `pop(1)` removed 40 in 4.2.2 and now raises
-  `IndexError`, `pop(-4)` and `pop(3)` raised `IndexError` and now remove
-  10 and 40, and `pop(-2)` still raises `IndexError`. The item is
-  removed with the `pop` and `popleft` of `collections.deque` itself, so
-  a deque base after `SliceableDeque` whose `pop` takes the first item
-  no longer makes `pop(2)` on `[10, 20, 30]` return 10: it returns 30.
+- Read the index of `SliceableDeque.pop` as an integer. `SliceableDeque([10,
+  20, 30]).pop(0.0)` returned `10` in 4.2.2 and `pop(None)` raised
+  `IndexError`. Both now raise `TypeError`, as `list.pop` does, and an object
+  with an `__index__` method is accepted. `pop(-3)` on that deque, the negative
+  index of the first item, raised `IndexError` and now returns `10`. Every
+  other integer still raises the documented `IndexError`. The first and the
+  last item are found by the number of items the deque stores, not by a length
+  that a `__len__` of a subclass reports: with a subclass that reports a length
+  of 2 and stores `[10, 20, 30, 40]`, `pop(1)` removed 40 in 4.2.2 and now
+  raises `IndexError`, `pop(-4)` and `pop(3)` raised `IndexError` and now
+  remove 10 and 40, and `pop(-2)` still raises `IndexError`. The item is
+  removed with the `pop` and `popleft` of `collections.deque` itself, so a
+  deque base after `SliceableDeque` whose `pop` takes the first item no longer
+  makes `pop(2)` on `[10, 20, 30]` return 10: it returns 30. Item assignment
+  and deletion, `insert` and `remove` are the ones of `collections.deque`
+  itself as well, with the same results, errors and speed for a plain deque: a
+  deque base after `SliceableDeque` whose `__setitem__` writes position 0 made
+  `d[1] = 99` on `[10, 20]` give `[99, 20]` in 4.2.2, and it now gives `[10,
+  99]`.
 - Raise `IndexError` for an index beyond the index size in a
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the
@@ -284,46 +288,50 @@
   nothing, and raises that error. With `a` and `b` two items of the same hash
   and a list base whose `insert` makes the `__eq__` of `a` raise, `l.insert(1,
   b)` on `UniqueList(a)` stored `b` in 4.2.2 and now raises with `[a]` left. A
-  removal, `pop`, `del` with an index or a slice and `remove`, succeeds
-  whatever the membership does after the write, as in 4.2.2: when taking the
-  items out raises or does not find them, the membership is built again from
-  the items the list keeps, and when that raises as well it stays as it was.
-  The items are hashed before the list is written and taken out with those
-  stored hashes, so a removal calls `__hash__` once per item, as in 4.2.2, and
-  an interruption such as `KeyboardInterrupt` from that `__hash__` leaves the
-  list as it was, where 4.2.2 had removed the items. No `Exception` while the
+  removal, `pop`, `del` with an index or a slice and `remove`, keeps what it
+  removed and returns its result whatever the membership does after the write,
+  as in 4.2.2: when taking the items out raises or does not find them, the
+  membership is built again from the items the list keeps, and when that raises
+  as well it stays as it was. Several items, as for `del l[1:3]`, leave a copy
+  of the membership, which replaces it only when all of them left, so that a
+  release that raises after some of them and a rebuild that raises as well keep
+  the membership of before whole, where some items used to stay out of it. The
+  items are hashed before the list is written and taken out with those stored
+  hashes, so a removal calls `__hash__` once per item, as in 4.2.2, and an
+  interruption such as `KeyboardInterrupt` from that `__hash__` leaves the list
+  as it was, where 4.2.2 had removed the items. No `Exception` while the
   membership follows a removal reaches the caller, and an interruption that is
   not an `Exception`, such as `KeyboardInterrupt`, is raised once the
   membership is built from the items the list keeps, because swallowing it
-  would be worse than losing the removed value. An item assignment is one
-  write: the old item leaves the membership first, by the hash it had before
-  the list is written, the list is written next and the new value enters the
-  membership after it. When the old item cannot leave nothing is written, and
-  when the new value cannot enter the old item goes back to its position and to
-  the membership, so the error leaves the list and the membership as they were.
-  With `a`, `b`, `c` and `r` items of one hash and an `__eq__` of `a` that
-  raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)` raised in
-  4.2.2 with `[a, r, c]` stored and `b` and `r` both members. It now raises
-  with `[a, b, c]` left and the members of before. When `r` has a hash of its
-  own, the assignment now succeeds with `b` no longer a member, where 4.2.2
-  left `b` behind. Slice assignment builds its new membership before the list
-  is written and installs it after, so a list base after `UniqueList` that
-  reads the membership while it writes sees the membership of before the
-  assignment, for a slice as for a single item. 4.2.2 counted the new values of
-  a slice as members before the list held them. A new value that equals the
-  item it replaces, but is another object, now becomes the member that stands
-  for it, for a single item and for a slice. 4.2.2 kept the old item as the
-  member, so after `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to
-  `a` once it had left the list made `b in l` false and let `l.append(b)` store
-  `b` a second time. `remove` searches the stored items once, as `list.remove`
-  does, and deletes the item it finds by its position, so such a list base sees
-  a deletion where 4.2.2 called its `remove`. The error of a comparison is
-  raised as it is, a `StopIteration` included, and a value that is not in the
-  list raises the error of `list.remove`, as in 4.2.2. A list base after
-  `UniqueList` with a `pop` of its own decides which item `pop` removes: it
-  gets the index as it was given, read once, and the item it returns leaves the
-  membership, as in 4.2.2. That item is hashed after the write, because it is
-  not known before.
+  would be worse than losing the removed value. An item assignment is one write
+  that builds its new membership aside, in a copy of the set: the old item
+  leaves the copy, by the hash it had before, and the new value enters it, both
+  before the list is written. When either step raises, nothing is written, the
+  membership set of before stays with its members, and that error is raised.
+  The copy takes time in the length of the list, where 4.2.2 took constant
+  time. With `a`, `b`, `c` and `r` items of one hash and an `__eq__` of `a`
+  that raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)` raised in
+  4.2.2 with `[a, r, c]` stored and `b` and `r` both members. It now succeeds
+  with `[a, r, c]` stored and those three as members, because nothing is
+  compared after the write. When `r` has a hash of its own, the assignment now
+  succeeds with `b` no longer a member, where 4.2.2 left `b` behind. Slice
+  assignment builds its new membership before the list is written and installs
+  it after, so a list base after `UniqueList` that reads the membership while
+  it writes sees the membership of before the assignment, for a slice as for a
+  single item. 4.2.2 counted the new values of a slice as members before the
+  list held them. A new value that equals the item it replaces, but is another
+  object, now becomes the member that stands for it, for a single item and for
+  a slice. 4.2.2 kept the old item as the member, so after `l[0] = b` on
+  `UniqueList(a)`, with `a == b`, a change to `a` once it had left the list
+  made `b in l` false and let `l.append(b)` store `b` a second time. `remove`
+  searches the stored items once, as `list.remove` does, and deletes the item
+  it finds by its position, so such a list base sees a deletion where 4.2.2
+  called its `remove`. The error of a comparison is raised as it is, a
+  `StopIteration` included, and a value that is not in the list raises the
+  error of `list.remove`, as in 4.2.2. A list base after `UniqueList` with a
+  `pop` of its own decides which item `pop` removes: it gets the index as it
+  was given, read once, and the item it returns leaves the membership, as in
+  4.2.2. That item is hashed after the write, because it is not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
@@ -342,73 +350,85 @@
   namespaces of the class of the index and its bases, where the
   interpreter finds it, so a metaclass that hides it from `hasattr` does
   not make an assignment, a deletion, `pop` or a slice read it twice.
-- Keep the membership of a `UniqueList` in step with a list base after it
-  in the bases that does its own write. Such a base, a mixin between
-  `UniqueList` and `list` with an `insert` of its own, still gets the write
-  through `super()`. The membership now follows what really left and
-  entered the list, compared by identity, after the base returns and
-  after it raises. When that fails, because an item that entered cannot be
-  hashed or the list holds a duplicate, the list and the membership of
-  before the write are put back and the error is raised: the error of the
-  base when it raised one, with the failure as its context, or the failure
-  itself. With a base whose `insert` puts every value at the end, and a
-  value whose second hash raises, `l.insert(0, v)` on `UniqueList(1, 2)`
-  took back the item at position 0 and left `[2, v]` with 1 and 2 as
-  members. It now raises with `[1, 2]` left, as 4.2.2 did. A base that
-  inserts and then raises leaves the inserted item in the list and a
-  member, where the error used to leave it out of the membership.
-  The same holds for every write that reaches such a base: `__init__`,
-  `append` (and so `extend` and `+=`), `insert`, `pop`, `remove`,
-  `clear`, `reverse`, item and slice assignment and `del`. A base whose
-  `clear` keeps the first item left it in the list without being a member,
-  and it stays a member now. A base whose `pop` returns another object
-  than the one it removed left the removed one a member, and the
-  membership now loses the object that left the list while `pop` still
-  returns what the base returned. A base whose `__init__` stores an item
-  of its own left it out of the membership, and it is a member now, and
-  so are the items that the `__new__` of a base stores, for a new list,
-  `copy` and `pickle` alike. With a base whose `__new__` stores 1,
-  `l.append(1)` on a new list stored `[1, 1]` in 4.2.2, and so did a list
-  loaded by `pickle`. Both now keep `[1]`.
-  `extend`, `+=` and the values of `__init__` are one write through such
-  a base: when the membership cannot follow the write of one value, the
-  list and the membership of before the first value are put back and the
-  error is raised. With a base whose `append` stores 4 twice,
-  `l.extend([3, 4])` on `UniqueList(1, 2)` now raises with `[1, 2]` left,
-  where the write of 4 alone was taken back and `[1, 2, 3]` stayed. 4.2.2
-  did not notice the duplicate and stored `[1, 2, 3, 4, 4]`.
-  `UniqueList` now defines `reverse`, which calls `list.reverse` without
-  such a base. `__setstate__`, which `pickle` and `copy` call, builds the
-  membership from the stored items when the `__setstate__` of such a base
-  raises as well, where an item that base stored before it raised stayed
-  out of the membership. When the stored items hold a duplicate or an
-  item that cannot be hashed, the items and the membership of before the
-  call are put back and the error is raised, where a duplicate used to
-  stay in the list with one member for both.
+- Keep the membership of a `UniqueList` in step with a list base after it in
+  the bases that does its own write. Such a base, a mixin between `UniqueList`
+  and `list` with an `insert` of its own, still gets the write through
+  `super()`. The membership now follows what really left and entered the list,
+  compared by identity, after the base returns and after it raises. For a write
+  that adds, replaces or reorders items, when that fails, because an item that
+  entered cannot be hashed or the list holds a duplicate, the list and the
+  membership of before the write are put back and the error is raised: the
+  error of the base when it raised one, with the failure as its context, or the
+  failure itself. With a base whose `insert` puts every value at the end, and a
+  value whose second hash raises, `l.insert(0, v)` on `UniqueList(1, 2)` took
+  back the item at position 0 and left `[2, v]` with 1 and 2 as members. It now
+  raises with `[1, 2]` left, as 4.2.2 did. A base that inserts and then raises
+  leaves the inserted item in the list and a member, where the error used to
+  leave it out of the membership. A removal through such a base keeps what the
+  base removed and returns its result, whatever the membership does: with a
+  base whose `pop` removes the last item and then stores an unhashable
+  placeholder, `l.pop()` returns the item, as in 4.2.2, and the membership of
+  before stays. The same holds for every write that reaches such a base:
+  `__init__`, `append` (and so `extend` and `+=`), `insert`, `pop`, `remove`,
+  `clear`, `reverse`, item and slice assignment and `del`. A base whose `clear`
+  keeps the first item left it in the list without being a member, and it stays
+  a member now. A base whose `pop` returns another object than the one it
+  removed left the removed one a member, and the membership now loses the
+  object that left the list while `pop` still returns what the base returned. A
+  base whose `__init__` stores an item of its own left it out of the
+  membership, and it is a member now, and so are the items that the `__new__`
+  of a base stores, for a new list, `copy` and `pickle` alike. With a base
+  whose `__new__` stores 1, `l.append(1)` on a new list stored `[1, 1]` in
+  4.2.2, and so did a list loaded by `pickle`. Both now keep `[1]`. `copy` and
+  `pickle` with protocol 2 and up carry the items of a list with such a base in
+  its state, and put them in place of what that `__new__` stores, in their
+  order: a copy of `[2, 1]` came back as `[1, 2]`, a copy with the policy
+  `'raise'` raised `ValueError` for the 1, and a copy of a list that had
+  removed the 1 got it back. Every other list pickles as in 4.2.2, byte for
+  byte. `extend`, `+=` and the values of `__init__` are one write through such
+  a base: when the membership cannot follow the write of one value, the list
+  and the membership of before the first value are put back and the error is
+  raised. With a base whose `append` stores 4 twice, `l.extend([3, 4])` on
+  `UniqueList(1, 2)` now raises with `[1, 2]` left, where the write of 4 alone
+  was taken back and `[1, 2, 3]` stayed. 4.2.2 did not notice the duplicate and
+  stored `[1, 2, 3, 4, 4]`. `UniqueList` now defines `reverse`, which calls
+  `list.reverse` without such a base. `__setstate__`, which `pickle` and `copy`
+  call, builds the membership from the stored items when the `__setstate__` of
+  such a base raises as well, where an item that base stored before it raised
+  stayed out of the membership. When the stored items hold a duplicate or an
+  item that cannot be hashed, the items and the membership of before the call
+  are put back and the error is raised, where a duplicate used to stay in the
+  list with one member for both.
 - Write the value in an error message of `UniqueList`, `CastedDict` and
   `LazyCastedDict` without calling a method of the value. The duplicate
-  messages called `str` on the value, or `repr` on the set of duplicates,
-  and the `on_duplicate` and cast messages called `repr`, so a `__str__`
-  or `__repr__` that raised replaced the `ValueError` or `TypeError` with
-  its own error. The value is now written per type from what it stores:
-  builtin scalars, `Decimal`, `Fraction`, the `datetime` classes and
-  classes as their `repr` writes them, containers item by item with at
-  most 200 characters, and any other value by its type, as
-  `<QualifiedName object>`. The messages for a `str`, a number, a
-  `Decimal` and a `Fraction` are the ones of 4.2.2 up to a length, so
-  `Duplicate value: spam` keeps its text. A `str` or a number whose text
-  has more than 180 characters is cut after 180 and ends in `...`, and a
-  set of duplicates shows its first 8 items followed by `...`, where
-  4.2.2 wrote them whole. Only the start of a long text is written, and
-  an int of more digits than the default limit of
-  `sys.set_int_max_str_digits`, 4300, is written by its size, as
-  `<int of 66439 bits>`, also when a program has turned that limit off,
-  because writing its digits takes more than linear time. On PyPy, whose
-  `decimal` module is written in Python and reads the instance, a
-  `Decimal` subclass is written by its type. A duplicate of another type
-  that 4.2.2 wrote with `str`, such as a `datetime.date`, is now written
-  as its `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where
-  4.2.2 wrote `Duplicate value: 2000-01-02`.
+  messages called `str` on the value, or `repr` on the set of duplicates, and
+  the `on_duplicate` and cast messages called `repr`, so a `__str__` or
+  `__repr__` that raised replaced the `ValueError` or `TypeError` with its own
+  error. The value is now written per type from what it stores: builtin
+  scalars, `Decimal`, `Fraction`, the `datetime` classes and classes as their
+  `repr` writes them, containers item by item with at most 200 characters, and
+  any other value by its type, as `<QualifiedName object>`. The messages for a
+  `str`, a number, a `Decimal` and a `Fraction` are the ones of 4.2.2 up to a
+  length, so `Duplicate value: spam` keeps its text. A `str` or a number whose
+  text has more than 180 characters is cut after 180 and ends in `...`, and a
+  set of duplicates shows its first 8 items followed by `...`, where 4.2.2
+  wrote them whole. Only the start of a long text is written, and an int of
+  more digits than the default limit of `sys.set_int_max_str_digits`, 4300, is
+  written by its size, as `<int of 66439 bits>`, also when a program has turned
+  that limit off, because writing its digits takes more than linear time. A
+  `Decimal` of more than 4300 digits is written as `<Decimal with too many
+  digits to show>`, and a `Fraction` with a numerator or denominator of more as
+  `<Fraction with too many digits to show>`, the wording of the converters of
+  this package, so the work of an error message does not grow with the value. A
+  class name, a module name, the name of a `datetime` subclass and the name of
+  a `timezone` are cut to what is left of the 180 characters before the message
+  is written. The fields of a `datetime` value are read without calling a
+  method of an `int` subclass that the classes written in Python, which PyPy
+  uses, store for `fold`. On PyPy, whose `decimal` module is written in Python
+  and reads the instance, a `Decimal` subclass is written by its type. A
+  duplicate of another type that 4.2.2 wrote with `str`, such as a
+  `datetime.date`, is now written as its `repr`, as `Duplicate value:
+  datetime.date(2000, 1, 2)` where 4.2.2 wrote `Duplicate value: 2000-01-02`.
 
 ## 4.2.2 - 2026-11-13
 
