@@ -9374,3 +9374,33 @@ def test_sliceable_deque_insert_into_a_full_deque(reported: bool) -> None:
         queue.insert(typing.cast(int, 'x'), 9)
 
     assert list(DEQUE_BASE.__iter__(queue)) == [1, 2]
+
+
+def test_unique_list_reads_its_list_bases_when_created(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use the writes that a list base had when the subclass was created."""
+    # Which writes a base takes over is recorded once per class, so that a
+    # class without such a base writes the list itself without looking at
+    # its bases (host perf ruling, round 10).
+    calls: list[object] = []
+
+    class LateBase(list[typing.Any]):
+        """A list base that gets an ``append`` after the class exists."""
+
+    late: type[containers.UniqueList[typing.Any]] = type(
+        'LateUniqueList', (containers.UniqueList, LateBase), {}
+    )
+
+    def recording(self: list[typing.Any], value: object) -> None:
+        """Record the value and append it."""
+        calls.append(value)
+        LIST_BASE.append(self, value)
+
+    monkeypatch.setattr(LateBase, 'append', recording, raising=False)
+    values: containers.UniqueList[typing.Any] = late(1)
+    values.append(2)
+
+    assert calls == []
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)

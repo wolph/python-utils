@@ -2617,6 +2617,23 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
                 yield self._cast_read_value(value)
 
 
+#: The writes of `UniqueList` that a list base after it can take over.
+_COOPERATIVE_WRITES: frozenset[str] = frozenset(
+    (
+        '__new__',
+        '__init__',
+        '__setitem__',
+        '__delitem__',
+        'append',
+        'insert',
+        'pop',
+        'clear',
+        'sort',
+        'reverse',
+    )
+)
+
+
 class UniqueList(list[HT]):
     """
     A list that only allows unique values. Duplicate values are ignored by
@@ -2729,6 +2746,9 @@ class UniqueList(list[HT]):
     #: The default lives on the class, so that a subclass can set its own
     #: and a list that `pickle` created without `__init__` has one.
     on_duplicate: OnDuplicate = 'ignore'
+    #: The writes that a list base after this class takes over, see
+    #: `__init_subclass__`. `UniqueList` itself has no such base.
+    _cooperative: typing.ClassVar[frozenset[str]] = frozenset()
 
     def __new__(
         cls, *args: typing.Any, **kwargs: typing.Any
@@ -3089,6 +3109,27 @@ class UniqueList(list[HT]):
         if error is not None and not _is_subclass(type(error), Exception):
             raise error
 
+    def __init_subclass__(cls, **kwargs: typing.Any) -> None:
+        """
+        Records which writes a list base after this class takes over.
+
+        A list base between `UniqueList` and `list` with a write of its own
+        gets that write through `super()`, see `_base_defines`. Which bases
+        do is decided here, once per class, so that the writes of a class
+        without such a base take the path of `UniqueList` itself without
+        looking at the method resolution order. A method that a base gets
+        after the class was created is not seen.
+
+        Args:
+            **kwargs (typing.Any): Passed on to the next class.
+        """
+        super().__init_subclass__(**kwargs)
+        cls._cooperative = frozenset(
+            name
+            for name in _COOPERATIVE_WRITES
+            if _defining_class(cls, name, UniqueList) is not list
+        )
+
     def _base_defines(self, name: str) -> bool:
         """
         Tells whether a list base after this class defines a method.
@@ -3097,35 +3138,18 @@ class UniqueList(list[HT]):
         through `super()`, as in 4.2.2, and can do anything with it. The
         write is then reconciled with the membership, see `_through_base`.
         Without one, the write goes to `list` itself, whose effect on the
-        storage is known.
+        storage is known. The answer was recorded when the class was
+        created, see `__init_subclass__`.
 
         Args:
-            name (str): The name of the method.
+            name (str): The name of the method, one of
+                `_COOPERATIVE_WRITES`.
 
         Returns:
             bool: True when a class other than `list` provides the method
                 that `super()` reaches from this class.
         """
-        klass: type = type(self)
-        if klass is UniqueList:
-            return False
-
-        # As `_defining_class(klass, name, UniqueList)`, written out because
-        # every write of a subclass asks. `list` follows this class in the
-        # method resolution order of every subclass, so the walk ends there
-        # at the latest.
-        chain: tuple[type, ...] = _CLASS_MRO.__get__(klass, type)
-        namespace: typing.Any = _CLASS_NAMESPACE.__get__
-        position: int = 1
-        while chain[position - 1] is not UniqueList:
-            position += 1
-
-        base: type = chain[position]
-        while base is not list and name not in namespace(base, type):
-            position += 1
-            base = chain[position]
-
-        return base is not list
+        return name in type(self)._cooperative
 
     def _base_call(
         self, name: str, *args: typing.Any, removal: bool = False
@@ -3340,7 +3364,8 @@ class UniqueList(list[HT]):
                 _refuse(value, policy)
             return
 
-        if type(self) is not UniqueList and self._base_defines('append'):
+        kind: type[UniqueList[HT]] = type(self)
+        if kind is not UniqueList and 'append' in kind._cooperative:
             self._base_call('append', value)
             return
 
@@ -3378,7 +3403,8 @@ class UniqueList(list[HT]):
             if duplicates:
                 raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
-        if type(self) is not UniqueList and self._base_defines('append'):
+        kind: type[UniqueList[HT]] = type(self)
+        if kind is not UniqueList and 'append' in kind._cooperative:
             self._as_one_write(self._append_all, new_values)
             return
 
@@ -3468,7 +3494,8 @@ class UniqueList(list[HT]):
         if type(index) is not int:
             index = _resolved_index(index)
 
-        if type(self) is not UniqueList and self._base_defines('pop'):
+        kind: type[UniqueList[HT]] = type(self)
+        if kind is not UniqueList and 'pop' in kind._cooperative:
             # The base decides which item leaves and what is returned.
             popped: HT = self._base_call('pop', index, removal=True)
             return popped
