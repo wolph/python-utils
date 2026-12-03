@@ -3953,6 +3953,18 @@ class _RecordedInt(int):
     __hash__ = int.__hash__
 
 
+class _ConvertedInt(_RecordedInt):
+    """An int whose conversions to int record each call as well."""
+
+    def __int__(self) -> int:
+        _PROTOCOL_HOOKS.append('__int__')
+        return int.__add__(self, 0)
+
+    def __index__(self) -> int:
+        _PROTOCOL_HOOKS.append('__index__')
+        return int.__add__(self, 0)
+
+
 @pytest.mark.parametrize('slot', ['_numerator', '_denominator'])
 def test_remap_copies_a_plain_fraction_with_an_int_subclass_part(
     slot: str,
@@ -3971,6 +3983,56 @@ def test_remap_copies_a_plain_fraction_with_an_int_subclass_part(
     assert _remap(value, 0, 1, 0, 100) == 50.0
     assert _remap(0, value, 1, 0, 100) == -100.0
     assert _PROTOCOL_HOOKS == []
+
+
+@pytest.mark.parametrize(
+    ('value', 'slot', 'expected'),
+    [
+        (Fraction(2048), '_numerator', (2.0, 1)),
+        (Fraction(2048), '_denominator', (2.0, 1)),
+        (Fraction(-(10**400), 3), '_numerator', (-math.inf, 8)),
+    ],
+    ids=['numerator', 'denominator', 'beyond the floats'],
+)
+def test_scale_1024_reads_the_parts_of_a_plain_fraction(
+    value: Fraction, slot: str, expected: tuple[float, int]
+) -> None:
+    """Scale a plain Fraction by the plain ints of its slots (CVF-R13-02).
+
+    ``float()`` of a Fraction converts both parts with ``int()``, which
+    calls ``__int__`` of an int subclass stored in a slot, and the sign of
+    a Fraction beyond the float range came from its ``<=``. 4.2.2 called
+    them too.
+    """
+    slots: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', vars(Fraction)
+    )
+    slots[slot].__set__(value, _ConvertedInt(slots[slot].__get__(value)))
+    _PROTOCOL_HOOKS.clear()
+    assert _scale_1024(value, 9) == expected
+    assert _PROTOCOL_HOOKS == []
+
+
+class _UnstoredFraction(Fraction):
+    """A Fraction made without its parts, whose properties give them."""
+
+    @property
+    def numerator(self) -> int:
+        return 3072
+
+    @property
+    def denominator(self) -> int:
+        return 1
+
+
+def test_scale_1024_of_a_fraction_without_stored_parts() -> None:
+    """Scale a Fraction subclass by its properties where no part is stored.
+
+    Its ``__new__`` never stored the parts, so they are read as
+    ``_fraction_snapshot`` reads them.
+    """
+    value: Fraction = object.__new__(_UnstoredFraction)
+    assert _scale_1024(value, 9) == (3.0, 1)
 
 
 @pytest.mark.parametrize(
@@ -4064,18 +4126,6 @@ def test_remap_fraction_after_a_reload_of_fractions(
     assert _remap(Fraction(10**400), 0, 10**400, 0, 100) == 100.0
     assert _remap(Fraction(3, 4), other.Fraction(1, 2), 1, 0, 100) == 50.0
     assert _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1) == 1.0
-
-
-class _ConvertedInt(_RecordedInt):
-    """An int whose conversions to int record each call as well."""
-
-    def __int__(self) -> int:
-        _PROTOCOL_HOOKS.append('__int__')
-        return int.__add__(self, 0)
-
-    def __index__(self) -> int:
-        _PROTOCOL_HOOKS.append('__index__')
-        return int.__add__(self, 0)
 
 
 @pytest.mark.parametrize(
