@@ -484,7 +484,12 @@
   not in 4.2.2. A `dict` subclass is copied from its storage with every
   string key as the text that it stores and without the keys that are no
   string, so a hook finds no such key in the copy of a subclass scope
-  (PR85-R10-IMPORT-02). In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
+  (PR85-R10-IMPORT-02). The names that the import system reads,
+  `__package__`, `__spec__`, `__name__` and `__path__`, come into that
+  copy from the reads of the resolution and from lookups in the scope,
+  never from a `str` subclass key copied to its stored text, so a key
+  that stores `'__spec__'` under another hash, which the import system
+  does not find, does not give a hook a spec (PR85-R11-IMPORT-SCOPE). In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
   passed the scope itself: its `parent` is the parent of the spec as it was
   read once, because with `__package__` set the import system reads
   `__spec__.parent` again to compare the two, and every other attribute,
