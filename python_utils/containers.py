@@ -3916,6 +3916,10 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         pop(index: int = -1) -> T:
             Removes and returns the item at the given index. Only supports
             the first and the last item.
+
+    Item assignment and deletion, `insert`, `remove` and `pop` write the
+    storage with the methods of `collections.deque` itself, whatever a
+    deque base after this class defines.
     """
 
     @typing.overload
@@ -4166,6 +4170,17 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             return NotImplemented
 
         return not equal
+
+    # The writes by position and `remove` are those of `collections.deque`
+    # itself, the descriptors of its class, so a deque base after this
+    # class cannot write another position than the index names. The
+    # deque counts a negative index from the length it stores, whatever a
+    # `__len__` of a subclass reports, and the slots of a subclass call the
+    # same C functions as for a plain deque, so nothing is slower.
+    __setitem__ = collections.deque[T].__setitem__
+    __delitem__ = collections.deque[T].__delitem__
+    insert = collections.deque[T].insert
+    remove = collections.deque[T].remove
 
     def pop(self, index: int = -1) -> T:
         """

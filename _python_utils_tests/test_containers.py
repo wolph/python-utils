@@ -8718,3 +8718,88 @@ def test_unique_list_reduce_keeps_the_default_description() -> None:
     assert seeded.__reduce_ex__(1) == object.__reduce_ex__(seeded, 1)
     assert own.__reduce_ex__(4)[3] is not None
     assert seeded.__reduce_ex__(4)[3] is None
+
+
+def write_front(
+    queue: collections.deque[typing.Any], index: object, value: object
+) -> None:
+    """Store the value at the front instead of the position."""
+    DEQUE_BASE.__setitem__(queue, 0, value)
+
+
+def delete_front(queue: collections.deque[typing.Any], index: object) -> None:
+    """Delete the front item instead of the position."""
+    DEQUE_BASE.__delitem__(queue, 0)
+
+
+def insert_front(
+    queue: collections.deque[typing.Any], index: object, value: object
+) -> None:
+    """Insert the value at the front instead of the position."""
+    DEQUE_BASE.appendleft(queue, value)
+
+
+def remove_front(queue: collections.deque[typing.Any], value: object) -> None:
+    """Remove the front item instead of the value."""
+    DEQUE_BASE.popleft(queue)
+
+
+#: A deque base whose writes by position always address the front. It is
+#: built by `type`, because its methods do not take a slice as the
+#: methods of `MutableSequence` do.
+FrontWritingDeque: type[collections.deque[typing.Any]] = type(
+    'FrontWritingDeque',
+    (collections.deque,),
+    {
+        '__setitem__': write_front,
+        '__delitem__': delete_front,
+        'insert': insert_front,
+        'remove': remove_front,
+    },
+)
+#: A SliceableDeque with a deque base that writes the front.
+FrontSliceableDeque: type[containers.SliceableDeque[typing.Any]] = type(
+    'FrontSliceableDeque',
+    (containers.SliceableDeque, FrontWritingDeque),
+    {},
+)
+
+
+@pytest.mark.parametrize(
+    ('name', 'args', 'kept'),
+    [
+        ('__setitem__', (1, 99), [10, 99, 30]),
+        ('__setitem__', (-1, 99), [10, 20, 99]),
+        ('__delitem__', (1,), [10, 30]),
+        ('__delitem__', (-1,), [10, 20]),
+        ('insert', (2, 99), [10, 20, 99, 30]),
+        ('insert', (-1, 99), [10, 20, 99, 30]),
+        ('remove', (30,), [10, 20]),
+    ],
+)
+def test_sliceable_deque_writes_the_position_it_names(
+    name: str, args: tuple[int, ...], kept: list[int]
+) -> None:
+    """Write the position the index names, whatever a deque base does."""
+    # The writes by position and `remove` are the ones of
+    # `collections.deque` itself, as `pop` is, so a deque base after the
+    # class cannot write another position (CONT-R10-05).
+    queue: containers.SliceableDeque[typing.Any] = FrontSliceableDeque(
+        [10, 20, 30]
+    )
+
+    getattr(queue, name)(*args)
+
+    assert list(queue) == kept
+
+
+def test_sliceable_deque_subscription_writes_the_position_it_names() -> None:
+    """Write through subscription syntax as through the methods."""
+    queue: containers.SliceableDeque[typing.Any] = FrontSliceableDeque(
+        [10, 20]
+    )
+
+    queue[1] = 99
+    assert list(queue) == [10, 99]
+    del queue[1]
+    assert list(queue) == [10]
