@@ -151,10 +151,12 @@ def to_int(
     ``bytes``, and also ``bytearray`` and ``memoryview``. Other input cannot
     be searched: the search raises ``TypeError``, which the default
     ``exception`` tuple turns into the default. Empty input that the regexp
-    cannot search, such as ``b''`` with ``regexp=True``, is converted
-    without a search, as in 4.2.2, so ``int()`` and the ``exception`` tuple
-    decide. Whether the regexp can search the empty input is decided by the
-    search itself, which raises ``TypeError`` when it cannot. A ``str`` or
+    cannot search, such as ``b''`` with ``regexp=True``, is converted as it
+    is, as in 4.2.2, so ``int()`` and the ``exception`` tuple decide.
+    Whether the regexp can search the empty input is decided by the search
+    itself, which is called once and raises ``TypeError`` when it cannot.
+    4.2.2 did not search empty input at all, so a search object of your own
+    is now called once for it. A ``str`` or
     ``bytes`` in which the regexp finds nothing gives
     the default, even when the string as a whole is a number. Other input
     without a match, such as a ``bytearray``, is converted as a whole, as in

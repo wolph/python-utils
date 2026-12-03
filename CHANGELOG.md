@@ -74,9 +74,10 @@
   `0` and `9`. This also changes a call that relied on the fall-through for
   a plain number: `to_int('42', regexp=r'id=(\d+)')` returned `42` and now
   returns the default `0`. Empty input that the regexp cannot search, such
-  as `b''` with `regexp=True`, is still converted by `to_int` without a
-  search, so `to_int(b'', default=9, exception=(ValueError,), regexp=True)`
-  returns `9` as in 4.2.2. `to_float` has no such fall-through and handles
+  as `b''` with `regexp=True`, is still converted by `to_int` as it is, so
+  `to_int(b'', default=9, exception=(ValueError,), regexp=True)` returns `9`
+  as in 4.2.2. The search is called once to find that out, where 4.2.2 did
+  not search empty input, so a search object of your own now sees `b''`. `to_float` has no such fall-through and handles
   the `TypeError` of the search with its `exception` tuple, so
   `to_float(b'', default=9, exception=(ValueError,), regexp=True)` raises
   it, as in 4.2.2. Whether the regexp can search empty input is decided by the
