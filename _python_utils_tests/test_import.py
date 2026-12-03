@@ -2551,3 +2551,23 @@ def test_import_global_relative_scope_ignores_unrelated_keys(
     assert stored['camel_to_underscore'] is formatters.camel_to_underscore
     relative: list[HookCall] = [call for call in seen if call[1] == 1]
     assert relative[0][2]['marker'] == 'eggs'
+
+
+def test_import_global_name_without_a_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Import a requested name whose class sets ``__hash__ = None``.
+
+    ``set(modules)`` raised ``TypeError`` for it in 4.2.2 and before
+    PR85-R10-IMPORT-01, and so did such a name in ``__all__``. It counts
+    by the text that it stores.
+    """
+    name_class: typing.Any = type('Name', (str,), {'__hash__': None})
+    module_name: str = _names_module(
+        monkeypatch, {'eggs': 1, '__all__': [name_class('eggs')]}
+    )
+    scope: dict[str, typing.Any] = {}
+    requested: list[typing.Any] = [name_class('sep')]
+    import_.import_global('os', requested, locals_={}, globals_=scope)
+    import_.import_global(module_name, locals_={}, globals_=scope)
+    assert scope == {'sep': os.sep, 'eggs': 1}
