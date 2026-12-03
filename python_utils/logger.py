@@ -280,19 +280,24 @@ def _arguments_can_be_for_init(
     Returns:
         ``True`` when ``new`` may be called again without the arguments.
     """
-    if not _runs_python_first(type.__getattribute__(cls, '__init__')):
-        return False
-
-    if not _runs_python_first(new):
-        return False
-
     # The first entry is the frame that caught the error, which is the
     # frame that called `new`. It is read through the descriptor of
     # `BaseException`, which a subclass of `TypeError` cannot override.
+    # An error from the body ends the decision before the `__init__` or
+    # `new` are looked at (PR85-R9-ALLOCATOR).
     traceback: types.TracebackType | None = BaseException.__dict__[
         '__traceback__'
     ].__get__(error)
-    return traceback is not None and traceback.tb_next is None
+    if traceback is None or traceback.tb_next is not None:
+        return False
+
+    # A class can make reading its `__init__` fail, and then the error of
+    # `new` is passed on instead of that failure.
+    try:
+        init: object = type.__getattribute__(cls, '__init__')
+        return _runs_python_first(init) and _runs_python_first(new)
+    except Exception:
+        return False
 
 
 def _create_instance(

@@ -3,11 +3,12 @@
 import functools
 import inspect
 import logging
+import types
 import typing
 
 import pytest
 
-from python_utils import logger
+from python_utils import logger, loguru
 
 
 def records_of(
@@ -1053,3 +1054,75 @@ def test_new_keeps_the_error_of_an_object_that_claims_a_python_allocator() -> (
         TypeError, match=r'exactly one argument|is not a type object'
     ):
         child_class(5)
+
+
+class RejectingWithMetadata(Rejecting):
+    """A ``Rejecting`` allocator whose ``__code__`` property raises."""
+
+    @property
+    def __code__(self) -> types.CodeType:
+        """Refuse to describe the allocator."""
+        raise RuntimeError('metadata')
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_keeps_the_body_error_without_reading_metadata(
+    mixin: type,
+) -> None:
+    """Pass on the error of the body, not of metadata (PR85-R9-ALLOCATOR).
+
+    The allocator ran and raised ``TypeError`` from its body, which S1
+    passes on. Classifying the allocator read its ``__code__`` property
+    first, whose ``RuntimeError`` replaced that error.
+    """
+    child_class: typing.Any = logged_child(mixin, RejectingWithMetadata())
+    with pytest.raises(TypeError, match='rejected in the body'):
+        child_class(5)
+
+
+class RaisingInit:
+    """An ``__init__`` descriptor whose ``__get__`` refuses."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __get__(self, instance: object, owner: object = None) -> typing.Any:
+        """Refuse to give the initialiser."""
+        self.calls.append('__get__')
+        raise RuntimeError('init refused')
+
+
+def python_new_without_arguments(kind: type[object]) -> object:
+    """A ``__new__`` in Python that takes no constructor arguments."""
+    instance: object = object.__new__(kind)
+    return instance
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+@pytest.mark.parametrize(
+    ('allocator', 'message'),
+    [
+        (Rejecting(), 'rejected in the body'),
+        (python_new_without_arguments, 'positional argument'),
+    ],
+    ids=['body', 'call'],
+)
+def test_new_keeps_its_error_when_the_init_cannot_be_read(
+    mixin: type, allocator: typing.Any, message: str
+) -> None:
+    """Pass on the error of ``__new__`` (PR85-R9-ALLOCATOR).
+
+    An error from the body ends the decision before anything is read, and
+    an error at the call stays the error when reading the ``__init__`` of
+    the class fails. The ``__get__`` of this ``__init__`` raised and its
+    ``RuntimeError`` replaced the ``TypeError``.
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(base, '__new__', staticmethod(allocator))
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': RaisingInit()}
+    )
+    RaisingInit.calls.clear()
+    with pytest.raises(TypeError, match=message):
+        child_class(5)
+    if message == 'rejected in the body':
+        assert RaisingInit.calls == []
