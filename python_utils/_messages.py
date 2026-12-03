@@ -416,7 +416,14 @@ def _surely_longer(
     if _has(mro, bytes):
         return bytes.__len__(value) + len("b''") > room
     if _has(mro, bytearray):
-        return bytearray.__len__(value) + len("bytearray(b'')") > room
+        # ``bytearray.__repr__`` writes the name of a subclass in place of
+        # ``bytearray``, so that name is measured too (review CVF-R10-03).
+        # Of the builtin types written with their own ``repr``, only
+        # ``bytearray`` writes the name of a subclass.
+        return (
+            bytearray.__len__(value) + len("(b'')") + _name_length(value)
+            > room
+        )
     if _has(mro, int):
         return (int.bit_length(value) - 1) * 0.30102 >= room
 

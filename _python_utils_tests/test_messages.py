@@ -659,6 +659,10 @@ def _recorded_scalars(
         pytest.param(
             decimal.Decimal('1' * 1000 + 'E+50'), id='Decimal exponent'
         ),
+        pytest.param(
+            type('B' * 10_000, (bytearray,), {})(b'a'),
+            id='bytearray subclass of a long name',
+        ),
     ],
 )
 def test_label_skips_a_long_item_without_writing_it(
