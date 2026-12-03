@@ -5735,26 +5735,30 @@ def member_ids(values: containers.UniqueList[typing.Any]) -> list[int]:
 
 
 def test_unique_list_interrupted_deletion_keeps_the_membership() -> None:
-    """Pass an interruption on and leave the membership object alone."""
-    # The first item left the membership and the hash of the second one
-    # was interrupted. Putting the first one back hashed it again, which
-    # raised and replaced the interruption, and it stayed out.
+    """Pass an interruption on once the membership follows the list."""
+    # The items leave the list first and the membership after it, as in
+    # 4.2.2, so the hash of the second one is interrupted after the write.
+    # The deletion stays, the membership is built from the item the list
+    # keeps, and the interruption is raised. Round 5 hashed the items
+    # before the write and left the list as it was, which the host perf
+    # ruling of round 10 gives up for one operation on the list and one on
+    # the set per item (S19, CONT-R5-01). Putting the first item back
+    # used to hash it again, which raised and replaced the interruption:
+    # nothing hashes it again now.
     first: LimitedHash = LimitedHash()
     second: LimitedHash = LimitedHash()
     third: LimitedHash = LimitedHash()
     values: containers.UniqueList[LimitedHash] = containers.UniqueList(
         first, second, third
     )
-    members: set[LimitedHash] = vars(values)['_set']
     first.limit(1)
     second.interrupt = True
     with pytest.raises(KeyboardInterrupt):
         del values[:2]
 
     second.interrupt = False
-    assert list(values) == [first, second, third]
-    assert vars(values)['_set'] is members
-    assert member_ids(values) == sorted(map(id, (first, second, third)))
+    assert list(values) == [third]
+    assert member_ids(values) == [id(third)]
 
 
 @pytest.mark.parametrize(

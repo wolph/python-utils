@@ -126,8 +126,8 @@ answered from the items of before the sort.
 returns its item, whatever the `set` does after the write, as in 4.2.2. When
 the items cannot be taken out of the `set`, it is built again from the items
 the list keeps, and when that fails as well the `set` of before stays as it
-was. Several items leave a copy of the `set`, which replaces it only when all
-of them left. No `Exception` of that step reaches the caller. An interruption
+was. When several items leave and that fails halfway, the items that had left
+go back into the `set`. No `Exception` of that step reaches the caller. An interruption
 that is not an `Exception`, such as `KeyboardInterrupt`, is raised once the
 `set` is settled, so the item stays removed and `pop` raises instead of
 returning it. An item whose `__hash__` or `__eq__` method changes the list
