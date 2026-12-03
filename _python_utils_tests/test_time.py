@@ -5268,6 +5268,22 @@ class _FalseMarkerFuture(_DescribedMarkerFuture):
     _asyncio_future_blocking: types.Any = _FalseMarker()
 
 
+class _ClassRefusingMarker:
+    """A descriptor that refuses the class and gives an instance False."""
+
+    def __get__(self, instance: object, owner: object = None) -> bool:
+        """Raise for the class, as ``hasattr`` of ``asyncio.isfuture`` asks."""
+        if instance is None:
+            raise AttributeError('_asyncio_future_blocking')
+        return False
+
+
+class _ClassRefusingMarkerFuture(_DescribedMarkerFuture):
+    """An awaitable of 3 whose class has no marker by ``hasattr``."""
+
+    _asyncio_future_blocking: types.Any = _ClassRefusingMarker()
+
+
 class _PropertyMarkerFuture:
     """A done future of 7 whose marker is a property that gives False."""
 
@@ -5314,6 +5330,7 @@ class _PropertyMarker:
         (lambda: _DescribedMarkerFuture(stored=True), True),
         (lambda: _FalseMarkerFuture(stored=False), True),
         (_PropertyMarkerFuture, True),
+        (lambda: _ClassRefusingMarkerFuture(stored=False), False),
     ],
     ids=[
         'slot',
@@ -5324,6 +5341,7 @@ class _PropertyMarker:
         'stored_over_descriptor',
         'descriptor_false',
         'property_false',
+        'descriptor_refuses_class',
     ],
 )
 async def test_aio_generator_timeout_detector_reads_a_stored_marker(
@@ -5335,7 +5353,8 @@ async def test_aio_generator_timeout_detector_reads_a_stored_marker(
     marker of a class whose instances have no ``__dict__`` is the one of
     the class (TIME-R20-05), and a descriptor or a property gives the
     marker, as ``asyncio.isfuture`` reads it: None is no future and False
-    is one (TIME-R22-01). A future gives its result at a negative
+    is one (TIME-R22-01), and a descriptor that refuses the class makes
+    no future (TIME-R23-01). A future gives its result at a negative
     timeout, and anything else is cancelled at once.
     """
     detector: types.Any = python_utils.aio_generator_timeout_detector(

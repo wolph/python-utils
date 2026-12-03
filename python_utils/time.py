@@ -999,8 +999,8 @@ def _read_task(
     # one of another library, is told by its `_asyncio_future_blocking`, as
     # `asyncio.isfuture` tells it. A plain marker is read from the
     # namespaces, so neither a hook of the future nor its `__class__` runs,
-    # and a descriptor gives the marker as it gave it to `asyncio.isfuture`
-    # (TIME-R14-30, TIME-R20-05, TIME-R22-01).
+    # and for a descriptor `asyncio.isfuture` itself tells it (TIME-R14-30,
+    # TIME-R20-05, TIME-R22-01, TIME-R23-01).
     future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
     if _special.has_base(cls, asyncio.Future):
         # The state and the loop the Future stores, past a `done` or a
@@ -1070,12 +1070,13 @@ def _future_marker(value: object, cls: type) -> bool:
     a marker its class gives, and set one its class gives as None
     (TIME-R20-05). A slot is read by the descriptor of the slot, and a
     plain value from the namespace of the instance, or else of its class,
-    so no code of the caller runs for them. A marker of the class that is
-    a descriptor of another kind, such as a property or a method, gives
-    the value as ``asyncio.isfuture`` reads it, and as 4.2.2 read it, by
-    ``getattr``, unless the instance stores a marker of its own that the
-    descriptor leaves to it (TIME-R22-01).
+    so no code of the caller runs for them. For a marker of the class that
+    is a descriptor of another kind, such as a property or a method,
+    ``asyncio.isfuture`` itself tells it, as it told it for
+    ``asyncio.wait_for`` in 4.2.2: it asks the class, then the value, and
+    runs the descriptor for both (TIME-R22-01, TIME-R23-01).
     """
+    import asyncio
     import types
 
     name: str = '_asyncio_future_blocking'
@@ -1089,21 +1090,20 @@ def _future_marker(value: object, cls: type) -> bool:
             # An empty slot, which `asyncio.isfuture` fails on.
             return False
     kind: type[object] = type(typing.cast(object, marker))
-    data: bool = _special.type_has(kind, '__set__') or _special.type_has(
-        kind, '__delete__'
-    )
-    if not data:
-        namespace: dict[str, object] | None = _instance_namespace(value, cls)
-        # The methods of `dict` itself, past those of a subclass of it.
-        read: typing.Any = dict
-        if namespace is not None and read.__contains__(namespace, name):
-            stored: object = read.__getitem__(namespace, name)
-            return stored is not None
-    if data or _special.type_has(kind, '__get__'):
-        # A descriptor of the class gives the marker, which can be None
-        # for an instance. It runs, as `asyncio.isfuture` runs it
-        # (TIME-R22-01).
-        return getattr(value, name, None) is not None
+    if (
+        _special.type_has(kind, '__get__')
+        or _special.type_has(kind, '__set__')
+        or _special.type_has(kind, '__delete__')
+    ):
+        # A descriptor of the class gives the marker, and can refuse the
+        # class or give None for an instance (TIME-R22-01, TIME-R23-01).
+        return asyncio.isfuture(value)
+    namespace: dict[str, object] | None = _instance_namespace(value, cls)
+    # The methods of `dict` itself, past those of a subclass of it.
+    read: typing.Any = dict
+    if namespace is not None and read.__contains__(namespace, name):
+        stored: object = read.__getitem__(namespace, name)
+        return stored is not None
     return marker is not None
 
 
