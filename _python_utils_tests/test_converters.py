@@ -4146,9 +4146,10 @@ def test_remap_fraction_after_a_reload_of_fractions(
     assert reloaded == 25.0
     assert parts[0][0] is other.Fraction
 
-    assert _remap(Fraction(10**400), 0, 10**400, 0, 100) == 100.0
-    assert _remap(Fraction(3, 4), other.Fraction(1, 2), 1, 0, 100) == 50.0
-    assert _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1) == 1.0
+    huge: float = _remap(Fraction(10**400), 0, 10**400, 0, 100)
+    mixed: float = _remap(Fraction(3, 4), other.Fraction(1, 2), 1, 0, 100)
+    both: float = _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1)
+    assert (huge, mixed, both) == (100.0, 50.0, 1.0)
 
 
 @pytest.mark.parametrize(
