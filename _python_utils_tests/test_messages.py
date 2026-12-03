@@ -1334,8 +1334,9 @@ def test_label_with_a_date_class_of_a_colliding_key(
     assert calls == []
 
 
+@pytest.mark.parametrize('aliases', ['datetime', 'datetime and _datetime'])
 def test_label_with_a_timezone_class_put_in_the_module(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, aliases: str
 ) -> None:
     """Ask a timezone class of the module nothing but its namespace.
 
@@ -1366,13 +1367,17 @@ def test_label_with_a_timezone_class_put_in_the_module(
 
     moment: object = datetime.datetime(2020, 1, 2, tzinfo=Zone())
     monkeypatch.setattr(datetime, 'timezone', Zone)
+    c_module: object = sys.modules.get('_datetime')
+    if aliases == 'datetime and _datetime' and c_module is not None:
+        monkeypatch.setattr(c_module, 'timezone', Zone)
     assert _messages.shown(moment) == '<datetime object>'
     assert calls == []
 
 
+@pytest.mark.parametrize('aliases', ['decimal', 'decimal and _decimal'])
 @pytest.mark.parametrize('writer', ['python', 'c copy', 'object'])
 def test_label_with_a_decimal_class_put_in_the_module(
-    monkeypatch: pytest.MonkeyPatch, writer: str
+    monkeypatch: pytest.MonkeyPatch, writer: str, aliases: str
 ) -> None:
     """Read a Decimal class of the module only through C code or slots.
 
@@ -1382,10 +1387,11 @@ def test_label_with_a_decimal_class_put_in_the_module(
     called when it was a slot wrapper, also ``object.__str__``, which calls
     the ``__repr__`` of the value (review CVF-R20-01). Only the ``Decimal``
     of the C module itself is written by its own ``__str__`` now, told by
-    identity, so a class that copies a method is labelled by its type and
-    no method of it is called. PyPy has no C ``decimal``, and the pure
-    Python Decimal writes its slots when it is made, so the class there has
-    no properties for them.
+    the class that method names, so a class that copies a method is
+    labelled by its type and no method of it is called, also when it was
+    put in place of ``_decimal.Decimal`` as well (review CVF-R21-01). PyPy
+    has no C ``decimal``, and the pure Python Decimal writes its slots when
+    it is made, so the class there has no properties for them.
     """
     calls: _Calls = []
     real: type = decimal.Decimal
@@ -1418,6 +1424,9 @@ def test_label_with_a_decimal_class_put_in_the_module(
     placed: typing.Any = type('Placed', (real,), namespace)
     value: object = placed('1.5')
     monkeypatch.setattr(decimal, 'Decimal', placed)
+    c_module: object = sys.modules.get('_decimal')
+    if aliases == 'decimal and _decimal' and c_module is not None:
+        monkeypatch.setattr(c_module, 'Decimal', placed)
     assert _messages.shown(value) == '<Placed object>'
     assert _messages.shown([value]) == '[<Placed object>]'
     assert calls == []
@@ -1460,9 +1469,10 @@ def test_label_with_an_object_put_in_sys_modules(
     ``__getattribute__`` of an object that a program put in
     ``sys.modules`` and the ``__getattr__`` of a module subclass. Only an
     exact module is read now, through its namespace, so a Decimal whose
-    module was replaced, also by an empty module, is labelled by its type,
-    and a Decimal of the pure Python module of PyPy is still written when
-    only ``_decimal`` was.
+    module was replaced, also by an empty module, is labelled by its type.
+    A Decimal is still written when only ``_decimal`` was replaced: the C
+    class is told by its own methods, not by that module (review
+    CVF-R21-01).
     """
     value: object = decimal.Decimal('1.5')
     calls: _Calls = vars(kind).get('calls', [])
@@ -1472,9 +1482,7 @@ def test_label_with_an_object_put_in_sys_modules(
     )
     monkeypatch.setitem(sys.modules, name, replacement)
     expected: str = (
-        "Decimal('1.5')"
-        if name == '_decimal' and _PURE_DECIMAL
-        else '<Decimal object>'
+        "Decimal('1.5')" if name == '_decimal' else '<Decimal object>'
     )
     assert _messages.shown(value) == expected
     assert calls == []
@@ -1532,15 +1540,18 @@ def test_label_with_an_object_put_in_sys_modules_for_datetime(
     assert calls == []
 
 
+@pytest.mark.parametrize('aliases', ['datetime', 'datetime and _datetime'])
 def test_label_with_a_timezone_method_of_object(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, aliases: str
 ) -> None:
     """Call no method that a timezone class took from ``object``.
 
     ``__getinitargs__`` was called when it was a method of a class written
     in C. ``object.__dir__`` is one, and it reads ``__dict__`` through the
-    ``__getattribute__`` of the value (review CVF-R20-01). Only the
-    ``timezone`` of the C module itself is asked now, told by identity.
+    ``__getattribute__`` of the value (review CVF-R20-01). Only a method
+    that the C ``timezone`` defines for itself is called now, told by the
+    class the method names, also when the class was put in place of
+    ``_datetime.timezone`` as well (review CVF-R21-01).
     """
     calls: _Calls = []
 
@@ -1563,6 +1574,9 @@ def test_label_with_a_timezone_method_of_object(
 
     moment: object = datetime.datetime(2020, 1, 2, tzinfo=Zone())
     monkeypatch.setattr(datetime, 'timezone', Zone)
+    c_module: object = sys.modules.get('_datetime')
+    if aliases == 'datetime and _datetime' and c_module is not None:
+        monkeypatch.setattr(c_module, 'timezone', Zone)
     assert _messages.shown(moment) == '<datetime object>'
     assert calls == []
 

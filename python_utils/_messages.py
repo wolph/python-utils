@@ -68,6 +68,24 @@ _ArgumentsReader: typing.TypeAlias = typing.Callable[
     [object], tuple[typing.Any, ...]
 ]
 
+#: A plain function, which a caller can give any ``__objclass__``.
+_FUNCTION: type = types.FunctionType
+
+#: The types of a method that C code defines for its class. PyPy makes
+#: both plain functions, which are not trusted, so there none is left.
+_C_METHOD_TYPES: tuple[type, ...] = tuple(
+    kind
+    for kind in (types.WrapperDescriptorType, types.MethodDescriptorType)
+    if kind is not _FUNCTION
+)
+
+
+class _CMethod(typing.Protocol):
+    """A slot wrapper or a method descriptor, which names its class."""
+
+    __objclass__: type
+
+
 #: The containers that are labelled item by item, with their brackets.
 _BRACKETS: tuple[tuple[type, str, str], ...] = (
     (list, '[', ']'),
@@ -649,7 +667,8 @@ def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
     string limit is measured by its length alone, so it is never scanned
     (review CVF-FINAL-02, CVF-R20-04 and CVF-R21-05).
     """
-    if not _c_decimal(decimal_class):
+    sizer: typing.Any = _c_method(decimal_class, '__sizeof__')
+    if sizer is None:
         if type(value) is not decimal_class:
             return 0
         # The fields of a fixed size come first: when they give the label
@@ -666,7 +685,6 @@ def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
 
         return str.__len__(digits) if _plain_digits(digits) else 0
 
-    sizer: typing.Any = _NAMESPACE.__get__(decimal_class)['__sizeof__']
     size: int = sizer(value)
     # ``object.__sizeof__`` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _WORD[0]
@@ -765,8 +783,8 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     other value raises ``TypeError`` and gets the label of its type
     (HOST-R13-CLASSES A).
     """
-    if _c_decimal(decimal_class):
-        writer: typing.Any = _NAMESPACE.__get__(decimal_class)['__str__']
+    writer: typing.Any = _c_method(decimal_class, '__str__')
+    if writer is not None:
         return str.__str__(writer(value))
 
     fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
@@ -786,19 +804,30 @@ _EXPONENT_LIMIT: int = 999_999
 _SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
 
 
-def _c_decimal(decimal_class: type) -> bool:
-    """Tell whether the ``Decimal`` of ``decimal`` is the one written in C.
+def _c_method(cls: type, name: str) -> typing.Any:
+    """Return the method ``name`` that C code defines for ``cls``, or ``None``.
 
-    That is the ``Decimal`` of the C module ``_decimal`` itself, told by
-    identity. Its ``__str__`` and ``__sizeof__`` run the C code of the
-    class, which reads the stored digits, and refuse a value of another
-    class. The type of a method tells nothing of where it comes from: a
-    class the caller put in the module can take the slot wrapper
-    ``object.__str__``, which calls the ``__repr__`` of the value (review
-    CVF-R20-01). Such a class, and the pure Python ``decimal`` of PyPy,
-    is read through its slots or labelled by its type.
+    Only a class written in C has a slot wrapper or a method descriptor in
+    its namespace whose ``__objclass__`` is the class itself. Such a method
+    checks in C that the value is an instance of the class before it reads
+    the stored fields, and nothing of the value runs. A class of Python,
+    also one put in place of the library class in both ``decimal`` and
+    ``_decimal``, holds a function or a method taken from another class,
+    such as ``object.__str__``, which calls the ``__repr__`` of the value
+    (review CVF-R20-01 and CVF-R21-01). PyPy writes the methods of its
+    built-in classes as functions, so there nothing qualifies and the pure
+    Python classes are read through their slots. The namespace is read as
+    ``_class_entry`` reads it.
     """
-    return decimal_class is _loaded('_decimal', 'Decimal')
+    method: object = _class_entry(cls, name)
+    kind: type = type(method)
+    if (
+        any(kind is trusted for trusted in _C_METHOD_TYPES)
+        and typing.cast(_CMethod, method).__objclass__ is cls
+    ):
+        return method
+
+    return None
 
 
 def _decimal_fields(
@@ -1117,16 +1146,16 @@ def _tzinfo(tzinfo: object, classes: dict[str, type], room: int) -> str:
 def _made_with(tzinfo: object, zone: type) -> tuple[typing.Any, ...]:
     """Return the offset of a timezone, and its name if it was given one.
 
-    The ``timezone`` of the C module ``_datetime``, told by identity,
-    tells them with its method ``__getinitargs__``. The pure Python one
+    The ``timezone`` written in C tells them with its own method
+    ``__getinitargs__`` (``_c_method``). The pure Python one
     keeps them in slots, and a name of ``None`` means none was given.
     Anything else, such as a method of a class the caller put in the
     module, raises ``TypeError``: the type of a method tells nothing of
     where it comes from, and a method of ``object`` that a class takes
     over can call code of the class (review CVF-R20-01).
     """
-    if zone is _loaded('_datetime', 'timezone'):
-        made_with: object = _NAMESPACE.__get__(zone)['__getinitargs__']
+    made_with: object = _c_method(zone, '__getinitargs__')
+    if made_with is not None:
         return typing.cast(_ArgumentsReader, made_with)(tzinfo)
 
     offset: object = _field_reader(zone, '_offset').__get__(tzinfo)
