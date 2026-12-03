@@ -26,7 +26,7 @@ import unittest.mock
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from python_utils import containers
 
 #: `list` itself, typed for the list bases of the tests that write through it.
@@ -8606,6 +8606,56 @@ def test_label_of_a_fraction_named_with_a_str_subclass() -> None:
     Fraction.__module__ = Name('fractions')
     assert label(value) == '<Fraction object>'
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    'target', ['__module__', '_numerator', '_denominator']
+)
+def test_label_of_a_fraction_with_a_colliding_key(target: str) -> None:
+    """Tell a Fraction without comparing a key of its class."""
+    # The test of a Fraction looked the two slots and `__module__` up in the
+    # namespace of every class of the value, and a lookup compares a stored
+    # key of the same hash with the name. A `str` subclass key ran its
+    # `__eq__` there (CVF-FINAL-01). Only a namespace of exact `str` keys is
+    # asked now, so such a class is no Fraction and gets the label of its
+    # type. PyPy stores the key as an exact `str`, so there it is a Fraction.
+    calls: list[str] = []
+    pretender: typing.Any = colliding.make_class(
+        'Fraction',
+        (),
+        {
+            '__slots__': ('_numerator', '_denominator'),
+            '__module__': 'fractions',
+        },
+        target,
+        calls,
+    )
+    value: typing.Any = object.__new__(pretender)
+    value._numerator = 1
+    value._denominator = 2
+    # Setting the slots looks them up in the namespace of the class, which
+    # compares the key too: no call of this package.
+    calls.clear()
+    expected: tuple[str, str] = ('Fraction(1, 2)', '1/2')
+    if colliding.has_colliding_key(pretender):
+        expected = ('<Fraction object>', '<Fraction object>')
+
+    assert label(value) == expected[0]
+    assert text(value) == expected[1]
+    assert label([value]) == f'[{expected[0]}]'
+    assert calls == []
+
+
+def test_fraction_classes_are_checked_once() -> None:
+    """Scan the namespace of a Fraction class once."""
+    # The check for keys of another type than `str` reads every key, so the
+    # verdict is kept per class (CVF-FINAL-01).
+    recognised: dict[int, type] = vars(containers)['_FRACTION_CLASSES']
+    assert label(fractions.Fraction(1, 2)) == 'Fraction(1, 2)'
+    assert recognised[id(fractions.Fraction)] is fractions.Fraction
+    count: int = len(recognised)
+    assert label(fractions.Fraction(1, 3)) == 'Fraction(1, 3)'
+    assert len(recognised) == count
 
 
 def test_label_fraction_without_its_slots() -> None:

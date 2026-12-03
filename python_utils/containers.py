@@ -584,6 +584,29 @@ def _python_decimal_text(
 _FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
 
 
+#: The classes that `_fraction_class` recognised, by their `id`. Their
+#: namespaces hold only exact `str` keys, which is checked once per class:
+#: `setattr` on a class stores the name as an exact `str`, so only the
+#: namespace that a class was made with can hold another key. There is one
+#: such class per load of `fractions`. The class is kept as the value, so
+#: its `id` stays taken, and is compared by identity only: a dict keyed by
+#: the class would hash it through its metaclass.
+_FRACTION_CLASSES: dict[int, type] = {}
+
+
+def _exact_names(namespace: typing.Any) -> bool:
+    """
+    Tells whether every key of a class namespace is an exact `str`.
+
+    A lookup by name compares the name with each stored key of the same
+    hash, and a key of a `str` subclass runs its own `__eq__` there
+    (CVF-FINAL-01). Only the namespace a class was made with can hold such
+    a key, because `setattr` on a class stores an exact `str`. The keys are
+    read by iteration, which compares nothing.
+    """
+    return all(type(key) is str for key in namespace)
+
+
 def _fraction_class(kind: type) -> type | None:
     """
     Returns the `fractions.Fraction` among the classes of `kind`, or None.
@@ -594,7 +617,11 @@ def _fraction_class(kind: type) -> type | None:
     counts, and so does one while `fractions` is out of `sys.modules`, as
     identity with the class of the loaded module would miss both. The
     classes, their names and their namespaces are read through the
-    descriptors of `type`, never through a metaclass.
+    descriptors of `type`, never through a metaclass. The name is compared
+    first, as text, and only a namespace whose keys are all exact `str` is
+    asked for the slots and the module, so no key of a `str` subclass
+    compares itself with them (CVF-FINAL-01). That check reads every key,
+    so a class that passes is kept in `_FRACTION_CLASSES`.
 
     Args:
         kind (type): The type of the value.
@@ -604,19 +631,27 @@ def _fraction_class(kind: type) -> type | None:
     """
     base: type
     for base in _class_chain(kind):
+        # With the method of `str`, which the `__eq__` of a name of a `str`
+        # subclass cannot replace (CONT-R15-05).
+        if not str.__eq__(_TYPE_NAME.__get__(base), 'Fraction'):
+            continue
+
         namespace: types.MappingProxyType[str, object] = _class_namespace(base)
-        module: object = _TYPE_MODULE.__get__(base)
+        known: bool = _FRACTION_CLASSES.get(id(base)) is base
+        if not known and not _exact_names(namespace):
+            continue
+
+        module: object = namespace.get('__module__')
         if (
             all(
                 type(namespace.get(name)) is types.MemberDescriptorType
                 for name in _FRACTION_SLOTS
             )
             and type(module) is str
-            and module == 'fractions'
-            # With the method of `str`, which the `__eq__` of a name of a
-            # `str` subclass cannot replace (CONT-R15-05).
-            and str.__eq__(_TYPE_NAME.__get__(base), 'Fraction')
+            and str.__eq__(module, 'fractions')
         ):
+            if not known:
+                _FRACTION_CLASSES[id(base)] = base
             return base
 
     return None

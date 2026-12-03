@@ -815,7 +815,9 @@
   this package, so the work of an error message does not grow with the value. A
   `Fraction` is told by the slots of the class of that name in a `fractions`
   module, so one made before that module was loaded again is written the same
-  way. A class name, a module name, the name of a `datetime` or `bytearray`
+  way. Its name and module are compared as plain text, and only a class whose
+  namespace holds no key of a `str` subclass is asked for the slots, so the
+  `__eq__` of such a name or key does not run. A class name, a module name, the name of a `datetime` or `bytearray`
   subclass, however short the `bytearray`, and the name of a `timezone` are cut
   to what is left of the 180 characters before the message is written. The
   fields of a `datetime` value are read without calling a method of an `int`
