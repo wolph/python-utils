@@ -566,7 +566,10 @@
   when `l.sort()` leaves them out, and one with a parameter of its own gets
   `l.sort(True)` or `l.sort(descending=True)`. Without such a base, `sort` hands
   those to `list.sort` as they are, which refuses them on CPython and takes
-  `key` and `reverse` by position on PyPy.
+  `key` and `reverse` by position on PyPy. There a `reverse` by position is
+  read before the sort, as one by keyword, so what its `__bool__` appends to
+  the list stays a member: `l.sort(None, flag)` with a flag that appends 99
+  left 99 stored but no member, and `l.append(99)` then stored it twice.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items

@@ -1631,6 +1631,88 @@ _DEQUE_INSERT: typing.Any = vars(collections.deque)['insert']
 _DEQUE_MAXLEN: typing.Any = vars(collections.deque)['maxlen']
 
 
+def _sorts_by_position() -> bool:
+    """
+    Tells whether `list.sort` takes `key` and `reverse` by position.
+
+    CPython refuses a positional argument before it reads one, and PyPy
+    takes `key` and `reverse` by position as well.
+
+    Returns:
+        bool: True when `list.sort` accepts a positional `key`.
+    """
+    try:
+        _LIST_SORT([], None)
+    except TypeError:
+        return False
+
+    return True
+
+
+#: Whether `list.sort` takes `key` and `reverse` by position, as on PyPy.
+_SORT_BY_POSITION: bool = _sorts_by_position()
+
+
+def _descending(reverse: object) -> bool:
+    """
+    Reads a `reverse` argument of `list.sort` as the interpreter reads it.
+
+    `True` and `False` are read without a call. Any other object is read
+    by a list of two numbers, so its `__bool__` or `__index__` method runs
+    once and the objects that `list.sort` refuses are refused.
+
+    Args:
+        reverse (object): The argument as the caller passed it.
+
+    Returns:
+        bool: True for a descending sort.
+    """
+    if reverse is False:
+        return False
+    elif reverse is True:
+        return True
+
+    probe: list[int] = [0, 1]
+    probe.sort(reverse=typing.cast(bool, reverse))
+    return probe[0] == 1
+
+
+def _read_sort_reverse(
+    args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
+) -> tuple[tuple[typing.Any, ...], dict[str, typing.Any]]:
+    """
+    Reads the `reverse` of a sort with positional arguments, as on PyPy.
+
+    A form that `list.sort` takes there, `key` and `reverse` by position
+    or `key` by position and `reverse` by keyword, gets `reverse` read
+    here, so that its `__bool__` or `__index__` method runs before the
+    membership stands aside, and the result in its place. Any other form
+    is returned as it is, for `list.sort` to refuse.
+
+    Args:
+        args (tuple[typing.Any, ...]): The positional arguments.
+        kwargs (dict[str, typing.Any]): The keyword arguments.
+
+    Returns:
+        tuple[tuple[typing.Any, ...], dict[str, typing.Any]]: The
+            arguments, with `reverse` read when the form names it once.
+    """
+    if len(args) > 2 or not _SORT_KEYWORDS.issuperset(kwargs):
+        return args, kwargs
+
+    named: tuple[str, ...] = ('key', 'reverse')[: len(args)]
+    if any(name in kwargs for name in named):
+        return args, kwargs
+
+    if len(args) == 2:
+        return (args[0], _descending(args[1])), kwargs
+
+    if 'reverse' in kwargs:
+        return args, {**kwargs, 'reverse': _descending(kwargs['reverse'])}
+
+    return args, kwargs
+
+
 def _class_chain(klass: type) -> tuple[type, ...]:
     """
     Returns the method resolution order of a class as `type` stores it.
@@ -4274,13 +4356,14 @@ class UniqueList(list[HT]):
 
         Without such a base, a positional argument or another keyword goes
         to `list.sort` as it is, which refuses it with its own `TypeError`
-        on CPython and takes `key` and `reverse` by position on PyPy.
-        Otherwise `reverse` is read before the sort, because reading it can
-        run code as well: the `__bool__` or `__index__` method of the
-        object that was passed. What that method does to the list happens
-        before the sort and stays. The interpreter reads it, on a list of
-        two numbers, so it accepts and refuses the same objects as the
-        `sort` of a list.
+        on CPython and takes `key` and `reverse` by position on PyPy, where
+        a `reverse` that the call names once is read first, see
+        `_read_sort_reverse`. Otherwise `reverse` is read before the sort,
+        because reading it can run code as well: the `__bool__` or
+        `__index__` method of the object that was passed. What that method
+        does to the list happens before the sort and stays. The interpreter
+        reads it, on a list of two numbers, so it accepts and refuses the
+        same objects as the `sort` of a list.
 
         Args:
             *args (typing.Any): Passed on as they are, see above.
@@ -4304,9 +4387,7 @@ class UniqueList(list[HT]):
         elif reverse is True:
             descending = True
         else:
-            probe: list[int] = [0, 1]
-            probe.sort(reverse=typing.cast(bool, reverse))
-            descending = probe[0] == 1
+            descending = _descending(reverse)
 
         key: collections.abc.Callable[[HT], typing.Any] | None = kwargs.get(
             'key'
@@ -4362,6 +4443,11 @@ class UniqueList(list[HT]):
             args (tuple[typing.Any, ...]): The positional arguments.
             kwargs (dict[str, typing.Any]): The keyword arguments.
         """
+        if _SORT_BY_POSITION:
+            # As in `sort`, `reverse` is read before the membership stands
+            # aside, so what reading it adds to the list stays a member.
+            args, kwargs = _read_sort_reverse(args, kwargs)
+
         members: set[HT] = self._set
         self._set = set()
         try:

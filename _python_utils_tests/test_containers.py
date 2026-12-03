@@ -10694,6 +10694,118 @@ def test_unique_list_sort_hands_positional_arguments_to_a_list(
     assert_membership_follows(values)
 
 
+def sorts_by_position() -> bool:
+    """Tell whether ``list.sort`` takes ``key`` by position, as on PyPy."""
+    # Typed as `Any`: the type of `list.sort` takes no positional argument.
+    sort: typing.Any = LIST_BASE.sort
+    try:
+        sort([], None)
+    except TypeError:
+        return False
+
+    return True
+
+
+def test_unique_list_positional_sort_reverse_that_appends() -> None:
+    """Keep what reading a positional ``reverse`` appended, as a member."""
+    # On PyPy, `l.sort(None, flag)` read the flag inside `list.sort`, after
+    # the membership stood aside, so the 99 that it appended was stored but
+    # no member, and `append(99)` stored it twice (CONT-R15-03). CPython
+    # refuses the positional arguments before it reads one.
+    values: typing.Any = containers.UniqueList(3, 1, 2, on_duplicate='raise')
+    flag: typing.Any = AppendingFlag(values, None)
+    if not sorts_by_position():
+        with pytest.raises(TypeError):
+            values.sort(None, flag)
+
+        assert flag.uses == 0
+        assert list(LIST_BASE.__iter__(values)) == [3, 1, 2]
+        assert_membership_follows(values)
+        return
+
+    values.sort(None, flag)
+
+    assert flag.uses == 1
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 3, 99]
+    assert_membership_follows(values)
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+
+
+def sort_as_pypy(
+    values: list[typing.Any], *args: typing.Any, **kwargs: typing.Any
+) -> None:
+    """Sort as ``list.sort`` does on PyPy, with ``key`` and ``reverse``."""
+    names: tuple[str, ...] = ('key', 'reverse')[: len(args)]
+    arguments: dict[str, typing.Any] = dict(zip(names, args, strict=True))
+    arguments.update(kwargs)
+    LIST_BASE.sort(values, **arguments)
+
+
+@pytest.mark.parametrize(
+    ('call', 'error'),
+    [
+        ('positional', None),
+        ('keyword', None),
+        ('positional', RuntimeError('spam')),
+        ('keyword', RuntimeError('spam')),
+    ],
+    ids=['positional', 'keyword', 'positional-raises', 'keyword-raises'],
+)
+def test_unique_list_sort_reads_a_positional_reverse_first(
+    monkeypatch: pytest.MonkeyPatch, call: str, error: Exception | None
+) -> None:
+    """Read ``reverse`` before the membership stands aside, as on PyPy."""
+    # A `list.sort` that takes `key` and `reverse` by position, as on PyPy,
+    # stands in for it on every interpreter (CONT-R15-03).
+    # Not required to exist, so that the test shows what happens without.
+    monkeypatch.setattr(containers, '_SORT_BY_POSITION', True, raising=False)
+    monkeypatch.setattr(containers, '_LIST_SORT', sort_as_pypy)
+    values: typing.Any = containers.UniqueList(3, 1, 2, on_duplicate='raise')
+    flag: typing.Any = AppendingFlag(values, error)
+    with contextlib.ExitStack() as stack:
+        if error is not None:
+            stack.enter_context(pytest.raises(RuntimeError))
+        if call == 'positional':
+            values.sort(None, flag)
+        else:
+            values.sort(None, reverse=flag)
+
+    assert flag.uses == 1
+    stored: list[int] = list(LIST_BASE.__iter__(values))
+    assert stored == ([3, 1, 2, 99] if error else [1, 2, 3, 99])
+    assert_membership_follows(values)
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+
+
+@pytest.mark.parametrize(
+    ('args', 'kwargs', 'stored'),
+    [
+        ((None, True), {}, [3, 2, 1]),
+        ((None, False), {}, [1, 2, 3]),
+        ((abs,), {'reverse': True}, [3, 2, 1]),
+        ((abs,), {}, [1, 2, 3]),
+    ],
+    ids=['true', 'false', 'keyword', 'key-only'],
+)
+def test_unique_list_sort_takes_pypy_forms(
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+    stored: list[int],
+) -> None:
+    """Sort with the positional forms that PyPy takes."""
+    # Not required to exist, so that the test shows what happens without.
+    monkeypatch.setattr(containers, '_SORT_BY_POSITION', True, raising=False)
+    monkeypatch.setattr(containers, '_LIST_SORT', sort_as_pypy)
+    values: typing.Any = containers.UniqueList(3, 1, 2)
+    values.sort(*args, **kwargs)
+
+    assert list(LIST_BASE.__iter__(values)) == stored
+    assert_membership_follows(values)
+
+
 #: The keyword names that ``OrderRecordingSort`` received, per call.
 SORT_ORDERS: list[tuple[str, ...]] = []
 
