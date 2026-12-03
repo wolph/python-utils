@@ -403,9 +403,13 @@
   `Duplicate value: spam` keeps its text. A `str` or a number whose text
   has more than 180 characters is cut after 180 and ends in `...`, and a
   set of duplicates shows its first 8 items followed by `...`, where
-  4.2.2 wrote them whole. On PyPy, whose `decimal` module is written in
-  Python and reads the instance, a `Decimal` subclass is written by its
-  type. A duplicate of another type
+  4.2.2 wrote them whole. Only the start of a long text is written, and
+  an int of more digits than the default limit of
+  `sys.set_int_max_str_digits`, 4300, is written by its size, as
+  `<int of 66439 bits>`, also when a program has turned that limit off,
+  because writing its digits takes more than linear time. On PyPy, whose
+  `decimal` module is written in Python and reads the instance, a
+  `Decimal` subclass is written by its type. A duplicate of another type
   that 4.2.2 wrote with `str`, such as a `datetime.date`, is now written
   as its `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where
   4.2.2 wrote `Duplicate value: 2000-01-02`.

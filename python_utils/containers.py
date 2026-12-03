@@ -254,12 +254,24 @@ def _type_label(value: object) -> str:
         return '<object>'
 
 
+#: The most bits of an int whose digits a label writes. Every int with more
+#: bits has more than 4300 digits, the default limit of
+#: `sys.set_int_max_str_digits`, so the label is the same as under that
+#: limit when a program has turned it off. Writing the digits takes more
+#: than linear time, and a message shows 180 of them at most.
+_INT_TEXT_BITS: int = 14285
+
+
 def _int_text(value: int) -> str:
     """Returns the digits of an int, or its size when it has too many."""
-    try:
-        return int.__repr__(value)
-    except ValueError:
-        return f'<int of {int.bit_length(value)} bits>'
+    bits: int = int.bit_length(value)
+    if bits <= _INT_TEXT_BITS:
+        try:
+            return int.__repr__(value)
+        except ValueError:
+            pass
+
+    return f'<int of {bits} bits>'
 
 
 #: The builtin scalar types and how each writes a value it stores, in the
