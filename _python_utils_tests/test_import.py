@@ -2266,3 +2266,37 @@ def test_import_global_multi_dot_error_with_a_raising_class() -> None:
 
     assert caught.value.msg == 'beyond the top'
     assert calls == []
+
+
+class _BlindLevel(int):
+    """An ``int`` whose comparisons all answer ``False``."""
+
+    def __gt__(self, other: object) -> bool:
+        return False
+
+    def __lt__(self, other: object) -> bool:
+        return False
+
+    def __ge__(self, other: object) -> bool:
+        return False
+
+    def __le__(self, other: object) -> bool:
+        return False
+
+
+def test_import_global_limits_a_blind_level_under_a_relative_name() -> None:
+    """Reject the level before the leading dot replaces it (PR85-R9-LEVEL).
+
+    S18 asks for ``ValueError`` even when a leading dot replaces the
+    level. The comparison of the subclass said the level was in range, and
+    the dot replaced it with 1, so the import succeeded.
+    """
+    scope: dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ValueError, match='level must be at most 2147483647'):
+        import_.import_global(
+            '.formatters',
+            level=_BlindLevel(2**31),
+            locals_={},
+            globals_=scope,
+        )
+    assert scope == {'__package__': 'python_utils'}
