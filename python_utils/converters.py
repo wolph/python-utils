@@ -578,6 +578,12 @@ def _scale_float(x: typing.Any, kind: type[object], has_float: bool) -> float:
         number = decimal.Decimal(x)
         if number.is_nan():
             raise ValueError('cannot scale nan')
+    elif _is_fraction(x):
+        # The conversion and the sign of a number beyond the float range
+        # come from one snapshot, never from the caller's ``<=`` (review
+        # CVF-R10-01).
+        number = _fraction_snapshot(x)
+        kind = typing.cast('type[object]', type(number))
     elif has_float:
         number = x
     else:
@@ -640,6 +646,28 @@ def _scale_magnitude(
     return magnitude / (1 << 10 * power), power
 
 
+def _scale_exact(
+    x: typing.Any, kind: type[object], quick: bool, has_float: bool
+) -> int | float:
+    """Read the number of ``scale_1024`` once, as an int or a float."""
+    exact: int | float
+    if kind is int or kind is float:
+        # A plain number is told by its exact type, which is much cheaper
+        # than the checks for other numbers. Only a float can be nan, and
+        # ``math.isnan`` of a large int would overflow.
+        if kind is float and math.isnan(x):
+            raise ValueError('cannot scale nan')
+
+        exact = x
+    elif not quick and _is_instance(x, numbers.Integral):
+        # An integer type that is not an ``int``, such as ``numpy.int64``,
+        # is as exact as an ``int`` and takes the same path.
+        exact = operator.index(x)
+    else:
+        exact = _scale_float(x, kind, has_float)
+    return exact
+
+
 def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
     """Scale any number, with every check that ``scale_1024`` makes."""
     kind: type[object] = typing.cast('type[object]', type(x))
@@ -659,22 +687,20 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
     if not (has_float or _type_defines(kind, '__index__')):
         raise TypeError(f'x must be a number, got {_messages.shown(x)}')
 
-    count: int = _prefix_count(n_prefixes)
-    exact: int | float
-    if kind is int or kind is float:
-        # A plain number is told by its exact type, which is much cheaper
-        # than the checks for other numbers. Only a float can be nan, and
-        # ``math.isnan`` of a large int would overflow.
-        if kind is float and math.isnan(x):
-            raise ValueError('cannot scale nan')
+    # ``x`` is read completely before ``n_prefixes``, as in 4.2.2, so a hook
+    # of ``n_prefixes`` cannot change the number (review CVF-R10-01). An
+    # error of ``x`` waits until ``n_prefixes`` has been checked, so two
+    # unusable arguments still raise the error of ``n_prefixes``.
+    exact: int | float = 0
+    pending: Exception | None = None
+    try:
+        exact = _scale_exact(x, kind, quick, has_float)
+    except Exception as error:
+        pending = error
 
-        exact = x
-    elif not quick and _is_instance(x, numbers.Integral):
-        # An integer type that is not an ``int``, such as ``numpy.int64``,
-        # is as exact as an ``int`` and takes the same path.
-        exact = operator.index(x)
-    else:
-        exact = _scale_float(x, kind, has_float)
+    count: int = _prefix_count(n_prefixes)
+    if pending is not None:
+        raise pending
 
     # The size of the number picks the prefix, and the sign goes back on the
     # scaled value, so a negative number scales like its positive twin.
@@ -861,19 +887,31 @@ def _is_fraction(number: object) -> bool:
 def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
     """Return a Fraction as a plain ``fractions.Fraction``.
 
-    A subclass is read once, through its ``numerator`` and ``denominator``,
+    The two stored parts are read once, through the slots of ``Fraction``,
     so every later comparison and conversion works on the snapshot instead
     of calling the methods of the caller's object again (review CVF-R9-1).
+    An exact Fraction is copied as well: its slots can be written, and a
+    hook of an argument read later could change it (review CVF-R10-01).
+    ``Fraction(number)`` would test ``number`` against ``numbers.Rational``
+    with ``isinstance``, which raises for a class that cannot be hashed
+    (review CVF-R9-4), so the copy is made from the slots.
     """
     from fractions import Fraction
 
-    if type(number) is Fraction:
-        return typing.cast(numbers.Rational, number)
+    slots: typing.Any = vars(Fraction)
+    numerator: typing.Any
+    denominator: typing.Any
+    try:
+        numerator = slots['_numerator'].__get__(number)
+        denominator = slots['_denominator'].__get__(number)
+    except AttributeError:
+        # A subclass whose ``__new__`` never stored the parts.
+        return Fraction(number.numerator, number.denominator)
 
-    # ``Fraction(number)`` would test ``number`` against ``numbers.Rational``
-    # with ``isinstance``, which raises for a class that cannot be hashed
-    # (review CVF-R9-4). Two parts that are plain ints take no such test.
-    return Fraction(number.numerator, number.denominator)
+    snapshot: Fraction = object.__new__(Fraction)
+    slots['_numerator'].__set__(snapshot, int.__add__(numerator, 0))
+    slots['_denominator'].__set__(snapshot, int.__add__(denominator, 0))
+    return typing.cast(numbers.Rational, snapshot)
 
 
 def _is_inexact_real(number: object) -> bool:
