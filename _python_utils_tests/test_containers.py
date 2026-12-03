@@ -26,6 +26,7 @@ import unittest.mock
 
 import pytest
 
+from _python_utils_tests import int_digits
 from python_utils import containers
 
 #: `list` itself, typed for the list bases of the tests that write through it.
@@ -9301,18 +9302,23 @@ def test_label_huge_int_without_a_digit_limit() -> None:
     """Write a huge int by its size even when the digit limit is off (R1)."""
     # Writing all digits costs more than linear time, and the message
     # shows 180 of them at most. Ints of up to 4300 digits are written as
-    # with the default limit.
-    limit: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(0)
-    try:
+    # with the default limit. An interpreter without the setting, such as
+    # CPython 3.10.6, has no limit, so there a lower limit does not exist
+    # and the int of 1001 digits is written.
+    with int_digits.int_digit_limit(0):
         assert label(10**20000) == '<int of 66439 bits>'
         assert label(-(2**14285)) == '<int of 14286 bits>'
         assert label(10**4299).startswith('1000')
         assert label(10**4299).endswith('...')
-        sys.set_int_max_str_digits(640)
-        assert label(10**1000) == '<int of 3322 bits>'
-    finally:
-        sys.set_int_max_str_digits(limit)
+
+    with int_digits.int_digit_limit(640) as limited:
+        shown: str = label(10**1000)
+
+    if limited:
+        assert shown == '<int of 3322 bits>'
+    else:
+        assert shown.startswith('1000')
+        assert shown.endswith('...')
 
     assert label(10**4299).startswith('1000')
 
@@ -10727,15 +10733,11 @@ def test_label_shows_a_python_decimal_with_a_huge_exponent_by_type(
     monkeypatch.setitem(sys.modules, 'decimal', pydecimal)
     huge: object = pydecimal.Decimal((0, (1,), sign * 10**50000))
     edge: object = pydecimal.Decimal((0, (1,), sign * 999_999))
-    limit: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(0)
     shown: list[str] = []
-    try:
+    with int_digits.int_digit_limit(0):
         peak: int = peak_allocation(
             lambda: shown.extend((label(huge), text(huge)))
         )
-    finally:
-        sys.set_int_max_str_digits(limit)
 
     assert peak < 100_000
     assert shown == ['<Decimal object>'] * 2
