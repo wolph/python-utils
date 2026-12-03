@@ -1069,9 +1069,10 @@ def _future_marker(value: object, cls: type) -> bool:
     a marker its class gives, and set one its class gives as None
     (TIME-R20-05). The value is read without running a descriptor of the
     caller: a slot by the descriptor of the slot, and any other value from
-    the namespace of the instance, or else of its class. A marker that is
-    a descriptor of another kind, such as a property, is not run, and the
-    value counts as no future.
+    the namespace of the instance, or else of its class. A marker of the
+    class that is a descriptor of another kind, such as a property or a
+    method, is not run, and the value counts as no future, unless its
+    instance stores a marker of its own.
     """
     import types
 
@@ -1094,7 +1095,13 @@ def _future_marker(value: object, cls: type) -> bool:
     # The methods of `dict` itself, past those of a subclass of it.
     read: typing.Any = dict
     if namespace is not None and read.__contains__(namespace, name):
-        marker = read.__getitem__(namespace, name)
+        stored: object = read.__getitem__(namespace, name)
+        return stored is not None
+    if _special.type_has(kind, '__get__'):
+        # A descriptor of the class computes the marker, which can be None
+        # for an instance. It is not run, so the value is no future
+        # (TIME-R21-05).
+        return False
     return marker is not None
 
 

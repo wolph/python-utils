@@ -5220,6 +5220,40 @@ class _SlottedClassFuture:
         return asyncio.get_running_loop()
 
 
+class _NoneMarker:
+    """A descriptor that gives None as the marker of an instance."""
+
+    def __get__(self, instance: object, owner: object = None) -> None:
+        """Opt the instance out, as ``asyncio.isfuture`` reads it."""
+
+
+class _DescribedMarkerFuture:
+    """A done future of 7, or an awaitable of 3, by its marker."""
+
+    _asyncio_future_blocking: types.Any = _NoneMarker()
+
+    def __init__(self, stored: bool) -> None:
+        if stored:
+            vars(self)['_asyncio_future_blocking'] = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3, as an awaitable."""
+        yield None
+        return 3
+
+
 class _PropertyMarker:
     """An awaitable whose marker is a property, which is not run."""
 
@@ -5242,8 +5276,17 @@ class _PropertyMarker:
         (lambda: _SlotFuture(marked=False), False),
         (_SlottedClassFuture, True),
         (_PropertyMarker, False),
+        (lambda: _DescribedMarkerFuture(stored=False), False),
+        (lambda: _DescribedMarkerFuture(stored=True), True),
     ],
-    ids=['slot', 'empty_slot', 'no_dict', 'property'],
+    ids=[
+        'slot',
+        'empty_slot',
+        'no_dict',
+        'property',
+        'descriptor',
+        'stored_over_descriptor',
+    ],
 )
 async def test_aio_generator_timeout_detector_reads_a_stored_marker(
     request_: types.Callable[[], object], future: bool
