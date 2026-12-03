@@ -46,9 +46,18 @@ string as a whole is a number. That holds for `str` and `bytes`. Other input
 that a `bytes` pattern can search, such as a `bytearray`, is converted as a
 whole when the pattern is not in it, as in 4.2.2. Empty input that the
 pattern cannot search, such as `b''` with a pattern of text, is converted
-as it is, as in 4.2.2. The search itself decides that by raising
-`TypeError`, so a search object of your own that accepts `bytes` is asked,
-whatever its `pattern` attribute says.
+as it is by `to_int`, as in 4.2.2. The search itself decides that by
+raising `TypeError`, so a search object of your own that accepts `bytes`
+is asked, whatever its `pattern` attribute says. `to_float` has no such
+fall-through: the `TypeError` of the search is handled by the `exception`
+tuple like any other error, also as in 4.2.2:
+
+```python
+converters.to_int(b'', default=9, exception=(ValueError,), regexp=True)
+# 9
+converters.to_float(b'', default=9, exception=(ValueError,), regexp=True)
+# TypeError: cannot use a string pattern on a bytes-like object
+```
 
 ## Text and bytes
 
