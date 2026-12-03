@@ -16,7 +16,8 @@ through ``isinstance``, which asks the value for its ``__class__``:
   pure Python ``decimal`` of PyPy reads the digits through attribute lookup,
   so there only an exact ``Decimal`` is written this way.
 - ``fractions.Fraction``: ``Fraction(n, d)`` from the slots that hold the
-  numerator and the denominator.
+  numerator and the denominator, or ``<Fraction with too many digits to
+  show>`` when CPython refuses to write a part, as 4.2.2 wrote it.
 - ``datetime.date``, ``time``, ``datetime`` and ``timedelta``: their fields,
   written as their builtin ``repr`` writes them. Where the fields are Python
   properties, as in the pure Python ``datetime`` of PyPy, only the exact
@@ -159,7 +160,13 @@ def shown_number(value: object) -> str:
         if decimal_class is not None and _has(mro, decimal_class):
             return _decimal_text(value, decimal_class)
         if fraction_class is not None and _has(mro, fraction_class):
-            numerator, denominator = _fraction_parts(value, fraction_class)
+            parts: tuple[str, str] | None = _fraction_parts(
+                value, fraction_class
+            )
+            if parts is None:
+                return _too_many_digits(value)
+
+            numerator, denominator = parts
             if denominator == '1':
                 return numerator
             return f'{numerator}/{denominator}'
@@ -417,8 +424,11 @@ def _library(value: typing.Any, mro: tuple[type, ...]) -> str | None:
 
     fraction_class: type | None = _loaded('fractions', 'Fraction')
     if fraction_class is not None and _has(mro, fraction_class):
-        numerator, denominator = _fraction_parts(value, fraction_class)
-        return f'{type_name(value)}({numerator}, {denominator})'
+        parts: tuple[str, str] | None = _fraction_parts(value, fraction_class)
+        if parts is None:
+            return _too_many_digits(value)
+
+        return f'{type_name(value)}({parts[0]}, {parts[1]})'
 
     module: typing.Any = sys.modules.get('datetime')
     if module is None:
@@ -444,17 +454,30 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
 
 def _fraction_parts(
     value: typing.Any, fraction_class: type
-) -> tuple[str, str]:
+) -> tuple[str, str] | None:
     """Write the numerator and the denominator of a ``Fraction``.
 
     They are read from the slots of ``Fraction`` itself and written with
-    ``int.__repr__``, which raises for anything but an int.
+    ``int.__repr__``, which raises ``TypeError`` for anything but an int.
+    ``None`` means a part with more digits than
+    ``sys.get_int_max_str_digits()`` allows.
     """
     slots: typing.Any = fraction_class.__dict__
-    return (
-        int.__repr__(slots['_numerator'].__get__(value)),
-        int.__repr__(slots['_denominator'].__get__(value)),
-    )
+    try:
+        return (
+            int.__repr__(slots['_numerator'].__get__(value)),
+            int.__repr__(slots['_denominator'].__get__(value)),
+        )
+    except ValueError:
+        return None
+
+
+def _too_many_digits(value: object) -> str:
+    """Return the label of a Fraction with a part CPython cannot write.
+
+    The wording is the one 4.2.2 gave such a value.
+    """
+    return f'<{type_name(value)} with too many digits to show>'
 
 
 def _datetime(
