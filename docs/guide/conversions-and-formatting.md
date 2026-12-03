@@ -5,9 +5,13 @@ you get from users, files and APIs.
 
 ## Numbers out of strings
 
-`to_int` and `to_float` never raise on bad input — they return a `default`
-(itself `0` by default). Opt into regexp extraction to pull the first number out
-of surrounding text:
+`to_int` and `to_float` return a `default` (itself `0` by default) when the
+conversion raises one of the errors in `exception`, which are `ValueError`,
+`TypeError` and `OverflowError` unless you pass your own tuple. Any other error
+of the conversion, such as one from the `__int__` of your own class, is raised
+as it is, and so is the `TypeError` for a `regexp` that is no pattern, which
+is checked before anything is converted. Opt into regexp extraction to pull
+the first number out of surrounding text:
 
 ```python
 from python_utils import converters
@@ -17,6 +21,11 @@ converters.to_int('spam15eggs', regexp=True) # 15
 converters.to_int('nope', default=-1)        # -1
 
 converters.to_float('pi is 3.14', regexp=True)  # 3.14
+
+converters.to_int('abc', exception=(TypeError,))
+# ValueError: invalid literal for int() with base 10: 'abc'
+converters.to_int('abc', regexp=123)
+# TypeError: unknown argument for regexp parameter: 123
 ```
 
 `regexp=True` uses a sensible built-in pattern; pass your own `str` or compiled
@@ -65,7 +74,12 @@ from python_utils import converters
 converters.scale_1024(1, 3)       # (1.0, 0)   -> 1 B
 converters.scale_1024(2048, 3)    # (2.0, 1)   -> 2 KiB
 converters.scale_1024(-2048, 3)   # (-2.0, 1)  -> -2 KiB
+converters.scale_1024(2048, 3.0)
+# TypeError: n_prefixes must be an integer, got 3.0
 ```
+
+`n_prefixes` is the number of prefixes that you have, so it has to be an
+integer: a `float` or text raises `TypeError` instead of being rounded.
 
 A number too large for a `float` counts as infinity with its sign, and
 infinity takes the largest prefix. A number with `__index__` gets its sign
@@ -133,7 +147,21 @@ formatters.apply_recursive(
     formatters.camel_to_underscore,
     {'SpamEggs': {'FooBar': 1}},
 )                                                    # {'spam_eggs': {'foo_bar': 1}}
+
+def prefix(key: str, prefix: str = '') -> str:
+    return prefix + key
+
+formatters.apply_recursive(prefix, {'spam': {'eggs': 1}}, prefix='x_')
+# {'x_spam': {'x_eggs': 1}}
+
+formatters.apply_recursive(str.lower, {'Spam': 1, 'spam': 2})
+# ValueError: keys 'Spam' and 'spam' both convert to 'spam'
 ```
+
+Extra keyword arguments of `apply_recursive` are passed on to the function
+with every key. Two keys of one dict that convert to the same key raise
+`ValueError` with both keys in the message, instead of one value silently
+replacing the other.
 
 ## Error messages
 
@@ -170,7 +198,13 @@ time.format_time(1)                                          # '0:00:01'
 time.format_time(datetime.timedelta(seconds=3661))           # '1:01:01'
 time.format_time(datetime.datetime(2000, 1, 2, 3, 4, 5))     # '2000-01-02 03:04:05'
 time.format_time(None)                                       # '--:--:--'
+
+formatters.timesince(datetime.timedelta(days=360))           # '11 months and 4 weeks ago'
 ```
+
+`timesince` counts a year as 365 days and a month as 30 days. Twelve months
+of 30 days are 5 days short of a year, so inside a year the months stop at
+eleven and the days that are left go to the weeks and days.
 
 For timezone-aware datetimes, `timesince` counts elapsed time across daylight
 saving transitions. Naive datetimes are compared with the current local time.
