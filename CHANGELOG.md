@@ -956,7 +956,16 @@
   `TypeError` where a missing one raises `AttributeError`, and a read
   takes the value of the instance dictionary first when the descriptor
   has no `__get__` (PR85-R22-LOGGER-DESCRIPTOR-BINDING,
-  PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE). A class for which that
+  PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE). A `super()` read gives the
+  attribute of the class after `Both` even when the instance dictionary
+  holds the name, as in 4.2.2: a resolved subclass gets an entry of its
+  own in front of every copy of a base that its lookup would reach
+  first, so the copy is only reached past such an entry by `super()`
+  (PR85-R24-SUPER-INSTANCE-SHADOW). The first `super()` read of a class
+  that is not resolved yet, because a base skipped `__init_subclass__`,
+  cannot be told from a direct read and gives the value of the instance
+  dictionary, where 4.2.2 gave the attribute of the next class. Every
+  read after it does as 4.2.2. A class for which that
   hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping
