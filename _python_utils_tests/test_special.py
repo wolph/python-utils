@@ -145,20 +145,27 @@ def test_describe_decimal_subclass_without_its_hooks() -> None:
 TOO_MANY_DIGITS: int = int_digits.DEFAULT_LIMIT + 1
 
 
-def test_describe_int_too_long_to_write_by_its_size() -> None:
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+def test_describe_int_too_long_to_write_by_its_size(limit: int) -> None:
     """Write an int beyond the digit limit by its number of bits.
 
     The limit is set for the test, so ``PYTHONINTMAXSTRDIGITS=0`` does not
-    turn the assertions off (TIME-R11-04).
+    turn the assertions off (TIME-R11-04). Without a limit, as on CPython
+    3.10.6 and older, the int is written in full (TIME-G11-02).
     """
     value: int = 10**5000
 
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
-        assert _special.describe(value) == '<int of 16610 bits>'
-        assert _special.describe(HookedInt(value)) == '<int of 16610 bits>'
+    with int_digits.int_digit_limit(limit) as limited:
+        assert _special.describe(value) == (
+            '<int of 16610 bits>' if limited else str(value)
+        )
+        assert _special.describe(HookedInt(value)) == (
+            '<int of 16610 bits>' if limited else str(value)
+        )
         assert _special.describe(fractions.Fraction(value, 3)) == (
             '<Fraction with too many digits to show>'
+            if limited
+            else f'Fraction({value}, 3)'
         )
 
 
@@ -784,17 +791,25 @@ def test_describe_leaves_out_a_long_composite_unwritten(
     assert all(item is not value for item in written)
 
 
-def test_describe_fraction_with_too_many_digits_as_before() -> None:
-    """Write a ``Fraction`` CPython cannot write as 4.2.2 did."""
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+def test_describe_fraction_with_too_many_digits_as_before(limit: int) -> None:
+    """Write a ``Fraction`` CPython cannot write as 4.2.2 did.
+
+    Without a limit, as on CPython 3.10.6 and older, it is written in full
+    (TIME-G11-02).
+    """
     huge: int = 10**TOO_MANY_DIGITS
 
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
+    with int_digits.int_digit_limit(limit) as limited:
         assert _special.describe(fractions.Fraction(huge, 3)) == (
             '<Fraction with too many digits to show>'
+            if limited
+            else f'Fraction({huge}, 3)'
         )
         assert _special.describe(HookedFraction(3, huge)) == (
             '<HookedFraction with too many digits to show>'
+            if limited
+            else f'Fraction(3, {huge})'
         )
 
 
@@ -880,12 +895,8 @@ def _named(base: type, name: str) -> type:
     [
         (_named(object, 'Spam')(), '<Spam object>'),
         (_named(datetime.timedelta, 'Spam')(1), 'Spam(days=1)'),
-        (
-            _named(fractions.Fraction, 'Spam')(10**TOO_MANY_DIGITS),
-            '<Spam with too many digits to show>',
-        ),
     ],
-    ids=['object', 'timedelta', 'Fraction'],
+    ids=['object', 'timedelta'],
 )
 def test_describe_copies_a_class_name_without_its_hooks(
     value: object, expected: str
@@ -895,8 +906,29 @@ def test_describe_copies_a_class_name_without_its_hooks(
         # The fields are properties that read the instance there.
         expected = '<Spam object>'
 
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
+    assert _special.describe(value) == expected
+    assert type(_special.describe(value)) is str
+
+
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+def test_describe_copies_a_fraction_class_name_without_its_hooks(
+    limit: int,
+) -> None:
+    """Copy the class name of a ``Fraction`` beyond the digit limit.
+
+    The name is only written when the limit stops the value itself, so
+    without a limit, as on CPython 3.10.6 and older, the value is written
+    in full (TIME-G11-02).
+    """
+    huge: int = 10**TOO_MANY_DIGITS
+    value: object = _named(fractions.Fraction, 'Spam')(huge)
+
+    with int_digits.int_digit_limit(limit) as limited:
+        expected: str = (
+            '<Spam with too many digits to show>'
+            if limited
+            else f'Fraction({huge}, 1)'
+        )
         assert _special.describe(value) == expected
         assert type(_special.describe(value)) is str
 
@@ -1024,16 +1056,23 @@ def test_describe_pure_decimal_special_with_an_int_exponent(
     assert _special.describe(value) == '<Decimal object>'
 
 
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
 def test_describe_pure_decimal_over_the_digit_budget(
-    pure_decimal: types.Any,
+    pure_decimal: types.Any, limit: int
 ) -> None:
-    """Show a pure ``Decimal`` with too many digits by its type (R13-A)."""
-    value: types.Any = pure_decimal.Decimal('1')
-    object.__setattr__(value, '_int', '9' * TOO_MANY_DIGITS)
+    """Show a pure ``Decimal`` with too many digits by its type (R13-A).
 
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
-        assert _special.describe(value) == '<Decimal object>'
+    Without a limit, as on CPython 3.10.6 and older, its digits are written
+    from its fields (TIME-G11-02).
+    """
+    digits: str = '9' * TOO_MANY_DIGITS
+    value: types.Any = pure_decimal.Decimal('1')
+    object.__setattr__(value, '_int', digits)
+
+    with int_digits.int_digit_limit(limit) as limited:
+        assert _special.describe(value) == (
+            '<Decimal object>' if limited else f"Decimal('{digits}')"
+        )
 
 
 def test_describe_pure_decimal_subclass_from_its_fields(

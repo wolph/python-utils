@@ -627,8 +627,7 @@ async def test_acount_overflow_names_step_beyond_the_digit_limit(
     sign: int,
 ) -> None:
     """Raise ``OverflowError`` for a step that the interpreter cannot print."""
-    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
-        assert limited
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT):
         # More digits than the interpreter converts to text by default.
         step: int = sign * 10**5000
         items: types.List[float] = []
