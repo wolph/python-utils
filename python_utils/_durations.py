@@ -41,7 +41,9 @@ def saturating_float(value: typing.Any) -> float:
     # An int or a float of a subclass counts by the value it stores, as it
     # does in the sums of 4.2.2, not by what its own `__float__` says.
     number: typing.Any = (
-        value if type(value) in (int, float) else _special.snapshot(value)
+        value
+        if type(value) is int or type(value) is float
+        else _special.snapshot(value)
     )
     try:
         return float(number)

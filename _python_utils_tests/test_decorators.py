@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from _python_utils_tests import loud
+from _python_utils_tests import loud, pretend
 from python_utils import decorators
 
 T = typing.TypeVar('T')
@@ -462,3 +462,11 @@ def test_listify_error_writes_no_function_with_its_own_hooks() -> None:
     message: str = '<_LoudCallable object> returned `None` and `allow_empty`'
     with pytest.raises(TypeError, match=loud.exactly(message + ' is `False`')):
         listified()
+
+
+@pytest.mark.parametrize('base', [int, float])
+def test_sample_compares_classes_by_identity(base: type) -> None:
+    """Never ask the metaclass of the rate to compare a class."""
+    rate: typing.Any = pretend.compared(base)(1)
+
+    assert decorators.sample(rate)(lambda: 'spam')() == 'spam'

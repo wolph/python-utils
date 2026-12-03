@@ -3650,3 +3650,16 @@ def test_format_time_number_of_another_class(
 ) -> None:
     """Format a bool, a float subclass and text as seconds, as 4.2.2 did."""
     assert python_utils.format_time(timestamp) == expected
+
+
+@pytest.mark.parametrize('base', [int, float])
+def test_timeout_generator_compares_classes_by_identity(base: type) -> None:
+    """Never ask the metaclass of an argument to compare a class."""
+    value: types.Any = pretend.compared(base)(1)
+    items: types.List[int] = list(
+        python_utils.timeout_generator(
+            value, 0.0, iterable=range(2), interval_multiplier=value
+        )
+    )
+
+    assert items == [0, 1]
