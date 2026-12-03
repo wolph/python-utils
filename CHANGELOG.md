@@ -386,7 +386,14 @@
   `os.dup` that writes the end token on a shared pipe when the descriptor
   table is full: the reader is finished and the write end closed each on
   its own, and such an error is raised only when the call would
-  otherwise have succeeded (PR85-R10-PIPE-01). Its
+  otherwise have succeeded (PR85-R10-PIPE-01). The token then never
+  reaches the pipe, so where a selector can wait for a pipe, the thread
+  that reads it waits in steps of a tenth of a second and stops once the
+  parent gives the pipe up at the deadline of the cleanup, closing its
+  end, also while a process that `tput` left behind holds the pipe open
+  (PR85-R11-PIPE-ABANDON). On Windows, where no selector can wait for a
+  pipe, that thread and its end of the pipe stay until such a process
+  closes the pipe or ends. Its
   output goes to a pipe that a thread reads, and standard input and error
   to `os.devnull`. 4.2.2 read its pipes until their end, so a `tput` that
   leaves a process behind with those pipes open, such as `sleep 5 &` in a
