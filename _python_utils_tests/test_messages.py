@@ -1132,3 +1132,153 @@ def test_label_of_a_pure_decimal_beyond_the_digit_limit(
     pure.Decimal._int.__set__(value, digits)
     assert _messages.shown(value) == '<Decimal object>'
     assert _messages.shown([value]) == '[...]'
+
+
+def _recorded_property(name: str, calls: _Calls) -> object:
+    """Return a property that records that it was read, and raises."""
+
+    def read(self: object) -> object:
+        calls.append(name)
+        raise RuntimeError(f'{name} was read')
+
+    return property(read)
+
+
+def test_label_with_a_date_class_put_in_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read a date class of the module only through stored fields.
+
+    ``datetime.date`` was taken as the class that holds the fields, so a
+    subclass put in its place, with a ``year`` property, had that property
+    read: with C descriptors the property decided that the module was pure
+    Python, whose fields were then read with ``getattr`` (review
+    PR85-R15-LABEL-CLASS-TRUST). Only a C getter or a slot is read now,
+    found in the classes of the module class. A slot of the pure Python
+    ``date`` still holds the year of such a value, so on PyPy it is
+    written, as the module class. A datetime is read through its own class
+    as before.
+    """
+    calls: _Calls = []
+    real: type = datetime.date
+    placed: typing.Any = type(
+        'Placed', (real,), {'year': _recorded_property('year', calls)}
+    )
+    value: object = placed(2020, 1, 2)
+    monkeypatch.setattr(datetime, 'date', placed)
+    expected: str = (
+        'datetime.date(2020, 1, 2)' if _PURE_DATETIME else '<Placed object>'
+    )
+    assert _messages.shown(value) == expected
+    assert _messages.shown(real(2020, 1, 2)) == '<date object>'
+    assert _messages.shown(datetime.datetime(2020, 1, 2)) == (
+        'datetime.datetime(2020, 1, 2, 0, 0)'
+    )
+    assert calls == []
+
+
+def test_label_with_a_date_class_of_a_colliding_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read no namespace of a date class with a key that compares itself.
+
+    A key of a ``str`` subclass in the namespace of a class put in place
+    of ``datetime.date`` would run its ``__eq__`` when a field is looked
+    up, so such a class is labelled by its type (review CVF-FINAL-01 and
+    PR85-R15-LABEL-CLASS-TRUST). PyPy stores an exact ``str``, so there
+    the value is written, as the module class.
+    """
+    calls: _Calls = []
+    placed: typing.Any = colliding.make_class(
+        'Placed', (datetime.date,), {}, 'year', calls
+    )
+    value: object = placed(2020, 1, 2)
+    calls.clear()
+    monkeypatch.setattr(datetime, 'date', placed)
+    expected: str = (
+        '<Placed object>'
+        if colliding.has_colliding_key(placed)
+        else 'datetime.date(2020, 1, 2)'
+    )
+    assert _messages.shown(value) == expected
+    assert calls == []
+
+
+def test_label_with_a_timezone_class_put_in_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ask a timezone class of the module nothing but its namespace.
+
+    ``datetime.timezone.utc`` and ``__getinitargs__`` were looked up on
+    the class of the module, so a class put in its place ran its own
+    method (review PR85-R15-LABEL-CLASS-TRUST). The method is called only
+    when it is one of a class written in C, the slots of the pure Python
+    ``timezone`` are read otherwise, and anything else labels the value by
+    its type.
+    """
+    calls: _Calls = []
+
+    class Zone(datetime.tzinfo):
+        utc: typing.ClassVar[object] = None
+
+        def utcoffset(self, moment: object) -> datetime.timedelta:
+            return datetime.timedelta(0)
+
+        def dst(self, moment: object) -> None:
+            return None
+
+        def tzname(self, moment: object) -> None:
+            return None
+
+        def __getinitargs__(self) -> tuple[object, ...]:
+            calls.append('__getinitargs__')
+            raise RuntimeError('__getinitargs__ was called')
+
+    moment: object = datetime.datetime(2020, 1, 2, tzinfo=Zone())
+    monkeypatch.setattr(datetime, 'timezone', Zone)
+    assert _messages.shown(moment) == '<datetime object>'
+    assert calls == []
+
+
+@pytest.mark.parametrize('copied', [True, False])
+def test_label_with_a_decimal_class_put_in_the_module(
+    monkeypatch: pytest.MonkeyPatch, copied: bool
+) -> None:
+    """Read a Decimal class of the module only through C code or slots.
+
+    A subclass put in place of ``decimal.Decimal`` with a ``__str__`` of
+    Python had its ``_sign`` property read as the slot of a pure Python
+    Decimal (review PR85-R15-LABEL-CLASS-TRUST). Only a slot is read now,
+    and only a ``__str__`` and ``__sizeof__`` of the C class are called. A
+    class that copies the ``__str__`` of the C class is written with it,
+    without its own ``__sizeof__``. PyPy has no C ``decimal``, so there
+    both are labelled by their type, and the pure Python Decimal writes its
+    slots when it is made, so the class there has no properties for them.
+    """
+    calls: _Calls = []
+    real: type = decimal.Decimal
+
+    def written(self: object) -> str:
+        calls.append('__str__')
+        raise RuntimeError('__str__ was called')
+
+    def size(self: object) -> int:
+        calls.append('__sizeof__')
+        raise RuntimeError('__sizeof__ was called')
+
+    namespace: dict[str, object] = {
+        '__str__': vars(real)['__str__'] if copied else written,
+        '__sizeof__': size,
+    }
+    if not _PURE_DECIMAL:
+        namespace['_sign'] = _recorded_property('_sign', calls)
+        namespace['_int'] = _recorded_property('_int', calls)
+    placed: typing.Any = type('Placed', (real,), namespace)
+    value: object = placed('1.5')
+    monkeypatch.setattr(decimal, 'Decimal', placed)
+    expected: str = (
+        "Decimal('1.5')" if copied and not _PURE_DECIMAL else '<Placed object>'
+    )
+    assert _messages.shown(value) == expected
+    assert _messages.shown([value]) == f'[{expected}]'
+    assert calls == []

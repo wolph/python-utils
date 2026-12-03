@@ -25,9 +25,14 @@ through ``isinstance``, which asks the value for its ``__class__``:
 - ``datetime.date``, ``time``, ``datetime`` and ``timedelta``: their fields,
   written as their builtin ``repr`` writes them. Where the fields are Python
   properties, as in the pure Python ``datetime`` of PyPy, only the exact
-  classes are written this way. A ``tzinfo`` is never asked anything: it is
-  ``datetime.timezone.utc``, a ``datetime.timezone`` written from the offset
-  and the name it was made with, or labelled by its type.
+  classes are written this way, from the slots the properties read. A
+  ``tzinfo`` is never asked anything: it is ``datetime.timezone.utc``, a
+  ``datetime.timezone`` written from the offset and the name it was made
+  with, or labelled by its type.
+- The classes of ``decimal`` and ``datetime`` are taken from the module,
+  where the caller can put classes of their own, so their fields are read
+  only through a getter of a class written in C or a slot, and only a
+  method of a class written in C is called.
 - ``list``, ``tuple`` and ``dict``, subclasses included: their items, each
   labelled the same way, at most two containers deep, at most eight items
   per container and at most 200 characters in all. A container that is
@@ -56,6 +61,16 @@ _WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
 #: The words the C ``decimal`` of CPython allocates at least, which can hold
 #: fewer digits. Above it the allocation fits the digits.
 _LEAST_WORDS: int = 4
+
+#: The C method ``__getinitargs__`` of ``datetime.timezone``.
+_ArgumentsReader: typing.TypeAlias = typing.Callable[
+    [object], tuple[typing.Any, ...]
+]
+
+#: Whether the methods of classes written in C have types of their own. On
+#: PyPy they are functions, as the methods of classes of Python are, so
+#: there their type cannot tell that a method runs no code of Python.
+_C_METHODS: bool = not isinstance(vars(object)['__init__'], types.FunctionType)
 
 #: The containers that are labelled item by item, with their brackets.
 _BRACKETS: tuple[tuple[type, str, str], ...] = (
@@ -94,13 +109,8 @@ _SHORTEST: int = len('[' + _MORE + ']')
 #: The room of a label outside any container, which is written in full.
 _UNBOUNDED: int = sys.maxsize
 
-#: The fields of the datetime classes: the class whose descriptor reads a
-#: field, by the name of the field.
-_DATE_FIELDS: tuple[tuple[str, str], ...] = (
-    ('date', 'year'),
-    ('date', 'month'),
-    ('date', 'day'),
-)
+#: The fields of the datetime classes, read from the class of the module.
+_DATE_FIELDS: tuple[str, ...] = ('year', 'month', 'day')
 _TIME_FIELDS: tuple[str, ...] = (
     'hour',
     'minute',
@@ -109,20 +119,8 @@ _TIME_FIELDS: tuple[str, ...] = (
     'tzinfo',
     'fold',
 )
-_DATETIME_FIELDS: tuple[tuple[str, str], ...] = _DATE_FIELDS + tuple(
-    ('datetime', field) for field in _TIME_FIELDS
-)
-_CLOCK_FIELDS: tuple[tuple[str, str], ...] = tuple(
-    ('time', field) for field in _TIME_FIELDS
-)
-_DELTA_FIELDS: tuple[tuple[str, str], ...] = (
-    ('timedelta', 'days'),
-    ('timedelta', 'seconds'),
-    ('timedelta', 'microseconds'),
-)
-
-#: The types of descriptor that read a field of a C object directly.
-_C_DESCRIPTORS: tuple[str, ...] = ('getset_descriptor', 'member_descriptor')
+_DATETIME_FIELDS: tuple[str, ...] = _DATE_FIELDS + _TIME_FIELDS
+_DELTA_FIELDS: tuple[str, ...] = ('days', 'seconds', 'microseconds')
 
 
 def shown(value: object) -> str:
@@ -297,6 +295,35 @@ def namespace_has(namespace: typing.Any, name: str) -> bool:
             break
 
     return found
+
+
+def _class_entry(cls: object, name: str) -> object:
+    """Return the entry ``name`` of the namespace of a library class.
+
+    The class is read from its module, where the caller can put a class of
+    its own (review PR85-R15-LABEL-CLASS-TRUST), so its namespace is only
+    asked when every key is an exact ``str``, and ``None`` is returned
+    otherwise. Something that is no class raises ``TypeError``.
+    """
+    namespace: typing.Any = _NAMESPACE.__get__(cls)
+    return namespace.get(name) if exact_names(namespace) else None
+
+
+def _field_reader(cls: object, name: str) -> typing.Any:
+    """Return the descriptor of a library class that reads a stored field.
+
+    A getter of a class written in C and a slot of any class read the
+    stored field without running code of Python. A property or a method,
+    of a class that the caller put in the module in place of the library
+    class, would run the caller's code (review PR85-R15-LABEL-CLASS-TRUST),
+    so anything else raises ``TypeError``, which labels the value by its
+    type.
+    """
+    entry: object = _class_entry(cls, name)
+    if not _reads_stored(entry):
+        raise TypeError(f'no stored field {name}')
+
+    return entry
 
 
 def fraction_class_of(mro: tuple[type, ...]) -> type | None:
@@ -556,23 +583,24 @@ def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
     pure Python ``decimal`` keeps them as text, read from its slot of an
     exact ``Decimal``. A subclass there is labelled by its type.
     """
-    namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
-    if hasattr(namespace['__str__'], '__code__'):
+    if not _c_decimal(decimal_class):
         if type(value) is not decimal_class:
             return 0
         # Digits beyond the int string limit are never written, so their
         # length alone tells that they do not fit, without reading them
         # (review CVF-FINAL-02).
-        digits: object = namespace['_int'].__get__(value)
+        digits: object = _field_reader(decimal_class, '_int').__get__(value)
         if type(digits) is str and not _within_int_digits(digits):
             return str.__len__(digits)
 
-        fields: _DecimalFields | None = _decimal_fields(
-            value, decimal_class, namespace
-        )
+        fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
         return 0 if fields is None else str.__len__(fields[1])
 
-    size: int = namespace['__sizeof__'](value)
+    sizer: object = _class_entry(decimal_class, '__sizeof__')
+    if type(sizer) is not types.MethodDescriptorType:
+        return 0
+
+    size: int = typing.cast(typing.Any, sizer)(value)
     # ``object.__sizeof__`` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _WORD[0]
     if words <= _LEAST_WORDS:
@@ -668,14 +696,11 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     other value raises ``TypeError`` and gets the label of its type
     (HOST-R13-CLASSES A).
     """
-    namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
-    writer: typing.Any = namespace['__str__']
-    if not hasattr(writer, '__code__'):
+    if _c_decimal(decimal_class):
+        writer: typing.Any = _class_entry(decimal_class, '__str__')
         return str.__str__(writer(value))
 
-    fields: _DecimalFields | None = _decimal_fields(
-        value, decimal_class, namespace
-    )
+    fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
     if fields is None:
         raise TypeError('a pure Python Decimal that cannot be written')
 
@@ -692,8 +717,20 @@ _EXPONENT_LIMIT: int = 999_999
 _SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
 
 
+def _c_decimal(decimal_class: type) -> bool:
+    """Tell whether the ``Decimal`` of ``decimal`` is the one written in C.
+
+    Its ``__str__`` is then a slot wrapper, which runs the C code of the
+    class. PyPy has only the pure Python ``decimal``. The ``__str__`` of
+    the pure Python ``decimal``, or of a class the caller put in the module
+    (review PR85-R15-LABEL-CLASS-TRUST), is never called.
+    """
+    writer: object = _class_entry(decimal_class, '__str__')
+    return _C_METHODS and type(writer) is types.WrapperDescriptorType
+
+
 def _decimal_fields(
-    value: typing.Any, decimal_class: type, namespace: typing.Any
+    value: typing.Any, decimal_class: type
 ) -> _DecimalFields | None:
     """Return the four fields of a pure Python Decimal that can be written.
 
@@ -702,19 +739,22 @@ def _decimal_fields(
     of 0 or 1, ASCII digits and an exponent of at most six digits, or one
     of the three exponent letters of a special value (HOST-R13-CLASSES A).
     The digits must be within the int string limit, which their length
-    tells before they are read (review CVF-FINAL-02). Anything else gives
-    ``None``.
+    tells before they are read (review CVF-FINAL-02). The fields are read
+    only through slots (review PR85-R15-LABEL-CLASS-TRUST). Anything else
+    gives ``None``.
     """
     if type(value) is not decimal_class:
         return None
 
     try:
-        sign: object = namespace['_sign'].__get__(value)
-        digits: object = namespace['_int'].__get__(value)
-        exponent: object = namespace['_exp'].__get__(value)
-        special: object = namespace['_is_special'].__get__(value)
-    except AttributeError:
-        # A slot that was never set.
+        sign: object = _field_reader(decimal_class, '_sign').__get__(value)
+        digits: object = _field_reader(decimal_class, '_int').__get__(value)
+        exponent: object = _field_reader(decimal_class, '_exp').__get__(value)
+        special: object = _field_reader(decimal_class, '_is_special').__get__(
+            value
+        )
+    except (AttributeError, TypeError):
+        # A slot that was never set, or a field that is no slot.
         return None
 
     if (
@@ -808,11 +848,11 @@ def _datetime(
     value: typing.Any, mro: tuple[type, ...], module: typing.Any, room: int
 ) -> str | None:
     """Label a date, time, datetime or timedelta, or return ``None``."""
-    fields: tuple[tuple[str, str], ...]
+    fields: tuple[str, ...]
     for name, fields in (
         ('datetime', _DATETIME_FIELDS),
         ('date', _DATE_FIELDS),
-        ('time', _CLOCK_FIELDS),
+        ('time', _TIME_FIELDS),
         ('timedelta', _DELTA_FIELDS),
     ):
         kind: type = getattr(module, name)
@@ -831,35 +871,72 @@ def _reads_stored_fields(module: typing.Any) -> bool:
     """Tell whether the fields of the datetime classes are C descriptors.
 
     The C module of CPython reads the stored fields. The pure Python module
-    of PyPy has properties that read attributes of the value.
+    of PyPy has properties that read attributes of the value, and keeps
+    the fields in slots of the same name with a leading underscore. The
+    type of the descriptor is compared by identity, so neither its name
+    nor anything else of a class the caller put in the module is asked
+    (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    year: object = _NAMESPACE.__get__(module.date)['year']
-    return _NAME.__get__(type(year)) in _C_DESCRIPTORS
+    return _reads_stored(_class_entry(module.date, 'year'))
 
 
 def _fields(
     value: typing.Any,
     kind: type,
-    fields: tuple[tuple[str, str], ...],
+    fields: tuple[str, ...],
     module: typing.Any,
 ) -> list[typing.Any]:
     """Read the fields of a datetime value without its own lookup.
 
-    With C descriptors the descriptor of the defining class reads each
-    field. Properties read attributes of the value, which a subclass can
-    intercept, so there only the exact class is read and a subclass raises
-    ``TypeError``, which labels it by its type.
+    Each field is found in the namespaces of the classes of ``kind``, the
+    class of the module, never of the value, so an override in a subclass
+    plays no part. A C getter or a slot reads it. The pure Python module
+    has properties instead, which a subclass can intercept, so there only
+    the exact class is read, from the slots that the properties read, and
+    a subclass raises ``TypeError``, which labels it by its type. Anything
+    else, such as a property of a class that the caller put in the module
+    in place of the library class, is never called and raises
+    ``TypeError`` as well (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    if _reads_stored_fields(module):
-        return [
-            _NAMESPACE.__get__(getattr(module, owner))[field].__get__(value)
-            for owner, field in fields
-        ]
+    namespaces: list[typing.Any] = [
+        _NAMESPACE.__get__(base) for base in _MRO.__get__(kind)
+    ]
+    if not all(exact_names(namespace) for namespace in namespaces):
+        raise TypeError('a namespace with a key that is no str')
 
-    if type(value) is not kind:
-        raise TypeError('a subclass of the pure Python datetime')
+    stored: list[typing.Any] = []
+    for field in fields:
+        reader: object = _found(namespaces, field)
+        if not _reads_stored(reader):
+            if type(value) is not kind:
+                raise TypeError('a subclass of the pure Python datetime')
+            reader = _found(namespaces, f'_{field}')
+            if type(reader) is not types.MemberDescriptorType:
+                raise TypeError(f'no stored field {field}')
+        stored.append(typing.cast(typing.Any, reader).__get__(value))
 
-    return [getattr(value, field) for _, field in fields]
+    return stored
+
+
+def _found(namespaces: list[typing.Any], name: str) -> object:
+    """Return the first entry ``name`` of the namespaces, or ``None``.
+
+    The namespaces hold exact ``str`` keys only, so a lookup compares
+    nothing of the caller.
+    """
+    for namespace in namespaces:
+        if name in namespace:
+            return namespace[name]
+
+    return None
+
+
+def _reads_stored(entry: object) -> bool:
+    """Tell whether a namespace entry is a C getter or a slot."""
+    return (
+        type(entry) is types.GetSetDescriptorType
+        or type(entry) is types.MemberDescriptorType
+    )
 
 
 def _numbers(fields: list[typing.Any]) -> list[str]:
@@ -903,18 +980,16 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
     ``repr`` does, without calling it: on PyPy that ``repr`` writes the name
     and the offset with their own ``repr``. Any other ``tzinfo`` is
     labelled by its type. A name or a class name longer than ``room`` is
-    not written.
+    not written. The class is read from the module, so only its namespace
+    is asked, never its attributes (review PR85-R15-LABEL-CLASS-TRUST).
     """
     zone: typing.Any = module.timezone
-    if tzinfo is zone.utc:
+    if tzinfo is _class_entry(zone, 'utc'):
         return 'datetime.timezone.utc'
     if type(tzinfo) is not zone:
         return _type_label_within(tzinfo, room)
 
-    # The arguments that the timezone was made with: its offset, and its
-    # name if it was given one.
-    made_with: typing.Any = module.timezone.__getinitargs__
-    arguments: tuple[typing.Any, ...] = made_with(tzinfo)
+    arguments: tuple[typing.Any, ...] = _made_with(tzinfo, zone)
     offset: typing.Any = arguments[0]
     written: list[str] = [
         _scalar(offset, _MRO.__get__(type(offset)), room)
@@ -930,6 +1005,23 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
         written.append(str.__repr__(str.__add__(name, '')))
 
     return f'datetime.timezone({", ".join(written)})'
+
+
+def _made_with(tzinfo: object, zone: type) -> tuple[typing.Any, ...]:
+    """Return the offset of a timezone, and its name if it was given one.
+
+    The C ``timezone`` tells them with its method ``__getinitargs__``. The
+    pure Python one keeps them in slots, and a name of ``None`` means none
+    was given. Anything else, such as a method of Python of a class the
+    caller put in the module, raises ``TypeError``.
+    """
+    made_with: object = _class_entry(zone, '__getinitargs__')
+    if _C_METHODS and type(made_with) is types.MethodDescriptorType:
+        return typing.cast(_ArgumentsReader, made_with)(tzinfo)
+
+    offset: object = _field_reader(zone, '_offset').__get__(tzinfo)
+    name: object = _field_reader(zone, '_name').__get__(tzinfo)
+    return (offset,) if name is None else (offset, name)
 
 
 def _write_date(

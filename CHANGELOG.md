@@ -153,7 +153,10 @@
   `__getattr__` of its metaclass is not called either. A namespace is read
   key by key and only keys of the exact type `str` count, so a key of a
   `str` subclass with the hash of a name is never asked to compare itself
-  with it. In 4.2.2 an error of
+  with it. A class that was put in `decimal` or `datetime` in place of the
+  class of the library is read only through the getters of a class
+  written in C and through slots, never through a property or a method of
+  Python. In 4.2.2 an error of
   the `__repr__` of the value took the place of the error being reported.
   `to_int('abc', regexp=spam)` for an object `spam` whose `__repr__` raises
   now raises `TypeError: unknown argument for regexp parameter:
