@@ -68,11 +68,6 @@ _ArgumentsReader: typing.TypeAlias = typing.Callable[
     [object], tuple[typing.Any, ...]
 ]
 
-#: Whether the methods of classes written in C have types of their own. On
-#: PyPy they are functions, as the methods of classes of Python are, so
-#: there their type cannot tell that a method runs no code of Python.
-_C_METHODS: bool = not isinstance(vars(object)['__init__'], types.FunctionType)
-
 #: The containers that are labelled item by item, with their brackets.
 _BRACKETS: tuple[tuple[type, str, str], ...] = (
     (list, '[', ']'),
@@ -629,11 +624,8 @@ def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
         fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
         return 0 if fields is None else str.__len__(fields[1])
 
-    sizer: object = _class_entry(decimal_class, '__sizeof__')
-    if type(sizer) is not types.MethodDescriptorType:
-        return 0
-
-    size: int = typing.cast(typing.Any, sizer)(value)
+    sizer: typing.Any = _NAMESPACE.__get__(decimal_class)['__sizeof__']
+    size: int = sizer(value)
     # ``object.__sizeof__`` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _WORD[0]
     if words <= _LEAST_WORDS:
@@ -730,7 +722,7 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     (HOST-R13-CLASSES A).
     """
     if _c_decimal(decimal_class):
-        writer: typing.Any = _class_entry(decimal_class, '__str__')
+        writer: typing.Any = _NAMESPACE.__get__(decimal_class)['__str__']
         return str.__str__(writer(value))
 
     fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
@@ -753,13 +745,16 @@ _SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
 def _c_decimal(decimal_class: type) -> bool:
     """Tell whether the ``Decimal`` of ``decimal`` is the one written in C.
 
-    Its ``__str__`` is then a slot wrapper, which runs the C code of the
-    class. PyPy has only the pure Python ``decimal``. The ``__str__`` of
-    the pure Python ``decimal``, or of a class the caller put in the module
-    (review PR85-R15-LABEL-CLASS-TRUST), is never called.
+    That is the ``Decimal`` of the C module ``_decimal`` itself, told by
+    identity. Its ``__str__`` and ``__sizeof__`` run the C code of the
+    class, which reads the stored digits, and refuse a value of another
+    class. The type of a method tells nothing of where it comes from: a
+    class the caller put in the module can take the slot wrapper
+    ``object.__str__``, which calls the ``__repr__`` of the value (review
+    CVF-R20-01). Such a class, and the pure Python ``decimal`` of PyPy,
+    is read through its slots or labelled by its type.
     """
-    writer: object = _class_entry(decimal_class, '__str__')
-    return _C_METHODS and type(writer) is types.WrapperDescriptorType
+    return decimal_class is _loaded('_decimal', 'Decimal')
 
 
 def _decimal_fields(
@@ -1043,13 +1038,16 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
 def _made_with(tzinfo: object, zone: type) -> tuple[typing.Any, ...]:
     """Return the offset of a timezone, and its name if it was given one.
 
-    The C ``timezone`` tells them with its method ``__getinitargs__``. The
-    pure Python one keeps them in slots, and a name of ``None`` means none
-    was given. Anything else, such as a method of Python of a class the
-    caller put in the module, raises ``TypeError``.
+    The ``timezone`` of the C module ``_datetime``, told by identity,
+    tells them with its method ``__getinitargs__``. The pure Python one
+    keeps them in slots, and a name of ``None`` means none was given.
+    Anything else, such as a method of a class the caller put in the
+    module, raises ``TypeError``: the type of a method tells nothing of
+    where it comes from, and a method of ``object`` that a class takes
+    over can call code of the class (review CVF-R20-01).
     """
-    made_with: object = _class_entry(zone, '__getinitargs__')
-    if _C_METHODS and type(made_with) is types.MethodDescriptorType:
+    if zone is _loaded('_datetime', 'timezone'):
+        made_with: object = _NAMESPACE.__get__(zone)['__getinitargs__']
         return typing.cast(_ArgumentsReader, made_with)(tzinfo)
 
     offset: object = _field_reader(zone, '_offset').__get__(tzinfo)

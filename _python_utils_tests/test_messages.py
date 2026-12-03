@@ -1340,20 +1340,22 @@ def test_label_with_a_timezone_class_put_in_the_module(
     assert calls == []
 
 
-@pytest.mark.parametrize('copied', [True, False])
+@pytest.mark.parametrize('writer', ['python', 'c copy', 'object'])
 def test_label_with_a_decimal_class_put_in_the_module(
-    monkeypatch: pytest.MonkeyPatch, copied: bool
+    monkeypatch: pytest.MonkeyPatch, writer: str
 ) -> None:
     """Read a Decimal class of the module only through C code or slots.
 
     A subclass put in place of ``decimal.Decimal`` with a ``__str__`` of
     Python had its ``_sign`` property read as the slot of a pure Python
-    Decimal (review PR85-R15-LABEL-CLASS-TRUST). Only a slot is read now,
-    and only a ``__str__`` and ``__sizeof__`` of the C class are called. A
-    class that copies the ``__str__`` of the C class is written with it,
-    without its own ``__sizeof__``. PyPy has no C ``decimal``, so there
-    both are labelled by their type, and the pure Python Decimal writes its
-    slots when it is made, so the class there has no properties for them.
+    Decimal (review PR85-R15-LABEL-CLASS-TRUST). Its ``__str__`` was
+    called when it was a slot wrapper, also ``object.__str__``, which calls
+    the ``__repr__`` of the value (review CVF-R20-01). Only the ``Decimal``
+    of the C module itself is written by its own ``__str__`` now, told by
+    identity, so a class that copies a method is labelled by its type and
+    no method of it is called. PyPy has no C ``decimal``, and the pure
+    Python Decimal writes its slots when it is made, so the class there has
+    no properties for them.
     """
     calls: _Calls = []
     real: type = decimal.Decimal
@@ -1366,8 +1368,18 @@ def test_label_with_a_decimal_class_put_in_the_module(
         calls.append('__sizeof__')
         raise RuntimeError('__sizeof__ was called')
 
+    def represented(self: object) -> str:
+        calls.append('__repr__')
+        raise RuntimeError('__repr__ was called')
+
+    writers: dict[str, object] = {
+        'python': written,
+        'c copy': vars(real)['__str__'],
+        'object': vars(object)['__str__'],
+    }
     namespace: dict[str, object] = {
-        '__str__': vars(real)['__str__'] if copied else written,
+        '__str__': writers[writer],
+        '__repr__': represented,
         '__sizeof__': size,
     }
     if not _PURE_DECIMAL:
@@ -1376,11 +1388,43 @@ def test_label_with_a_decimal_class_put_in_the_module(
     placed: typing.Any = type('Placed', (real,), namespace)
     value: object = placed('1.5')
     monkeypatch.setattr(decimal, 'Decimal', placed)
-    expected: str = (
-        "Decimal('1.5')" if copied and not _PURE_DECIMAL else '<Placed object>'
-    )
-    assert _messages.shown(value) == expected
-    assert _messages.shown([value]) == f'[{expected}]'
+    assert _messages.shown(value) == '<Placed object>'
+    assert _messages.shown([value]) == '[<Placed object>]'
+    assert calls == []
+
+
+def test_label_with_a_timezone_method_of_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call no method that a timezone class took from ``object``.
+
+    ``__getinitargs__`` was called when it was a method of a class written
+    in C. ``object.__dir__`` is one, and it reads ``__dict__`` through the
+    ``__getattribute__`` of the value (review CVF-R20-01). Only the
+    ``timezone`` of the C module itself is asked now, told by identity.
+    """
+    calls: _Calls = []
+
+    class Zone(datetime.tzinfo):
+        utc: typing.ClassVar[object] = None
+        __getinitargs__ = vars(object)['__dir__']
+
+        def utcoffset(self, moment: object) -> datetime.timedelta:
+            return datetime.timedelta(0)
+
+        def dst(self, moment: object) -> None:
+            return None
+
+        def tzname(self, moment: object) -> None:
+            return None
+
+        def __getattribute__(self, name: str) -> typing.Any:
+            calls.append(name)
+            raise RuntimeError(f'{name} was looked up')
+
+    moment: object = datetime.datetime(2020, 1, 2, tzinfo=Zone())
+    monkeypatch.setattr(datetime, 'timezone', Zone)
+    assert _messages.shown(moment) == '<datetime object>'
     assert calls == []
 
 
