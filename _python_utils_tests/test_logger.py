@@ -3150,10 +3150,14 @@ def test_subclass_of_a_class_whose_hook_is_bypassed() -> None:
     """
     app: typing.Any = _without_the_hook((loguru.Logurud,))
     sub: typing.Any = type('Sub', (app, logger_module.Logged), {})
-    assert not isinstance(app.logger, logging.Logger)
-    assert isinstance(sub.logger, logging.Logger)
-    assert backend(app) is loguru.Logurud
-    assert backend(sub) is logger_module.Logged
+    app_logger: object = app.logger
+    sub_logger: object = sub.logger
+    app_backend: type = backend(app)
+    sub_backend: type = backend(sub)
+    assert not isinstance(app_logger, logging.Logger)
+    assert isinstance(sub_logger, logging.Logger)
+    assert app_backend is loguru.Logurud
+    assert sub_backend is logger_module.Logged
 
 
 def test_class_whose_hook_is_bypassed_keeps_its_own_attributes(
@@ -3182,7 +3186,8 @@ def test_class_whose_hook_is_bypassed_keeps_its_own_attributes(
     app.info = assigned
     caplog.set_level(logging.DEBUG, logger='own-logger-of-app')
     app.info('value %s', 1)
-    assert app.logger is own_logger
+    found_logger: object = app.logger
+    assert found_logger is own_logger
     assert calls == [('value %s', 1)]
     assert [record.getMessage() for record in caplog.records] == ['value 1']
     assert caplog.records[0].funcName == 'override'
