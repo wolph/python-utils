@@ -286,11 +286,14 @@
   imported another module. A requested name that only claims `str` as its
   `__class__` is skipped like any other name that is not a string, where
   4.2.2 passed it to `getattr`, which raised `TypeError`. The names of
-  `modules`, `__all__` and `dir()` are copied to their stored text before
-  they are hashed or compared, so `import_global('os', [Name('sep')])`
-  with `class Name(str): __hash__ = None` imports `sep`, where 4.2.2
-  raised `TypeError` from `set(modules)`, and no `__hash__` or `__eq__`
-  of such a name runs (PR85-R10-IMPORT-01). An entry that is no string is
+  `modules` and `__all__` are copied to their stored text before they are
+  hashed or compared, so `import_global('os', [Name('sep')])` with
+  `class Name(str): __hash__ = None` imports `sep`, where 4.2.2 raised
+  `TypeError` from `set(modules)`, and no `__hash__` or `__eq__` of such
+  a name runs (PR85-R10-IMPORT-01). The names that `dir()` lists are
+  compared as in 4.2.2: `dir()` sorts what a `__dir__` of the module
+  returns before `import_global` sees it, so the `__lt__` of a `str`
+  subclass among them runs and its error propagates (PR85-R11-IMPORT-DIR). An entry that is no string is
   hashed and skipped as in 4.2.2, so `import_global('os', ['sep', ['x']])`
   raises the `TypeError` of the list, as it did there. A
   scope that is

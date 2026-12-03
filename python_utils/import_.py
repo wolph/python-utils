@@ -454,7 +454,9 @@ def _listed_names(module: object) -> set[str]:
     ``dir()`` of a plain module without a ``__dir__`` of its own lists the
     keys of its namespace, which are taken as they are, without the sorted
     list that ``dir()`` makes first. That list cost most of the time of an
-    ``import_global`` call. Every other object is asked through ``dir()``.
+    ``import_global`` call. Every other object is asked through ``dir()``,
+    which sorts the names that a ``__dir__`` returns and so compares them,
+    as in 4.2.2 (PR85-R11-IMPORT-DIR).
 
     Args:
         module: The module, or other object, that is imported from.
@@ -473,9 +475,12 @@ def _listed_names(module: object) -> set[str]:
 def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
     """Return the strings among ``names`` as plain ``str``, in a set.
 
-    A ``str`` subclass is copied to its stored text before anything hashes
-    or compares it, so its own ``__hash__`` and ``__eq__`` never run and a
-    subclass without a hash counts like any other name (PR85-R10-IMPORT-01).
+    A ``str`` subclass is copied to its stored text before this function
+    hashes or compares it, so its own ``__hash__`` and ``__eq__`` do not
+    run here and a subclass without a hash counts like any other name
+    (PR85-R10-IMPORT-01). What ``dir()`` lists was sorted by ``dir()``
+    before, which runs the ordering of such a name, as in 4.2.2
+    (PR85-R11-IMPORT-DIR).
     Anything that is no string is hashed and left out, as ``set()`` hashed
     it in 4.2.2, so one without a hash, such as a list, raises
     ``TypeError`` as it did there (IMPORT-NONSTR). When every
@@ -548,7 +553,9 @@ def import_global(  # noqa: C901
             stores, none of its methods is called. The same goes for the
             text of a ``str`` subclass in ``name``, in ``modules`` and in
             the package names of the scope, and a ``dict`` subclass scope
-            is read with the methods of ``dict``.
+            is read with the methods of ``dict``. The names that ``dir()``
+            lists are sorted by ``dir()`` itself first, which compares
+            them, as in 4.2.2.
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
