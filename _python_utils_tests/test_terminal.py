@@ -531,6 +531,46 @@ def test_controlling_terminal(fake: FakeTerminal) -> None:
     assert fake.descriptors == {}
 
 
+@pytest.mark.parametrize('close_fails', [False, True], ids=str)
+def test_controlling_terminal_is_closed_on_an_interrupt(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, close_fails: bool
+) -> None:
+    """Close the controlling terminal when its ioctl is interrupted.
+
+    A ``KeyboardInterrupt`` from the window size ioctl went past the
+    handlers for ``Exception`` and skipped ``os.close``, in 4.2.2 as well,
+    so an application that catches the interrupt kept the descriptor
+    (PR85-R14-CONTROLLING-FD). A close that fails then does not replace
+    the interrupt.
+    """
+    fake.controlling = (50, 132)
+    real_ioctl: collections.abc.Callable[[int, int, bytes], bytes] = fake.ioctl
+    real_close: collections.abc.Callable[[int], None] = os.close
+    closes: list[int] = []
+
+    def interrupted_ioctl(fd: int, request: int, arg: bytes) -> bytes:
+        """Interrupt the ioctl of the controlling terminal only."""
+        if fd == CONTROLLING_FD:
+            raise KeyboardInterrupt
+        return real_ioctl(fd, request, arg)
+
+    def failing_close(fd: int) -> None:
+        """Close as the fixture does, then fail for the terminal."""
+        real_close(fd)
+        if fd == CONTROLLING_FD:
+            closes.append(fd)
+            if close_fails:
+                raise OSError(9, 'Bad file descriptor')
+
+    monkeypatch.setitem(vars(sys.modules['fcntl']), 'ioctl', interrupted_ioctl)
+    monkeypatch.setattr(os, 'close', failing_close)
+    with pytest.raises(KeyboardInterrupt):
+        terminal.get_terminal_size()
+
+    assert closes == [CONTROLLING_FD]
+    assert CONTROLLING_FD not in fake.descriptors
+
+
 def test_no_terminal_gives_the_default(fake: FakeTerminal) -> None:
     """Keep the default size without a terminal, and leave ``tput`` alone.
 

@@ -1246,7 +1246,16 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
     if size is None:
         with contextlib.suppress(Exception):
             fd = os.open(os.ctermid(), os.O_RDONLY)
-            size = ioctl_gwinsz(fd)
+            try:
+                size = ioctl_gwinsz(fd)
+            except BaseException:
+                # An interrupt from the ioctl passes the handlers for
+                # `Exception`, so the descriptor is closed here, and a
+                # close that fails does not replace the interrupt
+                # (PR85-R14-CONTROLLING-FD).
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                raise
             os.close(fd)
     if size is None:
         try:

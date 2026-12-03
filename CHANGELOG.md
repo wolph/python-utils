@@ -1202,7 +1202,10 @@
   `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2
   returned the default `(79, 24)` and the result is `(131, 50)` now: the
   real size minus one column, as for a terminal on standard output. When
-  no stream is a terminal, the controlling terminal is measured. The
+  no stream is a terminal, the controlling terminal is measured, and its
+  descriptor is closed again when its window size ioctl is interrupted,
+  by a `KeyboardInterrupt` for one, where 4.2.2 left it open
+  (PR85-R14-CONTROLLING-FD). The
   size that the optional `blessings` library or `tput` reports is
   returned as it is, as in 4.2.2: `blessings` reporting `(100, 40)` gives
   `(100, 40)`, without a column taken off or `COLUMNS` and `LINES` put in
