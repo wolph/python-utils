@@ -251,13 +251,21 @@ def test_label_of_a_fraction_with_a_part_that_is_no_int() -> None:
 
 
 def test_label_of_a_fraction_beyond_the_int_digit_limit() -> None:
-    """Label a Fraction that CPython cannot write by its type (R1)."""
+    """Label a Fraction that CPython cannot write as 4.2.2 did (R1)."""
     value: fractions.Fraction = fractions.Fraction(10**5000, 3)
     with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
         expected: str = (
-            '<Fraction object>' if limited else f'Fraction({10**5000}, 3)'
+            '<Fraction with too many digits to show>'
+            if limited
+            else f'Fraction({10**5000}, 3)'
         )
         assert _messages.shown(value) == expected
+        expected_number: str = (
+            '<Fraction with too many digits to show>'
+            if limited
+            else f'{10**5000}/3'
+        )
+        assert _messages.shown_number(value) == expected_number
 
 
 @pytest.mark.parametrize(

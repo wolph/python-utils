@@ -1628,7 +1628,7 @@ def test_remap_exact_bounds_decide_an_empty_range(
 _HUGE: str = f'<int of {(10**5000).bit_length()} bits>'
 #: A Fraction is written from its numerator and denominator, and one that
 #: CPython cannot write is labelled by its type (R9-ERROR-01).
-_HUGE_FRACTION: str = '<Fraction object>'
+_HUGE_FRACTION: str = '<Fraction with too many digits to show>'
 
 
 @pytest.fixture(params=int_digits.LIMITS, ids=int_digits.LIMIT_IDS)

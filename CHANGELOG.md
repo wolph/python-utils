@@ -144,7 +144,8 @@
   <Spam object>`, and an int subclass is written with `int.__repr__`. An int
   that CPython refuses to write, one of more than
   `sys.get_int_max_str_digits()` digits, is described by its size, and a
-  `fractions.Fraction` with such a part by its type.
+  `fractions.Fraction` with such a part as
+  `<Fraction with too many digits to show>`, as in 4.2.2.
   `remap(1, 10**5000, 10**5000, 0, 1)` raised the `ValueError` about the
   limit in 4.2.2 and now raises
   `ValueError: Input range (<int of 16610 bits> to <int of 16610 bits>) is
