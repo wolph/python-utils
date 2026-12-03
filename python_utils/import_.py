@@ -220,7 +220,10 @@ class _SpecView:
     parent that changed or failed on that read would make the import
     disagree with the lookup in ``sys.modules``. The import system still
     finds a difference that was there, and warns about it as it does for
-    the scope itself. The view is not the spec itself, so an identity,
+    the scope itself. ``parent`` is the object that was read, so the
+    import system compares a ``str`` subclass parent through its own
+    ``__eq__`` or ``__ne__``, as in 4.2.2 (PR85-R11-IMPORT-PARENT). The
+    view is not the spec itself, so an identity,
     ``isinstance`` or equality check against the real spec does not hold
     for it.
     """
@@ -553,7 +556,10 @@ def import_global(  # noqa: C901
             stores, none of its methods is called. The same goes for the
             text of a ``str`` subclass in ``name``, in ``modules`` and in
             the package names of the scope, and a ``dict`` subclass scope
-            is read with the methods of ``dict``. The names that ``dir()``
+            is read with the methods of ``dict``. The import system still
+            compares ``__package__`` with a ``__spec__.parent`` of a ``str``
+            subclass through the comparison of that subclass, as in
+            4.2.2. The names that ``dir()``
             lists are sorted by ``dir()`` itself first, which compares
             them, as in 4.2.2.
 
