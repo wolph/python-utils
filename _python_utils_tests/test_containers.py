@@ -9900,3 +9900,43 @@ def test_label_shows_a_python_decimal_with_a_hooked_field_by_type(
     plain: object = pydecimal.Decimal((0, (1,), 0))
 
     assert [label(plain), text(plain)] == ["Decimal('1')", '1']
+
+
+def init_clearing_then_appending(self: list[typing.Any]) -> None:
+    """Empty the list with ``list.__init__``, then append 1."""
+    LIST_BASE.__init__(self)
+    self.append(1)
+
+
+def init_appending(self: list[typing.Any]) -> None:
+    """Append 1 to the items the list keeps."""
+    self.append(1)
+
+
+@pytest.mark.parametrize(
+    ('init', 'kept'),
+    [(init_clearing_then_appending, [1]), (init_appending, [1, 2])],
+    ids=['clears', 'keeps'],
+)
+def test_unique_list_init_through_a_base_asks_the_stored_items(
+    init: collections.abc.Callable[[list[typing.Any]], None],
+    kept: list[int],
+) -> None:
+    """Let the writes of a base ``__init__`` ask the list as it is."""
+    # A base that empties the list and then appends 1 had its append
+    # ignored on a second `__init__`, because the membership still held
+    # 1, and the list stayed empty. 4.2.2 started from an empty membership
+    # and kept `[1]` (CONT-R12-02). A base that keeps the items still
+    # finds the 1 it stored.
+    base: type[list[typing.Any]] = type(
+        'InitBase', (list,), {'__init__': init}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'InitBaseList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind()
+    values.append(2)
+    kind.__init__(values)
+
+    assert list(values) == kept
+    assert_membership_follows(values)
