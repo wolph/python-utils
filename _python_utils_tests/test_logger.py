@@ -4131,7 +4131,11 @@ def test_copied_log_descriptor_calls_its_methods_as_python_does(
     mid: typing.Any = type('Mid', (logger_module.Logged,), {'info': kind()})
     # Built by `type`, as the type checkers reject the mixed bases.
     both: object = type('Both', (loguru.Logurud, mid), {})()
-    assert _uses_of(both) == _uses_of(plain)
+    # Bound first, as the uses assign and delete
+    # (PR85-R24-DESCRIPTOR-ASSERT-OPERATIONS).
+    used: list[object] = _uses_of(both)
+    expected: list[object] = _uses_of(plain)
+    assert used == expected
 
 
 _refused: list[str] = []
