@@ -9716,6 +9716,60 @@ def test_unique_list_sort_passes_the_given_arguments_to_a_base() -> None:
     assert_membership_follows(values)
 
 
+def sort_descending(
+    self: list[typing.Any], descending: bool = False, **extra: typing.Any
+) -> None:
+    """Sort with a positional argument and record the extra keywords."""
+    SORT_CALLS.append(dict(extra))
+    LIST_BASE.sort(self, reverse=descending)
+
+
+#: A list base whose ``sort`` takes a positional argument of its own.
+DescendingSort: type[list[typing.Any]] = type(
+    'DescendingSort', (list,), {'sort': sort_descending}
+)
+
+
+def test_unique_list_sort_passes_positional_arguments_to_a_base() -> None:
+    """Hand a list base a positional argument and a keyword of its own."""
+    # The keyword-only signature refused both before the base ran, where
+    # 4.2.2, which had no `sort`, called the base (CONT-R13-02).
+    descending: type[containers.UniqueList[int]] = type(
+        'DescendingSortList', (containers.UniqueList, DescendingSort), {}
+    )
+    values: containers.UniqueList[int] = descending(2, 3, 1)
+    SORT_CALLS.clear()
+    values.sort(True)
+    assert list(values) == [3, 2, 1]
+
+    values.sort(descending=False)
+    assert list(values) == [1, 2, 3]
+
+    values.sort(True, removal=True)
+    assert list(values) == [3, 2, 1]
+    assert SORT_CALLS == [{}, {}, {'removal': True}]
+    assert_membership_follows(values)
+
+
+@pytest.mark.parametrize(
+    ('args', 'kwargs'),
+    [((True,), {}), ((), {'descending': True}), ((None,), {'key': abs})],
+)
+def test_unique_list_sort_refuses_what_a_list_refuses(
+    args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
+) -> None:
+    """Refuse a positional argument or keyword as ``list.sort`` does."""
+    values: containers.UniqueList[int] = containers.UniqueList(2, 3, 1)
+    with pytest.raises(TypeError) as expected:
+        LIST_BASE.sort([2, 3, 1], *args, **kwargs)
+    with pytest.raises(TypeError) as raised:
+        values.sort(*args, **kwargs)
+
+    assert str(raised.value) == str(expected.value)
+    assert list(values) == [2, 3, 1]
+    assert_membership_follows(values)
+
+
 def test_unique_list_sort_shows_the_defaults_of_a_list() -> None:
     """Show the defaults of ``list.sort`` in the signature."""
     parameters: collections.abc.Mapping[str, inspect.Parameter] = (
