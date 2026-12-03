@@ -11,6 +11,8 @@ import datetime
 import decimal
 import fractions
 import functools
+import importlib
+import importlib.util
 import itertools
 import operator
 import pickle
@@ -8803,3 +8805,64 @@ def test_sliceable_deque_subscription_writes_the_position_it_names() -> None:
     assert list(queue) == [10, 99]
     del queue[1]
     assert list(queue) == [10]
+
+
+def python_datetime(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """Return the datetime module written in Python, as PyPy has it.
+
+    It is put in the place of `datetime` in `sys.modules`, where the label
+    finds the classes it writes from their fields.
+    """
+    module: types.ModuleType
+    if isinstance(vars(datetime.date)['year'], property):
+        # PyPy, whose datetime module is written in Python.
+        module = datetime
+    elif importlib.util.find_spec('_pydatetime') is not None:
+        module = importlib.import_module('_pydatetime')
+    else:
+        # Python 3.10 and 3.11 keep the Python version in `datetime.py`,
+        # which takes the C version from `_datetime` when it can.
+        spec: typing.Any = importlib.util.find_spec('datetime')
+        module = importlib.util.module_from_spec(spec)
+        with monkeypatch.context() as patch:
+            patch.setitem(sys.modules, '_datetime', None)
+            spec.loader.exec_module(module)
+
+    monkeypatch.setitem(sys.modules, 'datetime', module)
+    return module
+
+
+def test_label_reads_a_stored_fold_without_its_hooks(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read a fold of an int subclass without asking it (CONT-R10-06)."""
+    # The datetime classes written in Python store the `fold` they were
+    # given, an int subclass included, where the C classes store 0 or 1.
+    module: types.ModuleType = python_datetime(monkeypatch)
+
+    def truth(self: int) -> bool:
+        """Record the truth test once armed and raise."""
+        if calls.armed:
+            calls.names.append('__bool__')
+            raise RuntimeError('hook __bool__ was called')
+        return True
+
+    fold: object = hostile(int, calls, 'Fold', __bool__=truth)(1)
+    moment: object = module.time(1, 2, fold=fold)
+    stamp: object = module.datetime(2000, 1, 2, 3, 4, 5, fold=fold)
+    calls.armed = True
+
+    assert label(moment) == 'datetime.time(1, 2, fold=1)'
+    assert label(stamp) == 'datetime.datetime(2000, 1, 2, 3, 4, 5, fold=1)'
+    assert calls.names == []
+
+
+def test_label_shows_a_fold_that_is_no_int_by_its_type(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show a time by its type when its stored fold is not an int."""
+    # 1.0 is equal to 1, which is all the Python version checks.
+    module: types.ModuleType = python_datetime(monkeypatch)
+    moment: object = module.time(1, 2, fold=1.0)
+
+    assert label(moment) == '<time object>'

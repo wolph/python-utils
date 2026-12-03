@@ -366,6 +366,24 @@ def _datetime_field(base: type, value: object, name: str) -> object:
     return _datetime_descriptor(base, name).__get__(value, base)
 
 
+def _nonzero(value: object) -> bool:
+    """
+    Tells whether a stored field of a `datetime` value is not 0.
+
+    The classes written in Python, which PyPy uses, store the `fold` they
+    were given, an `int` subclass with a `__bool__` of its own included.
+    `int.__bool__` reads the stored value and asks no subclass.
+
+    Raises:
+        TypeError: When the field is not an `int`, as a `fold` of `1.0`
+            is not. The value is then shown by its type.
+    """
+    if _is_integer(value):
+        return int.__bool__(value)
+
+    raise TypeError('a datetime field that is not an int')
+
+
 def _numbers(values: list[object]) -> str:
     """Returns ints as `int.__repr__` writes them, separated by commas."""
     return ', '.join(_int_text(typing.cast(int, item)) for item in values)
@@ -415,16 +433,16 @@ def _time_fields(
         _datetime_field(base, value, 'hour'),
         _datetime_field(base, value, 'minute'),
     ]
-    if microsecond:
+    if _nonzero(microsecond):
         fields += [second, microsecond]
-    elif second:
+    elif _nonzero(second):
         fields.append(second)
 
     keywords: list[str] = []
     tzinfo: object = _datetime_field(base, value, 'tzinfo')
     if tzinfo is not None:
         keywords.append(f', tzinfo={_tzinfo_text(tzinfo)}')
-    if _datetime_field(base, value, 'fold'):
+    if _nonzero(_datetime_field(base, value, 'fold')):
         keywords.insert(0 if fold_first else len(keywords), ', fold=1')
 
     return fields, ''.join(keywords)
@@ -435,7 +453,7 @@ def _timedelta_arguments(base: type, value: object) -> str:
     arguments: list[str] = []
     for name in ('days', 'seconds', 'microseconds'):
         amount: object = _datetime_field(base, value, name)
-        if amount:
+        if _nonzero(amount):
             arguments.append(f'{name}={_numbers([amount])}')
 
     return ', '.join(arguments) or '0'
