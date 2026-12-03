@@ -2816,17 +2816,25 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             bool: True if the cast key is in the dictionary. False as well
                 for a key that the key cast rejects.
         """
-        kind: type = type(key)
-        if (
-            (kind is int or kind is str)
-            and kind is self._key_cast
-            and type(self) is LazyCastedDict
-        ):
-            # `int` and `str` return an equal key of the same hash for a
-            # key of their own exact type, so the cast is not called, and
-            # `super()` would reach the method of `dict` itself.
-            found: bool = _DICT_CONTAINS(self, key)
-            return found
+        if type(self) is LazyCastedDict:
+            # `super()` would reach the method of `dict` itself, so the key
+            # is cast here as `_cast_lookup_key` does and looked up in
+            # `dict` directly. `int` and `str` return an equal key of the
+            # same hash for a key of their own exact type, so the cast is
+            # not called for one.
+            cast: typing.Any = self._key_cast
+            kind: type = type(key)
+            if cast is None or (kind is cast and (kind is int or kind is str)):
+                found: bool = _DICT_CONTAINS(self, key)
+                return found
+
+            try:
+                key = cast(key)
+            except (TypeError, ValueError, ArithmeticError):
+                return False
+
+            cast_found: bool = _DICT_CONTAINS(self, key)
+            return cast_found
 
         lookup: typing.Any = self._cast_lookup_key(key)
         return lookup is not _MISSING and super().__contains__(lookup)
