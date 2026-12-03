@@ -1480,6 +1480,58 @@ def test_label_with_an_object_put_in_sys_modules(
     assert calls == []
 
 
+class _Opaque:
+    """A value of a class that no label knows."""
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone.utc),
+        datetime.timedelta(1),
+        _Opaque(),
+    ],
+    ids=['datetime', 'timedelta', 'opaque'],
+)
+@pytest.mark.parametrize(
+    'kind', [types.ModuleType, _RecordingModule, _RecordingObject, 'copy']
+)
+def test_label_with_an_object_put_in_sys_modules_for_datetime(
+    monkeypatch: pytest.MonkeyPatch, kind: object, value: object
+) -> None:
+    """Read the ``datetime`` classes only from an exact module (CVF-R21-02).
+
+    The classes of ``datetime`` were read with ``getattr`` on whatever
+    ``sys.modules`` held, for a datetime and for any value no other label
+    knows, which ran a ``__getattribute__`` of the object or a
+    ``__getattr__`` of a module subclass. They are read through the
+    namespace of an exact module now, so an exact module that holds them
+    writes the value as before and anything else gives a type label.
+    """
+    written: str = _messages.shown(value)
+    replacement: object
+    calls: _Calls = []
+    if kind == 'copy':
+        replacement = types.ModuleType('datetime')
+        vars(replacement).update(vars(datetime))
+    elif kind is _RecordingObject:
+        calls = _RecordingObject.calls
+        replacement = _RecordingObject()
+    else:
+        calls = vars(typing.cast(type, kind)).get('calls', [])
+        replacement = typing.cast(type, kind)('datetime')
+    calls.clear()
+    monkeypatch.setitem(sys.modules, 'datetime', replacement)
+    expected: str = (
+        written
+        if kind == 'copy' or type(value) is _Opaque
+        else f'<{type(value).__name__} object>'
+    )
+    label: str = _messages.shown(value)
+    assert label == expected
+    assert calls == []
+
+
 def test_label_with_a_timezone_method_of_object(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

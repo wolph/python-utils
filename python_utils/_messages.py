@@ -380,13 +380,10 @@ def _loaded(module: str, name: str) -> type | None:
     object or the ``__getattr__`` of a module subclass, and a lookup the
     ``__eq__`` of a key of a ``str`` subclass (lead review of CVF-R20-01).
     """
-    found_module: object = sys.modules.get(module)
-    if type(found_module) is not types.ModuleType:
+    namespace: dict[object, object] | None = _module_namespace(module)
+    if namespace is None:
         return None
 
-    namespace: dict[object, object] = types.ModuleType.__getattribute__(
-        found_module, '__dict__'
-    )
     key: object
     value: object
     for key, value in namespace.items():
@@ -398,6 +395,45 @@ def _loaded(module: str, name: str) -> type | None:
             )
 
     return None
+
+
+def _loaded_classes(
+    module: str, names: frozenset[str]
+) -> dict[str, type] | None:
+    """Return the classes ``names`` of a loaded module, read as ``_loaded``.
+
+    The namespace is read once, and ``None`` means that the module is not
+    loaded, is no exact module, or lacks one of the classes (review
+    CVF-R21-02).
+    """
+    namespace: dict[object, object] | None = _module_namespace(module)
+    if namespace is None:
+        return None
+
+    classes: dict[str, type] = {}
+    key: object
+    value: object
+    for key, value in namespace.items():
+        if type(key) is str and key in names and issubclass(type(value), type):
+            classes[key] = typing.cast(type, value)
+
+    return classes if len(classes) == len(names) else None
+
+
+def _module_namespace(module: str) -> dict[object, object] | None:
+    """Return the namespace of a loaded exact module, or ``None``.
+
+    A program can put any object in ``sys.modules``, so only an exact
+    ``types.ModuleType`` is read, through the getter of ``ModuleType``.
+    """
+    found_module: object = sys.modules.get(module)
+    if type(found_module) is not types.ModuleType:
+        return None
+
+    return typing.cast(
+        'dict[object, object]',
+        types.ModuleType.__getattribute__(found_module, '__dict__'),
+    )
 
 
 def _brackets(mro: tuple[type, ...]) -> tuple[type, str, str] | None:
@@ -709,11 +745,13 @@ def _library(
 
         return f'{type_name(value)}({parts[0]}, {parts[1]})'
 
-    module: typing.Any = sys.modules.get('datetime')
-    if module is None:
+    classes: dict[str, type] | None = _loaded_classes(
+        'datetime', _DATETIME_CLASSES
+    )
+    if classes is None:
         return None
 
-    return _datetime(value, mro, module, room)
+    return _datetime(value, mro, classes, room)
 
 
 def _decimal_text(value: typing.Any, decimal_class: type) -> str:
@@ -901,8 +939,18 @@ def _too_many_digits(value: object) -> str:
     return f'<{type_name(value)} with too many digits to show>'
 
 
+#: The classes of ``datetime`` that a label reads, all from the namespace
+#: of the module (review CVF-R21-02).
+_DATETIME_CLASSES: frozenset[str] = frozenset(
+    ('datetime', 'date', 'time', 'timedelta', 'timezone')
+)
+
+
 def _datetime(
-    value: typing.Any, mro: tuple[type, ...], module: typing.Any, room: int
+    value: typing.Any,
+    mro: tuple[type, ...],
+    classes: dict[str, type],
+    room: int,
 ) -> str | None:
     """Label a date, time, datetime or timedelta, or return ``None``."""
     fields: tuple[str, ...]
@@ -912,19 +960,19 @@ def _datetime(
         ('time', _TIME_FIELDS),
         ('timedelta', _DELTA_FIELDS),
     ):
-        kind: type = getattr(module, name)
+        kind: type = classes[name]
         if _has(mro, kind):
-            stored: list[typing.Any] = _fields(value, kind, fields, module)
+            stored: list[typing.Any] = _fields(value, kind, fields, classes)
             prefix: str = f'datetime.{name}'
             if type(value) is not kind:
                 _fit(_name_length(value), room)
                 prefix = type_name(value)
-            return _DATETIME_WRITERS[name](prefix, stored, module, room)
+            return _DATETIME_WRITERS[name](prefix, stored, classes, room)
 
     return None
 
 
-def _reads_stored_fields(module: typing.Any) -> bool:
+def _reads_stored_fields(classes: dict[str, type]) -> bool:
     """Tell whether the fields of the datetime classes are C descriptors.
 
     The C module of CPython reads the stored fields. The pure Python module
@@ -934,14 +982,14 @@ def _reads_stored_fields(module: typing.Any) -> bool:
     nor anything else of a class the caller put in the module is asked
     (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    return _reads_stored(_class_entry(module.date, 'year'))
+    return _reads_stored(_class_entry(classes['date'], 'year'))
 
 
 def _fields(
     value: typing.Any,
     kind: type,
     fields: tuple[str, ...],
-    module: typing.Any,
+    classes: dict[str, type],
 ) -> list[typing.Any]:
     """Read the fields of a datetime value without its own lookup.
 
@@ -1011,7 +1059,9 @@ def _clock(numbers: list[str]) -> list[str]:
     return [hour, minute]
 
 
-def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
+def _keywords(
+    tzinfo: object, fold: str, classes: dict[str, type], room: int
+) -> str:
     """Write the ``fold`` and ``tzinfo`` keywords in the order of ``repr``.
 
     The C module writes ``fold`` first, the pure Python module ``tzinfo``.
@@ -1020,8 +1070,8 @@ def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
     if fold != '0':
         words.append(f'fold={fold}')
     if tzinfo is not None:
-        zone: str = f'tzinfo={_tzinfo(tzinfo, module, room)}'
-        if _reads_stored_fields(module):
+        zone: str = f'tzinfo={_tzinfo(tzinfo, classes, room)}'
+        if _reads_stored_fields(classes):
             words.append(zone)
         else:
             words.insert(0, zone)
@@ -1029,7 +1079,7 @@ def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
     return ''.join(f', {word}' for word in words)
 
 
-def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
+def _tzinfo(tzinfo: object, classes: dict[str, type], room: int) -> str:
     """Label a ``tzinfo`` without asking it anything.
 
     ``datetime.timezone.utc`` and other exact ``datetime.timezone`` objects
@@ -1040,7 +1090,7 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
     not written. The class is read from the module, so only its namespace
     is asked, never its attributes (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    zone: typing.Any = module.timezone
+    zone: typing.Any = classes['timezone']
     if tzinfo is _class_entry(zone, 'utc'):
         return 'datetime.timezone.utc'
     if type(tzinfo) is not zone:
@@ -1050,7 +1100,7 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
     offset: typing.Any = arguments[0]
     written: list[str] = [
         _scalar(offset, _MRO.__get__(type(offset)), room)
-        if type(offset) is module.timedelta
+        if type(offset) is classes['timedelta']
         else _type_label_within(offset, room)
     ]
     if len(arguments) > 1:
@@ -1085,14 +1135,14 @@ def _made_with(tzinfo: object, zone: type) -> tuple[typing.Any, ...]:
 
 
 def _write_date(
-    prefix: str, stored: list[typing.Any], module: object, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a date as its ``repr`` does."""
     return f'{prefix}({", ".join(_numbers(stored))})'
 
 
 def _write_datetime(
-    prefix: str, stored: list[typing.Any], module: typing.Any, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a datetime as its ``repr`` does.
 
@@ -1102,21 +1152,25 @@ def _write_datetime(
     """
     numbers: list[str] = _numbers(stored[:7])
     written: list[str] = numbers[:3] + _clock(numbers[3:])
-    keywords: str = _keywords(stored[7], int.__repr__(stored[8]), module, room)
+    keywords: str = _keywords(
+        stored[7], int.__repr__(stored[8]), classes, room
+    )
     return f'{prefix}({", ".join(written)}{keywords})'
 
 
 def _write_time(
-    prefix: str, stored: list[typing.Any], module: typing.Any, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a time as its ``repr`` does, with the fold as a datetime."""
     written: list[str] = _clock(_numbers(stored[:4]))
-    keywords: str = _keywords(stored[4], int.__repr__(stored[5]), module, room)
+    keywords: str = _keywords(
+        stored[4], int.__repr__(stored[5]), classes, room
+    )
     return f'{prefix}({", ".join(written)}{keywords})'
 
 
 def _write_timedelta(
-    prefix: str, stored: list[typing.Any], module: object, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a timedelta as its ``repr`` does, ``0`` for a zero one."""
     words: list[str] = [
@@ -1131,7 +1185,8 @@ def _write_timedelta(
 
 #: The writer of every datetime class, by its name in ``datetime``.
 _DATETIME_WRITERS: dict[
-    str, typing.Callable[[str, list[typing.Any], typing.Any, int], str]
+    str,
+    typing.Callable[[str, list[typing.Any], dict[str, type], int], str],
 ] = {
     'date': _write_date,
     'datetime': _write_datetime,
