@@ -10,7 +10,7 @@ import typing
 
 import pytest
 
-from _python_utils_tests import pretend
+from _python_utils_tests import int_digits, pretend
 from python_utils import _special, types
 
 #: The pure Python ``datetime`` and ``decimal`` of PyPy read the instance,
@@ -141,15 +141,25 @@ def test_describe_decimal_subclass_without_its_hooks() -> None:
     assert _special.describe(HookedDecimal('1.5')) == "Decimal('1.5')"
 
 
+#: More digits than the default int string limit allows.
+TOO_MANY_DIGITS: int = int_digits.DEFAULT_LIMIT + 1
+
+
 def test_describe_int_too_long_to_write_by_its_size() -> None:
-    """Write an int beyond the digit limit by its number of bits."""
+    """Write an int beyond the digit limit by its number of bits.
+
+    The limit is set for the test, so ``PYTHONINTMAXSTRDIGITS=0`` does not
+    turn the assertions off (TIME-R11-04).
+    """
     value: int = 10**5000
 
-    assert _special.describe(value) == '<int of 16610 bits>'
-    assert _special.describe(HookedInt(value)) == '<int of 16610 bits>'
-    assert _special.describe(fractions.Fraction(value, 3)) == (
-        '<Fraction with too many digits to show>'
-    )
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        assert _special.describe(value) == '<int of 16610 bits>'
+        assert _special.describe(HookedInt(value)) == '<int of 16610 bits>'
+        assert _special.describe(fractions.Fraction(value, 3)) == (
+            '<Fraction with too many digits to show>'
+        )
 
 
 def test_describe_other_value_by_its_type() -> None:
@@ -776,14 +786,16 @@ def test_describe_leaves_out_a_long_composite_unwritten(
 
 def test_describe_fraction_with_too_many_digits_as_before() -> None:
     """Write a ``Fraction`` CPython cannot write as 4.2.2 did."""
-    huge: int = 10 ** (sys.get_int_max_str_digits() + 1)
+    huge: int = 10**TOO_MANY_DIGITS
 
-    assert _special.describe(fractions.Fraction(huge, 3)) == (
-        '<Fraction with too many digits to show>'
-    )
-    assert _special.describe(HookedFraction(3, huge)) == (
-        '<HookedFraction with too many digits to show>'
-    )
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        assert _special.describe(fractions.Fraction(huge, 3)) == (
+            '<Fraction with too many digits to show>'
+        )
+        assert _special.describe(HookedFraction(3, huge)) == (
+            '<HookedFraction with too many digits to show>'
+        )
 
 
 def test_describe_short_dates_in_a_container() -> None:
@@ -869,9 +881,7 @@ def _named(base: type, name: str) -> type:
         (_named(object, 'Spam')(), '<Spam object>'),
         (_named(datetime.timedelta, 'Spam')(1), 'Spam(days=1)'),
         (
-            _named(fractions.Fraction, 'Spam')(
-                10 ** (sys.get_int_max_str_digits() + 1)
-            ),
+            _named(fractions.Fraction, 'Spam')(10**TOO_MANY_DIGITS),
             '<Spam with too many digits to show>',
         ),
     ],
@@ -885,8 +895,10 @@ def test_describe_copies_a_class_name_without_its_hooks(
         # The fields are properties that read the instance there.
         expected = '<Spam object>'
 
-    assert _special.describe(value) == expected
-    assert type(_special.describe(value)) is str
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        assert _special.describe(value) == expected
+        assert type(_special.describe(value)) is str
 
 
 def test_describe_class_reads_its_names_without_their_hooks() -> None:
@@ -1017,9 +1029,11 @@ def test_describe_pure_decimal_over_the_digit_budget(
 ) -> None:
     """Show a pure ``Decimal`` with too many digits by its type (R13-A)."""
     value: types.Any = pure_decimal.Decimal('1')
-    object.__setattr__(value, '_int', '9' * (sys.get_int_max_str_digits() + 1))
+    object.__setattr__(value, '_int', '9' * TOO_MANY_DIGITS)
 
-    assert _special.describe(value) == '<Decimal object>'
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        assert limited
+        assert _special.describe(value) == '<Decimal object>'
 
 
 def test_describe_pure_decimal_subclass_from_its_fields(
