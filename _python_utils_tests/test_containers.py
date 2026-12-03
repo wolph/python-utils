@@ -10606,6 +10606,87 @@ def test_casted_dict_setdefault_keeps_what_a_cast_stored_in_a_base() -> None:
     assert dict(checked) == {1: 7}
 
 
+def answering(name: str) -> typing.Any:
+    """Return a dict method that records its call and answers its name."""
+
+    def method(self: dict[typing.Any, typing.Any], *args: object) -> str:
+        calls: list[tuple[str, tuple[object, ...]]] = vars(self).setdefault(
+            'calls', []
+        )
+        calls.append((name, args))
+        return name
+
+    return method
+
+
+#: A dict base whose copy, merges and comparisons answer their own name.
+AnsweringDict: type[dict[typing.Any, typing.Any]] = type(
+    'AnsweringDict',
+    (dict,),
+    {
+        name: answering(name)
+        for name in ('copy', '__or__', '__ror__', '__eq__', '__ne__')
+    },
+)
+
+#: A dict base with an ``__eq__`` of its own and no ``__ne__``.
+EqualOnlyDict: type[dict[typing.Any, typing.Any]] = type(
+    'EqualOnlyDict', (dict,), {'__eq__': answering('__eq__')}
+)
+
+
+@pytest.mark.parametrize(
+    'package',
+    [containers.CastedDict, containers.LazyCastedDict],
+    ids=['casted', 'lazy'],
+)
+def test_casted_dict_hands_a_base_copy_merge_and_comparison(
+    package: type[containers.CastedDictBase[typing.Any, typing.Any]],
+) -> None:
+    """Hand ``copy``, ``|`` and the comparisons to a base, as in 4.2.2."""
+    # The class made its own copy, merge and comparison, so a base with
+    # its own was not asked, where 4.2.2 had none of these and called
+    # the base (R13-G).
+    kind: type[typing.Any] = type('Answering', (package, AnsweringDict), {})
+    values: typing.Any = kind(int, int, {'1': '2'})
+    other: dict[str, str] = {'3': '4'}
+    answers: list[object] = [
+        values.copy(),
+        values | other,
+        other | values,
+        values == other,
+        values != other,
+    ]
+
+    assert answers == ['copy', '__or__', '__ror__', '__eq__', '__ne__']
+    assert vars(values)['calls'] == [
+        ('copy', ()),
+        ('__or__', (other,)),
+        ('__ror__', (other,)),
+        ('__eq__', (other,)),
+        ('__ne__', (other,)),
+    ]
+
+
+@pytest.mark.parametrize(
+    'package',
+    [containers.CastedDict, containers.LazyCastedDict],
+    ids=['casted', 'lazy'],
+)
+def test_casted_dict_ne_leaves_out_the_eq_of_a_base(
+    package: type[containers.CastedDictBase[typing.Any, typing.Any]],
+) -> None:
+    """Answer ``!=`` without the ``__eq__`` of a base, as 4.2.2 did."""
+    kind: type[typing.Any] = type('EqualOnly', (package, EqualOnlyDict), {})
+    values: typing.Any = kind(int, int, {'1': '2'})
+    different: bool = values != {1: 3}
+    same: bool = values != {1: 2}
+
+    assert different is True
+    assert same is False
+    assert 'calls' not in vars(values)
+
+
 class SetdefaultRefusingDict(dict[typing.Any, typing.Any]):
     """A dict base whose ``setdefault`` must not be called."""
 

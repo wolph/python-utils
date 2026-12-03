@@ -62,23 +62,25 @@
   its `setdefault`, so a base whose `__setitem__` refuses a negative value
   still refuses `setdefault('1', '-2')` on a `CastedDict(int, int)`.
 - Return a casted dict from `copy()` and `|` on a `CastedDict` and a
-  `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in
-  4.2.2, which no longer cast what was stored in it afterwards. Both now
-  return the class of `d` with the same casts and instance attributes. The
-  stored items are taken over as they are, without a second cast and without
-  calling `__init__`, `__setstate__` or an overridden `__iter__`,
-  `__getitem__` or `__setitem__`. The items of `other` go through `update`,
-  so they win and are cast once, where 4.2.2 kept them as they were:
-  `CastedDict(int, int) | {'1': '2'}` was `{'1': '2'}` and is now `{1: 2}`.
-  An `other` of the same class with the identical casts is taken over as it
-  is stored. `d | other` still needs a `dict` on the right. `d.copy()` does
-  not hash the keys again, as in 4.2.2, so a key whose `__hash__` raises by
-  now is copied like any other. The exception is a subclass with an
-  `__iter__` of its own: its stored items are read and stored one by one,
-  which hashes every key again and raises for such a key. Whether a class
-  has its own `__iter__` is read from the class namespaces, so a metaclass
-  that reports the `__iter__` of `dict` for it does not make the copy read
-  the items through `__getitem__` and cast the stored keys again.
+  `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in 4.2.2,
+  which no longer cast what was stored in it afterwards. Both now return the
+  class of `d` with the same casts and instance attributes. The stored items are
+  taken over as they are, without a second cast and without calling `__init__`,
+  `__setstate__` or an overridden `__iter__`, `__getitem__` or `__setitem__`.
+  The items of `other` go through `update`, so they win and are cast once, where
+  4.2.2 kept them as they were: `CastedDict(int, int) | {'1': '2'}` was
+  `{'1': '2'}` and is now `{1: 2}`. An `other` of the same class with the
+  identical casts is taken over as it is stored. `d | other` still needs a
+  `dict` on the right. `d.copy()` does not hash the keys again, as in 4.2.2, so
+  a key whose `__hash__` raises by now is copied like any other. The exception
+  is a subclass with an `__iter__` of its own: its stored items are read and
+  stored one by one, which hashes every key again and raises for such a key.
+  Whether a class has its own `__iter__` is read from the class namespaces, so a
+  metaclass that reports the `__iter__` of `dict` for it does not make the copy
+  read the items through `__getitem__` and cast the stored keys again. A dict
+  base after the class with a `copy`, `__or__`, `__ror__`, `__eq__` or `__ne__`
+  of its own still gets that call, as in 4.2.2, and what it returns is returned
+  as it is. `!=` does not ask the `__eq__` of such a base, as 4.2.2 did not.
 - Add the cast items of a `LazyCastedDict` to a plain `dict` on the left of
   a union. With the dict above, `{} | d` was `{1: '10'}` and is now
   `{1: 10}`. The result is still a plain `dict`, for a `CastedDict` as well.
