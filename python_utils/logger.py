@@ -204,8 +204,8 @@ def _is_python_function(function: object) -> bool:
     return issubclass(type(code), types.CodeType)
 
 
-#: What ``_class_attribute`` gives for a name that is not defined,
-#: so that an attribute which holds ``None`` differs from it.
+#: What ``_class_attribute`` and ``_stored_function`` give for a name that
+#: is not defined, so that an attribute which holds ``None`` differs from it.
 _ABSENT: object = object()
 
 
@@ -374,12 +374,47 @@ _KNOWN_BINDERS: tuple[tuple[object, type, _Unwrap], ...] = (
     ),
 )
 
+#: The instance namespace of ``functools.partialmethod``, which is written
+#: in Python and keeps the function that it wraps in the attribute ``func``.
+_PARTIALMETHOD_DICT: typing.Any = functools.partialmethod.__dict__['__dict__']
+
+#: The methods of ``dict`` itself, which a subclass of ``dict`` that an
+#: instance namespace can be does not replace.
+_dict_keys: collections.abc.Callable[
+    [dict[object, object]], collections.abc.Iterable[object]
+] = dict.__dict__['keys']
+_dict_get: collections.abc.Callable[
+    [dict[object, object], object, object], object
+] = dict.__dict__['get']
+
+
+def _stored_function(method: object) -> object:
+    """Return the function that a ``functools.partialmethod`` wraps.
+
+    It is read from the instance namespace, without the ``__eq__`` of a key
+    that is not an exact ``str``, whose hash can equal the one of ``func``.
+
+    Args:
+        method: An object whose type is exactly ``functools.partialmethod``.
+
+    Returns:
+        The function, or ``_ABSENT`` when the namespace has no ``func`` or a
+        key that is not an exact ``str``.
+    """
+    namespace: dict[object, object] = _PARTIALMETHOD_DICT.__get__(method)
+    for key in _dict_keys(namespace):
+        if type(key) is not str:
+            return _ABSENT
+
+    return _dict_get(namespace, 'func', _ABSENT)
+
 
 def _known_callable(found: object) -> object | None:
     """Return what the call of ``found`` runs first, if its type tells.
 
     Args:
-        found: The ``__init__``.
+        found: The ``__init__`` or the function that a
+            ``functools.partialmethod`` wraps.
 
     Returns:
         ``found`` itself when it has no ``__get__``, the function that a
@@ -406,6 +441,9 @@ def _raw_init(cls: type) -> object | None:
     ``staticmethod``, a ``classmethod`` and a ``functools.partial`` are
     looked through, by the descriptors of their own types. An object
     without a ``__get__`` is called as it is, so it is returned as well.
+    An object of exactly ``functools.partialmethod`` is judged by the
+    function that it wraps, which is what 4.2.2 found behind it
+    (PR85-R20-INIT-PARTIALMETHOD).
 
     Args:
         cls: The class that is being instantiated.
@@ -416,6 +454,12 @@ def _raw_init(cls: type) -> object | None:
         find out.
     """
     found: object = _class_attribute(cls, '__init__')
+    kind: type = type(found)
+    if kind is functools.partialmethod:
+        found = _stored_function(found)
+        if found is _ABSENT:
+            return None
+
     return _known_callable(found)
 
 

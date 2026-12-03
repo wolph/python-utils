@@ -9,6 +9,7 @@ import typing
 
 import pytest
 
+from _python_utils_tests import colliding
 from python_utils import logger, loguru
 
 
@@ -1284,6 +1285,85 @@ def test_new_reads_no_init_descriptor_for_its_decision(mixin: type) -> None:
 def python_new_of_the_class_only(kind: type[object]) -> object:
     """A ``__new__`` in Python that takes no constructor argument."""
     return object.__new__(kind)
+
+
+def init_with_a_fixed_value(
+    self: typing.Any, fixed: object, value: object
+) -> None:
+    """Store a fixed value and the constructor argument."""
+    self.seen = (fixed, value)
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_retries_for_a_partialmethod_init(mixin: type) -> None:
+    """Construct with a ``functools.partialmethod`` ``__init__`` as in 4.2.2.
+
+    The allocator takes only the class, so ``Child(2)`` fails its binding
+    and is retried without the argument, which then reaches the
+    ``__init__``. Reading the raw ``__init__`` treated the
+    ``partialmethod`` as an unknown descriptor and passed the
+    ``TypeError`` of the allocator on (PR85-R20-INIT-PARTIALMETHOD). The
+    function that it stores decides now.
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child',
+        (mixin, base),
+        {'__init__': functools.partialmethod(init_with_a_fixed_value, 1)},
+    )
+    assert child_class(2).seen == (1, 2)
+
+
+class _SubclassedPartialmethod(functools.partialmethod[typing.Any]):
+    """A ``functools.partialmethod`` of a class of its own."""
+
+
+def _partialmethod_init(variant: str, calls: list[str]) -> object:
+    """Return a ``partialmethod`` ``__init__`` whose function is not read."""
+    if variant == 'subclass':
+        return _SubclassedPartialmethod(init_with_a_fixed_value, 1)
+
+    method: functools.partialmethod[None] = functools.partialmethod(
+        init_with_a_fixed_value, 1
+    )
+    namespace: dict[str, object] = method.__dict__
+    if variant == 'colliding':
+        key: colliding.CollidingKey = colliding.colliding_key('func', calls)
+        namespace[key] = None
+        key.armed = True
+    else:
+        del namespace['func']
+    return method
+
+
+@pytest.mark.parametrize('variant', ['subclass', 'colliding', 'no func'])
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_keeps_its_error_for_an_unread_partialmethod(
+    mixin: type, variant: str
+) -> None:
+    """Keep the error of ``__new__`` when the wrapped function is not read.
+
+    Only an object of exactly ``functools.partialmethod`` is looked
+    through, and only when its namespace holds a ``func`` under keys that
+    are all exact ``str``, so no ``__eq__`` of a caller runs
+    (PR85-R20-INIT-PARTIALMETHOD).
+    """
+    calls: list[str] = []
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child',
+        (mixin, base),
+        {'__init__': _partialmethod_init(variant, calls)},
+    )
+    with pytest.raises(TypeError, match='takes 1 positional argument'):
+        child_class(2)
+    assert calls == []
 
 
 class _BorrowedBinder:
