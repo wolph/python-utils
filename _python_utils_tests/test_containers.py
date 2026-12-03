@@ -2914,6 +2914,93 @@ def test_copies_read_the_slots_of_a_hidden_namespace() -> None:
     assert part.tag == 'eggs'
 
 
+def raise_for_class(self: object) -> type:
+    """Raise for any read of ``__class__``."""
+    raise RuntimeError('__class__ read')
+
+
+def lying_object() -> object:
+    """Create an object whose ``__class__`` raises when it is read."""
+    # Made per test: pytest reads the `__class__` of module attributes.
+    return type('LyingClass', (), {'__class__': property(raise_for_class)})()
+
+
+@pytest.mark.parametrize('lying', [False, True], ids=['plain', 'lying'])
+def test_copies_read_the_slots_of_a_class_without_its_declaration(
+    lying: bool,
+) -> None:
+    """Copy a slot after ``__slots__`` left its class (CONT-R13-05)."""
+    # The slots were found through the `__slots__` entry of a class, so a
+    # deleted entry lost them, and a class attribute was tested with
+    # `isinstance`, which read the `__class__` of it (R13-C).
+    extra: dict[str, object] = {'marker': lying_object()} if lying else {}
+    casted: typing.Any = type(
+        'SlotCastedDict',
+        (containers.CastedDict,),
+        {'__slots__': ('tag',), **extra},
+    )
+    sliced: typing.Any = type(
+        'SlotDeque', (containers.SliceableDeque,), {'__slots__': ('tag',)}
+    )
+    if not lying:
+        del casted.__slots__
+        del sliced.__slots__
+    else:
+        sliced.marker = lying_object()
+    values: typing.Any = casted(int, int)
+    values['1'] = '2'
+    values.tag = 'spam'
+    deque: typing.Any = sliced(range(3))
+    deque.tag = 'eggs'
+
+    assert ('__slots__' in vars(casted)) is lying
+    assert values.copy().tag == 'spam'
+    assert (values | {}).tag == 'spam'
+    assert raw_items(values.copy()) == {1: 2}
+    part: typing.Any = deque[1:]
+    assert type(part) is sliced
+    assert part.tag == 'eggs'
+    assert list(part) == [1, 2]
+
+
+def dictionary_storage(
+    lying: bool,
+) -> type[containers.CastedDict[int, int]]:
+    """Create a casted dict class with an attribute named ``__dict__``."""
+    # Python gives the class a descriptor for the dictionary of its
+    # instances. A subclass that stores an object under the name hides it.
+    base: type[containers.CastedDict[int, int]] = type(
+        'StoredCastedDict', (containers.CastedDict,), {}
+    )
+    shown: object = lying_object() if lying else 'spam'
+    return type('HiddenCastedDict', (base,), {'__dict__': shown})
+
+
+@pytest.mark.parametrize('lying', [False, True], ids=['plain', 'lying'])
+def test_copies_pass_over_an_attribute_named_dict(lying: bool) -> None:
+    """Read the dictionary past another object stored as ``__dict__``."""
+    # The candidate was tested with `isinstance`, which read the
+    # `__class__` of an object stored under `__dict__` (CONT-R13-05).
+    values: typing.Any = dictionary_storage(lying)(int, int)
+    values['1'] = '2'
+    attributes: dict[str, object] = vars(containers)['_instance_attributes'](
+        values
+    )
+    attributes['note'] = 'eggs'
+
+    assert values.copy().note == 'eggs'
+    assert (values | {}).note == 'eggs'
+
+
+def test_setstate_reads_the_type_of_a_state() -> None:
+    """Tell a tuple state by its type, not by its ``__class__``."""
+    # `isinstance` read the `__class__` of the state, which raised here in
+    # place of the error of the state itself (R13-C).
+    values: containers.CastedDict[int, int] = containers.CastedDict(int, int)
+    with pytest.raises(TypeError):
+        values.__setstate__(lying_object())
+
+
 def short_chain_attribute(cls: type, name: str) -> typing.Any:
     """Return a chain without the bases for `__mro__`, else the attribute."""
     if name == '__mro__':

@@ -135,7 +135,10 @@
   empty deque or raised `TypeError`. Every slot that holds a value is
   copied through its own descriptor, here and in the `copy()` of a casted
   dict, which includes a slot that a subclass declares again under the same
-  name and slots that were declared with an iterator. The instance
+  name, slots that were declared with an iterator and slots of a class whose
+  `__slots__` entry was deleted later. The slots are found by the exact type
+  of their descriptors, so another object in a class namespace is passed over
+  without reading its `__class__`. The instance
   dictionary is read through the descriptor that stores it, and the
   method resolution order and the class namespaces through the descriptors
   of `type`, so a `__getattribute__` or a `__dict__` property that shows
