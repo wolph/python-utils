@@ -892,8 +892,15 @@ def _fraction_entry(
     descriptors that were checked then: a descriptor that replaces a slot
     in its namespace later is never called (TIME-FINAL-05).
     """
+    return _fraction_class_entry(type(value))
+
+
+def _fraction_class_entry(
+    cls: type,
+) -> tuple[type, typing.Any, typing.Any] | None:
+    """Return the ``Fraction`` class a class derives from, with its slots."""
     base: type
-    for base in _read_mro(type(value)):
+    for base in _read_mro(cls):
         entry: tuple[type, typing.Any, typing.Any]
         for entry in _fraction_classes:
             if entry[0] is base:
@@ -947,6 +954,43 @@ def fraction_parts(value: object) -> tuple[typing.Any, typing.Any] | None:
     if entry is None:
         return None
     return entry[1].__get__(value), entry[2].__get__(value)
+
+
+def new_fraction(numerator: typing.Any, denominator: typing.Any) -> typing.Any:
+    """Return a plain ``Fraction`` of two ints, made through its slots.
+
+    The ``Fraction`` of ``sys.modules`` is made without its constructor,
+    which assigns its slots by name: a descriptor that replaced a slot of
+    the class later would run there, or refuse the assignment. The value
+    is stored through the slot descriptors the class was recognised by
+    instead, in lowest terms with a positive denominator, as the
+    constructor stores it (TIME-R20-07). Parts that are no ints, and a
+    class that is not recognised, go through the constructor.
+
+    Raises:
+        ZeroDivisionError: If the denominator is zero.
+
+    >>> new_fraction(6, -4)
+    Fraction(-3, 2)
+    """
+    import fractions
+
+    entry: tuple[type, typing.Any, typing.Any] | None = _fraction_class_entry(
+        fractions.Fraction
+    )
+    if entry is None or not (_is(numerator, int) and _is(denominator, int)):
+        return fractions.Fraction(numerator, denominator)
+    top: int = int.__add__(numerator, 0)
+    bottom: int = int.__add__(denominator, 0)
+    if not bottom:
+        raise ZeroDivisionError(f'Fraction({top}, 0)')
+    common: int = math.gcd(top, bottom)
+    if bottom < 0:
+        common = -common
+    copy: typing.Any = object.__new__(fractions.Fraction)
+    entry[1].__set__(copy, top // common)
+    entry[2].__set__(copy, bottom // common)
+    return copy
 
 
 #: The methods that ``float()`` converts a number with, in the order it
@@ -1015,9 +1059,7 @@ def snapshot(value: typing.Any) -> typing.Any:
         # The `Fraction` of `sys.modules`, also for one of another load. A
         # copy for a plain one as well: its stored numerator can be set
         # after the read, which would change the snapshot (TIME-FINAL-04).
-        import fractions
-
-        return fractions.Fraction(*parts)
+        return new_fraction(*parts)
     cls: type = type(typing.cast(object, value))
     if type_has(cls, '__index__') and not type_has(cls, '__float__'):
         return int.__add__(operator.index(value), 0)

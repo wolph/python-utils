@@ -135,11 +135,7 @@ def _entry_number(value: typing.Any) -> typing.Any:
                 and float.as_integer_ratio(number) == ratio
             ):
                 return number
-            # Imported here, as everywhere in this module: only a count
-            # with such a number needs it.
-            import fractions
-
-            return fractions.Fraction(*ratio)
+            return _special.new_fraction(*ratio)
     return value
 
 

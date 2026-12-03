@@ -1215,6 +1215,47 @@ def test_fraction_class_keeps_the_slots_it_recognised() -> None:
     assert recording.reads == []
 
 
+def test_snapshot_makes_a_fraction_past_replaced_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Make a ``Fraction`` copy through the slots it was recognised by.
+
+    A descriptor that replaces a slot of ``fractions.Fraction`` itself,
+    after the class was recognised, is never run, nor does it refuse the
+    copy: the copy is stored through the slot descriptors, and the label
+    and the seconds of a public caller read them there (TIME-R20-07).
+    """
+    value: fractions.Fraction = fractions.Fraction(1, 4)
+    assert _special.fraction_class(value) is fractions.Fraction
+    recording: _RecordingSlot = _RecordingSlot()
+    monkeypatch.setattr(fractions.Fraction, '_numerator', recording)
+    try:
+        copy: object = _special.snapshot(value)
+        label: str = _special.describe(copy)
+        sampled: typing.Callable[[], object] = python_utils.decorators.sample(
+            typing.cast(typing.Any, value)
+        )(lambda: 'spam')
+    finally:
+        monkeypatch.undo()
+
+    assert label == 'Fraction(1, 4)'
+    assert _special.fraction_parts(copy) == (1, 4)
+    assert callable(sampled)
+    assert recording.reads == []
+
+
+def test_new_fraction_stores_lowest_terms() -> None:
+    """Store a ``Fraction`` as its constructor does (TIME-R20-07)."""
+    assert _special.fraction_parts(_special.new_fraction(6, -4)) == (-3, 2)
+    assert _special.new_fraction(True, 2) == fractions.Fraction(1, 2)
+    # Parts that are no ints go through the constructor.
+    assert _special.new_fraction(
+        fractions.Fraction(1, 2), 3
+    ) == fractions.Fraction(1, 6)
+    with pytest.raises(ZeroDivisionError):
+        _special.new_fraction(1, 0)
+
+
 @pytest.mark.parametrize(
     'value',
     [
