@@ -1811,6 +1811,37 @@ def test_pipe_reader_lags_less_than_a_token(
     assert killed == [True]
 
 
+def test_pipe_reader_token_cannot_overlap_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Count every byte before the token, whatever the random bytes are.
+
+    With a token of one repeated byte, output that ended in that byte
+    matched the token one byte early, so 65 bytes passed a limit of 64
+    (PR85-R13-PIPE-TOKEN-OVERLAP). The first byte of the token is now
+    nowhere else in it, so no end of the token is also its start.
+    """
+    monkeypatch.setattr(os, 'urandom', lambda size: b'A' * size)
+    killed: list[bool] = []
+    reader, writer = pipe_reader(64, True)
+    token: bytes = reader.token
+    assert len(token) == 16
+    assert token[:1] not in token[1:]
+    reader.start(lambda: killed.append(True))
+    os.write(writer, b'1' * 64 + token[:1])
+    wait_for(lambda: reader.total + len(reader.pending) == 65)
+    os.write(writer, token)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    assert reader.total == 65
+    assert reader.overflow
+    assert killed == [True]
+    finished: bool = reader.finish(writer)
+    assert finished
+    os.close(writer)
+    assert bytes(reader.data) == b'1' * 64
+
+
 def test_tput_that_stops_on_the_start_of_the_token(
     fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
 ) -> None:

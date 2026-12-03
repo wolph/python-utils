@@ -292,9 +292,11 @@ class _PipeReader:
     pipe is output: the limit holds to the byte. Where ``shared`` is true, as
     on Windows, the signal is a token of random bytes in the output pipe
     itself. The token is new for every reader, so no output contains it by
-    chance. The longest end of the output that is a start of the token waits
-    for the next bytes, so the overflow check can lag by ``len(token) - 1``
-    bytes at most.
+    chance, and its first byte is nowhere else in it, so the token cannot
+    overlap itself and no byte of output is taken for its start
+    (PR85-R13-PIPE-TOKEN-OVERLAP). The longest end of the output that is a
+    start of the token waits for the next bytes, so the overflow check can
+    lag by ``len(token) - 1`` bytes at most.
 
     The descriptors of the read ends are closed by the parent once the
     thread has ended, or by the thread itself when the parent gave up on
@@ -323,7 +325,9 @@ class _PipeReader:
         self.descriptor: int = descriptor
         self.limit: int = limit
         self.shared: bool = shared
-        self.token: bytes = os.urandom(_TOKEN_SIZE) if shared else b''
+        self.token: bytes = (
+            _without_overlap(os.urandom(_TOKEN_SIZE)) if shared else b''
+        )
         #: The bytes that may be the start of the token, not yet output.
         self.pending: bytes = b''
         self.data: bytearray = bytearray()
@@ -640,6 +644,25 @@ class _PipeReader:
                 self.close()
 
         return handed_over
+
+
+def _without_overlap(token: bytes) -> bytes:
+    """Return ``token`` with its first byte nowhere else in it.
+
+    Every other copy of the first byte is changed in its lowest bit. An end
+    of such a token that is also its start would begin with the first byte
+    at a later position, so there is none, and ``bytes.find`` cannot match
+    the token early across the end of the output and the token. A token
+    whose first byte is unique already is returned as it is.
+
+    Args:
+        token: Random bytes, at least one.
+
+    Returns:
+        The token that the reader looks for.
+    """
+    first: bytes = token[:1]
+    return first + token[1:].replace(first, bytes([token[0] ^ 1]))
 
 
 def _token_start(buffer: bytes, token: bytes) -> int:

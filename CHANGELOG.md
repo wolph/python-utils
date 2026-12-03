@@ -1266,7 +1266,10 @@
   the output that `tput` wrote before it ended is read without waiting
   for a descendant. On Windows, which cannot wait for two pipes, the
   signal is a token in the output pipe and the check lags by 15 bytes at
-  most. One deadline of one second covers the signal and the wait for
+  most. The first byte of the token is nowhere else in it, so output that
+  ends like the token begins still counts to the byte, where a token of
+  one repeated byte let 65 bytes pass the limit of 64
+  (PR85-R13-PIPE-TOKEN-OVERLAP). One deadline of one second covers the signal and the wait for
   the reader.
   4.2.2 started `tput` by its bare name, which Windows looks up in the
   working directory before `PATH`, as an empty, `.` or relative entry of
