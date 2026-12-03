@@ -9151,6 +9151,9 @@ def long_named_values() -> list[tuple[str, object, str]]:
     named: type = type(LONG_NAME, (), {})
     in_module: type = type('Spam', (), {'__module__': LONG_NAME})
     day: type = type(LONG_NAME, (datetime.date,), {})
+    # A short `bytearray`, whose `repr` writes the name of the subclass
+    # (CONT-R11-04).
+    buffer: type = type(LONG_NAME, (bytearray,), {})
     # Where the fields are properties, as on PyPy, a subclass is shown by
     # its type, see `test_label_datetime_subclass_whose_hooks_raise`.
     native: bool = isinstance(
@@ -9174,6 +9177,7 @@ def long_named_values() -> list[tuple[str, object, str]]:
         ('module', in_module, "<class 'nnn"),
         ('instance', named(), '<nnn'),
         ('date subclass', day(2000, 1, 2), 'nnn' if native else '<nnn'),
+        ('short bytearray subclass', buffer(b'x'), 'nnn'),
     ]
 
 

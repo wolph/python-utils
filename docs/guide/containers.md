@@ -149,12 +149,13 @@ characters, and the duplicates of an `extend` show their first 8 items. An int
 of more than 4300 digits is written by its size, as `<int of 66439 bits>`, also
 when a program has turned the digit limit of Python off. A `Decimal` of more
 than 4300 digits, or a `Fraction` with a numerator or denominator of more, is
-written as `<Decimal with too many digits to show>` or `<Fraction with too many
-digits to show>`. A class name, a module name or the name of a timezone is cut
-to what is left of the 180 characters before the message is written, however
-long it is. Any other value that is not a builtin scalar, a `Decimal`, a
-`Fraction`, a `datetime` value, a class or a container of those is written by
-its type, as `<Spam object>`.
+written as `<Decimal with too many digits to show>` or
+`<Fraction with too many digits to show>`. A class name, a module name, the name
+of a `bytearray` subclass or the name of a timezone is cut to what is left of
+the 180 characters before the message is written, however long it is. Any other
+value that is not a builtin scalar, a `Decimal`, a `Fraction`, a `datetime`
+value, a class or a container of those is written by its type, as
+`<Spam object>`.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list` with
 a write of its own, still gets that write through `super()`, and its `sort` gets

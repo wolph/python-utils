@@ -438,19 +438,21 @@
   more digits than the default limit of `sys.set_int_max_str_digits`, 4300, is
   written by its size, as `<int of 66439 bits>`, also when a program has turned
   that limit off, because writing its digits takes more than linear time. A
-  `Decimal` of more than 4300 digits is written as `<Decimal with too many
-  digits to show>`, and a `Fraction` with a numerator or denominator of more as
-  `<Fraction with too many digits to show>`, the wording of the converters of
-  this package, so the work of an error message does not grow with the value. A
-  class name, a module name, the name of a `datetime` subclass and the name of
-  a `timezone` are cut to what is left of the 180 characters before the message
-  is written. The fields of a `datetime` value are read without calling a
-  method of an `int` subclass that the classes written in Python, which PyPy
+  `Decimal` of more than 4300 digits is written as
+  `<Decimal with too many digits to show>`, and a `Fraction` with a numerator
+  or denominator of more as `<Fraction with too many digits to show>`, the
+  wording of the converters of this package, so the work of an error message
+  does not grow with the value. A class name, a module name, the name of a
+  `datetime` or `bytearray` subclass, however short the `bytearray`, and the
+  name of a `timezone` are cut to what is left of the 180 characters before the
+  message is written. The fields of a `datetime` value are read without calling
+  a method of an `int` subclass that the classes written in Python, which PyPy
   uses, store for `fold`. On PyPy, whose `decimal` module is written in Python
   and reads the instance, a `Decimal` subclass is written by its type. A
   duplicate of another type that 4.2.2 wrote with `str`, such as a
-  `datetime.date`, is now written as its `repr`, as `Duplicate value:
-  datetime.date(2000, 1, 2)` where 4.2.2 wrote `Duplicate value: 2000-01-02`.
+  `datetime.date`, is now written as its `repr`, as
+  `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
+  `Duplicate value: 2000-01-02`.
 
 ## 4.2.2 - 2026-11-13
 
