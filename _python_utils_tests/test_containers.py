@@ -8020,6 +8020,72 @@ class ShiftingHash:
         return True if other is self else NotImplemented
 
 
+@pytest.mark.parametrize(
+    ('part', 'reuse'),
+    [
+        (slice(None), True),
+        (slice(None), False),
+        (slice(0, 1), True),
+        (slice(0, 1), False),
+        (slice(None, None, 2), True),
+        (slice(None, None, 2), False),
+    ],
+    ids=[
+        'all-same',
+        'all-other',
+        'one-same',
+        'one-other',
+        'step-same',
+        'step-other',
+    ],
+)
+def test_unique_list_slice_assignment_over_an_item_whose_hash_shifted(
+    part: slice, reuse: bool
+) -> None:
+    """Leave one member per stored item when a replaced hash changed."""
+    # The replaced items left the membership by the hash they have now,
+    # which missed the entry of an item whose hash changed after it was
+    # added, so it stayed a member next to the new values: `u[:] = [item]`
+    # left two entries for one stored object, as in 4.2.2 (CONT-R15-02).
+    item: ShiftingHash = ShiftingHash()
+    other: ShiftingHash = ShiftingHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        item, 'spam', on_duplicate='raise'
+    )
+    item.shift = 1
+    new: ShiftingHash = item if reuse else other
+    values[part] = [new]
+
+    stored: list[typing.Any] = list(LIST_BASE.__iter__(values))
+    assert stored == ([new] if part == slice(None) else [new, 'spam'])
+    assert len(vars(values)['_set']) == len(stored)
+    assert_membership_follows(values)
+    if not reuse:
+        values.append(item)
+        assert list(LIST_BASE.__iter__(values))[-1] is item
+        assert_membership_follows(values)
+
+
+def test_unique_list_slice_assignment_refuses_before_a_rebuild() -> None:
+    """Refuse a duplicate that the rebuild finds, before the list changes."""
+    # Both items changed their hash, so the check for duplicates misses
+    # the second one as a new value, and only the membership that is built
+    # for the missed entry of the first one sees it twice.
+    first: ShiftingHash = ShiftingHash()
+    second: ShiftingHash = ShiftingHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        first, second, 'spam', on_duplicate='raise'
+    )
+    members: set[typing.Any] = vars(values)['_set']
+    first.shift = 1
+    second.shift = 1
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values[0:1] = [second]
+
+    assert list(LIST_BASE.__iter__(values)) == [first, second, 'spam']
+    assert vars(values)['_set'] is members
+
+
 def test_unique_list_removal_passes_on_an_interrupt_of_the_rebuild() -> None:
     """Keep the membership and raise an interruption of the rebuild."""
     first: ErrorArmedHash = ErrorArmedHash()

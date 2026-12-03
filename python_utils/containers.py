@@ -4511,8 +4511,20 @@ class UniqueList(list[HT]):
         # The replaced items leave first, so that a new value equal to one
         # of them becomes the member that stands for it: the list stores
         # the new value, and the old one can change once it has left.
-        members: set[HT] = self._set.difference(replaced)
-        members.update(new_values)
+        live: set[HT] = self._set
+        members: set[HT] = live.difference(replaced)
+        if len(members) == len(live) - len(replaced):
+            members.update(new_values)
+        else:
+            # A replaced item is not found by the hash it has now, because
+            # its hash changed after it was added, and would stay a member.
+            # The membership is built from the items the list will store
+            # instead, which refuses what cannot be a member before the
+            # list changes.
+            stored: list[HT] = _LIST_COPY(self)
+            _LIST_SETITEM(stored, indices, new_values)
+            members = _strict_members(stored)
+
         # The new set is installed once the list holds the values, as for a
         # write of a single item.
         _LIST_SETITEM(self, indices, new_values)
