@@ -3027,15 +3027,20 @@ class UniqueList(list[HT]):
 
         A write can change the set while it runs, through a method of this
         class that a list base calls. The members are copied back from
-        `saved` then, which reuses the hashes that set stores.
+        `saved` then, which reuses the hashes that set stores. The sets are
+        compared by identity, so an equal object of its own that took the
+        place of a member is replaced as well. A copy lists its members in
+        the order of the set it was copied from, so a set that nothing
+        changed matches it item by item without a lookup, and any other
+        order is copied back as a change.
 
         Args:
             members (set[HT]): The membership set before the write.
             saved (set[HT]): A copy of its members before the write.
         """
         self._set = members
-        if len(members) != len(saved) or set(map(id, members)) != set(
-            map(id, saved)
+        if len(members) != len(saved) or not all(
+            map(operator.is_, members, saved)
         ):
             members.clear()
             members.update(saved)
