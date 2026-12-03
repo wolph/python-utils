@@ -124,9 +124,11 @@ sets is set for the consumer as well. On Python 3.12 and later the same
 goes for a positive `timeout`: each item is read in the task of the
 consumer under `asyncio.timeout`, as `asyncio.wait_for` did there, so a
 `ContextVar` is shared and a generator that catches its cancellation keeps
-the consumer waiting, as in 4.2.2. On 3.10 and 3.11, and for a negative
-`timeout` on every version, each item is read in a task of its own with a
-copy of the context, as the one of `asyncio.wait_for` was, and once the
+the consumer waiting, as in 4.2.2. On every version the timeout starts once
+`__anext__` of the generator has handed over its request, as it did with
+`asyncio.wait_for`, so the time `__anext__` takes to make the request does
+not count. On 3.10 and 3.11, and for a negative `timeout` on every
+version, each item is read in a task of its own with a copy of the context, as the one of `asyncio.wait_for` was, and once the
 timeout fires the detector waits at most five seconds for the generator to
 take its cancellation. A negative `timeout` fires at once, unless the request
 for the item is done already, as a done future or a task of an eager task
