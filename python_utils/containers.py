@@ -88,10 +88,9 @@ _MISSING: typing.Final[object] = object()
 #: The `__contains__` of `dict` itself, for a `LazyCastedDict` without a
 #: subclass.
 _DICT_CONTAINS: typing.Any = vars(dict)['__contains__']
-#: The `__getitem__` and `get` of `dict` itself, for a `LazyCastedDict`
-#: without a subclass.
+#: The `__getitem__` of `dict` itself, for a `LazyCastedDict` without a
+#: subclass.
 _DICT_GETITEM: typing.Any = vars(dict)['__getitem__']
-_DICT_GET: typing.Any = vars(dict)['get']
 
 
 #: The keywords that `list.sort` takes, see `UniqueList.sort`.
@@ -3022,43 +3021,13 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         ``__missing__`` is not called, as with ``dict.get``. A stored ``None``
         is returned as it is.
         """
-        # `super()` would reach the method of `dict` itself on the class
-        # itself, so there the key is cast as `_cast_lookup_key` does, the
-        # item is read from `dict` directly and cast as `_cast_read_value`
-        # does. As in `__getitem__`, no cast is kept in a local. The key
-        # cast and the hash and `==` of the key can change the class of the
-        # dictionary, so the class is checked again where the general path
-        # resolves `super()` and `_cast_read_value`.
-        lookup: typing.Any
-        if type(self) is LazyCastedDict:
-            lookup = key
-            if self._key_cast is not None:
-                try:
-                    lookup = self._key_cast(key)
-                except (TypeError, ValueError, ArithmeticError):
-                    return default
-        else:
-            lookup = self._cast_lookup_key(key)
-
-        # As in `__contains__`, `_MISSING` is a missing key.
+        lookup: typing.Any = self._cast_lookup_key(key)
         if lookup is _MISSING:
             return default
 
-        value: typing.Any
-        if type(self) is LazyCastedDict:
-            value = _DICT_GET(self, lookup, _MISSING)
-        else:
-            value = super().get(lookup, _MISSING)
-
+        value: typing.Any = super().get(lookup, _MISSING)
         if value is _MISSING:
             return default
-
-        if type(self) is LazyCastedDict:
-            if value is not None and self._value_cast is not None:
-                value = self._value_cast(value)
-
-            return value
-
         return self._cast_read_value(value)
 
     def items(  # type: ignore[override]
