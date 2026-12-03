@@ -39,17 +39,16 @@ def saturating_float(value: typing.Any) -> float:
     -inf
     """
     # An int or a float of a subclass counts by the value it stores, as it
-    # does in the sums of 4.2.2, not by what its own `__float__` says.
-    number: typing.Any = (
-        value
-        if type(value) is int or type(value) is float
-        else _special.snapshot(value)
-    )
+    # does in the sums of 4.2.2, not by what its own `__float__` says. A
+    # plain int or float is no `Fraction`, so it skips that lookup, which
+    # a timeout generator would pay for each sleep (TIME-R13-PERF-01).
+    plain: bool = type(value) is int or type(value) is float
+    number: typing.Any = value if plain else _special.snapshot(value)
     # A `Fraction` is divided out from the parts it stores, as its own
     # `__float__` does, without reading them through its class again
     # (TIME-R20-07).
-    parts: tuple[typing.Any, typing.Any] | None = _special.fraction_parts(
-        number
+    parts: tuple[typing.Any, typing.Any] | None = (
+        None if plain else _special.fraction_parts(number)
     )
     try:
         return float(number) if parts is None else parts[0] / parts[1]

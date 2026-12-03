@@ -19,7 +19,7 @@ import pytest
 
 import python_utils
 from _python_utils_tests import clock, int_digits, loud, pretend, tasks
-from python_utils import _tasks, types
+from python_utils import _durations, _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
 #: this long is always interrupted first.
@@ -5570,3 +5570,61 @@ async def test_aio_generator_timeout_detector_keeps_no_yielded_element(
 async def _type_of_next(iterator: types.AsyncIterator[object]) -> type:
     """Read the next element and give only its type."""
     return type(await iterator.__anext__())
+
+
+class _LoudInt(int):
+    """An int whose own conversions claim another number."""
+
+    def __float__(self) -> float:
+        """Claim 99."""
+        return 99.0
+
+    def __index__(self) -> int:
+        """Claim 99."""
+        return 99
+
+
+class _LoudFloat(float):
+    """A float whose own conversion claims another number."""
+
+    def __float__(self) -> float:
+        """Claim 99."""
+        return 99.0
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        (3, 3.0),
+        (2.5, 2.5),
+        (True, 1.0),
+        (_LoudInt(3), 3.0),
+        (_LoudFloat(2.5), 2.5),
+        (_LoudInt(10**400), float('inf')),
+        (-(10**400), float('-inf')),
+        (fractions.Fraction(3, 4), 0.75),
+    ],
+    ids=[
+        'int',
+        'float',
+        'bool',
+        'int_subclass',
+        'float_subclass',
+        'int_subclass_overflow',
+        'int_overflow',
+        'fraction',
+    ],
+)
+def test_saturating_float_reads_the_stored_value(
+    value: object, expected: float
+) -> None:
+    """Read a plain number at once and a subclass by what it stores.
+
+    The fast path for an exact int or float (TIME-R13-PERF-01) leaves a
+    bool and a subclass to the snapshot, so the own ``__float__`` and
+    ``__index__`` of a subclass are not asked, as before.
+    """
+    result: float = _durations.saturating_float(value)
+
+    assert result == expected
+    assert type(result) is float
