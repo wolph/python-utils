@@ -175,7 +175,10 @@
   subclass reports: with a subclass that reports a length of 2 and stores
   `[10, 20, 30, 40]`, `pop(1)` removed 40 in 4.2.2 and now raises
   `IndexError`, `pop(-4)` and `pop(3)` raised `IndexError` and now remove
-  10 and 40, and `pop(-2)` still raises `IndexError`.
+  10 and 40, and `pop(-2)` still raises `IndexError`. The item is
+  removed with the `pop` and `popleft` of `collections.deque` itself, so
+  a deque base after `SliceableDeque` whose `pop` takes the first item
+  no longer makes `pop(2)` on `[10, 20, 30]` return 10: it returns 30.
 - Raise `IndexError` for an index beyond the index size in a
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the

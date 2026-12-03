@@ -25,6 +25,7 @@ from python_utils import containers
 
 #: `list` itself, typed for the list bases of the tests that write through it.
 LIST_BASE: type[list[typing.Any]] = list
+DEQUE_BASE: type[collections.deque[typing.Any]] = collections.deque
 
 #: A callable that copies a ``UniqueList``, such as ``copy.copy``.
 Copier = collections.abc.Callable[
@@ -7933,3 +7934,38 @@ def test_text_of_long_numbers_is_cut_as_a_str_is() -> None:
     assert long_fraction == cut
     assert text(decimal.Decimal('1.50')) == '1.50'
     assert text(fractions.Fraction(1, 3)) == '1/3'
+
+
+class LeftPoppingDeque(collections.deque[typing.Any]):
+    """A deque base whose `pop` and `popleft` take the other end."""
+
+    def pop(self, index: int = -1) -> typing.Any:
+        """Take the first item instead of the last."""
+        return DEQUE_BASE.popleft(self)
+
+    def popleft(self) -> typing.Any:
+        """Take the last item instead of the first."""
+        return DEQUE_BASE.pop(self)
+
+
+class EndsDeque(containers.SliceableDeque[typing.Any], LeftPoppingDeque):
+    """A SliceableDeque with a deque base whose ends are swapped."""
+
+
+@pytest.mark.parametrize(
+    ('index', 'popped', 'kept'),
+    [
+        (0, 10, [20, 30]),
+        (-3, 10, [20, 30]),
+        (2, 30, [10, 20]),
+        (-1, 30, [10, 20]),
+    ],
+)
+def test_sliceable_deque_pop_removes_the_validated_end(
+    index: int, popped: int, kept: list[int]
+) -> None:
+    """Remove the item the index names, whatever a deque base does."""
+    queue: EndsDeque = EndsDeque([10, 20, 30])
+    taken: object = queue.pop(index)
+    assert taken == popped
+    assert list(queue) == kept
