@@ -286,10 +286,10 @@
   retry refused. `append` added the value to the membership before the list as
   well and did not take it out when the list refused it, so a list base that
   refuses `l.append(v)`, `l.extend([v])` or `l += [v]` left `v` a member that
-  was not in the list. An addition, `append`, `insert` and the new value of an
-  item assignment, that cannot enter the membership after the write, because
-  its `__hash__` or an `__eq__` that the set calls for two items of the same
-  hash raises, takes the write back by position, which hashes and compares
+  was not in the list. An addition, `append`, `insert` and an item assignment
+  through a list base, that cannot enter the membership after the write,
+  because its `__hash__` or an `__eq__` that the set calls for two items of the
+  same hash raises, takes the write back by position, which hashes and compares
   nothing, and raises that error. With `a` and `b` two items of the same hash
   and a list base whose `insert` makes the `__eq__` of `a` raise, `l.insert(1,
   b)` on `UniqueList(a)` stored `b` in 4.2.2 and now raises with `[a]` left. A
@@ -309,17 +309,20 @@
   not an `Exception`, such as `KeyboardInterrupt`, is raised once the
   membership is built from the items the list keeps, because swallowing it
   would be worse than losing the removed value. An item assignment is one write
-  that builds its new membership aside, in a copy of the set: the old item
-  leaves the copy, by the hash it had before, and the new value enters it, both
-  before the list is written. When either step raises, nothing is written, the
-  membership set of before stays with its members, and that error is raised.
-  The copy takes time in the length of the list, where 4.2.2 took constant
-  time. With `a`, `b`, `c` and `r` items of one hash and an `__eq__` of `a`
-  that raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)` raised in
-  4.2.2 with `[a, r, c]` stored and `b` and `r` both members. It now succeeds
-  with `[a, r, c]` stored and those three as members, because nothing is
-  compared after the write. When `r` has a hash of its own, the assignment now
-  succeeds with `b` no longer a member, where 4.2.2 left `b` behind. Slice
+  that changes the membership before the list: the new value enters it, then
+  the old item leaves it, by the hash it had before, and only then is the list
+  written. When the new value cannot enter, nothing has changed. When the old
+  item cannot leave, the new value leaves again, or the membership is built
+  from the stored items when that raises too, and the first error is raised
+  with the later ones as its context. Each step is one operation on the set, so
+  an assignment takes constant time, as in 4.2.2. When every way back raises,
+  the new value stays a member that the list does not store, which is an
+  accepted limit. With `a`, `b`, `c` and `r` items of one hash and an `__eq__`
+  of `a` that raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)`
+  raised in 4.2.2 with `[a, r, c]` stored and `b` and `r` both members. It now
+  succeeds with `[a, r, c]` stored and those three as members, because nothing
+  is compared after the write. When `r` has a hash of its own, the assignment
+  now succeeds with `b` no longer a member, where 4.2.2 left `b` behind. Slice
   assignment builds its new membership before the list is written and installs
   it after, so a list base after `UniqueList` that reads the membership while
   it writes sees the membership of before the assignment, for a slice as for a
