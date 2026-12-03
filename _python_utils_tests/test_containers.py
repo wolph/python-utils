@@ -8776,7 +8776,8 @@ def test_unique_list_removal_through_a_base_keeps_its_result() -> None:
     values: PlaceholderUniqueList = PlaceholderUniqueList(1, 2, 3)
     members: list[int] = member_ids(values)
 
-    assert values.pop() == 3
+    popped: int = values.pop()
+    assert popped == 3
     assert list(LIST_BASE.__iter__(values)) == [1, 2, []]
     assert member_ids(values) == members
 
@@ -8802,7 +8803,8 @@ def test_unique_list_removal_through_a_base_that_repeats_an_item() -> None:
     # (CONT-R10-03).
     values: DuplicateUniqueList = DuplicateUniqueList(1, 2, 3)
 
-    assert values.pop() == 3
+    popped: int = values.pop()
+    assert popped == 3
     assert list(LIST_BASE.__iter__(values)) == [1, 2, 1]
     assert member_ids(values) == sorted([id(1), id(2)])
 
@@ -9600,7 +9602,8 @@ def test_unique_list_assignment_of_a_stored_item_ignores_ne(
     else:
         values[0] = second
 
-    assert LIST_BASE.__iter__(values).__next__() is first
+    stored: typing.Any = LIST_BASE.__iter__(values).__next__()
+    assert stored is first
     assert [id(item) for item in LIST_BASE.__iter__(values)] == [
         id(first),
         id(second),
