@@ -284,8 +284,9 @@ def _too_many_digits(kind: type, room: int = _LABEL_LENGTH) -> str:
     """
     Returns the label of a number with more digits than a label writes.
 
-    The wording is the one 4.2.2 gave a `Fraction` whose `repr` raised,
-    with the name of the type, see `_NUMBER_DIGITS`.
+    The wording is the one the converters give a number whose digits
+    cannot be written, with the name of the type, so that both modules
+    label such a number alike, see `_NUMBER_DIGITS`.
     """
     name: str = _type_text(kind, _TYPE_NAME, room)
     return f'<{name} with too many digits to show>'
