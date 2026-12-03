@@ -40,8 +40,9 @@ again. The first value is `start` as it was passed in, as for
 `acount(0.5, 1j)`, still adds the step again and again. So does a number of a
 class that is not built in, and an int or `Fraction` subclass with arithmetic
 of its own: an int subclass whose `__add__` adds 100 more, started at 1 with a
-step of `0.5`, yields `101.5` as its second value, as in 4.2.2. A float subclass always
-counts with the formula, whatever arithmetic it defines.
+step of `0.5`, yields `101.5` as its second value, as in 4.2.2. The arithmetic
+that a float subclass defines does not keep it from the formula when the other
+argument qualifies.
 
 ## `abatcher` — batch by size *or* time
 

@@ -171,8 +171,9 @@
   rounded to a float once, where 4.2.2 added the step again and again. A
   float next to a complex number, as in `acount(0.5, 1j)`, still adds the
   step again and again, and so does an int or `Fraction` subclass with
-  arithmetic of its own, as in 4.2.2. A float subclass always counts with
-  the formula. A count of ints still adds the step again and again, so
+  arithmetic of its own, as in 4.2.2. The arithmetic that a float subclass
+  defines does not keep it from the formula when the other argument
+  qualifies. A count of ints still adds the step again and again, so
   `acount(3, -1, stop=-float('inf'))` never ends, as in 4.2.2. `acount(1e16, 1,
   stop=1e16 + 4)` yielded `1e16` forever in 4.2.2, because adding `1` to
   that float changes nothing, and now yields `1e16`, `1e16` and
