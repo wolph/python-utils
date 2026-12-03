@@ -33,7 +33,9 @@ def _is_finite(value: typing.Any) -> bool:
 
     A number of a built-in type is judged by the plain value it stores,
     which is the one that the count adds up, whatever the ``__float__``,
-    ``is_finite`` or ordering of a subclass says.
+    ``is_finite`` or ordering of a subclass says. The value is a number
+    that ``_entry_number`` read: a value it gave back unread is not asked
+    here (TIME-R21-03).
     """
     value = _special.plain_number(value)
     if _special.is_a(value, int):
@@ -52,9 +54,6 @@ def _is_finite(value: typing.Any) -> bool:
     except OverflowError:
         # Too large for a float, which only a finite number can be:
         # `Fraction(10**400)` for one.
-        return True
-    except TypeError:
-        # Not a real number. It counts, or fails, the way it always did.
         return True
 
 
@@ -92,14 +91,25 @@ def _check_count_arguments(
     """
     start, step, stop = arguments
     start_number, step_number, stop_number = numbers
-    if not _is_finite(start_number):
+    if not _unread(start, start_number) and not _is_finite(start_number):
         raise ValueError(f'start must be finite: {_special.describe(start)}')
-    if not _is_finite(step_number):
+    if not _unread(step, step_number) and not _is_finite(step_number):
         raise ValueError(f'step must be finite: {_special.describe(step)}')
     if stop is None:
         return
-    if _special.is_nan(stop_number):
+    if not _unread(stop, stop_number) and _special.is_nan(stop_number):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
+
+
+def _unread(argument: typing.Any, number: typing.Any) -> bool:
+    """Tell whether ``_entry_number`` gave a caller's value back unread.
+
+    That is a value of another class that converts to no number, or whose
+    conversion failed at entry. It counts as finite and as no nan, as a
+    failed conversion did in the checks, without converting it again: a
+    second conversion could give another answer (TIME-R21-03).
+    """
+    return number is argument and not _special.is_plain(argument)
 
 
 def _entry_number(value: typing.Any) -> typing.Any:

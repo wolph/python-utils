@@ -2919,6 +2919,45 @@ async def test_acount_counts_in_the_numbers_read_at_entry(
     assert values == [0, 1, 2]
 
 
+class _RefusingThenNanStop:
+    """A stop that refuses its first conversion and gives nan after it."""
+
+    def __init__(self) -> None:
+        self.conversions: int = 0
+
+    def __float__(self) -> float:
+        """Refuse once, then give nan."""
+        self.conversions += 1
+        if self.conversions == 1:
+            raise TypeError('no float yet')
+        return math.nan
+
+    def __le__(self, other: int) -> bool:
+        """Lie at or below 2."""
+        return other >= 2
+
+    def __ge__(self, other: int) -> bool:
+        """Lie at or above 2."""
+        return other <= 2
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_refusing_stop_once() -> None:
+    """Try the conversion of a stop once, also when it fails (TIME-R21-03).
+
+    A stop whose conversion fails keeps its own ordering, and the nan
+    check does not convert it again, which here would give nan.
+    """
+    stop: _RefusingThenNanStop = _RefusingThenNanStop()
+
+    values: types.List[int] = await _first_values(
+        aio.acount(0, 1, stop=types.cast(types.Any, stop)), 5
+    )
+
+    assert values == [0, 1]
+    assert stop.conversions == 1
+
+
 class _IndexStop:
     """A stop that converts to an int only, as ``numpy.int64`` does."""
 
