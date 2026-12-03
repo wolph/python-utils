@@ -581,11 +581,17 @@ def test_cut_text_is_the_start_of_its_repr(value: object, before: int) -> None:
 
 
 def test_cut_subclass_text_keeps_its_name(calls: Calls) -> None:
-    """Name a long bytearray subclass as its ``repr`` does (R1)."""
+    """Name a long bytearray subclass as its ``repr`` does (R1).
+
+    The text after the name is the ``repr`` of a plain ``bytearray`` of
+    this interpreter: Python 3.15 stopped escaping a single quote inside
+    double quotes there.
+    """
     instance: object = hostile(bytearray, calls, 'Buffer')(b"'" * 500)
     text: object = hostile(str, calls)('"' * 500 + "'")
+    plain: str = repr(bytearray(b"'" * 500))[len('bytearray') :]
     calls.armed = True
-    assert shown(instance) == ('Buffer(b"' + "\\'" * 500)[:180] + '...'
+    assert shown(instance) == ('Buffer' + plain)[:180] + '...'
     assert shown(text) == ("'" + '"' * 500)[:180] + '...'
     assert calls.names == []
 
