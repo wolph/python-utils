@@ -327,12 +327,6 @@ Full API reference and guides live at
 - 🐛 Issues: <https://github.com/WoLpH/python-utils/issues>
 - ✍️ Author's blog: <https://wol.ph/>
 
-## 🔒 Security
-
-To report a security vulnerability, please use the
-[Tidelift security contact](https://tidelift.com/security). Tidelift will
-coordinate the fix and disclosure.
-
 ## 🤝 Contributing
 
 Contributions are very welcome! We keep a strict **100% coverage** bar and run
