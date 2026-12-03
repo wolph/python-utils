@@ -9075,10 +9075,10 @@ def test_label_shows_a_huge_decimal_by_its_size(
     ],
     ids=['numerator', 'denominator'],
 )
-def test_label_shows_a_huge_fraction_as_4_2_2_did(value: object) -> None:
-    """Keep the wording of 4.2.2 for a Fraction with a huge part."""
-    # The shared label rule of the round 10 lead ruling, as converters
-    # writes it: the wording that 4.2.2 gave when `repr` refused.
+def test_label_shows_a_huge_fraction_by_its_size(value: object) -> None:
+    """Label a Fraction with a huge part as the converters do."""
+    # The shared label rule of the round 10 lead ruling, in the wording of
+    # the converters. 4.2.2 raised the error of the int digit limit here.
     assert label(value) == '<Fraction with too many digits to show>'
     assert text(value) == '<Fraction with too many digits to show>'
 
