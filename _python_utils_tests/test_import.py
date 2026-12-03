@@ -2662,3 +2662,33 @@ def test_import_global_relative_scope_keeps_a_name_that_is_found(
 
     relative: list[HookCall] = [call for call in seen if call[1] == 1]
     assert relative[0][2]['__name__'] == 'python_utils.spam'
+
+
+class _UnorderedName(str):
+    """A name whose ordering raises, as ``sorted`` uses it."""
+
+    def __lt__(self, other: object) -> bool:
+        raise RuntimeError('ordering of a dir() name')
+
+    def __gt__(self, other: object) -> bool:
+        raise RuntimeError('ordering of a dir() name')
+
+
+@pytest.mark.parametrize('modules', [['eggs'], None], ids=['requested', 'all'])
+def test_import_global_dir_names_are_sorted_as_in_4_2_2(
+    monkeypatch: pytest.MonkeyPatch, modules: list[str] | None
+) -> None:
+    """Let ``dir()`` sort the names of a ``__dir__`` (PR85-R11-IMPORT-DIR).
+
+    ``dir()`` sorts what a ``__dir__`` of the module returns, before
+    ``import_global`` sees the names, so the ordering of a ``str``
+    subclass among them runs, as it did in 4.2.2. Only the names that the
+    caller passes and the entries of ``__all__`` count by their stored
+    text before anything compares them.
+    """
+    module_name: str = _names_module(
+        monkeypatch,
+        {'eggs': 1, '__dir__': lambda: ['eggs', _UnorderedName('spam')]},
+    )
+    with pytest.raises(RuntimeError, match='ordering of a dir'):
+        import_.import_global(module_name, modules, locals_={}, globals_={})
