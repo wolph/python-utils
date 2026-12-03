@@ -3,6 +3,7 @@
 import datetime
 import decimal
 import fractions
+import importlib.util
 import platform
 import sys
 import typing
@@ -150,7 +151,7 @@ def test_describe_int_too_long_to_write_by_its_size() -> None:
     assert _special.describe(value) == '<int of 16610 bits>'
     assert _special.describe(HookedInt(value)) == '<int of 16610 bits>'
     assert _special.describe(fractions.Fraction(value, 3)) == (
-        'Fraction(<int of 16610 bits>, 3)'
+        '<Fraction with too many digits to show>'
     )
 
 
@@ -632,3 +633,202 @@ def test_describe_writes_a_short_scalar_in_a_container(
 ) -> None:
     """Write a scalar that fits in full, as before."""
     assert _special.describe([value]) == expected
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        datetime.datetime(2000, 1, 2, 3, 4, fold=1, tzinfo=NAMED_ZONE),
+        datetime.time(3, 4, fold=1, tzinfo=NAMED_ZONE),
+        datetime.datetime(2000, 1, 2, 0, 0, 5, fold=1),
+    ],
+)
+def test_describe_writes_fold_and_zone_in_the_order_of_repr(
+    value: object,
+) -> None:
+    """Write ``fold`` and ``tzinfo`` in the order the ``repr`` writes them."""
+    assert _special.describe(value) == repr(value)
+
+
+def _pure_datetime() -> types.Any:
+    """Return a fresh pure Python ``datetime`` module, as PyPy has it."""
+    spec: types.Any = importlib.util.find_spec('datetime')
+    module: types.Any = importlib.util.module_from_spec(spec)
+    modules: types.Any = sys.modules
+    with pytest.MonkeyPatch.context() as patch:
+        # `None` in `sys.modules` makes the import of the C module fail.
+        patch.setitem(modules, '_datetime', None)
+        spec.loader.exec_module(module)
+    return module
+
+
+class HookedFold(int):
+    """A fold whose truth records the call."""
+
+    def __bool__(self) -> bool:
+        """Record the call and raise."""
+        _Hooked.calls.append('fold.__bool__')
+        raise RecordedError('__bool__')
+
+
+class HookedField(int):
+    """A field whose truth records the call."""
+
+    def __bool__(self) -> bool:
+        """Record the call and raise."""
+        _Hooked.calls.append('field.__bool__')
+        raise RecordedError('__bool__')
+
+
+def test_describe_reads_a_pure_python_fold_without_its_truth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Never ask a stored fold or field of the pure ``datetime`` its truth."""
+    pure: types.Any = _pure_datetime()
+    monkeypatch.setitem(sys.modules, 'datetime', pure)
+    # The pure Python `datetime` stores an int subclass as it is given.
+    value: object = pure.datetime(
+        2000, 1, 2, 3, 4, HookedField(0), HookedField(0), fold=HookedFold(1)
+    )
+    clock: object = pure.time(3, 4, HookedField(5), fold=HookedFold(0))
+
+    assert _special.describe(value) == (
+        'datetime.datetime(2000, 1, 2, 3, 4, fold=1)'
+    )
+    assert _special.describe(clock) == 'datetime.time(3, 4, 5)'
+    assert _special.describe(
+        pure.datetime(2000, 1, 2, fold=1, tzinfo=pure.timezone.utc)
+    ) == (
+        'datetime.datetime(2000, 1, 2, 0, 0, '
+        'tzinfo=datetime.timezone.utc, fold=1)'
+    )
+
+
+def _long_class(base: type, length: int) -> type:
+    """Return a subclass of ``base`` with a qualified name of ``length``."""
+    name: str = 'C' * length
+    return type(name, (base,), {'__qualname__': name})
+
+
+#: A name far longer than any label.
+_LONG_NAME: int = 1_000_000
+
+
+def _zone(name: str, offset: datetime.timedelta) -> datetime.timezone:
+    """Return a ``datetime.timezone`` with that name and offset."""
+    return datetime.timezone(offset, name)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        datetime.datetime(
+            2000, 1, 2, tzinfo=_zone('x' * 10_000_000, datetime.timedelta())
+        ),
+        datetime.time(
+            3, 4, tzinfo=_zone('x' * 10_000_000, datetime.timedelta())
+        ),
+        datetime.time(
+            3,
+            4,
+            tzinfo=_zone(
+                'x', _long_class(datetime.timedelta, _LONG_NAME)(hours=1)
+            ),
+        ),
+        datetime.time(3, 4, tzinfo=_long_class(datetime.tzinfo, _LONG_NAME)()),
+        _long_class(datetime.date, _LONG_NAME)(2000, 1, 2),
+        _long_class(datetime.timedelta, _LONG_NAME)(1),
+        _long_class(object, _LONG_NAME)(),
+        _long_class(bytearray, _LONG_NAME)(b'a'),
+    ],
+    ids=[
+        'zone name of a datetime',
+        'zone name of a time',
+        'zone offset class',
+        'zone class',
+        'date class',
+        'timedelta class',
+        'object class',
+        'bytearray class',
+    ],
+)
+def test_describe_leaves_out_a_long_composite_unwritten(
+    value: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measure the names in an item before any of them is written."""
+    written: types.List[object] = []
+    for name in ('_date_text', 'type_label'):
+        write: types.Callable[[object], types.Optional[str]] = vars(_special)[
+            name
+        ]
+
+        def recorded(
+            item: object,
+            write: types.Callable[[object], types.Optional[str]] = write,
+        ) -> types.Optional[str]:
+            """Record the value, then write it as usual."""
+            written.append(item)
+            return write(item)
+
+        monkeypatch.setattr(_special, name, recorded)
+
+    assert _special.describe([value]) == '[...]'
+    assert _special.describe({1: 2, 'a': value}) == '{1: 2, ...}'
+    assert all(item is not value for item in written)
+
+
+def test_describe_fraction_with_too_many_digits_as_before() -> None:
+    """Write a ``Fraction`` CPython cannot write as 4.2.2 did."""
+    huge: int = 10 ** (sys.get_int_max_str_digits() + 1)
+
+    assert _special.describe(fractions.Fraction(huge, 3)) == (
+        '<Fraction with too many digits to show>'
+    )
+    assert _special.describe(HookedFraction(3, huge)) == (
+        '<HookedFraction with too many digits to show>'
+    )
+
+
+def test_describe_short_dates_in_a_container() -> None:
+    """Write dates and times without a zone, or in UTC, in a container."""
+    value: types.List[object] = [
+        datetime.datetime(2000, 1, 2),
+        datetime.time(3, 4, tzinfo=datetime.timezone.utc),
+        datetime.time(3, 4, tzinfo=datetime.timezone(datetime.timedelta(0))),
+        datetime.date(2000, 1, 2),
+    ]
+
+    assert _special.describe(value) == repr(value)
+
+
+def test_describe_a_value_that_cannot_be_measured() -> None:
+    """Write an item whose parts cannot be read, by its type."""
+    # A `Fraction` that was never initialised has no numerator to read.
+    empty: object = object.__new__(fractions.Fraction)
+
+    assert _special.describe([empty]) == '[<Fraction object>]'
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        datetime.datetime(
+            2000, 1, 2, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
+        ),
+        datetime.time(
+            3, tzinfo=datetime.timezone(datetime.timedelta(hours=-1), 'X')
+        ),
+    ],
+)
+def test_describe_zone_as_it_was_made(value: object) -> None:
+    """Write a zone with a name only if it was made with one, as ``repr``."""
+    assert _special.describe(value) == repr(value)
+
+
+def test_describe_decimal_subclass_in_a_container() -> None:
+    """Measure and write a ``Decimal`` subclass in a container."""
+    expected: str = (
+        '[<HookedDecimal object>]' if PURE_PYTHON else "[Decimal('1.5')]"
+    )
+
+    assert _special.describe([HookedDecimal('1.5')]) == expected

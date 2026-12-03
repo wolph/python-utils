@@ -131,10 +131,33 @@ def _builtin_text(value: typing.Any) -> str | None:
         return f"Decimal('{decimal.Decimal.__str__(value)}')"
     fractions: typing.Any = sys.modules.get('fractions')
     if fractions is not None and _is(value, fractions.Fraction):
-        numerator: int = _field(fractions.Fraction, '_numerator', value)
-        denominator: int = _field(fractions.Fraction, '_denominator', value)
-        return f'Fraction({_int_text(numerator)}, {_int_text(denominator)})'
+        return _fraction_text(value, fractions.Fraction)
     return None
+
+
+def _fraction_text(value: typing.Any, fraction: typing.Any) -> str:
+    """Return a ``Fraction`` from the numerator and denominator it stores.
+
+    A part with more digits than ``sys.get_int_max_str_digits()`` allows
+    gives the wording 4.2.2 gave such a value, with the name of its type.
+    """
+    try:
+        numerator: str = int.__repr__(_field(fraction, '_numerator', value))
+        denominator: str = int.__repr__(
+            _field(fraction, '_denominator', value)
+        )
+    except ValueError:
+        return f'<{_type_name(value)} with too many digits to show>'
+    return f'Fraction({numerator}, {denominator})'
+
+
+#: The name of a class, read past a metaclass.
+_read_name: typing.Any = type.__dict__['__name__'].__get__
+
+
+def _type_name(value: object) -> str:
+    """Return the name of the type of a value, read past a metaclass."""
+    return typing.cast(str, _read_name(type(value)))
 
 
 #: The built-in scalar types and the method that writes each, ``bool``
@@ -156,18 +179,28 @@ def _field(cls: typing.Any, name: str, value: typing.Any) -> typing.Any:
     return descriptor.__get__(value)
 
 
-def _arguments(*values: int) -> str:
-    """Return ints as the arguments of a call, ``1, 2``."""
-    return ', '.join(int.__repr__(value) for value in values)
+def _numbers(
+    value: typing.Any, fields: typing.Any, names: tuple[str, ...]
+) -> list[str]:
+    """Return stored int fields as ``int.__repr__`` writes them.
+
+    The text is compared with ``'0'`` instead of asking a field for its
+    truth: the pure Python ``datetime`` of PyPy stores an int subclass as it
+    is given, and its ``__bool__`` is code of the caller. ``int.__repr__``
+    raises for anything but an int.
+    """
+    return [int.__repr__(_field(fields, name, value)) for name in names]
 
 
 def _timedelta_text(value: typing.Any) -> str:
     """Return a ``timedelta`` as its ``repr`` writes it, from stored fields."""
     datetime: typing.Any = sys.modules['datetime']
+    names: tuple[str, ...] = ('days', 'seconds', 'microseconds')
+    numbers: list[str] = _numbers(value, datetime.timedelta, names)
     parts: list[str] = [
-        f'{name}={int.__repr__(number)}'
-        for name in ('days', 'seconds', 'microseconds')
-        if (number := _field(datetime.timedelta, name, value))
+        f'{name}={number}'
+        for name, number in zip(names, numbers, strict=True)
+        if number != '0'
     ]
     return f'{_class_name(value)}({", ".join(parts) or "0"})'
 
@@ -184,38 +217,49 @@ def _tzinfo_text(tzinfo: typing.Any) -> str:
         return 'datetime.timezone.utc'
     if type(tzinfo) is not datetime.timezone:
         return type_label(tzinfo)
-    offset: typing.Any = datetime.timezone.utcoffset(tzinfo, None)
-    name: typing.Any = datetime.timezone.tzname(tzinfo, None)
-    offset_text: str = (
+    # The offset, and the name only if the zone was made with one.
+    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    offset: typing.Any = stored[0]
+    parts: list[str] = [
         _timedelta_text(offset)
         if type(offset) is datetime.timedelta
         else type_label(offset)
-    )
-    return f'datetime.timezone({offset_text}, {str.__repr__(name)})'
+    ]
+    parts += [str.__repr__(name) for name in stored[1:]]
+    return f'datetime.timezone({", ".join(parts)})'
 
 
-def _time_fields(
-    value: typing.Any, fields: typing.Any, names: tuple[str, ...]
-) -> list[int]:
+def _time_fields(value: typing.Any, fields: typing.Any) -> list[str]:
     """Return the hour to microsecond of a time, without trailing zeros.
 
     ``repr`` leaves out the microseconds when they are zero, and the seconds
     as well when both are zero.
     """
-    numbers: list[int] = [_field(fields, name, value) for name in names]
-    while len(numbers) > 2 and not numbers[-1]:
+    numbers: list[str] = _numbers(value, fields, _TIME_NAMES)
+    while len(numbers) > 2 and numbers[-1] == '0':
         numbers.pop()
     return numbers
 
 
 def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
-    """Add the ``tzinfo`` and the ``fold`` to the arguments of a time."""
+    """Add the ``tzinfo`` and the ``fold`` to the arguments of a time.
+
+    They come in the order of ``repr``: the C ``datetime.datetime`` writes
+    ``fold`` first, the C ``datetime.time`` and the pure Python module
+    write ``tzinfo`` first.
+    """
     tzinfo: typing.Any = _field(fields, 'tzinfo', value)
+    words: list[str] = []
     if tzinfo is not None:
-        arguments += f', tzinfo={_tzinfo_text(tzinfo)}'
-    if _field(fields, 'fold', value):
-        arguments += ', fold=1'
-    return arguments
+        words.append(f'tzinfo={_tzinfo_text(tzinfo)}')
+    (fold,) = _numbers(value, fields, ('fold',))
+    if fold != '0':
+        datetime: typing.Any = sys.modules['datetime']
+        fold_first: bool = fields is datetime.datetime and _native(
+            datetime.date.__dict__['year']
+        )
+        words.insert(0 if fold_first else len(words), f'fold={fold}')
+    return arguments + ''.join(f', {word}' for word in words)
 
 
 def _class_name(value: object) -> str:
@@ -226,12 +270,7 @@ def _class_name(value: object) -> str:
     """
     datetime: typing.Any = sys.modules['datetime']
     cls: type = type(value)
-    if cls in (
-        datetime.date,
-        datetime.time,
-        datetime.datetime,
-        datetime.timedelta,
-    ):
+    if _is_one_of(value, _date_classes(datetime)):
         return f'datetime.{_read_qualname(cls)}'
     return typing.cast(str, _read_qualname(cls))
 
@@ -276,29 +315,23 @@ def _date_text(value: typing.Any) -> str | None:
         value, (datetime.date, datetime.time, datetime.timedelta)
     ):
         return None
-    exact: bool = type(value) in (
-        datetime.date,
-        datetime.time,
-        datetime.datetime,
-        datetime.timedelta,
-    )
+    exact: bool = _is_one_of(value, _date_classes(datetime))
     if not exact and not _native(datetime.date.__dict__['year']):
         return type_label(value)
     if _is(value, datetime.timedelta):
         return _timedelta_text(value)
+    numbers: list[str] = []
+    fields: typing.Any = None
     if _is(value, datetime.time):
-        fields: typing.Any = datetime.time
-        arguments: str = _arguments(*_time_fields(value, fields, _TIME_NAMES))
-        return f'{_class_name(value)}({_with_zone(value, fields, arguments)})'
-    arguments = _arguments(
-        *(_field(datetime.date, name, value) for name in _DATE_NAMES)
-    )
-    if _is(value, datetime.datetime):
-        fields = datetime.datetime
-        arguments += ', ' + _arguments(
-            *_time_fields(value, fields, _TIME_NAMES)
-        )
-        arguments = _with_zone(value, fields, arguments)
+        fields = datetime.time
+    else:
+        numbers = _numbers(value, datetime.date, _DATE_NAMES)
+        if _is(value, datetime.datetime):
+            fields = datetime.datetime
+    if fields is None:
+        return f'{_class_name(value)}({", ".join(numbers)})'
+    numbers += _time_fields(value, fields)
+    arguments: str = _with_zone(value, fields, ', '.join(numbers))
     return f'{_class_name(value)}({arguments})'
 
 
@@ -448,11 +481,28 @@ def _least_length(value: typing.Any) -> int:
     Every other value counts as zero, which only means that it is written
     before it is measured.
     """
+    try:
+        return _measure(value)
+    except Exception:
+        # Then the value is written and measured, and a recipe that fails
+        # there labels it by its type.
+        return 0
+
+
+def _measure(value: typing.Any) -> int:
+    """Return at most the length of the text of a value, by its type."""
+    if value is None or _container_kind(value) is not None:
+        return 0
     kind: typing.Any
-    for kind in (str, bytes, bytearray):
+    for kind in (str, bytes):
         if _is(value, kind):
             length: int = kind.__len__(value)
             return length
+    if _is(value, bytearray):
+        # ``bytearray.__repr__`` writes the name of a subclass.
+        return bytearray.__len__(value) + str.__len__(_type_name(value))
+    if _is(value, (bool, float, complex)):
+        return 0
     if _is(value, int):
         return _int_digits(value)
     if _is(value, decimal.Decimal):
@@ -462,7 +512,74 @@ def _least_length(value: typing.Any) -> int:
         return _int_digits(
             _field(fractions.Fraction, '_numerator', value)
         ) + _int_digits(_field(fractions.Fraction, '_denominator', value))
-    return 0
+    datetime: typing.Any = sys.modules.get('datetime')
+    if datetime is not None and _is(
+        value, (datetime.date, datetime.time, datetime.timedelta)
+    ):
+        return _date_length(value, datetime)
+    # Shown by its type.
+    return _qualname_length(value)
+
+
+def _qualname_length(value: object) -> int:
+    """Return the length of the qualified name of the type of a value."""
+    return str.__len__(_read_qualname(type(value)))
+
+
+def _date_length(value: typing.Any, datetime: typing.Any) -> int:
+    """Return at most the length of the text of a date, time or timedelta.
+
+    That is the name of a subclass and the name of the zone, measured
+    before either is written, as ``_date_text`` reads them.
+    """
+    if _is_one_of(value, _date_classes(datetime)):
+        length: int = 0
+    else:
+        length = _qualname_length(value)
+        if not _native(datetime.date.__dict__['year']):
+            # Shown by its type, as ``_date_text`` does.
+            return length
+    fields: typing.Any = None
+    if _is(value, datetime.time):
+        fields = datetime.time
+    elif _is(value, datetime.datetime):
+        fields = datetime.datetime
+    if fields is None:
+        return length
+    return length + _zone_length(_field(fields, 'tzinfo', value), datetime)
+
+
+def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
+    """Return at most the length of the text of a ``tzinfo``."""
+    if tzinfo is None or tzinfo is datetime.timezone.utc:
+        return 0
+    if type(tzinfo) is not datetime.timezone:
+        return _qualname_length(tzinfo)
+    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    offset: typing.Any = stored[0]
+    length: int = (
+        0 if type(offset) is datetime.timedelta else _qualname_length(offset)
+    )
+    return length + sum(str.__len__(name) for name in stored[1:])
+
+
+def _date_classes(datetime: typing.Any) -> tuple[type, ...]:
+    """Return the date and time classes that ``repr`` writes by module."""
+    return (
+        datetime.date,
+        datetime.time,
+        datetime.datetime,
+        datetime.timedelta,
+    )
+
+
+def _is_one_of(value: object, classes: tuple[type, ...]) -> bool:
+    """Tell whether the type of a value is one of ``classes``, by identity.
+
+    ``in`` compares with ``==``, which the metaclass of the type can define.
+    """
+    cls: type = type(value)
+    return any(cls is known for known in classes)
 
 
 def _container_kind(value: typing.Any) -> type | None:
