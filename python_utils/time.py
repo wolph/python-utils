@@ -997,9 +997,10 @@ def _read_task(
     cls: type = type(awaitable)
     # A future that is no `asyncio.Future`, such as the pure Python one or
     # one of another library, is told by its `_asyncio_future_blocking`, as
-    # `asyncio.isfuture` tells it, but read from the namespaces, so neither
-    # a hook of the future nor its `__class__` runs (TIME-R14-30,
-    # TIME-R20-05).
+    # `asyncio.isfuture` tells it. A plain marker is read from the
+    # namespaces, so neither a hook of the future nor its `__class__` runs,
+    # and a descriptor gives the marker as it gave it to `asyncio.isfuture`
+    # (TIME-R14-30, TIME-R20-05, TIME-R22-01).
     future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
     if _special.has_base(cls, asyncio.Future):
         # The state and the loop the Future stores, past a `done` or a
@@ -1067,12 +1068,13 @@ def _future_marker(value: object, cls: type) -> bool:
     That is a value whose class has ``_asyncio_future_blocking`` and whose
     own value of it is not None: an instance can store None to opt out of
     a marker its class gives, and set one its class gives as None
-    (TIME-R20-05). The value is read without running a descriptor of the
-    caller: a slot by the descriptor of the slot, and any other value from
-    the namespace of the instance, or else of its class. A marker of the
-    class that is a descriptor of another kind, such as a property or a
-    method, is not run, and the value counts as no future, unless its
-    instance stores a marker of its own.
+    (TIME-R20-05). A slot is read by the descriptor of the slot, and a
+    plain value from the namespace of the instance, or else of its class,
+    so no code of the caller runs for them. A marker of the class that is
+    a descriptor of another kind, such as a property or a method, gives
+    the value as ``asyncio.isfuture`` reads it, and as 4.2.2 read it, by
+    ``getattr``, unless the instance stores a marker of its own that the
+    descriptor leaves to it (TIME-R22-01).
     """
     import types
 
@@ -1087,21 +1089,21 @@ def _future_marker(value: object, cls: type) -> bool:
             # An empty slot, which `asyncio.isfuture` fails on.
             return False
     kind: type[object] = type(typing.cast(object, marker))
-    if _special.type_has(kind, '__set__') or _special.type_has(
+    data: bool = _special.type_has(kind, '__set__') or _special.type_has(
         kind, '__delete__'
-    ):
-        return False
-    namespace: dict[str, object] | None = _instance_namespace(value, cls)
-    # The methods of `dict` itself, past those of a subclass of it.
-    read: typing.Any = dict
-    if namespace is not None and read.__contains__(namespace, name):
-        stored: object = read.__getitem__(namespace, name)
-        return stored is not None
-    if _special.type_has(kind, '__get__'):
-        # A descriptor of the class computes the marker, which can be None
-        # for an instance. It is not run, so the value is no future
-        # (TIME-R21-05).
-        return False
+    )
+    if not data:
+        namespace: dict[str, object] | None = _instance_namespace(value, cls)
+        # The methods of `dict` itself, past those of a subclass of it.
+        read: typing.Any = dict
+        if namespace is not None and read.__contains__(namespace, name):
+            stored: object = read.__getitem__(namespace, name)
+            return stored is not None
+    if data or _special.type_has(kind, '__get__'):
+        # A descriptor of the class gives the marker, which can be None
+        # for an instance. It runs, as `asyncio.isfuture` runs it
+        # (TIME-R22-01).
+        return getattr(value, name, None) is not None
     return marker is not None
 
 

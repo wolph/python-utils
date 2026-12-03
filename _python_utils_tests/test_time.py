@@ -5254,13 +5254,47 @@ class _DescribedMarkerFuture:
         return 3
 
 
-class _PropertyMarker:
-    """An awaitable whose marker is a property, which is not run."""
+class _FalseMarker:
+    """A descriptor that gives False as the marker of an instance."""
+
+    def __get__(self, instance: object, owner: object = None) -> bool:
+        """Opt the instance in, as ``asyncio.isfuture`` reads it."""
+        return False
+
+
+class _FalseMarkerFuture(_DescribedMarkerFuture):
+    """A done future of 7 whose descriptor gives the marker False."""
+
+    _asyncio_future_blocking: types.Any = _FalseMarker()
+
+
+class _PropertyMarkerFuture:
+    """A done future of 7 whose marker is a property that gives False."""
 
     @property
     def _asyncio_future_blocking(self) -> bool:
         """Claim to be a future."""
-        raise AssertionError('property run')
+        return False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+
+class _PropertyMarker:
+    """An awaitable whose marker is a property that gives None."""
+
+    @property
+    def _asyncio_future_blocking(self) -> None:
+        """Opt out, as ``asyncio.isfuture`` reads it."""
 
     def __await__(self) -> types.Generator[None, None, int]:
         """Give 3."""
@@ -5278,6 +5312,8 @@ class _PropertyMarker:
         (_PropertyMarker, False),
         (lambda: _DescribedMarkerFuture(stored=False), False),
         (lambda: _DescribedMarkerFuture(stored=True), True),
+        (lambda: _FalseMarkerFuture(stored=False), True),
+        (_PropertyMarkerFuture, True),
     ],
     ids=[
         'slot',
@@ -5286,18 +5322,21 @@ class _PropertyMarker:
         'property',
         'descriptor',
         'stored_over_descriptor',
+        'descriptor_false',
+        'property_false',
     ],
 )
 async def test_aio_generator_timeout_detector_reads_a_stored_marker(
     request_: types.Callable[[], object], future: bool
 ) -> None:
-    """Read the marker of a slot and of a class without running a property.
+    """Read the marker of a slot, a class and a descriptor.
 
     A marker in a slot is read by the slot, an empty slot is no marker, a
     marker of a class whose instances have no ``__dict__`` is the one of
-    the class, and a property is not run, so its value is no future
-    (TIME-R20-05). A future gives its result at a negative timeout, and
-    anything else is cancelled at once.
+    the class (TIME-R20-05), and a descriptor or a property gives the
+    marker, as ``asyncio.isfuture`` reads it: None is no future and False
+    is one (TIME-R22-01). A future gives its result at a negative
+    timeout, and anything else is cancelled at once.
     """
     detector: types.Any = python_utils.aio_generator_timeout_detector(
         _as_any(_OneFutureElements(request_())), timeout=-1
