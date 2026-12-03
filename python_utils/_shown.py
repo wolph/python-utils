@@ -298,7 +298,9 @@ def _standard(found: object, owner: type, modules: tuple[str, ...]) -> bool:
     kind: type = type(found)
     for native, objclass in _NATIVE_OWNERS:
         if kind is native:
-            return objclass.__get__(found) is owner
+            # A slot of `object`, such as its `__str__`, calls the
+            # `__repr__` of the class, which can be code of the caller.
+            return owner is not object and objclass.__get__(found) is owner
 
     if kind is property:
         found = _PROPERTY_GETTER.__get__(found)

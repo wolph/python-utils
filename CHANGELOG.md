@@ -1225,7 +1225,8 @@
   property, a value of that subclass is `<Name object>` and the property
   is never read (PR85-R15-LABEL-CLASS-TRUST). A field or method of such a
   class is read only when it is a native descriptor of the class that
-  holds it, or a function or property getter of the module itself, so an
+  holds it, never one of `object`, whose `__str__` calls the `__repr__` of
+  the class, or a function or property getter of the module itself, so an
   unrelated class named `date`, `timedelta`, `timezone` or `Decimal` with
   fields or methods of its own, put in place of the real one, is shown by
   its type and its code does not run. Where the `datetime` module written

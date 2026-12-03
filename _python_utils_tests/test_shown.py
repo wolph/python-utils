@@ -320,7 +320,9 @@ def _unrelated_class(
     Its ``field`` and its ``__str__`` and ``__getinitargs__`` record the
     read and exit, as a hook of the caller could. For ``__repr__`` the
     ``__str__`` and ``__sizeof__`` are the native ones of ``object``, and
-    the ``__str__`` calls the ``__repr__``.
+    the ``__str__`` calls the ``__repr__``. For ``inherited __repr__`` the
+    class defines only the ``__repr__``, and the ``__str__`` of
+    ``object`` is found through its order.
     """
 
     def exits(self: object, *args: object) -> str:
@@ -345,6 +347,9 @@ def _unrelated_class(
         if '__sizeof__' in vars(object):
             namespace['__sizeof__'] = vars(object)['__sizeof__']
         namespace['__repr__'] = exits
+    if field == 'inherited __repr__':
+        del namespace['__str__']
+        namespace['__repr__'] = exits
     return type(name, bases, namespace)
 
 
@@ -357,6 +362,7 @@ def _unrelated_class(
         (datetime, 'timedelta', 'days'),
         (decimal, 'Decimal', '_sign'),
         (decimal, 'Decimal', '__repr__'),
+        (decimal, 'Decimal', 'inherited __repr__'),
     ],
 )
 def test_unrelated_class_under_a_standard_name_is_not_read(
