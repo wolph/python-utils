@@ -181,8 +181,11 @@ formatters.apply_recursive(str.lower, {'Spam': 1, 'spam': 2})
 
 Extra keyword arguments of `apply_recursive` are passed on to the function
 with every key. Two keys of one dict that convert to the same key raise
-`ValueError` with both keys in the message, instead of one value silently
-replacing the other.
+`ValueError`, instead of one value silently replacing the other. The message
+names both keys when the earlier one can be told without running code of
+yours. When it cannot, for instance because earlier keys that hold the same
+value converted to a `str` subclass or to a number, it names the later key and
+the key it converts to.
 
 ## Error messages
 
