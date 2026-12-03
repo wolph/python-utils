@@ -81,8 +81,10 @@ def listify(
     """
     Convert any generator to a list or other type of collection.
 
-    A function that returns `None` counts as empty. With `allow_empty` that
-    gives an empty collection, and with `allow_empty=False` it raises a
+    A function that returns `None` counts as empty. With `allow_empty` the
+    `collection` is then called with an empty tuple, so `list` or `set`
+    gives an empty collection and a `collection` that writes its argument,
+    such as `str`, gives `'()'`. With `allow_empty=False` it raises a
     `TypeError`. The `None` is all that `allow_empty` looks at: a generator
     that yields nothing gives an empty collection either way.
 
