@@ -330,18 +330,17 @@ def _copy_methods(
             # copies, as a log call looks several of them up, and a
             # class that skipped its resolution is resolved by the first
             # log method that it reaches (PR85-R20-LOGGER-COPIED-SUPER).
-            # Only a function, `classmethod` or `staticmethod` is wrapped,
-            # whose binding the copy repeats as Python does it. Any other
-            # attribute, such as a property or a descriptor of the caller,
-            # is copied as it is, so Python binds it, assigns and deletes
-            # through it and weighs it against the instance dictionary as
-            # in 4.2.2, and its class is not read
-            # (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
-            copies[name] = (
-                _Copied(cls, name, found)
-                if not name.startswith('_') and _is_method(found)
-                else found
-            )
+            # A data descriptor, such as a property with a setter, gets a
+            # copy that is one as well, so it comes before the instance
+            # dictionary and an assignment and a deletion reach it
+            # (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+            copied: object = found
+            if not name.startswith('_'):
+                kind: type[_Copied] = (
+                    _CopiedData if _is_data_descriptor(found) else _Copied
+                )
+                copied = kind(cls, name, found)
+            copies[name] = copied
 
     own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
     earlier: dict[str, object] = own.get(COPIES, {})
@@ -379,16 +378,14 @@ class _Copied:
         Args:
             holder: The class that the copy is assigned to.
             name: The name of the method.
-            method: The method, as the namespace of its class holds it, a
-                function, ``classmethod`` or ``staticmethod`` that
-                ``_is_method`` accepted.
+            method: The method, as the namespace of its class holds it,
+                or another attribute, such as a ``None`` that stands for
+                no method.
         """
         self.holder: type = holder
         self.name: str = name
         self.method: object = method
-        # The type is exactly one of the method types, which define their
-        # own `__get__`.
-        self.binder: _Binder = _namespace(type(method))['__get__']
+        self.binder: _Binder | None = _binder(method)
 
     def __get__(
         self, instance: object, owner: type | None = None, /
@@ -406,35 +403,113 @@ class _Copied:
         klass: type = type(instance) if owner is None else owner
         if klass is self.holder:
             # `_bound` inlined: this runs on every log call of the class
-            # that holds the copy, whose method always has a `__get__`.
-            return self.binder(self.method, instance, owner)
+            # that holds the copy.
+            binder: _Binder | None = self.binder
+            if binder is None:
+                return self.method
+            return binder(self.method, instance, owner)
 
         method: object = _method_for(klass, self.holder, self.name)
         return _bound(_binder(method), method, instance, owner)
 
+    def selected(self, instance: object) -> object:
+        """Return the attribute that the class of ``instance`` should find.
 
-#: The types of the methods that ``_copy_methods`` wraps in a ``_Copied``.
-_METHOD_KINDS: tuple[type, ...] = (
-    classmethod,
-    staticmethod,
-    types.FunctionType,
-)
+        Args:
+            instance: The instance that the attribute is looked up on.
+
+        Returns:
+            The attribute, as the namespace of its class holds it.
+        """
+        klass: type = type(instance)
+        if klass is self.holder:
+            return self.method
+
+        return _method_for(klass, self.holder, self.name)
 
 
-def _is_method(value: object) -> bool:
-    """Tell whether ``value`` is exactly a function or a method wrapper.
+class _CopiedData(_Copied):
+    """A copy of a data descriptor, such as a property with a setter.
 
-    The type is compared by identity, so no hook of a metaclass runs.
+    An assignment and a deletion go to the descriptor that the lookup
+    through the class of the instance gives, as ``__get__`` does for a
+    read (PR85-R21-LOGGER-DATA-DESCRIPTOR). A class that is resolved for
+    that gets its own copy, so when that descriptor is none, as in 4.2.2
+    the value is set in the instance dictionary or deleted from it.
+    """
+
+    __slots__ = ()
+
+    def __set__(self, instance: object, value: object, /) -> None:
+        """Assign ``value`` through the descriptor of the class.
+
+        Args:
+            instance: The instance that the attribute is assigned on.
+            value: The new value.
+        """
+        descriptor: object = self.selected(instance)
+        setter: typing.Any = _type_attribute(descriptor, '__set__')
+        if setter is None:
+            self.instead(instance).__setattr__(instance, self.name, value)
+        else:
+            setter(descriptor, instance, value)
+
+    def __delete__(self, instance: object, /) -> None:
+        """Delete the attribute through the descriptor of the class.
+
+        Args:
+            instance: The instance that the attribute is deleted on.
+        """
+        descriptor: object = self.selected(instance)
+        deleter: typing.Any = _type_attribute(descriptor, '__delete__')
+        if deleter is None:
+            self.instead(instance).__delattr__(instance, self.name)
+        else:
+            deleter(descriptor, instance)
+
+    def instead(self, instance: object) -> type[object]:
+        """Return ``object`` once the class has a copy of its own.
+
+        ``selected`` resolved a class that is not the holder, which gives
+        it a copy of its own, so the lookup through it finds that copy and
+        no longer this one.
+
+        Args:
+            instance: The instance that has no descriptor to go to.
+
+        Returns:
+            ``object``, whose ``__setattr__`` and ``__delattr__`` reach the
+            instance dictionary past the copy of the class itself.
+
+        Raises:
+            AttributeError: For an instance of the holder, whose lookup
+                finds this copy, as Python refuses a data descriptor
+                without the method.
+        """
+        if type(instance) is self.holder:
+            message: str = f'{self.name} of this object cannot be changed'
+            raise AttributeError(message)
+
+        return object
+
+
+def _type_attribute(value: object, name: str) -> typing.Any:
+    """Return the attribute ``name`` of the type of ``value``, unbound.
 
     Args:
         value: An attribute of a class.
+        name: The name of a special method, such as ``__get__``.
 
     Returns:
-        Whether the type of ``value`` is ``classmethod``, ``staticmethod``
-        or the function type itself.
+        What the type of ``value`` or the first of its bases that defines
+        ``name`` holds, or ``None`` when none does.
     """
-    kind: type = type(value)
-    return any(kind is method for method in _METHOD_KINDS)
+    for kind in type.__dict__['__mro__'].__get__(type(value)):
+        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
+        if name in space:
+            return space[name]
+
+    return None
 
 
 def _binder(value: object) -> _Binder | None:
@@ -447,13 +522,24 @@ def _binder(value: object) -> _Binder | None:
         The ``__get__`` that the type of ``value`` or one of its bases
         defines, or ``None`` when none does.
     """
-    for kind in type.__dict__['__mro__'].__get__(type(value)):
-        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
-        if '__get__' in space:
-            found: _Binder = space['__get__']
-            return found
+    found: _Binder | None = _type_attribute(value, '__get__')
+    return found
 
-    return None
+
+def _is_data_descriptor(value: object) -> bool:
+    """Tell whether the type of ``value`` can assign or delete through it.
+
+    Args:
+        value: An attribute of a class.
+
+    Returns:
+        Whether the type of ``value`` or one of its bases defines
+        ``__set__`` or ``__delete__``, as Python finds them.
+    """
+    return (
+        _type_attribute(value, '__set__') is not None
+        or _type_attribute(value, '__delete__') is not None
+    )
 
 
 def _bound(

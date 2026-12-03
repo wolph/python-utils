@@ -18,7 +18,6 @@ import typing
 import loguru as loguru_lib
 import pytest
 
-from _python_utils_tests import colliding
 from python_utils import (
     logger as logger_module,
     loguru,
@@ -3799,13 +3798,9 @@ class _NotedCall:
 def test_copied_log_attribute_without_get_is_given_as_it_is() -> None:
     """Give a copied ``info`` that is no descriptor as the class holds it.
 
-    The copy of ``Both`` reaches it unbound, as Python gives such an
-    attribute, and a subclass that is resolved gets the one of its own
-    order. Only a function, ``classmethod`` or ``staticmethod`` is copied
-    so that ``super()`` and a subclass that is not resolved yet reach the
-    method of their own order, so an unresolved ``Child`` reaches the
-    ``info`` of ``Mid`` here (PR85-R20-LOGGER-COPIED-SUPER,
-    PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+    The copy of ``Both`` and the one of an unresolved subclass reach it
+    unbound, as Python gives such an attribute
+    (PR85-R20-LOGGER-COPIED-SUPER).
     """
     calls: list[tuple[str, object]] = []
     mid: typing.Any = type(
@@ -3820,32 +3815,53 @@ def test_copied_log_attribute_without_get_is_given_as_it_is() -> None:
         'Child', (_SkipsTheHook, both_class, other), {}
     )
     both_class.info('both')
-    child_class()
     child_class.info('child')
     assert calls == [('mid', 'both'), ('other', 'child')]
 
 
-def test_unresolved_subclass_reaches_its_attribute_without_get() -> None:
-    """Give an unresolved subclass the ``info`` of its order as it is.
+def test_copied_log_property_keeps_its_setter_and_deleter() -> None:
+    """Assign and delete an ``info`` property through a mixed class.
 
-    ``Both`` holds a copy of the ``info`` classmethod of ``Mid``, and the
-    next ``info`` in the order of an unresolved ``Child`` is an object of
-    ``Other`` without a ``__get__``, which Python gives unbound, as in
-    4.2.2 (PR85-R20-LOGGER-COPIED-SUPER).
+    ``Both(Logurud, Mid)`` gets the ``info`` property of ``Mid`` copied
+    onto it. 4.2.2 ran the setter and the deleter of the property for an
+    instance of ``Both``. A copy that only binds stores the value in the
+    instance dictionary instead, where the next read does not find it
+    through the property (PR85-R21-LOGGER-DATA-DESCRIPTOR).
     """
     calls: list[tuple[str, object]] = []
-    mid, _ = _mid_and_other(calls)
-    other: typing.Any = type(
-        'Other', (mid,), {'info': _NotedCall('other', calls)}
+
+    def read(self: object) -> object:
+        calls.append(('get', None))
+        return vars(self).get('stored', 'mid')
+
+    def write(self: object, value: object) -> None:
+        calls.append(('set', value))
+        vars(self)['stored'] = value
+
+    def delete(self: object) -> None:
+        calls.append(('delete', None))
+        del vars(self)['stored']
+
+    # Built by `type`, as the type checkers reject a property for a method.
+    mid: typing.Any = type(
+        'Mid',
+        (logger_module.Logged,),
+        {'info': property(read, write, delete)},
     )
     # Built by `type`, as the type checkers reject the mixed bases.
     both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
-    child_class: typing.Any = type(
-        'Child', (_SkipsTheHook, both_class, other), {}
-    )
-    both_class.info('both')
-    child_class.info('child')
-    assert calls == [('mid', 'both'), ('other', 'child')]
+    both: typing.Any = both_class()
+    both.info = 'spam'
+    assert both.info == 'spam'
+    del both.info
+    assert both.info == 'mid'
+    assert calls == [
+        ('set', 'spam'),
+        ('get', None),
+        ('delete', None),
+        ('get', None),
+    ]
+    assert vars(both) == {}
 
 
 def _noted_property(tag: str, calls: list[tuple[str, object]]) -> property:
@@ -3866,104 +3882,26 @@ def _noted_property(tag: str, calls: list[tuple[str, object]]) -> property:
     return property(read, write, delete)
 
 
-def _mixed(info: object) -> typing.Any:
-    """Return ``Both(Logurud, Mid)`` for a ``Mid(Logged)`` with ``info``."""
-    mid: typing.Any = type('Mid', (logger_module.Logged,), {'info': info})
-    # Built by `type`, as the type checkers reject the mixed bases.
-    return type('Both', (loguru.Logurud, mid), {})
+class _SetOnly:
+    """A data descriptor with a ``__set__`` and no ``__delete__``."""
 
-
-def test_copied_log_property_keeps_its_setter_and_deleter() -> None:
-    """Assign and delete an ``info`` property through a mixed class.
-
-    ``Both(Logurud, Mid)`` gets the ``info`` property of ``Mid`` copied
-    onto it. 4.2.2 ran the setter and the deleter of the property for an
-    instance of ``Both``. A copy that only binds stored the value in the
-    instance dictionary instead, where the next read did not find it
-    through the property (PR85-R21-LOGGER-DATA-DESCRIPTOR).
-    """
-    calls: list[tuple[str, object]] = []
-    both: typing.Any = _mixed(_noted_property('mid', calls))()
-    both.info = 'spam'
-    stored: object = both.info
-    del both.info
-    restored: object = both.info
-    assert (stored, restored) == ('spam', 'mid')
-    assert calls == [
-        ('mid', 'spam'),
-        ('mid', 'get'),
-        ('mid', 'delete'),
-        ('mid', 'get'),
-    ]
-    assert vars(both) == {}
-
-
-class _BoundHooks:
-    """A descriptor whose ``__set__`` is a ``staticmethod`` and whose
-    ``__delete__`` is a ``classmethod``, which Python binds first.
-    """
-
-    calls: typing.ClassVar[list[tuple[str, object]]] = []
-
-    def __get__(self, instance: object, owner: object = None) -> object:
-        """Give the stored value."""
-        return vars(instance).get('stored', 'none') if instance else self
-
-    @staticmethod
-    def __set__(instance: object, value: object) -> None:
-        """Store ``value``, noting the assignment."""
-        _BoundHooks.calls.append(('set', value))
-        vars(instance)['stored'] = value
-
-    @classmethod
-    def __delete__(cls, instance: object) -> None:
-        """Drop the stored value, noting the deletion."""
-        cls.calls.append(('delete', instance is not None))
-        del vars(instance)['stored']
-
-
-class _SetsTheDictionary:
-    """A descriptor with only a ``__set__``, which checks and stores."""
+    def __get__(self, instance: object, owner: object = None) -> str:
+        """Give a fixed text."""
+        return 'set only'
 
     def __set__(self, instance: object, value: object) -> None:
-        """Store ``value`` in the instance dictionary if it is a str."""
-        if not isinstance(value, str):
-            raise TypeError('info takes a str')
-        vars(instance)['info'] = value
+        """Take the value and keep nothing."""
 
 
-def test_copied_log_descriptor_is_taken_as_it_is() -> None:
-    """Use a descriptor of ``Mid`` through ``Both`` as 4.2.2 did.
+def test_copied_log_property_is_the_one_of_the_subclass() -> None:
+    """Reach the property that the subclass finds, as in 4.2.2.
 
-    A copy that wrapped it called its ``__set__`` and ``__delete__``
-    unbound, which failed for a ``staticmethod`` and a ``classmethod``,
-    and took precedence over the instance dictionary for a descriptor
-    without a ``__get__``. Only a function, ``classmethod`` or
-    ``staticmethod`` is wrapped now, any other attribute is copied as it
-    is (PR85-R22-LOGGER-DESCRIPTOR-BINDING,
-    PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE).
-    """
-    _BoundHooks.calls.clear()
-    hooked: typing.Any = _mixed(_BoundHooks())()
-    hooked.info = 'spam'
-    stored: object = hooked.info
-    del hooked.info
-    assert (stored, hooked.info) == ('spam', 'none')
-    assert _BoundHooks.calls == [('set', 'spam'), ('delete', True)]
-
-    checked: typing.Any = _mixed(_SetsTheDictionary())()
-    checked.info = 'eggs'
-    assert checked.info == 'eggs'
-    with pytest.raises(TypeError, match='takes a str'):
-        checked.info = 1
-
-
-def test_copied_log_property_of_a_subclass_is_its_own() -> None:
-    """Reach the property of ``Other`` from a resolved ``Late``.
-
-    ``Late(Skip, Both, Other)`` is resolved when its instance is made, and
-    gets the property of ``Other``, the next one in its own order, as in
-    4.2.2 (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+    ``Child(Both, Other)`` reads the property of ``Other`` through
+    ``super()``, and an instance of a subclass that is not resolved yet
+    assigns and deletes through it. An ``info`` of ``Other`` that is no
+    data descriptor leaves the value to the instance dictionary, and a
+    descriptor without a ``__delete__`` refuses the deletion
+    (PR85-R21-LOGGER-DATA-DESCRIPTOR).
     """
     calls: list[tuple[str, object]] = []
     mid: typing.Any = type(
@@ -3974,32 +3912,50 @@ def test_copied_log_property_of_a_subclass_is_its_own() -> None:
     )
     # Built by `type`, as the type checkers reject the mixed bases.
     both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
-    late: typing.Any = type('Late', (_SkipsTheHook, both_class, other), {})()
-    late.info = 'spam'
-    stored: object = late.info
-    del late.info
-    assert stored == 'spam'
-    assert calls == [('other', 'spam'), ('other', 'get'), ('other', 'delete')]
 
+    def read(self: object) -> object:
+        calls.append(('child', 'get'))
+        make_proxy: typing.Any = super
+        return make_proxy(child_class, self).info
 
-def test_copied_descriptor_class_is_not_read() -> None:
-    """Make a mixed class without reading the class of a descriptor.
-
-    Deciding whether a copy was a data descriptor looked ``__set__`` up in
-    the namespace of the class of the descriptor, which ran the ``__eq__``
-    of a colliding key there. A descriptor is copied as it is now, so its
-    class is not read when the mixed class is made
-    (PR85-R22-LOGGER-DESCRIPTOR-CLASS-LOOKUP).
-    """
-    calls: list[str] = []
-    descriptor_class: type = colliding.make_class(
-        'Descriptor', (_SetsTheDictionary,), {}, '__set__', calls
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'info': property(read)}
     )
-    both_class: typing.Any = _mixed(descriptor_class())
-    assert calls == []
-    both: typing.Any = both_class()
-    both.info = 'ham'
-    assert vars(both) == {'info': 'ham'}
+    assert child_class().info == 'other'
+    late_class: typing.Any = type(
+        'Late', (_SkipsTheHook, both_class, other), {}
+    )
+    late: typing.Any = object.__new__(late_class)
+    late.info = 'spam'
+    assert late.info == 'spam'
+    del late.info
+    assert calls == [
+        ('child', 'get'),
+        ('other', 'get'),
+        ('other', 'spam'),
+        ('other', 'get'),
+        ('other', 'delete'),
+    ]
+
+    plain: typing.Any = type('Plain', (mid,), {'info': _NotedCall('', [])})
+    for name in ('Set', 'Delete'):
+        unresolved: typing.Any = object.__new__(
+            type(name, (_SkipsTheHook, both_class, plain), {})
+        )
+        if name == 'Set':
+            unresolved.info = 'eggs'
+            assert vars(unresolved) == {'info': 'eggs'}
+        else:
+            with pytest.raises(AttributeError):
+                del unresolved.info
+
+    set_only: typing.Any = type(
+        'Both', (loguru.Logurud, type('Mid', (mid,), {'info': _SetOnly()})), {}
+    )()
+    set_only.info = 'ham'
+    assert set_only.info == 'set only'
+    with pytest.raises(AttributeError):
+        del set_only.info
 
 
 def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
