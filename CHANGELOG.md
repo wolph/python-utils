@@ -136,8 +136,13 @@
   `repr` writes them, a `decimal.Decimal`, a `fractions.Fraction` and the
   `datetime` types from their stored fields, and a list, tuple or dict item
   by item, at most two levels deep, eight items per level and 200
-  characters in all, with `...` for the rest. Anything else is written as
-  `<QualName object>`, without calling its `__repr__`. In 4.2.2 an error of
+  characters in all, with `...` for the rest. An item that would not fit
+  is written as `...` too, so a list holding `10**5000` is written as
+  `[...]`. Anything else is written as `<QualName object>`, without calling
+  its `__repr__`, and a str subclass is written with `str.__repr__`. The
+  checks that end in such an error read the class of the value and the
+  namespaces of its bases, so a `__class__` property of the value or a
+  `__getattr__` of its metaclass is not called either. In 4.2.2 an error of
   the `__repr__` of the value took the place of the error being reported.
   `to_int('abc', regexp=spam)` for an object `spam` whose `__repr__` raises
   now raises `TypeError: unknown argument for regexp parameter:
