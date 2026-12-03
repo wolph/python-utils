@@ -849,6 +849,62 @@ def _c_field_of(descriptor: object, cls: type) -> bool:
     )
 
 
+#: The namespace of a module, read through the descriptor of ``ModuleType``.
+_read_module_dict: typing.Any = vars(types.ModuleType)['__dict__'].__get__
+
+
+def module_class(module_name: str, name: str) -> type | None:
+    """Return the class ``name`` that a loaded module holds, or None.
+
+    Only an exact module of ``sys.modules`` is read, and only through its
+    namespace, whose keys are compared as exact ``str`` one by one, so
+    neither a module ``__getattr__`` nor the ``__eq__`` of a key runs.
+    None where the module is not loaded, is no exact module, or holds no
+    class by that name, such as a ``unittest.mock`` object in its place
+    (TIME-R26-01).
+
+    >>> import datetime
+    >>> module_class('datetime', 'date') is datetime.date
+    True
+    >>> module_class('datetime', 'spam'), module_class('no.such.module', 'x')
+    (None, None)
+    """
+    module: object = sys.modules.get(module_name)
+    if type(module) is not types.ModuleType:
+        return None
+    key: object
+    value: object
+    for key, value in _read_module_dict(module).items():
+        if type(key) is str and key == name:
+            return (
+                typing.cast(type, value)
+                if issubclass(type(value), type)
+                else None
+            )
+    return None
+
+
+def field_class(module_name: str, name: str, field: str) -> type | None:
+    """Return the class that defines ``field`` for a class of a module.
+
+    That is the first class in the MRO of the class ``name`` of the module,
+    as ``module_class`` reads it, whose namespace holds ``field``, so a
+    subclass that replaced the class in the module is passed over. None
+    where there is no such class.
+
+    >>> import datetime
+    >>> field_class('datetime', 'datetime', 'hour') is datetime.datetime
+    True
+    """
+    cls: type | None = module_class(module_name, name)
+    if cls is None:
+        return None
+    return next(
+        (base for base in _read_mro(cls) if field in _read_namespace(base)),
+        None,
+    )
+
+
 def _defining_class(cls: type, name: str) -> type:
     """Return the first class in the MRO of ``cls`` that holds ``name``.
 

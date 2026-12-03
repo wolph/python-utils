@@ -397,20 +397,44 @@ class _WallClock(typing.NamedTuple):
     read_tzinfo: typing.Callable[[datetime.datetime], typing.Any]
 
 
+def _wall_clock() -> _WallClock:
+    """Return the record of the class that defines the fields of a datetime.
+
+    It is made on first use and kept, so importing this module reads no
+    more of the ``datetime`` module than 4.2.2 did, and a class in it that
+    is no class, such as a ``unittest.mock`` object, is not touched by an
+    import (TIME-R26-01). The class comes from the namespace of the
+    ``datetime`` module, or of the C module ``_datetime`` where the
+    ``datetime`` module holds no class by that name.
+    """
+    if not _WALL_CLOCK:
+        _WALL_CLOCK.append(_new_wall_clock())
+    return _WALL_CLOCK[0]
+
+
 def _new_wall_clock() -> _WallClock:
     """Resolve the class that defines the fields, and make its readers."""
-    base: typing.Any = _special.date_classes(datetime)[2]
-    return _WallClock(
-        base,
-        _special.wall_clock_reader(base),
-        typing.cast(
-            typing.Any, _special.class_attribute(base, 'tzinfo')
-        ).__get__,
+    module_name: str
+    for module_name in ('datetime', '_datetime'):
+        base: typing.Any = _special.field_class(
+            module_name, 'datetime', 'hour'
+        )
+        if base is not None:
+            return _WallClock(
+                base,
+                _special.wall_clock_reader(base),
+                typing.cast(
+                    typing.Any, _special.class_attribute(base, 'tzinfo')
+                ).__get__,
+            )
+    raise TypeError(
+        'datetime.datetime is no class with the fields of a datetime'
     )
 
 
-#: The class that defines the fields of a datetime, with its readers.
-_WALL_CLOCK: _WallClock = _new_wall_clock()
+#: The record of ``_wall_clock``, empty until its first use. A list, so
+#: the record is made once without a name of the module to rebind.
+_WALL_CLOCK: list[_WallClock] = []
 
 
 def _truncate_wall_clock(
@@ -442,7 +466,9 @@ def _truncate_wall_clock(
     has one at the truncated time (TIME-FINAL-03). The ``fold`` of the
     input is put back on the result either way.
     """
-    clock: _WallClock = _WALL_CLOCK
+    # The record is read from the list here, without a call, on the path
+    # of every truncation.
+    clock: _WallClock = _WALL_CLOCK[0] if _WALL_CLOCK else _wall_clock()
     base: type[datetime.datetime] = clock.base
     # Read from the fields the datetime stores: the `replace` of a subclass
     # can give another wall clock than the one its own sums use.

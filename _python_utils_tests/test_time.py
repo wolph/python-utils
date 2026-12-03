@@ -5667,7 +5667,7 @@ def test_time_imports_while_datetime_is_replaced(
 
     formatted: str = module.format_time(frozen)
     hours: str = module.format_time(frozen, datetime.timedelta(hours=1))
-    zone: object = module._WALL_CLOCK.read_tzinfo(aware)
+    zone: object = module._wall_clock().read_tzinfo(aware)
 
     assert formatted == '2001-02-03 04:05:06'
     assert hours == '2001-02-03 04:00:00'
@@ -5820,3 +5820,71 @@ def test_format_time_keeps_its_datetime_class_past_an_alias_rewrite(
 
     assert seconds == '2001-02-03 04:05:06'
     assert hours == '2001-02-03 04:00:00'
+
+
+#: Wrap one class of ``datetime`` in a mock, then load the lazy module of
+#: the package and convert an int.
+_LAZY_IMPORT_WHILE_MOCKED: str = """
+import datetime
+import sys
+from unittest import mock
+
+import python_utils
+
+assert 'python_utils.time' not in sys.modules, 'time loaded eagerly'
+
+name = sys.argv[1]
+with mock.patch.object(datetime, name, wraps=getattr(datetime, name)):
+    print(python_utils.delta_to_seconds(1))
+"""
+
+
+@pytest.mark.parametrize('name', ['time', 'date', 'datetime'])
+def test_lazy_import_reads_no_mocked_datetime_class(name: str) -> None:
+    """Load the time module while a class of ``datetime`` is a mock.
+
+    ``unittest.mock.patch.object`` with ``wraps`` puts a mock in the
+    ``datetime`` module. Importing ``python_utils.time`` reads no more of
+    that module than 4.2.2 did, and converting an int reads none of its
+    classes, so the conversion returns 1 as in 4.2.2 (TIME-R26-01). That
+    runs in a fresh interpreter, where the module is not loaded yet.
+    """
+    env: dict[str, str] = {
+        **os.environ,
+        'PYTHONPATH': os.pathsep.join(sys.path),
+    }
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-c', _LAZY_IMPORT_WHILE_MOCKED, name],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == '1\n'
+
+
+def test_wall_clock_comes_from_the_c_module_past_a_mock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve the class of the wall clock on first use, past a mock.
+
+    With no class in the ``datetime`` module, the class comes from the C
+    module ``_datetime``, and with neither the record cannot be made
+    (TIME-R26-01).
+    """
+    real: type[datetime.datetime] = datetime.datetime
+    module: types.Any = python_utils.time
+    monkeypatch.setattr(module, '_WALL_CLOCK', [])
+    monkeypatch.setattr(datetime, 'datetime', object())
+    # PyPy has no C module, and there the module itself is patched again.
+    c_module: object = sys.modules.get('_datetime')
+    resolved: object = None if c_module is None else module._wall_clock().base
+    monkeypatch.setattr(module, '_WALL_CLOCK', [])
+    monkeypatch.setattr(sys.modules.get('_datetime', datetime), 'datetime', 0)
+
+    with pytest.raises(TypeError, match='no class with the fields'):
+        module._wall_clock()
+
+    assert resolved in (None, real)
