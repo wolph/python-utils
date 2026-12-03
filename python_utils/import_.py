@@ -487,9 +487,10 @@ def _listed_names(module: object) -> set[str]:
     keys of its namespace, which are taken as they are when every key is a
     plain ``str``, without the sorted list that ``dir()`` makes first. That
     list cost most of the time of an ``import_global`` call. Every other
-    object, and a namespace with any other key, is asked through ``dir()``,
-    which sorts the names and so compares them, as in 4.2.2
-    (PR85-R11-IMPORT-DIR, PR85-R12-IMPORT-DIR-FASTPATH).
+    object, and a namespace with any other key, is listed as ``dir()``
+    lists it, sorted by the stored text when every name is a string, so no
+    ordering of a ``str`` subclass runs (PR85-R11-IMPORT-DIR,
+    PR85-R12-IMPORT-DIR-FASTPATH).
 
     Args:
         module: The module, or other object, that is imported from.
@@ -504,7 +505,115 @@ def _listed_names(module: object) -> set[str]:
         if _all_plain(namespace) and '__dir__' not in namespace:
             return set(namespace)
 
-    return _exact_names(dir(module))
+    names, plain = _directory(module)
+    # Only membership counts here, so plain strings need no sort.
+    return (
+        typing.cast('set[str]', set(names)) if plain else _exact_names(names)
+    )
+
+
+def _directory(module: object) -> tuple[list[typing.Any], bool]:
+    """Return what ``dir(module)`` lists, sorted where the sort runs code.
+
+    ``dir()`` calls the ``__dir__`` of the type of ``module``, found as a
+    special method, and sorts the result. A list of plain ``str`` is
+    returned unsorted, since sorting it runs no code and only the order in
+    which the names go into a set depends on it, so a caller that needs
+    that order sorts it, and one that does not saves the time. When every
+    entry is a ``str`` or a ``str`` subclass, each is copied to its stored
+    text and the copies are sorted, so the ordering of a subclass does not
+    run (PR85-R11-IMPORT-DIR). A list with any other entry is sorted as
+    ``dir()`` sorts it, so it raises where 4.2.2 raised, such as the
+    ``TypeError`` for an ``int`` among the names
+    (PR85-R12-IMPORT-DIR-FASTPATH).
+
+    Args:
+        module: The module, or other object, that is imported from.
+
+    Returns:
+        The names, and whether they are all plain ``str``.
+    """
+    kind: type = type(module)
+    listed: collections.abc.Iterable[object]
+    if kind is types.ModuleType:
+        # The type is built in, so its `__dir__` is the one `dir()` finds.
+        listed = types.ModuleType.__dir__(
+            typing.cast(types.ModuleType, module)
+        )
+    else:
+        # Every class inherits the `__dir__` of `object`.
+        found: object = _type_attribute(kind, '__dir__')
+        binder: typing.Any = _type_attribute(type(found), '__get__')
+        listing: typing.Any = (
+            found if binder is None else binder(found, module, kind)
+        )
+        listed = listing()
+
+    # `Any`, as a list that is not all strings is sorted as it comes.
+    names: list[typing.Any] = list(listed)
+    if _all_plain(names):
+        return names, True
+
+    # The types decide, read in C, which costs little next to the sort.
+    if all(map(issubclass, map(type, names), itertools.repeat(str))):
+        copies: list[typing.Any] = sorted(
+            map(
+                str.__add__,
+                typing.cast(list[str], names),
+                itertools.repeat(''),
+            )
+        )
+        return copies, True
+
+    return sorted(names), False
+
+
+def _directory_names(names: list[typing.Any], plain: bool) -> set[str]:
+    """Return what ``_directory`` listed as a set in the order of ``dir()``.
+
+    Plain strings are sorted first, so the set iterates them, and
+    ``import_global`` writes them into the scope, in the order of 4.2.2,
+    which built the set from the sorted list of ``dir()``.
+
+    Args:
+        names: The names that ``_directory`` returned.
+        plain: Whether they are all plain ``str``.
+
+    Returns:
+        The names as plain ``str``.
+    """
+    if not plain:
+        return _exact_names(names)
+
+    # Plain strings sort without any code of the caller.
+    names.sort()
+    # A string, because subscribing `set` at run time imports a module on
+    # PyPy, through an import hook of the caller.
+    return typing.cast('set[str]', set(names))
+
+
+def _type_attribute(kind: type, name: str) -> object | None:
+    """Return the attribute ``name`` of ``kind`` as a special method lookup.
+
+    The namespaces along the method resolution order are read through the
+    descriptors of ``type``, so no ``__getattribute__`` of a metaclass
+    runs, and nothing is bound.
+
+    Args:
+        kind: The class.
+        name: The name of the attribute.
+
+    Returns:
+        The attribute, or ``None`` when no class in the order defines it.
+    """
+    for owner in type.__dict__['__mro__'].__get__(kind):
+        namespace: collections.abc.Mapping[str, object] = type.__dict__[
+            '__dict__'
+        ].__get__(owner)
+        if name in namespace:
+            return namespace[name]
+
+    return None
 
 
 def _all_plain(names: collections.abc.Iterable[object]) -> bool:
@@ -529,9 +638,9 @@ def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
     A ``str`` subclass is copied to its stored text before this function
     hashes or compares it, so its own ``__hash__`` and ``__eq__`` do not
     run here and a subclass without a hash counts like any other name
-    (PR85-R10-IMPORT-01). What ``dir()`` lists was sorted by ``dir()``
-    before, which runs the ordering of such a name, as in 4.2.2
-    (PR85-R11-IMPORT-DIR).
+    (PR85-R10-IMPORT-01). What ``dir()`` lists comes from ``_directory``,
+    which sorts a list of strings by their stored text, so the ordering of
+    such a name does not run either (PR85-R11-IMPORT-DIR).
     Anything that is no string is hashed and left out, as ``set()`` hashed
     it in 4.2.2, so one without a hash, such as a list, raises
     ``TypeError`` as it did there (IMPORT-NONSTR). When every
@@ -610,8 +719,8 @@ def import_global(  # noqa: C901
             compares ``__package__`` with a ``__spec__.parent`` of a ``str``
             subclass through the comparison of that subclass, as in
             4.2.2. The names that ``dir()``
-            lists are sorted by ``dir()`` itself first, which compares
-            them, as in 4.2.2.
+            lists are sorted by their stored text when they are all
+            strings, so their own ordering does not run.
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
@@ -759,8 +868,18 @@ def import_global(  # noqa: C901
             # If no list of modules is given, autodetect from either __all__
             # or a dir() of the module
             if not modules:
-                modules_set = _exact_names(
-                    getattr(module, '__all__', dir(module))
+                # `dir()` first, as 4.2.2 called it for the default of
+                # `getattr` before it looked `__all__` up.
+                directory: list[typing.Any]
+                plain: bool
+                directory, plain = _directory(module)
+                declared: object = getattr(module, '__all__', _MISSING)
+                modules_set = (
+                    _directory_names(directory, plain)
+                    if declared is _MISSING
+                    else _exact_names(
+                        typing.cast(collections.abc.Iterable[object], declared)
+                    )
                 )
             else:
                 modules_set = _exact_names(modules)

@@ -1134,13 +1134,15 @@
   `class Name(str): __hash__ = None` imports `sep`, where 4.2.2 raised
   `TypeError` from `set(modules)`, and no `__hash__` or `__eq__` of such
   a name runs (PR85-R10-IMPORT-01). The names that `dir()` lists are
-  compared as in 4.2.2: `dir()` sorts what a `__dir__` of the module
-  returns before `import_global` sees it, so the `__lt__` of a `str`
-  subclass among them runs and its error propagates (PR85-R11-IMPORT-DIR).
-  The namespace of a plain module is read without `dir()` only when every
-  key is a plain `str`, so a namespace with an `int` key or a `str`
-  subclass key raises from the sort of `dir()` before anything is
-  imported, as in 4.2.2 (PR85-R12-IMPORT-DIR-FASTPATH). An entry that is no string is
+  sorted by their stored text when they are all strings, so the `__lt__`
+  of a `str` subclass among what a `__dir__` of the module returns no
+  longer runs, where 4.2.2 passed its error on, and the names are
+  imported in the order of `dir()` (PR85-R11-IMPORT-DIR). The namespace
+  of a plain module is read without
+  `dir()` only when every key is a plain `str`, and a listing with an
+  entry that is no string is sorted as `dir()` sorts it, so a namespace
+  with an `int` key raises the `TypeError` of that sort before anything
+  is imported, as in 4.2.2 (PR85-R12-IMPORT-DIR-FASTPATH). An entry that is no string is
   hashed and skipped as in 4.2.2, so `import_global('os', ['sep', ['x']])`
   raises the `TypeError` of the list, as it did there. A
   scope that is
