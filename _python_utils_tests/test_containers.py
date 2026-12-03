@@ -8654,12 +8654,12 @@ def test_unique_list_removal_through_a_base_that_repeats_an_item() -> None:
 
 
 def seeded_with(
-    policy: containers.OnDuplicate, *steps: str
+    policy: containers.OnDuplicate,
+    *steps: str,
+    kind: type[containers.UniqueList[typing.Any]] = SeededUniqueList,
 ) -> containers.UniqueList[typing.Any]:
     """Create a seeded list with a policy and change it step by step."""
-    values: containers.UniqueList[typing.Any] = SeededUniqueList(
-        on_duplicate=policy
-    )
+    values: containers.UniqueList[typing.Any] = kind(on_duplicate=policy)
     step: str
     for step in steps:
         if step == 'append':
@@ -8720,6 +8720,70 @@ def test_unique_list_copy_of_a_seeded_list_keeps_its_items(
     restored: containers.UniqueList[typing.Any] = copier(values)
 
     assert type(restored) is SeededUniqueList
+    assert list(restored) == expected
+    assert restored.on_duplicate == policy
+    assert_membership_follows(restored)
+
+
+def seed_after_allocation(
+    cls: type[containers.UniqueList[typing.Any]],
+    *args: typing.Any,
+    **kwargs: typing.Any,
+) -> containers.UniqueList[typing.Any]:
+    """Allocate the list and append 1 to it."""
+    allocate: typing.Any = containers.UniqueList.__new__
+    instance: containers.UniqueList[typing.Any] = allocate(cls)
+    instance.append(1)
+    return instance
+
+
+def keep_the_seed(
+    self: containers.UniqueList[typing.Any],
+    *args: typing.Any,
+    on_duplicate: containers.OnDuplicate = 'ignore',
+) -> None:
+    """Set the policy and keep the items."""
+    self.on_duplicate = on_duplicate
+
+
+#: A UniqueList subclass whose own ``__new__`` appends 1.
+SelfSeededUniqueList: type[containers.UniqueList[typing.Any]] = type(
+    'SelfSeededUniqueList',
+    (containers.UniqueList,),
+    {'__new__': seed_after_allocation, '__init__': keep_the_seed},
+)
+
+
+@pytest.mark.parametrize(
+    'copier',
+    [copy.copy, copy.deepcopy, *map(pickled, range(6))],
+    ids=['copy', 'deepcopy', *(f'pickle{p}' for p in range(6))],
+)
+@pytest.mark.parametrize('policy', ['ignore', 'raise'])
+@pytest.mark.parametrize(
+    ('steps', 'expected'),
+    [((), [1]), (('append', 'reverse'), [2, 1]), (('remove', 'append'), [2])],
+    ids=['seed', 'reordered', 'removed seed'],
+)
+def test_unique_list_copy_of_a_self_seeded_list_keeps_its_items(
+    copier: collections.abc.Callable[
+        [containers.UniqueList[typing.Any]], containers.UniqueList[typing.Any]
+    ],
+    policy: containers.OnDuplicate,
+    steps: tuple[str, ...],
+    expected: list[int],
+) -> None:
+    """Restore the items of a subclass whose own ``__new__`` seeds them."""
+    # As for a list base that seeds (CONT-R10-04), for a `__new__` of the
+    # subclass itself, which appends through the list.
+    values: containers.UniqueList[typing.Any] = seeded_with(
+        policy, *steps, kind=SelfSeededUniqueList
+    )
+    assert list(values) == expected
+
+    restored: containers.UniqueList[typing.Any] = copier(values)
+
+    assert type(restored) is SelfSeededUniqueList
     assert list(restored) == expected
     assert restored.on_duplicate == policy
     assert_membership_follows(restored)
