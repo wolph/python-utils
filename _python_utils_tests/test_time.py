@@ -5077,3 +5077,71 @@ async def test_aio_generator_timeout_detector_refuses_a_future_of_another_loop(
         assert not future.done()
     finally:
         other.close()
+
+
+class _Element:
+    """An element that a weak reference can follow."""
+
+
+class _FreshElements:
+    """Hand over a fresh element per request and keep a weak reference."""
+
+    def __init__(self) -> None:
+        self.elements: list[weakref.ref[_Element]] = []
+
+    def __aiter__(self) -> '_FreshElements':
+        return self
+
+    def __anext__(self) -> types.Coroutine[types.Any, types.Any, _Element]:
+        """Hand over a coroutine that resolves to a new element."""
+
+        async def request() -> _Element:
+            element: _Element = _Element()
+            self.elements.append(weakref.ref(element))
+            return element
+
+        return request()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [None, 60])
+@pytest.mark.parametrize('variant', ['detector', 'decorator'])
+async def test_aio_generator_timeout_detector_keeps_no_yielded_element(
+    variant: str, timeout: types.Optional[int]
+) -> None:
+    """Keep no reference to an element once it is yielded.
+
+    The detector stays suspended after the first element, as it does
+    while the consumer works on that element or keeps the detector after
+    a ``break``. ``yield await asyncio.wait_for(...)`` of 4.2.2 kept no
+    reference to the element then, so one that the consumer lets go of is
+    freed (TIME-G12-ELEMENT).
+    """
+    source: _FreshElements = _FreshElements()
+    elements: types.Any = source
+
+    detector: types.AsyncGenerator[_Element, None]
+    if variant == 'detector':
+        detector = python_utils.aio_generator_timeout_detector(
+            elements, timeout=timeout
+        )
+    else:
+        detector = python_utils.aio_generator_timeout_detector_decorator(
+            timeout=timeout
+        )(lambda: elements)()
+
+    try:
+        # Read in a coroutine of its own, so the frame of the test never
+        # holds the element: PyPy can keep a value in a frame after it was
+        # moved on from.
+        kind: type = await asyncio.wait_for(_type_of_next(detector), 10)
+        assert kind is _Element
+        gc.collect()
+        assert [element() for element in source.elements] == [None]
+    finally:
+        await detector.aclose()
+
+
+async def _type_of_next(iterator: types.AsyncIterator[object]) -> type:
+    """Read the next element and give only its type."""
+    return type(await iterator.__anext__())
