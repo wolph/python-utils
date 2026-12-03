@@ -68,7 +68,7 @@ def _is_text(input_: object) -> bool:
     The converters annotate their input as ``str``, but other types reach
     them, so the test takes a plain ``object``.
     """
-    return isinstance(input_, (str, bytes))
+    return issubclass(type(input_), (str, bytes))
 
 
 #: What ``to_int`` picks from text that the pattern does not match.
@@ -226,13 +226,17 @@ def to_int(
     ...
     TypeError: unknown argument for regexp parameter: 123
     """
+    # The search object, typed loosely, because the type of ``regexp`` is
+    # tested without ``isinstance``, which would ask a caller's object for
+    # its ``__class__`` (review R9-ERROR-03).
+    pattern: typing.Any = regexp
     if regexp is None:
         # The common case needs none of the checks below.
         pass
     elif regexp is True:
-        regexp = re.compile(r'(\d+)')
-    elif isinstance(regexp, str):
-        regexp = re.compile(regexp)
+        pattern = re.compile(r'(\d+)')
+    elif issubclass(type(regexp), str):
+        pattern = re.compile(regexp)
     elif hasattr(regexp, 'search'):
         pass
     else:
@@ -242,11 +246,11 @@ def to_int(
     try:
         picked: typing.Any
         match: typing.Any
-        if not regexp:
+        if not pattern:
             picked = input_
         elif not input_:
-            picked = _int_empty_input(regexp, input_)
-        elif match := regexp.search(input_):
+            picked = _int_empty_input(pattern, input_)
+        elif match := pattern.search(input_):
             # The steps of ``_match_value``, inlined for the common case.
             groups: tuple[str | None, ...] = match.groups()
             last: str | None = groups[-1] if groups else None
@@ -371,21 +375,23 @@ def to_float(
     ...
     TypeError: unknown argument for regexp parameter
     """
+    # The search object, typed loosely, as in ``to_int``.
+    pattern: typing.Any = regexp
     if regexp is None:
         # The common case needs none of the checks below.
         pass
     elif regexp is True:
-        regexp = re.compile(r'(\d+(\.\d+|))')
-    elif isinstance(regexp, str):
-        regexp = re.compile(regexp)
+        pattern = re.compile(r'(\d+(\.\d+|))')
+    elif issubclass(type(regexp), str):
+        pattern = re.compile(regexp)
     elif hasattr(regexp, 'search'):
         pass
     else:
         raise TypeError('unknown argument for regexp parameter')
 
     try:
-        if regexp:
-            match: re.Match[str] | None = regexp.search(input_)
+        if pattern:
+            match: re.Match[str] | None = pattern.search(input_)
             # Any falsy result is a miss, as in 4.2.2, so a search object
             # may report one with ``False`` as well as with ``None``.
             if not match:
@@ -503,6 +509,28 @@ def to_str(
     return input_
 
 
+#: The descriptors of ``type`` that read the method resolution order and the
+#: namespace of a class, which no metaclass can intercept.
+_TYPE_MRO: typing.Any = type.__dict__['__mro__']
+_TYPE_DICT: typing.Any = type.__dict__['__dict__']
+
+
+def _type_defines(kind: type[object], name: str) -> bool:
+    """Tell whether instances of ``kind`` have the special method ``name``.
+
+    Python looks a special method up in the namespaces of the classes in the
+    method resolution order, never through the metaclass, and so does this
+    test. ``hasattr`` on the class would run a ``__getattr__`` or
+    ``__getattribute__`` of the caller's metaclass (review R9-ERROR-03).
+    """
+    base: type[object]
+    for base in _TYPE_MRO.__get__(kind):
+        if name in _TYPE_DICT.__get__(base):
+            return True
+
+    return False
+
+
 def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
     """Return ``-1.0`` or ``1.0`` for a number that ``float()`` cannot hold.
 
@@ -511,7 +539,7 @@ def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
     number itself (review CVF-R8-01). Anything else is asked with ``<=``,
     the one comparison that 4.2.2 asked of a number.
     """
-    if hasattr(kind, '__index__'):
+    if _type_defines(kind, '__index__'):
         return -1.0 if operator.index(number) < 0 else 1.0
 
     return -1.0 if number <= 0 else 1.0
@@ -529,7 +557,7 @@ def _scale_float(x: typing.Any, kind: type[object]) -> float:
     counts as infinity with its own sign, and nan raises ``ValueError``.
     """
     number: typing.Any
-    if isinstance(x, decimal.Decimal):
+    if issubclass(kind, decimal.Decimal):
         # A subclass is copied into a plain Decimal, so the nan test and the
         # conversion read the same number (review CVF-R9-2). ``float()``
         # refuses a signalling nan with an error of its own, so the Decimal
@@ -537,7 +565,7 @@ def _scale_float(x: typing.Any, kind: type[object]) -> float:
         number = decimal.Decimal(x)
         if number.is_nan():
             raise ValueError('cannot scale nan')
-    elif hasattr(kind, '__float__'):
+    elif _type_defines(kind, '__float__'):
         number = x
     else:
         # A number that only knows ``__index__`` has no comparison, so it
@@ -602,7 +630,9 @@ def _scale_magnitude(
 def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
     """Scale any number, with every check that ``scale_1024`` makes."""
     kind: type[object] = typing.cast('type[object]', type(x))
-    if not (hasattr(kind, '__float__') or hasattr(kind, '__index__')):
+    if not (
+        _type_defines(kind, '__float__') or _type_defines(kind, '__index__')
+    ):
         raise TypeError(f'x must be a number, got {_messages.shown(x)}')
 
     count: int = _prefix_count(n_prefixes)
@@ -759,7 +789,7 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     be hashed is asked in turn (review CVF-R9-4).
     """
     try:
-        return isinstance(value, class_)
+        return issubclass(type(value), class_)
     except TypeError:
         base: type[object]
         for base in type(value).__mro__:
@@ -826,7 +856,7 @@ def _is_inexact_real(number: object) -> bool:
     ``fractions.Fraction`` and the float scalars of numpy, which are not all
     subclasses of ``float``.
     """
-    return isinstance(number, float) or (
+    return issubclass(type(number), float) or (
         _is_instance(number, numbers.Real)
         and not _is_instance(number, numbers.Integral)
     )
@@ -1101,7 +1131,7 @@ _DECIMAL_SOURCES: tuple[type[object], ...] = (
 
 def _decimal_takes(argument: object) -> bool:
     """Tell whether ``decimal.Decimal()`` converts ``argument``, not text."""
-    return isinstance(argument, _DECIMAL_SOURCES)
+    return issubclass(type(argument), _DECIMAL_SOURCES)
 
 
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
@@ -1118,7 +1148,7 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
 
     if (
         name != 'value'
-        and isinstance(argument, float)
+        and issubclass(type(argument), float)
         and not math.isfinite(argument)
     ):
         # With ``FloatOperation`` trapped, ``Decimal(float)`` raises that
@@ -1128,7 +1158,7 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
         decimal.getcontext().flags[decimal.FloatOperation] = True
         return decimal.Decimal.from_float(argument)
 
-    if not isinstance(argument, str):
+    if not issubclass(type(argument), str):
         # ``Decimal()`` takes these types and text. The pure Python
         # ``decimal`` of PyPy writes the ``repr`` of any other argument into
         # its error, which would run the caller's code, so the error is
@@ -1149,7 +1179,7 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     # The pure Python ``decimal`` of PyPy writes the ``repr`` of the text into
     # its error, so a ``str`` subclass is read as the plain text it holds,
     # which has the same digits and a ``repr`` that cannot fail.
-    text: str = str.__str__(argument)
+    text: str = str.__str__(typing.cast(str, argument))
     try:
         return decimal.Decimal(text, strict)
     except decimal.InvalidOperation as exception:
@@ -1938,7 +1968,9 @@ def _remap_checked(
         new_min,
         new_max,
     )
-    if any(isinstance(argument, decimal.Decimal) for argument in arguments):
+    if any(
+        issubclass(type(argument), decimal.Decimal) for argument in arguments
+    ):
         return _remap_decimal(value, old_min, old_max, new_min, new_max)
     elif any(_is_inexact_real(argument) for argument in arguments):
         return _remap_float(value, old_min, old_max, new_min, new_max)
