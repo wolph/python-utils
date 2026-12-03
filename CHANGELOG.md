@@ -866,7 +866,14 @@
   from the body of the allocator is passed on before anything else is
   looked at, and when the `__init__` of the class cannot be read the
   `TypeError` is passed on as well, not the error of that lookup
-  (PR85-R9-ALLOCATOR).
+  (PR85-R9-ALLOCATOR). The allocator is judged before the `__init__`, and
+  the `__init__` is read from the namespaces of the class: only a
+  function, a `staticmethod`, a `classmethod` and a `functools.partial`
+  are looked through, and any other descriptor keeps the `TypeError`
+  without its `__get__` running, so an `__init__` descriptor whose
+  `__get__` raises `SystemExit` no longer replaces the `TypeError` of
+  `Child(1, 2)` for an allocator that takes one value, which 4.2.2 raised
+  as well (PR85-R15-INIT-ERROR-LOOKUP).
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of

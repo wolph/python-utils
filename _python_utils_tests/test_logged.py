@@ -1238,3 +1238,44 @@ def test_new_keeps_its_error_when_the_init_cannot_be_read(
         child_class(5)
     if message == 'rejected in the body':
         assert RaisingInit.calls == []
+
+
+class ExitingInit:
+    """An ``__init__`` descriptor whose ``__get__`` exits the process."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __get__(self, instance: object, owner: object = None) -> typing.Any:
+        """Refuse to give the initialiser with a ``SystemExit``."""
+        self.calls.append('__get__')
+        raise SystemExit('init refused')
+
+
+def python_new_with_a_value(kind: type[object], value: object) -> object:
+    """A ``__new__`` in Python that takes one constructor argument."""
+    instance: object = object.__new__(kind)
+    return instance
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_reads_no_init_descriptor_for_its_decision(mixin: type) -> None:
+    """Keep the error of ``__new__`` without running an ``__init__`` hook.
+
+    ``Child(1, 2)`` fails the binding of an allocator that takes one
+    value. The decision whether the arguments can be for ``__init__``
+    looked ``__init__`` up through ``type.__getattribute__``, which ran
+    the ``__get__`` of this descriptor, and its ``SystemExit`` replaced
+    the ``TypeError``. In 4.2.2 the retry failed the binding as well and
+    the ``TypeError`` came out. The raw ``__init__`` of the class is read
+    now, and only the descriptors of functions, ``staticmethod`` and
+    ``classmethod`` are looked through (PR85-R15-INIT-ERROR-LOOKUP).
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(base, '__new__', staticmethod(python_new_with_a_value))
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': ExitingInit()}
+    )
+    ExitingInit.calls.clear()
+    with pytest.raises(TypeError, match='positional argument'):
+        child_class(1, 2)
+    assert ExitingInit.calls == []

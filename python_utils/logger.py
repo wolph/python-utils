@@ -287,7 +287,9 @@ def _arguments_can_be_for_init(
     allocator such as ``int.__new__``, ``float.__new__``, ``str.__new__``
     or ``tuple.__new__`` rejects an argument that is too many and a value
     that it cannot convert in the same way, without a frame, so its error
-    is never taken for arguments of ``__init__``. ``object.__new__`` does
+    is never taken for arguments of ``__init__``. The ``__init__`` is read
+    from the namespaces of the class, so a descriptor of the caller does not
+    run for the decision (PR85-R15-INIT-ERROR-LOOKUP). ``object.__new__`` does
     not get here: it never gets the arguments. What ``inspect.signature``
     reports is not used: a ``__signature__`` or a wrapped function can
     advertise other parameters than the function has.
@@ -312,13 +314,79 @@ def _arguments_can_be_for_init(
     if traceback is None or traceback.tb_next is not None:
         return False
 
-    # A class can make reading its `__init__` fail, and then the error of
-    # `new` is passed on instead of that failure.
-    try:
-        init: object = type.__getattribute__(cls, '__init__')
-        return _runs_python_first(init) and _runs_python_first(new)
-    except Exception:
+    # The allocator is judged first, and the `__init__` is read from the
+    # namespaces without running a descriptor of the caller, whose error
+    # would replace the error of `new` (PR85-R15-INIT-ERROR-LOOKUP).
+    if not _runs_python_first(new):
         return False
+
+    init: object = _raw_init(cls)
+    return init is not None and _runs_python_first(init)
+
+
+#: What ``_raw_init`` calls to look through a descriptor it knows.
+_Unwrap = collections.abc.Callable[[typing.Any], object]
+
+
+def _itself(found: object) -> object:
+    """Return ``found``, the object that a call runs first.
+
+    Args:
+        found: A function or a ``functools.partial``.
+
+    Returns:
+        ``found``.
+    """
+    return found
+
+
+#: The ``__get__`` of the descriptors that ``_raw_init`` looks through, and
+#: what each gives for the object that holds it, compared by identity, so
+#: no ``__hash__`` or ``__eq__`` of a caller runs. ``functools.partial``
+#: has a ``__get__`` from Python 3.14 on. Before that its entry holds
+#: ``None``, which ``_raw_init`` never compares, as it returns an object
+#: without a ``__get__`` first.
+_KNOWN_BINDERS: tuple[tuple[object, _Unwrap], ...] = (
+    (types.FunctionType.__dict__['__get__'], _itself),
+    (
+        staticmethod.__dict__['__get__'],
+        staticmethod.__dict__['__func__'].__get__,
+    ),
+    (
+        classmethod.__dict__['__get__'],
+        classmethod.__dict__['__func__'].__get__,
+    ),
+    (functools.partial.__dict__.get('__get__'), _itself),
+)
+
+
+def _raw_init(cls: type) -> object | None:
+    """Return the ``__init__`` of ``cls`` as its namespace holds it.
+
+    Nothing of the caller runs: the attribute is read from the namespaces
+    along the method resolution order, and only a function, a
+    ``staticmethod``, a ``classmethod`` and a ``functools.partial`` are
+    looked through, by the descriptors of their own types. An object
+    without a ``__get__`` is called as it is, so it is returned as well.
+
+    Args:
+        cls: The class that is being instantiated.
+
+    Returns:
+        What the call of ``__init__`` runs first, or ``None`` for a
+        descriptor of another type, whose ``__get__`` would have to run to
+        find out.
+    """
+    found: object = _class_attribute(cls, '__init__')
+    binder: object = _class_attribute(type(found), '__get__')
+    if binder is None:
+        return found
+
+    for known, unwrap in _KNOWN_BINDERS:
+        if binder is known:
+            return unwrap(found)
+
+    return None
 
 
 def _create_instance(
