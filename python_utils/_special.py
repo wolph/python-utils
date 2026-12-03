@@ -353,13 +353,14 @@ def _tzinfo_text(tzinfo: typing.Any, label: '_DateLabel') -> str:
     other zone of the exact class ``datetime.timezone`` are written from the
     offset and the name they store, every other zone by its type.
     """
-    datetime: typing.Any = sys.modules['datetime']
-    if tzinfo is datetime.timezone.utc:
-        return 'datetime.timezone.utc'
-    if type(tzinfo) is not datetime.timezone:
+    # None where the module holds no such class, which no zone is of.
+    timezone: typing.Any = module_class('datetime', 'timezone')
+    if type(tzinfo) is not timezone:
         return type_label(tzinfo)
+    if tzinfo is timezone.utc:
+        return 'datetime.timezone.utc'
     # The offset, and the name only if the zone was made with one.
-    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    stored: tuple[typing.Any, ...] = timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     parts: list[str] = [
         _timedelta_text(offset, label.classes)
@@ -453,8 +454,10 @@ def stored_wall_clock(value: typing.Any) -> typing.Any:
     >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
     datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
     """
-    datetime: type = date_classes(sys.modules['datetime'])[2]
-    return wall_clock_reader(datetime)(value)
+    classes: _DateClasses | None = date_classes('datetime')
+    if classes is None:
+        raise TypeError('the datetime module holds no date classes')
+    return wall_clock_reader(classes[2])(value)
 
 
 def wall_clock_reader(
@@ -491,10 +494,9 @@ def _date_text(value: typing.Any) -> str | None:
     written that way, because no hook of a subclass can run for it, and a
     subclass is shown by its type. None for a value of any other type.
     """
-    module: typing.Any = sys.modules.get('datetime')
-    if module is None:
+    classes: _DateClasses | None = date_classes('datetime')
+    if classes is None:
         return None
-    classes: _DateClasses = date_classes(module)
     date, time, datetime, timedelta = classes
     if not _is(value, (date, time, timedelta)):
         return None
@@ -715,13 +717,10 @@ def _measure(value: typing.Any) -> int:
 
 def _date_measure(value: typing.Any) -> int | None:
     """Return the length ``_date_length`` gives, None for no date or time."""
-    module: typing.Any = sys.modules.get('datetime')
-    classes: tuple[type, type, type, type] | None = (
-        None if module is None else date_classes(module)
-    )
+    classes: _DateClasses | None = date_classes('datetime')
     if classes is None or not _is(value, (classes[0], classes[1], classes[3])):
         return None
-    return _date_length(value, module, classes)
+    return _date_length(value, classes)
 
 
 def _qualname_length(value: object) -> int:
@@ -729,11 +728,7 @@ def _qualname_length(value: object) -> int:
     return str.__len__(_read_qualname(type(value)))
 
 
-def _date_length(
-    value: typing.Any,
-    module: typing.Any,
-    classes: tuple[type, type, type, type],
-) -> int:
+def _date_length(value: typing.Any, classes: _DateClasses) -> int:
     """Return at most the length of the text of a date, time or timedelta.
 
     That is the name of a subclass and the name of the zone, measured
@@ -753,18 +748,20 @@ def _date_length(
     if fields is None:
         return length
     tzinfo: typing.Any = _field(fields, 'tzinfo', value)
-    return length + _zone_length(tzinfo, module, label)
+    return length + _zone_length(tzinfo, label)
 
 
-def _zone_length(
-    tzinfo: typing.Any, datetime: typing.Any, label: '_DateLabel'
-) -> int:
+def _zone_length(tzinfo: typing.Any, label: '_DateLabel') -> int:
     """Return at most the length of the text of a ``tzinfo``."""
-    if tzinfo is None or tzinfo is datetime.timezone.utc:
+    if tzinfo is None:
         return 0
-    if type(tzinfo) is not datetime.timezone:
+    # None where the module holds no such class, which no zone is of.
+    timezone: typing.Any = module_class('datetime', 'timezone')
+    if type(tzinfo) is not timezone:
         return _qualname_length(tzinfo)
-    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    if tzinfo is timezone.utc:
+        return 0
+    stored: tuple[typing.Any, ...] = timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     length: int = (
         0 if _writes_offset(offset, label) else _qualname_length(offset)
@@ -772,19 +769,21 @@ def _zone_length(
     return length + sum(str.__len__(name) for name in stored[1:])
 
 
-def date_classes(module: typing.Any) -> tuple[type, type, type, type]:
+def date_classes(module_name: str) -> _DateClasses | None:
     """Return ``date``, ``time``, ``datetime`` and ``timedelta`` of a module.
 
     These are the classes that ``repr`` writes by module. Each is the class
-    in the MRO of the attribute of the module that defines a field of its
-    own: ``year``, ``hour``, ``hour`` and ``days``. So a subclass that
-    replaced one in the module, as ``freezegun.freeze_time`` replaces
+    in the MRO of the class of the module that defines a field of its own:
+    ``year``, ``hour``, ``hour`` and ``days``. So a subclass that replaced
+    one in the module, as ``freezegun.freeze_time`` replaces
     ``datetime.date`` and ``datetime.datetime``, is passed over, and an
     instance of the replacement counts as one of a subclass
-    (TIME-R13-FG-03).
+    (TIME-R13-FG-03). The classes are read from the namespace of the
+    module, as ``field_class`` reads them, so no hook of the module runs,
+    and None where one of them is missing (TIME-R26-04).
 
     >>> import datetime
-    >>> date_classes(datetime) == (
+    >>> date_classes('datetime') == (
     ...     datetime.date,
     ...     datetime.time,
     ...     datetime.datetime,
@@ -792,12 +791,22 @@ def date_classes(module: typing.Any) -> tuple[type, type, type, type]:
     ... )
     True
     """
-    return (
-        _defining_class(module.date, 'year'),
-        _defining_class(module.time, 'hour'),
-        _defining_class(module.datetime, 'hour'),
-        _defining_class(module.timedelta, 'days'),
-    )
+    classes: list[type | None] = [
+        field_class(module_name, name, field) for name, field in _CLASS_FIELDS
+    ]
+    if any(cls is None for cls in classes):
+        return None
+    date, time, datetime, timedelta = typing.cast(list[type], classes)
+    return date, time, datetime, timedelta
+
+
+#: The name of each date class and a field it defines itself.
+_CLASS_FIELDS: tuple[tuple[str, str], ...] = (
+    ('date', 'year'),
+    ('time', 'hour'),
+    ('datetime', 'hour'),
+    ('timedelta', 'days'),
+)
 
 
 class _DateLabel(typing.NamedTuple):
@@ -870,10 +879,9 @@ def label_kinds(classes: _DateClasses) -> tuple[str | None, ...]:
     replaces part of the fields is neither. Each class is verified on its
     own (TIME-R26-03).
     """
-    c_module: object = sys.modules.get('_datetime')
-    c_classes: tuple[type, ...] = (
-        date_classes(c_module) if type(c_module) is types.ModuleType else ()
-    )
+    # Read from the namespace of the C module, and none where it is not
+    # loaded or misses one (TIME-R26-04).
+    c_classes: tuple[type, ...] = date_classes('_datetime') or ()
     return tuple(
         _class_kind(
             cls, names, c_classes[index] if c_classes else None, c_classes
@@ -963,17 +971,6 @@ def field_class(module_name: str, name: str, field: str) -> type | None:
     return next(
         (base for base in _read_mro(cls) if field in _read_namespace(base)),
         None,
-    )
-
-
-def _defining_class(cls: type, name: str) -> type:
-    """Return the first class in the MRO of ``cls`` that holds ``name``.
-
-    ``cls`` itself when none does.
-    """
-    return next(
-        (base for base in _read_mro(cls) if name in _read_namespace(base)),
-        cls,
     )
 
 

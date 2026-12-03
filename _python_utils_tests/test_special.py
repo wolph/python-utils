@@ -1451,3 +1451,53 @@ def test_date_labels_verify_a_replacement_before_its_fields(
     assert text == label
     assert listed.startswith(f'[{label}, ')
     assert label in str(raised.value)
+
+
+def test_date_labels_read_the_datetime_modules_without_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the date classes from the namespaces of the modules.
+
+    A module ``__getattr__`` runs for a name its namespace lacks. The
+    classes of ``_datetime``, or of ``datetime`` where there is no C
+    module, as on PyPy, are read from the namespace, and a missing one
+    leaves them unverified, so the hook does not run while an error
+    message is built and the value is shown by its type (TIME-R26-04).
+    """
+    calls: list[str] = []
+    module: types.Any = sys.modules.get('_datetime', datetime)
+    saved: type = module.time
+
+    def module_getattr(name: str) -> object:
+        """Record a lookup of a missing name, and answer it."""
+        calls.append(name)
+        return saved
+
+    day: types.Any = datetime.date(2000, 1, 2)
+    monkeypatch.delattr(module, 'time')
+    monkeypatch.setattr(module, '__getattr__', module_getattr, raising=False)
+
+    with pytest.raises(TypeError) as raised:
+        python_utils.delta_to_seconds(day)
+    listed: str = _special.describe([day, 'a' * 300])
+
+    label: str = _special.type_label(day)
+    assert calls == []
+    assert label in str(raised.value)
+    assert listed.startswith(f'[{label}, ')
+
+
+def test_stored_wall_clock_needs_the_date_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse to read a wall clock without the classes of ``datetime``.
+
+    The class of the wall clock is read from the namespace of the
+    ``datetime`` module, and with no class by that name there is none to
+    make it with (TIME-R26-04).
+    """
+    real: datetime.datetime = datetime.datetime(2000, 1, 2, 3, 4)
+    monkeypatch.setattr(datetime, 'datetime', 0)
+
+    with pytest.raises(TypeError, match='no date classes'):
+        _special.stored_wall_clock(real)
