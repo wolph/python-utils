@@ -2300,3 +2300,38 @@ def test_import_global_limits_a_blind_level_under_a_relative_name() -> None:
             globals_=scope,
         )
     assert scope == {'__package__': 'python_utils'}
+
+
+def test_import_global_package_of_a_str_subclass_with_a_lying_split(
+    replaced: Replacement,
+) -> None:
+    """Resolve from the stored package text (PR85-R9-IMPORT-PACKAGE).
+
+    The native import used the stored text of ``__package__``, and the
+    second resolution for the registry asked the ``rsplit`` of the
+    subclass, which answered ``['wrong']``, so a valid registered
+    replacement raised ``ImportError``. The ``__name__`` fallback asked
+    its ``rpartition`` in the same way.
+    """
+
+    def wrong_split(self: str, *args: object, **kwargs: object) -> list[str]:
+        return ['wrong']
+
+    def wrong_partition(self: str, separator: str) -> tuple[str, str, str]:
+        return ('wrong', '.', 'x')
+
+    lying: type = type(
+        'LyingPackage',
+        (str,),
+        {'rsplit': wrong_split, 'rpartition': wrong_partition},
+    )
+    for scope in (
+        {'__package__': lying('python_utils_replaced_fixture')},
+        {'__name__': lying('python_utils_replaced_fixture.module')},
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', ImportWarning)
+            import_.import_global(
+                '.nested', ['spam'], locals_={}, globals_=scope
+            )
+        assert scope['spam'] == 'spam'
