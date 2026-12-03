@@ -28,10 +28,16 @@ def test_raise_exception_raises_with_the_arguments() -> None:
 def test_raise_exception_accepts_base_exceptions(
     exception_class: type[BaseException],
 ) -> None:
-    """Accept every ``BaseException`` subclass, not only ``Exception``."""
-    raiser: typing.Any = exceptions.raise_exception
+    """Accept every ``BaseException`` subclass, not only ``Exception``.
+
+    The call is typed, so the type checkers hold the annotation to what
+    the function accepts at run time (PR85-R14-EXCEPTION-ANNOTATION).
+    """
+    raise_: typing.Callable[..., None] = exceptions.raise_exception(
+        exception_class
+    )
     with pytest.raises(exception_class):
-        raiser(exception_class)()
+        raise_()
 
 
 @pytest.mark.parametrize(

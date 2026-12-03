@@ -1082,7 +1082,10 @@
   since that would run the constructor of the exception one extra time:
   `raise_exception(ValueError, 'spam', a=1)` keeps returning a callable
   that raises the `TypeError` of `ValueError` when it fires, which the
-  docstring now states.
+  docstring now states. The parameter is annotated `type[BaseException]`
+  instead of the `type[Exception]` of 4.2.2, so a typed
+  `raise_exception(KeyboardInterrupt)` passes the type checkers as it
+  passes at run time (PR85-R14-EXCEPTION-ANNOTATION).
 - Raise the documented kind of error for three odd calls of `import_global`
   (S18). `import_global('.x', None, ImportError, {}, {})`, a relative name
   in a scope that names no package, spec or module, raised `KeyError` in
