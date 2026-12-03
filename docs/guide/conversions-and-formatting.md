@@ -143,7 +143,11 @@ reported. Builtin numbers, text and bytes look as their `repr` writes them, a
 `Decimal`, a `Fraction` and the `datetime` types are written from their
 stored fields, and a list, tuple or dict is written item by item, at most two
 levels deep, eight items per level and 200 characters in all, with `...` for
-the rest. Anything else is written as `<QualName object>`:
+the rest and for an item that would not fit. A subclass of `str` is written
+as `str.__repr__` writes it, and anything else as `<QualName object>`. The
+checks that end in such an error read the class of the value and the
+namespaces of its bases, so a `__class__` property or the `__getattr__` of a
+metaclass is not called either:
 
 ```python
 converters.to_int('abc', regexp=spam)
