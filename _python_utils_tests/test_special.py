@@ -11,7 +11,11 @@ import typing
 import pytest
 
 import python_utils
-from _python_utils_tests import int_digits, pretend
+from _python_utils_tests import (
+    frozen as frozen_classes,
+    int_digits,
+    pretend,
+)
 from python_utils import _special, types
 
 #: The pure Python ``datetime`` and ``decimal`` of PyPy read the instance,
@@ -1327,16 +1331,8 @@ def test_describe_leaves_out_a_key_that_has_no_room() -> None:
     assert _special.describe({'k': 1, 'a' * 300: 1}) == "{'k': 1, ...}"
 
 
-class _FrozenDate(datetime.date):
-    """A replacement of ``datetime.date``, as freezegun installs one."""
-
-
-# A replacement of `datetime.datetime`, as freezegun installs one, with
-# both bases. It is made by `type`, since a class statement makes the type
-# checkers compare `min` and `max` of the two bases.
-_FrozenDatetime: types.Any = type(
-    '_FrozenDatetime', (datetime.datetime, _FrozenDate), {}
-)
+#: The replacements of ``datetime.date`` and ``datetime.datetime``.
+_FrozenDate, _FrozenDatetime = frozen_classes.classes()
 
 
 def _freeze(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1399,7 +1395,7 @@ def test_date_labels_are_kept_while_datetime_is_replaced(
     # Where the fields are properties, as on PyPy, a subclass is shown by
     # its type instead.
     assert frozen_text in (
-        '_FrozenDatetime(2000, 1, 2, 3, 4, 5)',
+        'FrozenDatetime(2000, 1, 2, 3, 4, 5)',
         _special.type_label(frozen),
     )
     assert type(wall_clock) is real_datetime

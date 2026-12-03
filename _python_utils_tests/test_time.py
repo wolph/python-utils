@@ -20,7 +20,14 @@ import weakref
 import pytest
 
 import python_utils
-from _python_utils_tests import clock, int_digits, loud, pretend, tasks
+from _python_utils_tests import (
+    clock,
+    frozen as frozen_classes,
+    int_digits,
+    loud,
+    pretend,
+    tasks,
+)
 from python_utils import _durations, _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
@@ -5632,14 +5639,6 @@ def test_saturating_float_reads_the_stored_value(
     assert type(result) is float
 
 
-class _FrozenDatetime(datetime.datetime):
-    """A replacement of ``datetime.datetime``, as freezegun installs one."""
-
-
-class _FrozenDate(datetime.date):
-    """A replacement of ``datetime.date``, as freezegun installs one."""
-
-
 def test_time_imports_while_datetime_is_replaced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -5651,8 +5650,9 @@ def test_time_imports_while_datetime_is_replaced(
     from the class that defines it (TIME-R13-FG-01).
     """
     real_datetime: type[datetime.datetime] = datetime.datetime
-    monkeypatch.setattr(datetime, 'datetime', _FrozenDatetime)
-    monkeypatch.setattr(datetime, 'date', _FrozenDate)
+    frozen_date, frozen_datetime = frozen_classes.classes()
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
     path: str | None = vars(python_utils.time)['__file__']
     assert path is not None
     spec: types.Any = importlib.util.spec_from_file_location(
@@ -5660,7 +5660,7 @@ def test_time_imports_while_datetime_is_replaced(
     )
     module: types.Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    frozen: datetime.datetime = _FrozenDatetime(2001, 2, 3, 4, 5, 6)
+    frozen: datetime.datetime = frozen_datetime(2001, 2, 3, 4, 5, 6)
     aware: datetime.datetime = real_datetime(
         2000, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc
     )
@@ -5681,20 +5681,16 @@ import datetime
 import sys
 
 import python_utils
+from _python_utils_tests import frozen
 
 assert 'python_utils.time' not in sys.modules, 'time loaded eagerly'
 
-
-class _FrozenDate(datetime.date):
-    pass
-
-
-_FrozenDatetime = type('_FrozenDatetime', (datetime.datetime, _FrozenDate), {})
-datetime.datetime = _FrozenDatetime
-datetime.date = _FrozenDate
+frozen_date, frozen_datetime = frozen.classes()
+datetime.datetime = frozen_datetime
+datetime.date = frozen_date
 for name in python_utils.__all__:
     getattr(python_utils, name)
-print(python_utils.format_time(_FrozenDatetime(2001, 2, 3, 4, 5, 6)))
+print(python_utils.format_time(frozen_datetime(2001, 2, 3, 4, 5, 6)))
 """
 
 
