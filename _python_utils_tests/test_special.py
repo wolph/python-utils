@@ -1371,3 +1371,35 @@ def test_date_fields_are_read_while_datetime_is_replaced(
     assert listed.endswith('(2000, 1, 2, 3, 4, fold=1)]') or (
         listed == f'[{label}]'
     )
+
+
+def test_date_labels_are_kept_while_datetime_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label the classes of ``datetime`` past a replacement in the module.
+
+    A date of the class that defines the fields is written as its ``repr``
+    writes it, an instance of the replacement is one of a subclass, and
+    the wall clock is a plain ``datetime`` (TIME-R13-FG-03).
+    """
+    real_datetime: type[datetime.datetime] = datetime.datetime
+    real: datetime.datetime = datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
+    day: datetime.date = datetime.date(2000, 1, 2)
+    frozen: datetime.datetime = _FrozenDatetime(2000, 1, 2, 3, 4, 5)
+    _freeze(monkeypatch)
+
+    texts: list[str] = [_special.describe(value) for value in (real, day)]
+    frozen_text: str = _special.describe(frozen)
+    wall_clock: object = _special.stored_wall_clock(frozen)
+
+    assert texts == [
+        'datetime.datetime(2000, 1, 2, 3, 4, 5, 6)',
+        'datetime.date(2000, 1, 2)',
+    ]
+    # Where the fields are properties, as on PyPy, a subclass is shown by
+    # its type instead.
+    assert frozen_text in (
+        '_FrozenDatetime(2000, 1, 2, 3, 4, 5)',
+        _special.type_label(frozen),
+    )
+    assert type(wall_clock) is real_datetime

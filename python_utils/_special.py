@@ -333,9 +333,9 @@ def _numbers(
 
 def _timedelta_text(value: typing.Any) -> str:
     """Return a ``timedelta`` as its ``repr`` writes it, from stored fields."""
-    datetime: typing.Any = sys.modules['datetime']
+    timedelta: type = date_classes(sys.modules['datetime'])[3]
     names: tuple[str, ...] = ('days', 'seconds', 'microseconds')
-    numbers: list[str] = _numbers(value, datetime.timedelta, names)
+    numbers: list[str] = _numbers(value, timedelta, names)
     parts: list[str] = [
         f'{name}={number}'
         for name, number in zip(names, numbers, strict=True)
@@ -393,9 +393,9 @@ def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
         words.append(f'tzinfo={_tzinfo_text(tzinfo)}')
     (fold,) = _numbers(value, fields, ('fold',))
     if fold != '0':
-        datetime: typing.Any = sys.modules['datetime']
-        fold_first: bool = fields is datetime.datetime and _native(
-            _field_descriptor(datetime.date, 'year')
+        date, _, datetime, _ = date_classes(sys.modules['datetime'])
+        fold_first: bool = fields is datetime and _native(
+            _field_descriptor(date, 'year')
         )
         words.insert(0 if fold_first else len(words), f'fold={fold}')
     return arguments + ''.join(f', {word}' for word in words)
@@ -407,9 +407,8 @@ def _class_name(value: object) -> str:
     ``datetime.date`` for the class itself, the qualified name for a
     subclass.
     """
-    datetime: typing.Any = sys.modules['datetime']
     cls: type = type(value)
-    if is_one_of(value, _date_classes(datetime)):
+    if is_one_of(value, date_classes(sys.modules['datetime'])):
         return f'datetime.{copy_text(_read_qualname(cls))}'
     return copy_text(_read_qualname(cls))
 
@@ -433,10 +432,10 @@ def stored_wall_clock(value: typing.Any) -> typing.Any:
     >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
     datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
     """
-    datetime: typing.Any = sys.modules['datetime']
-    return datetime.datetime(
-        *[_field(datetime.date, name, value) for name in _DATE_NAMES],
-        *[_field(datetime.datetime, name, value) for name in _TIME_NAMES],
+    date, _, datetime, _ = date_classes(sys.modules['datetime'])
+    return datetime(
+        *[_field(date, name, value) for name in _DATE_NAMES],
+        *[_field(datetime, name, value) for name in _TIME_NAMES],
     )
 
 
@@ -449,24 +448,26 @@ def _date_text(value: typing.Any) -> str | None:
     hook of a subclass can run for it, and a subclass is shown by its type.
     None for a value of any other type.
     """
-    datetime: typing.Any = sys.modules.get('datetime')
-    if datetime is None or not _is(
-        value, (datetime.date, datetime.time, datetime.timedelta)
-    ):
+    module: typing.Any = sys.modules.get('datetime')
+    if module is None:
         return None
-    exact: bool = is_one_of(value, _date_classes(datetime))
-    if not exact and not _native(_field_descriptor(datetime.date, 'year')):
+    classes: tuple[type, type, type, type] = date_classes(module)
+    date, time, datetime, timedelta = classes
+    if not _is(value, (date, time, timedelta)):
+        return None
+    exact: bool = is_one_of(value, classes)
+    if not exact and not _native(_field_descriptor(date, 'year')):
         return type_label(value)
-    if _is(value, datetime.timedelta):
+    if _is(value, timedelta):
         return _timedelta_text(value)
     numbers: list[str] = []
     fields: typing.Any = None
-    if _is(value, datetime.time):
-        fields = datetime.time
+    if _is(value, time):
+        fields = time
     else:
-        numbers = _numbers(value, datetime.date, _DATE_NAMES)
-        if _is(value, datetime.datetime):
-            fields = datetime.datetime
+        numbers = _numbers(value, date, _DATE_NAMES)
+        if _is(value, datetime):
+            fields = datetime
     if fields is None:
         return f'{_class_name(value)}({", ".join(numbers)})'
     numbers += _time_fields(value, fields)
@@ -662,13 +663,22 @@ def _measure(value: typing.Any) -> int:
     parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
     if parts is not None:
         return _int_digits(parts[0]) + _int_digits(parts[1])
-    datetime: typing.Any = sys.modules.get('datetime')
-    if datetime is not None and _is(
-        value, (datetime.date, datetime.time, datetime.timedelta)
-    ):
-        return _date_length(value, datetime)
+    date_length: int | None = _date_measure(value)
+    if date_length is not None:
+        return date_length
     # Shown by its type.
     return _qualname_length(value)
+
+
+def _date_measure(value: typing.Any) -> int | None:
+    """Return the length ``_date_length`` gives, None for no date or time."""
+    module: typing.Any = sys.modules.get('datetime')
+    classes: tuple[type, type, type, type] | None = (
+        None if module is None else date_classes(module)
+    )
+    if classes is None or not _is(value, (classes[0], classes[1], classes[3])):
+        return None
+    return _date_length(value, module, classes)
 
 
 def _qualname_length(value: object) -> int:
@@ -676,27 +686,32 @@ def _qualname_length(value: object) -> int:
     return str.__len__(_read_qualname(type(value)))
 
 
-def _date_length(value: typing.Any, datetime: typing.Any) -> int:
+def _date_length(
+    value: typing.Any,
+    module: typing.Any,
+    classes: tuple[type, type, type, type],
+) -> int:
     """Return at most the length of the text of a date, time or timedelta.
 
     That is the name of a subclass and the name of the zone, measured
     before either is written, as ``_date_text`` reads them.
     """
-    if is_one_of(value, _date_classes(datetime)):
+    date, time, datetime, _ = classes
+    if is_one_of(value, classes):
         length: int = 0
     else:
         length = _qualname_length(value)
-        if not _native(_field_descriptor(datetime.date, 'year')):
+        if not _native(_field_descriptor(date, 'year')):
             # Shown by its type, as ``_date_text`` does.
             return length
     fields: typing.Any = None
-    if _is(value, datetime.time):
-        fields = datetime.time
-    elif _is(value, datetime.datetime):
-        fields = datetime.datetime
+    if _is(value, time):
+        fields = time
+    elif _is(value, datetime):
+        fields = datetime
     if fields is None:
         return length
-    return length + _zone_length(_field(fields, 'tzinfo', value), datetime)
+    return length + _zone_length(_field(fields, 'tzinfo', value), module)
 
 
 def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
@@ -713,13 +728,42 @@ def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
     return length + sum(str.__len__(name) for name in stored[1:])
 
 
-def _date_classes(datetime: typing.Any) -> tuple[type, ...]:
-    """Return the date and time classes that ``repr`` writes by module."""
+def date_classes(module: typing.Any) -> tuple[type, type, type, type]:
+    """Return ``date``, ``time``, ``datetime`` and ``timedelta`` of a module.
+
+    These are the classes that ``repr`` writes by module. Each is the class
+    in the MRO of the attribute of the module that defines a field of its
+    own: ``year``, ``hour``, ``hour`` and ``days``. So a subclass that
+    replaced one in the module, as ``freezegun.freeze_time`` replaces
+    ``datetime.date`` and ``datetime.datetime``, is passed over, and an
+    instance of the replacement counts as one of a subclass
+    (TIME-R13-FG-03).
+
+    >>> import datetime
+    >>> date_classes(datetime) == (
+    ...     datetime.date,
+    ...     datetime.time,
+    ...     datetime.datetime,
+    ...     datetime.timedelta,
+    ... )
+    True
+    """
     return (
-        datetime.date,
-        datetime.time,
-        datetime.datetime,
-        datetime.timedelta,
+        _defining_class(module.date, 'year'),
+        _defining_class(module.time, 'hour'),
+        _defining_class(module.datetime, 'hour'),
+        _defining_class(module.timedelta, 'days'),
+    )
+
+
+def _defining_class(cls: type, name: str) -> type:
+    """Return the first class in the MRO of ``cls`` that holds ``name``.
+
+    ``cls`` itself when none does.
+    """
+    return next(
+        (base for base in _read_mro(cls) if name in _read_namespace(base)),
+        cls,
     )
 
 
