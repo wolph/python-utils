@@ -2828,6 +2828,39 @@ async def test_acount_takes_the_float_of_a_stop_without_a_better_ratio(
     assert values == [0, 1, 2]
 
 
+class _EndlessRatio:
+    """An iterator of ones without end, that refuses a fourth item."""
+
+    def __init__(self) -> None:
+        self.read: int = 0
+
+    def __iter__(self) -> '_EndlessRatio':
+        return self
+
+    def __next__(self) -> int:
+        """Give one, and refuse after three."""
+        self.read += 1
+        if self.read > 3:
+            raise RuntimeError('read past the third item')
+        return 1
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_a_ratio_iterator_three_items_deep() -> None:
+    """Read at most three items of a ratio that is no tuple (TIME-R21-04).
+
+    Three items are enough to tell that it is no pair, so the float of the
+    stop is the bound, and an endless ratio is no endless read.
+    """
+    ratio: _EndlessRatio = _EndlessRatio()
+    stop: types.Any = _RatioStop(lambda: ratio)
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1, 2]
+    assert ratio.read == 3
+
+
 class _RationalStop:
     """A bound just above 1 that gives its ratio as ``numerator``."""
 

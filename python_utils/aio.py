@@ -139,18 +139,33 @@ def _entry_number(value: typing.Any) -> typing.Any:
     return value
 
 
+def _first_items(values: object, count: int) -> tuple[object, ...]:
+    """Return a tuple as it is, or at most ``count`` items of an iterable."""
+    if type(values) is tuple:
+        return typing.cast('tuple[object, ...]', values)
+    iterable: collections.abc.Iterable[object] = typing.cast(
+        'collections.abc.Iterable[object]', values
+    )
+    return tuple(itertools.islice(iter(iterable), count))
+
+
 def _exact_ratio(value: typing.Any, cls: type) -> tuple[int, int] | None:
     """Return the exact ratio of ints that a number of another class gives.
 
     It is asked of ``as_integer_ratio`` or else of ``numerator`` and
     ``denominator``, once, and taken only as two ints with a positive
-    denominator. None for a class without them, and for a number whose
-    ratio fails, as that of an infinity or a nan does.
+    denominator. A result of ``as_integer_ratio`` that is no tuple is read
+    for at most three items. None for a class without them, and for a
+    number whose ratio fails, as that of an infinity or a nan does.
     """
     parts: typing.Any
     try:
         if _special.type_has(cls, 'as_integer_ratio'):
-            parts = tuple(value.as_integer_ratio())
+            ratio: typing.Any = value.as_integer_ratio()
+            # At most three items are read of anything but a tuple, enough
+            # to tell a pair, so an endless iterator is no endless read
+            # (TIME-R21-04).
+            parts = _first_items(ratio, 3)
         elif _special.type_has(cls, 'numerator') and _special.type_has(
             cls, 'denominator'
         ):
