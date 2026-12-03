@@ -113,17 +113,23 @@ A write of a single item changes the list first and the internal `set` after
 it. When `insert`, `append` or `extend` cannot add the value to the `set`,
 because its `__hash__` or an `__eq__` called for two items of the same hash
 raises, the write of the list is taken back by position and the error is
-raised. An item assignment is one write: the old item leaves the `set` before
-the list is written, and when the new value cannot enter after it, the old item
-goes back to its position and to the `set`, so the error leaves both as they
-were. `pop`, `del` and `remove` succeed whatever the `set` does after the
-write, as in 4.2.2: when the items cannot be taken out of it, the `set` is
-built again from the items the list keeps, and when that fails as well it stays
-as it was. No `Exception` of that step reaches the caller, and an interruption
-such as `KeyboardInterrupt` is raised once the `set` is settled. An item whose
-`__hash__` or `__eq__` method changes the list while one of them writes it, or
-answers otherwise during the write than before it, is not supported. The list
-and its internal `set` can then disagree, and `UniqueList` does not detect it.
+raised. An item assignment is one write that builds its new `set` aside, in a
+copy: the old item leaves the copy and the new value enters it before the list
+is written, so when either step raises, nothing is written and the `set` of
+before stays with its members. The copy takes time in the length of the list.
+
+`pop`, `del` and `remove` keep the items they removed from the list, and `pop`
+returns its item, whatever the `set` does after the write, as in 4.2.2. When
+the items cannot be taken out of the `set`, it is built again from the items
+the list keeps, and when that fails as well the `set` of before stays as it
+was. Several items leave a copy of the `set`, which replaces it only when all
+of them left. No `Exception` of that step reaches the caller. An interruption
+that is not an `Exception`, such as `KeyboardInterrupt`, is raised once the
+`set` is settled, so the item stays removed and `pop` raises instead of
+returning it. An item whose `__hash__` or `__eq__` method changes the list
+while one of them writes it, or answers otherwise during the write than before
+it, is not supported. The list and its internal `set` can then disagree, and
+`UniqueList` does not detect it.
 
 An item or slice assignment of a value that equals the item it replaces, but
 is another object, makes the new object the member of the `set`. The old item
@@ -132,23 +138,33 @@ can change once it has left the list, and `in` still finds the stored object.
 An error message writes the refused value without calling its `__str__` or
 `__repr__`, so a method that raises cannot replace the `ValueError`. A `str` or
 a number reads as in 4.2.2, as in `Duplicate value: 2` above, cut after 180
-characters, and the duplicates of an `extend` show their first 8 items. An
-int of more than 4300 digits is written by its size, as `<int of 66439 bits>`,
-also when a program has turned the digit limit of Python off. Any
-other value that is not a builtin scalar, a `Decimal`, a `Fraction`, a
-`datetime` value, a class or a container of those is written by its type, as
-`<Spam object>`.
+characters, and the duplicates of an `extend` show their first 8 items. An int
+of more than 4300 digits is written by its size, as `<int of 66439 bits>`, also
+when a program has turned the digit limit of Python off. A `Decimal` of more
+than 4300 digits, or a `Fraction` with a numerator or denominator of more, is
+written as `<Decimal with too many digits to show>` or `<Fraction with too many
+digits to show>`. A class name, a module name or the name of a timezone is cut
+to what is left of the 180 characters before the message is written, however
+long it is. Any other value that is not a builtin scalar, a `Decimal`, a
+`Fraction`, a `datetime` value, a class or a container of those is written by
+its type, as `<Spam object>`.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list` with
 a write of its own, still gets that write through `super()`. The internal `set`
 then follows what really left and entered the list, compared by identity,
-whether the base returns or raises. When it cannot, because an item that
-entered cannot be hashed or the list holds a duplicate, the list and the `set`
-of before the write are put back and the error is raised. `extend`, `+=` and
-the values of `__init__` are one write through such a base: when the `set`
-cannot follow the write of one value, the list and the `set` of before the
-first value are put back. Items that the `__new__` of such a base stores are
-members from the start, for a new list, `copy` and `pickle` alike.
+whether the base returns or raises. For a write that adds, replaces or reorders
+items, when the `set` cannot follow, because an item that entered cannot be
+hashed or the list holds a duplicate, the list and the `set` of before the
+write are put back and the error is raised. `extend`, `+=` and the values of
+`__init__` are one write through such a base: when the `set` cannot follow the
+write of one value, the list and the `set` of before the first value are put
+back. A removal through such a base, `pop`, `remove`, `del` and `clear`, keeps
+what the base did and returns its result, as without a base: the `set` follows
+what left and entered by identity, and when that raises, it is built from the
+items the list keeps, or stays as it was when that fails too. Items that the
+`__new__` of such a base stores are members of a new list from the start.
+`copy` and `pickle` give the copy the items of the original in their order, in
+place of what that `__new__` stores.
 
 ## `SliceableDeque` — a deque you can slice
 
@@ -175,5 +191,8 @@ and the last item are found by the number of items the deque stores, so a
 subclass whose `__len__` reports another length does not change which item
 `pop` removes. They are removed with `deque.pop` and `deque.popleft`
 themselves, so a deque base with a `pop` of its own does not change it either.
+Item assignment and deletion, `insert` and `remove` are the ones of
+`collections.deque` itself as well, so a deque base after `SliceableDeque`
+cannot make them write another position than the index names.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.
