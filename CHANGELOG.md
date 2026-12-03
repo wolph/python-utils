@@ -263,7 +263,7 @@
   values with `stop` the same way, as the plain number that value stores.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
-  `0.9999999999999999`, and now yields 10, from `0.0` to `0.9`. The values
+  `0.9999999999999999`, and now yields 10, from `0` to `0.9`. The values
   themselves no longer carry the added-up error: the ninth is `0.8` where
   it was `0.7999999999999999`.
 - Require a `batch_size` in `batcher` and `abatcher` that equals an integer

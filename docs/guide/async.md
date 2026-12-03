@@ -25,6 +25,14 @@ An argument of a built-in number type, a subclass included, is read once, as
 the plain value it stores, and the checks and the comparisons with `stop` use
 that value.
 
+A `step` of zero with a `stop` raises `ValueError` when the first value is
+requested, as `range` does: `acount(0, 0, stop=3)` yielded `0` forever in
+4.2.2. Without a `stop` a step of zero still yields `start` forever, as
+`itertools.count` does. With a float `start` or `step` each value is computed
+as `start + index * step` and rounded once, instead of adding the step again
+and again, so `acount(0, 0.1, stop=1.0)` yields ten values, `0` and then
+`0.1` to `0.9`, where 4.2.2 yielded eleven and ended on `0.9999999999999999`.
+
 ## `abatcher` — batch by size *or* time
 
 `abatcher` wraps an async generator and yields lists of items. Give it a

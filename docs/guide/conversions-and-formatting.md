@@ -106,4 +106,11 @@ tzinfo=datetime.timezone.utc))` gives `'2000-01-02 03:04:05+00:00'`. That
 offset is the one of the input, also where the truncated wall time lies on the
 other side of a daylight saving transition.
 
+The `precision` of `format_time` must be a positive `timedelta`, and it is
+checked first, before the value to format is looked at. A precision of another
+type raises `TypeError`, so `format_time(None, 1)` raises where 4.2.2 returned
+`'--:--:--'`. A precision of zero or below raises `ValueError`, where 4.2.2
+raised `ZeroDivisionError` for zero and rounded up for a negative one:
+`format_time(1.234, datetime.timedelta(seconds=-1))` returned `'0:00:02'`.
+
 See the {doc}`API reference <../python_utils>` for every parameter.
