@@ -1872,6 +1872,11 @@ _COOPERATIVE_DICT_METHODS: frozenset[str] = frozenset(
         '__getitem__',
         '__setitem__',
         'setdefault',
+        'copy',
+        '__or__',
+        '__ror__',
+        '__eq__',
+        '__ne__',
     )
 )
 #: The storage methods that `CastedDictBase.setdefault` called in 4.2.2,
@@ -2208,9 +2213,17 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         subclass has an `__iter__` of its own: its items are read and
         stored one by one, which calls the `__hash__` of every key.
 
+        A dict base after this class with a `copy` of its own makes the
+        copy, as in 4.2.2, and what it returns is returned as it is.
+
         Returns:
             typing_extensions.Self: The copy.
         """
+        if 'copy' in type(self)._cooperative:
+            parent: typing.Any = super()
+            copied: typing_extensions.Self = parent.copy()
+            return copied
+
         return self._copy_raw()
 
     @typing.overload
@@ -2235,8 +2248,13 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
 
         Returns:
             typing_extensions.Self: The merged dictionary, or NotImplemented
-                when `other` is not a `dict`.
+                when `other` is not a `dict`. A dict base after this class
+                with an `__or__` of its own merges instead, as in 4.2.2,
+                and what it returns is returned as it is.
         """
+        if '__or__' in type(self)._cooperative:
+            return super().__or__(other)
+
         if not isinstance(other, dict):
             return NotImplemented
 
@@ -2271,8 +2289,14 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
 
         Returns:
             dict[typing.Any, typing.Any]: The merged plain dictionary, or
-                NotImplemented when `other` is not a `dict`.
+                NotImplemented when `other` is not a `dict`. A dict base
+                after this class with an `__ror__` of its own merges
+                instead, as in 4.2.2, and what it returns is returned as it
+                is.
         """
+        if '__ror__' in type(self)._cooperative:
+            return super().__ror__(other)
+
         if not isinstance(other, dict):
             return NotImplemented
 
@@ -2315,9 +2339,30 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         Args:
             other (object): The mapping to compare with.
 
+        A dict base after this class with an `__eq__` of its own compares
+        instead, as in 4.2.2, and what it returns is returned as it is.
+
         Returns:
             bool: True if both hold the same keys and values, False if not,
                 and NotImplemented when `other` is not a mapping.
+        """
+        cooperative: frozenset[str] = type(self)._cooperative
+        if cooperative and '__eq__' in cooperative:
+            return super().__eq__(other)
+
+        equal: bool = self._equals(other)
+        return equal
+
+    def _equals(self, other: object) -> typing.Any:
+        """
+        Compares the items as a read returns them, see `__eq__`.
+
+        Args:
+            other (object): The mapping to compare with.
+
+        Returns:
+            typing.Any: True if both hold the same keys and values, False
+                if not, and NotImplemented when `other` is not a mapping.
         """
         if not isinstance(other, collections.abc.Mapping):
             return NotImplemented
@@ -2358,11 +2403,24 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         Args:
             other (object): The mapping to compare with.
 
+        A dict base after this class with an `__ne__` of its own answers
+        instead, as in 4.2.2, and what it returns is returned as it is. The
+        `__eq__` of such a base is not asked, as 4.2.2 did not ask it.
+
         Returns:
             bool: False if the mappings are equal, True if not, and
                 NotImplemented when `other` is not a mapping.
         """
-        equal: typing.Any = self.__eq__(other)
+        kind: type[CastedDictBase[KT, VT]] = type(self)
+        cooperative: frozenset[str] = kind._cooperative
+        if cooperative and '__ne__' in cooperative:
+            return super().__ne__(other)
+
+        equal: typing.Any
+        if _CLASS_ATTRIBUTE(kind, '__eq__') is _BASE_EQ:
+            equal = self._equals(other)
+        else:
+            equal = self.__eq__(other)
         if equal is NotImplemented:
             return NotImplemented
 
@@ -2468,6 +2526,11 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             _restore_attributes(self, state, inherited)
 
 
+#: The comparison of `CastedDictBase`, which `__ne__` bypasses for a
+#: class that keeps it, so that the `__eq__` of a base is not asked.
+_BASE_EQ: collections.abc.Callable[..., typing.Any] = vars(CastedDictBase)[
+    '__eq__'
+]
 #: The `__setstate__` that understands the state of
 #: `CastedDictBase.__reduce_ex__`. A subclass that replaces it gets the default
 #: state.
