@@ -129,8 +129,8 @@ def shown(value: object) -> str:
 
     >>> shown(5), shown('5'), shown([1, (2,), {3: None}])
     ('5', "'5'", '[1, (2,), {3: None}]')
-    >>> shown(10**5000) == f'<int of {(10**5000).bit_length()} bits>'
-    True
+    >>> shown(b'spam'), shown(bytearray(b'eggs'))
+    ("b'spam'", "bytearray(b'eggs')")
     >>> shown(list(range(20)))
     '[0, 1, 2, 3, 4, 5, 6, 7, ...]'
     >>> class Spam:
