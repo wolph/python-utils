@@ -170,8 +170,10 @@ _UNIQUE_LIST_STATE: str = 'python_utils.containers.UniqueList'
 #   such as `int.__repr__(value)`. An int with more digits than
 #   `sys.get_int_max_str_digits()` allows is described by its size.
 # - `decimal.Decimal` through `Decimal.__str__` as `Decimal('...')`. Where
-#   that method is written in Python, as on PyPy, only an instance of
-#   `Decimal` itself is shown that way.
+#   that method is written in Python, as on PyPy, it is not called, and only
+#   an instance of `Decimal` itself is shown that way, written from its four
+#   stored fields as that method writes them, when each is of its exact
+#   builtin type and the exponent has at most six digits.
 # - `fractions.Fraction` from its stored numerator and denominator.
 # - `datetime.date`, `time`, `datetime` and `timedelta` from their fields,
 #   read through the descriptors of the builtin classes and written as the
@@ -430,46 +432,102 @@ def _decimal_digits(
     not written: the work of writing them grows with the value.
 
     Raises:
-        TypeError: When `Decimal.__str__` is written in Python and `value`
-            is of a subclass, which could intercept it, or has a stored
-            field that is not of the exact builtin type.
+        TypeError: When `Decimal.__str__` is written in Python and the
+            value cannot be written from its stored fields, see
+            `_python_decimal_text`.
     """
     write: typing.Any = decimal_class.__dict__['__str__']
-    if not isinstance(write, types.FunctionType):
+    if type(write) is not types.FunctionType:
         if _least_decimal_digits(value, decimal_class) > _NUMBER_DIGITS:
             return None
 
         return _plain_text(write(value))
 
-    # The Python implementation reads the context for its letter case. A
-    # fresh context is the one of the library, not one of the caller.
+    # The method written in Python is never called: it reads the context,
+    # whose defaults a program can replace, and computes with the stored
+    # fields, which can run code. The text is written from those fields.
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
-    # It keeps its fields in slots of the exact class, and its `__str__`
-    # computes with them, so a field of a subclass of `int` or `str`, which
-    # the constructor from a tuple keeps as given, could run code. Each
-    # field has to be of the exact builtin type.
     fields: typing.Any = decimal_class.__dict__
-    sign: object = fields['_sign'].__get__(value)
-    stored: object = fields['_int'].__get__(value)
-    exponent: object = fields['_exp'].__get__(value)
-    special: object = fields['_is_special'].__get__(value)
+    return _python_decimal_text(
+        fields['_sign'].__get__(value),
+        fields['_int'].__get__(value),
+        fields['_exp'].__get__(value),
+        fields['_is_special'].__get__(value),
+    )
+
+
+#: The largest exponent, either way, of a `Decimal` written in Python whose
+#: text a label writes: six decimal digits. That `Decimal` keeps any `int`
+#: it is given as its exponent, and writing a larger one takes time that
+#: grows with it.
+_DECIMAL_EXPONENT: int = 999_999
+#: The text of a special `Decimal` written in Python by its stored exponent,
+#: before its stored digits.
+_DECIMAL_SPECIALS: dict[str, str] = {'F': 'Infinity', 'n': 'NaN', 'N': 'sNaN'}
+
+
+def _python_decimal_text(
+    sign: object, digits: object, exponent: object, special: object
+) -> str | None:
+    """
+    Returns what `Decimal.__str__` written in Python writes for the fields.
+
+    The fields are the stored `_sign`, `_int`, `_exp` and `_is_special`,
+    written as that method writes them under a context of the default
+    letter case, without asking a context or a method of the fields.
+
+    None when the value has more digits than `_NUMBER_DIGITS`.
+
+    Raises:
+        TypeError: When a field is not of its exact builtin type, which the
+            constructor from a tuple keeps as given and which could run
+            code, or when the exponent has more than six digits.
+    """
     if not (
         type(sign) is int
-        and type(stored) is str
+        and type(digits) is str
         and (type(exponent) is int or type(exponent) is str)
         and type(special) is bool
     ):
         raise TypeError('a field of the Decimal is not of a builtin type')
 
-    if str.__len__(stored) > _NUMBER_DIGITS:
+    if str.__len__(digits) > _NUMBER_DIGITS:
         return None
 
-    context_class: type = typing.cast(
-        type, _loaded_class('decimal', 'Context')
-    )
-    return _plain_text(write(value, False, context_class()))
+    prefix: str = '-' if sign else ''
+    if special and type(exponent) is str and exponent in _DECIMAL_SPECIALS:
+        # Infinity stores the digit 0 and writes none.
+        shown: str = '' if exponent == 'F' else digits
+        return f'{prefix}{_DECIMAL_SPECIALS[exponent]}{shown}'
+
+    if (
+        special
+        or type(exponent) is not int
+        or not -_DECIMAL_EXPONENT <= exponent <= _DECIMAL_EXPONENT
+    ):
+        raise TypeError('the Decimal has an exponent that is not written')
+
+    # As `Decimal.__str__` places the point: in the digits for a small
+    # negative exponent, and after the first digit with an exponent
+    # otherwise.
+    length: int = str.__len__(digits)
+    leading: int = exponent + length
+    point: int = leading if exponent <= 0 and leading > -6 else 1
+    whole: str
+    fraction: str = ''
+    if point <= 0:
+        whole = '0'
+        fraction = '.' + '0' * -point + digits
+    elif point >= length:
+        whole = digits + '0' * (point - length)
+    else:
+        whole = digits[:point]
+        fraction = '.' + digits[point:]
+
+    shown_exponent: str = '' if leading == point else f'E{leading - point:+d}'
+    return f'{prefix}{whole}{fraction}{shown_exponent}'
 
 
 def _fraction_parts(
@@ -2840,7 +2898,8 @@ class UniqueList(list[HT]):
     characters, and any other value by its type, as `<Spam object>`. A
     `Decimal` subclass is written by its type as well where the `decimal`
     module is written in Python, as on PyPy, and so is a `Decimal` of that
-    module with a stored field of a subclass of `int` or `str`.
+    module with a stored field of a subclass of `int` or `str`, or with an
+    exponent of more than six digits.
 
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
