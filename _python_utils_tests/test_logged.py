@@ -872,6 +872,15 @@ class StaticCall:
         return object.__new__(kind)
 
 
+class ClassCall:
+    """An object whose ``__call__`` is a class method."""
+
+    @classmethod
+    def __call__(cls, kind: type[object]) -> object:
+        """Create the instance without any constructor arguments."""
+        return object.__new__(kind)
+
+
 class Initialiser:
     """An ``__init__`` object whose ``__call__`` is written in Python."""
 
@@ -964,6 +973,37 @@ type.__setattr__(Looping, '__call__', LoopingBack())
 type.__setattr__(LoopingBack, '__call__', Looping())
 
 
+def python_allocator(kind: type[object], value: object = None) -> object:
+    """Create an instance of ``kind``, a function written in Python."""
+    return object.__new__(kind)
+
+
+#: Objects that claim ``functools.partial`` or ``staticmethod`` as their
+#: ``__class__`` and point at ``python_allocator``, while calling them runs
+#: the native ``object.__new__``.
+ClaimsPartial: type = type(
+    'ClaimsPartial',
+    (),
+    {
+        '__class__': functools.partial,
+        'func': python_allocator,
+        '__call__': object.__new__,
+    },
+)
+ClaimsStatic: type = type(
+    'ClaimsStatic',
+    (),
+    {
+        '__class__': staticmethod,
+        '__func__': python_allocator,
+        '__call__': object.__new__,
+    },
+)
+CallsClaimsStatic: type = type(
+    'CallsClaimsStatic', (), {'__call__': ClaimsStatic()}
+)
+
+
 @pytest.mark.parametrize(
     ('function', 'expected'),
     [
@@ -973,10 +1013,40 @@ type.__setattr__(LoopingBack, '__call__', Looping())
         (int.__new__, False),
         (functools.partial(int), False),
         (Allocator().__call__, True),
+        (ClaimsPartial(), False),
+        (CallsClaimsStatic(), False),
+        (ClassCall(), True),
     ],
-    ids=['inherited', 'loop', 'not callable', 'native', 'partial', 'bound'],
+    ids=[
+        'inherited',
+        'loop',
+        'not callable',
+        'native',
+        'partial',
+        'bound',
+        'claims partial',
+        'claims staticmethod',
+        'class method',
+    ],
 )
 def test_runs_python_first(function: object, expected: bool) -> None:
     """Follow ``__call__`` through its class up to a loop (PR4-R8-01)."""
     runs_python_first: typing.Any = vars(logger)['_runs_python_first']
     assert runs_python_first(function) is expected
+
+
+def test_new_keeps_the_error_of_an_object_that_claims_a_python_allocator() -> (
+    None
+):
+    """Judge an allocator by its type, not its ``__class__`` (PR4-R9-7).
+
+    Calling the object runs the native ``object.__new__``, which rejects
+    the value together with its arguments. The object claims to be a
+    ``functools.partial`` of a function written in Python, which
+    ``isinstance`` believed, so the error was dropped and the instance
+    created without the value.
+    """
+    child_class: typing.Any = logged_child(logger.Logged, ClaimsPartial())
+    # The message is that of the interpreter, which differs on PyPy.
+    with pytest.raises(TypeError):
+        child_class(5)

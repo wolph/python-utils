@@ -51,7 +51,10 @@
   `__new__ = staticmethod(Allocator())` in a base, where
   `Allocator.__call__(self, cls)` returns `object.__new__(cls)`, and
   `__init__(self, value)` in the class, `Child(5)` creates the instance as
-  in 4.2.2, where the branch raised `TypeError` before.
+  in 4.2.2, where the branch raised `TypeError` before. The types of the
+  objects decide, read through their own descriptors, so an object that
+  only claims `functools.partial` or `staticmethod` as its `__class__`, or
+  reports a `__code__`, counts by what calling it runs.
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
