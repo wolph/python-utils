@@ -1622,7 +1622,12 @@
   A `step` or `stop` of a class that is not built in but converts as a
   number, such as `numpy.int64`, is read once as well, as the exact int of
   its `__index__` or else the float of its `__float__`, the number its
-  checks read. Its own ordering no longer decides the direction of the
+  checks read, and each argument is converted once for all of its checks.
+  A stop whose class also gives an exact ratio, by `as_integer_ratio` or
+  by `numerator` and `denominator`, that its float rounds, as a
+  `numpy.longdouble` of more precision can, is the `Fraction` of that
+  ratio, and a count in the arithmetic of a caller's step compares with
+  such a stop as it is. Its own ordering no longer decides the direction of the
   count, and a `stop` that changes after the first value no longer moves
   the bound. The sums still use the caller's own step.
 - Stop `acount` from yielding one value too many for a float step.

@@ -109,8 +109,13 @@ def _entry_number(value: typing.Any) -> typing.Any:
     another type whose class converts it, such as ``numpy.int64``, is the
     int its ``__index__`` gives, exactly, or else the float its
     ``__float__`` gives, the float the finiteness and nan checks read
-    (TIME-R10-03). Any other value, and one whose conversion fails, is
-    returned as it is and keeps its own ordering.
+    (TIME-R10-03). A number whose class also gives its exact ratio, by
+    ``as_integer_ratio`` or by an int ``numerator`` and ``denominator``,
+    and whose float rounds that ratio, such as a ``numpy.longdouble`` with
+    more precision than a float, is the ``Fraction`` of the ratio instead,
+    so a bound just above a float is not rounded onto it (TIME-R20-02).
+    Any other value, and one whose conversion fails, is returned as it is
+    and keeps its own ordering.
     """
     if value is None or _special.is_plain(value):
         return value
@@ -123,8 +128,52 @@ def _entry_number(value: typing.Any) -> typing.Any:
         if _special.type_has(cls, '__index__'):
             return int.__add__(operator.index(value), 0)
         if _special.type_has(cls, '__float__'):
-            return float.__float__(float(value))
+            number: float = float.__float__(float(value))
+            ratio: tuple[int, int] | None = _exact_ratio(value, cls)
+            if ratio is None or (
+                math.isfinite(number)
+                and float.as_integer_ratio(number) == ratio
+            ):
+                return number
+            # Imported here, as everywhere in this module: only a count
+            # with such a number needs it.
+            import fractions
+
+            return fractions.Fraction(*ratio)
     return value
+
+
+def _exact_ratio(value: typing.Any, cls: type) -> tuple[int, int] | None:
+    """Return the exact ratio of ints that a number of another class gives.
+
+    It is asked of ``as_integer_ratio`` or else of ``numerator`` and
+    ``denominator``, once, and taken only as two ints with a positive
+    denominator. None for a class without them, and for a number whose
+    ratio fails, as that of an infinity or a nan does.
+    """
+    parts: typing.Any
+    try:
+        if _special.type_has(cls, 'as_integer_ratio'):
+            parts = tuple(value.as_integer_ratio())
+        elif _special.type_has(cls, 'numerator') and _special.type_has(
+            cls, 'denominator'
+        ):
+            parts = (value.numerator, value.denominator)
+        else:
+            return None
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+    if not (
+        len(parts) == 2
+        and _special.is_a(parts[0], int)
+        and _special.is_a(parts[1], int)
+    ):
+        return None
+    numerator: int = int.__add__(parts[0], 0)
+    denominator: int = int.__add__(parts[1], 0)
+    if denominator <= 0:
+        return None
+    return numerator, denominator
 
 
 def _is_zero(step: typing.Any) -> bool:
@@ -660,6 +709,16 @@ def _count(
     _check_count_arguments(
         (start, step, stop), (_entry_number(start), step_number, stop_number)
     )
+    if (
+        not _has_builtin_arithmetic(start) or not _has_builtin_arithmetic(step)
+    ) and _special.fraction_class(stop_number) is not None:
+        # A count in the arithmetic of a caller's class compares its own
+        # values with the bound, and they need not compare with a ratio:
+        # a `numpy.longdouble` refuses a `Fraction`. A bound whose float
+        # rounds it is compared as it is there, as in 4.2.2 (TIME-R20-02).
+        stop_number = (
+            stop if _special.fraction_class(stop) is None else stop_number
+        )
     stop = stop_number
     arithmetic: bool = _has_builtin_arithmetic(
         start

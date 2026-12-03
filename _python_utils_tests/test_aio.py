@@ -2708,6 +2708,151 @@ async def test_acount_converts_a_start_once_for_its_check() -> None:
     assert start.reads == 1
 
 
+#: The ratio of the bound of ``_PreciseStop``, the first number above 1
+#: that a float of 53 bits of precision cannot hold.
+_ABOVE_ONE: fractions.Fraction = fractions.Fraction(2**53 + 1, 2**53)
+
+
+class _PreciseStop:
+    """A bound just above 1 whose float is 1, as of a ``numpy.longdouble``.
+
+    A ``longdouble`` of more precision than a float gives its exact ratio
+    and orders by it, where its float rounds it onto 1.
+    """
+
+    def __float__(self) -> float:
+        """Give the rounded float."""
+        return 1.0
+
+    def as_integer_ratio(self) -> tuple[int, int]:
+        """Give the exact ratio."""
+        return _ABOVE_ONE.numerator, _ABOVE_ONE.denominator
+
+    def __le__(self, other: int) -> bool:
+        """Order by the exact ratio."""
+        return other >= _ABOVE_ONE
+
+    def __ge__(self, other: int) -> bool:
+        """Order by the exact ratio."""
+        return other <= _ABOVE_ONE
+
+
+class _UnitStep:
+    """A step of one by its float and its own sum, of no built-in class."""
+
+    def __float__(self) -> float:
+        """Give the size of the step."""
+        return 1.0
+
+    def __radd__(self, other: int) -> int:
+        """Add one."""
+        return other + 1
+
+
+@pytest.mark.asyncio
+async def test_acount_keeps_the_exact_ratio_of_a_stop() -> None:
+    """Bound a count by the exact ratio of a stop above a float.
+
+    In 4.2.2 the bound just above 1 let 1 through, as its own ordering
+    said. Its float rounds it onto 1, so the ratio it gives is the bound,
+    in built-in arithmetic, and in the arithmetic of a caller's step the
+    stop orders itself, as in 4.2.2 (TIME-R20-02).
+    """
+    stop: types.Any = _PreciseStop()
+
+    exact: types.List[int] = [i async for i in aio.acount(1, 1, stop=stop)]
+    own: types.List[int] = [
+        i
+        async for i in aio.acount(
+            0, types.cast(types.Any, _UnitStep()), stop=stop
+        )
+    ]
+
+    assert exact == [1]
+    assert own == [0, 1]
+
+
+class _RatioStop:
+    """A stop of 2.5 by its float, with a ratio of its own."""
+
+    def __init__(self, ratio: types.Callable[[], object]) -> None:
+        self.ratio: types.Callable[[], object] = ratio
+
+    def __float__(self) -> float:
+        """Give 2.5."""
+        return 2.5
+
+    def as_integer_ratio(self) -> object:
+        """Give what the ratio function gives."""
+        return self.ratio()
+
+    def __le__(self, other: int) -> bool:
+        """Order as 2.5."""
+        return other >= 2.5
+
+    def __ge__(self, other: int) -> bool:
+        """Order as 2.5."""
+        return other <= 2.5
+
+
+def _refuse_a_ratio() -> object:
+    """Refuse, as the ratio of a nan does."""
+    raise ValueError('no ratio')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'ratio',
+    [
+        lambda: (5, 2),
+        lambda: ('5', 2),
+        lambda: (5, 2, 1),
+        lambda: (5, 0),
+        _refuse_a_ratio,
+    ],
+    ids=['exact', 'text', 'three', 'zero', 'refused'],
+)
+async def test_acount_takes_the_float_of_a_stop_without_a_better_ratio(
+    ratio: types.Callable[[], object],
+) -> None:
+    """Bound a count by the float of a stop whose ratio adds nothing.
+
+    A ratio that equals the float, and one that is no pair of ints with a
+    positive denominator or that fails, leaves the float as the bound
+    (TIME-R20-02).
+    """
+    stop: types.Any = _RatioStop(ratio)
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1, 2]
+
+
+class _RationalStop:
+    """A bound just above 1 that gives its ratio as ``numerator``."""
+
+    numerator: int = _ABOVE_ONE.numerator
+    denominator: int = _ABOVE_ONE.denominator
+
+    def __float__(self) -> float:
+        """Give the rounded float."""
+        return 1.0
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_the_ratio_of_numerator_and_denominator() -> None:
+    """Take the exact ratio of ``numerator`` and ``denominator``.
+
+    A rational such as ``gmpy2.mpq`` gives its ratio that way, and a bound
+    just above 1 lets 1 through (TIME-R20-02).
+    """
+    stop: types.Any = _RationalStop()
+
+    values: types.List[int] = [i async for i in aio.acount(1, 1, stop=stop)]
+
+    assert values == [1]
+
+
 class _IndexStop:
     """A stop that converts to an int only, as ``numpy.int64`` does."""
 
