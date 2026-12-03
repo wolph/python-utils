@@ -28,6 +28,7 @@ import numbers
 import operator
 import re
 import sys
+import types
 import typing
 
 from python_utils import _aliases, _messages
@@ -525,6 +526,11 @@ _NamespaceOf: typing.TypeAlias = typing.Callable[
     [type[object]], typing.Mapping[str, object]
 ]
 _type_namespace: _NamespaceOf = type.__dict__['__dict__'].__get__
+#: The getter of ``type.__name__``, which reads the name the class was made
+#: with.
+_type_name: typing.Callable[[type[object]], str] = type.__dict__[
+    '__name__'
+].__get__
 
 
 def _type_defines(kind: type[object], name: str) -> bool:
@@ -922,7 +928,37 @@ def _is_fraction(number: object) -> bool:
     fraction: type[object] | None = getattr(
         sys.modules.get('fractions'), 'Fraction', None
     )
-    return fraction is not None and _is_instance(number, fraction)
+    if fraction is not None and _is_instance(number, fraction):
+        return True
+
+    # A Fraction made before ``fractions`` was loaded again is an instance
+    # of the ``Fraction`` of the earlier load (review CVF-R12-01).
+    return _fraction_class(type(number)) is not None
+
+
+def _fraction_class(kind: type[object]) -> type[object] | None:
+    """Return the ``fractions.Fraction`` of any load among the bases of kind.
+
+    That is the class named ``Fraction`` of the module ``fractions`` whose
+    namespace holds the two slots ``_numerator`` and ``_denominator``. The
+    classes and their namespaces are read through ``type``, never through
+    the caller's metaclass.
+    """
+    base: type[object]
+    for base in _type_mro(kind):
+        namespace: typing.Mapping[str, object] = _type_namespace(base)
+        module: object = namespace.get('__module__')
+        if (
+            type(namespace.get('_numerator')) is types.MemberDescriptorType
+            and type(namespace.get('_denominator'))
+            is types.MemberDescriptorType
+            and _type_name(base) == 'Fraction'
+            and type(module) is str
+            and module == 'fractions'
+        ):
+            return base
+
+    return None
 
 
 #: ``Fraction`` and the getters and setters of the slots ``_numerator`` and
@@ -948,7 +984,9 @@ def _fraction_slots(number: object) -> _FractionParts:
     loads nothing new. When ``number`` is no instance of the stored
     ``Fraction``, because ``fractions`` was loaded again since, the parts
     are bound again from the module. Two threads may both store them, with
-    the same parts, and the stored entry is replaced as a whole.
+    the same parts, and the stored entry is replaced as a whole. A
+    Fraction of an earlier load gets the getters of its own class and the
+    setters of the current one.
     """
     if _fraction_parts:
         parts: _FractionParts = _fraction_parts[0]
@@ -966,7 +1004,22 @@ def _fraction_slots(number: object) -> _FractionParts:
         slots['_denominator'].__set__,
     )
     _fraction_parts[:] = [fresh]
-    return fresh
+    if _is_instance(number, Fraction):
+        return fresh
+
+    # A Fraction of another load of ``fractions``, as ``_is_fraction`` found
+    # it, is read with the slots of its own class and copied into the
+    # current ``Fraction`` (review CVF-R12-01).
+    own: typing.Any = _type_namespace(
+        typing.cast('type[object]', _fraction_class(type(number)))
+    )
+    return (
+        Fraction,
+        own['_numerator'].__get__,
+        own['_denominator'].__get__,
+        fresh[3],
+        fresh[4],
+    )
 
 
 def _plain_int(number: int) -> int:

@@ -5,6 +5,7 @@ import array
 import contextlib
 import decimal
 import importlib
+import importlib.util
 import math
 import numbers
 import os
@@ -4012,3 +4013,54 @@ def test_remap_fraction_value_without_parts() -> None:
     value: object = object.__new__(Fraction)
     with pytest.raises(AttributeError):
         _remap(value, 0, 1, 0, 100)
+
+
+def _another_fractions() -> types.ModuleType:
+    """Load ``fractions`` once more, as ``importlib.reload`` would.
+
+    The new module is not put in ``sys.modules``, so its ``Fraction`` is
+    the class that an instance made before a reload still has.
+    """
+    origin: str | None = getattr(sys.modules['fractions'], '__file__', None)
+    assert origin is not None
+    spec: typing.Any = importlib.util.spec_from_file_location(
+        'fractions', origin
+    )
+    module: types.ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_remap_fraction_of_an_earlier_load_of_fractions() -> None:
+    """Keep a Fraction of another load of ``fractions`` exact (CVF-R12-01).
+
+    Only the ``Fraction`` of ``sys.modules`` was known as a Fraction, so a
+    Fraction made before ``importlib.reload(fractions)`` became a float on
+    the float path, and ``float()`` of ``10**400`` overflowed. 4.2.2 gave
+    ``100`` on its int path.
+    """
+    other: typing.Any = _another_fractions().Fraction
+    assert _remap(Fraction(1, 2), 0, 1, 0, 100) == 50.0
+    assert _remap(other(10**400), 0, 10**400, 0, 100) == 100.0
+    assert _remap(other(1, 2), 0, 1, 0, 100) == 50.0
+    assert _remap(other(1, 2), Fraction(0), 1, 0, 100) == 50.0
+    assert _remap(1, other(0), Fraction(4), 0, 100) == 25.0
+    assert _remap(other(1, 2), 0, 1, 0, decimal.Decimal(100)) == (
+        decimal.Decimal('50.0')
+    )
+    assert converters.scale_1024(other(3 * 2**2000, 2**1990), 9) == (
+        _scale_1024(Fraction(3 * 2**2000, 2**1990), 9)
+    )
+
+
+def test_remap_fraction_after_a_reload_of_fractions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remap the Fractions of both loads after a reload (CVF-R12-01)."""
+    other: typing.Any = _another_fractions()
+    assert _remap(Fraction(1, 2), 0, 1, 0, 100) == 50.0
+    monkeypatch.setitem(sys.modules, 'fractions', other)
+    assert _remap(other.Fraction(1, 4), 0, 1, 0, 100) == 25.0
+    assert _remap(Fraction(10**400), 0, 10**400, 0, 100) == 100.0
+    assert _remap(Fraction(3, 4), other.Fraction(1, 2), 1, 0, 100) == 50.0
+    assert _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1) == 1.0
