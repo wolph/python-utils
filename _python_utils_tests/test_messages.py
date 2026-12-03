@@ -1282,3 +1282,83 @@ def test_label_with_a_decimal_class_put_in_the_module(
     assert _messages.shown(value) == expected
     assert _messages.shown([value]) == f'[{expected}]'
     assert calls == []
+
+
+def test_label_of_a_fraction_named_with_a_str_subclass() -> None:
+    """Compare the name and module of a class as plain text (CONT-R15-05).
+
+    A class named ``Fraction`` of the module ``fractions``, with both slots,
+    whose name and module are of a ``str`` subclass that refuses to be
+    compared, is told from a Fraction with the methods of ``str``, so its
+    ``__eq__`` never runs, and the class is labelled by its type. PyPy
+    stores the name as an exact ``str``, which changes nothing here.
+    """
+    calls: _Calls = []
+
+    class Name(str):
+        def __eq__(self, other: object) -> bool:
+            calls.append('__eq__')
+            raise RuntimeError('__eq__ of the name')
+
+        def __ne__(self, other: object) -> bool:
+            calls.append('__ne__')
+            raise RuntimeError('__ne__ of the name')
+
+        __hash__ = str.__hash__
+
+    class Fraction:
+        __slots__ = ('_denominator', '_numerator')
+
+    Fraction.__name__ = Name('Fraction')
+    Fraction.__qualname__ = 'Fraction'
+    Fraction.__module__ = Name('fractions')
+    value: typing.Any = Fraction()
+    value._numerator = 1
+    value._denominator = 2
+    assert _messages.shown(value) == '<Fraction object>'
+    assert _messages.shown_number(value) == '<Fraction object>'
+    assert _messages.shown([value]) == '[<Fraction object>]'
+    with pytest.raises(TypeError, match=r'<Fraction object>$'):
+        converters.scale_1024(value, 2)
+    assert calls == []
+
+
+def test_label_with_a_date_field_of_a_type_named_with_a_str_subclass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tell the descriptor of a date field by its type (CONT-R15-05).
+
+    Whether the module reads stored fields was decided by the name of the
+    type of the ``year`` entry of ``datetime.date``, tested with ``in`` on
+    a tuple of names, which ran ``__eq__`` of a name of a ``str`` subclass.
+    The type is compared by identity now, so a class put in the module
+    whose ``year`` is of such a type is asked nothing and is labelled by
+    its type. PyPy stores the name as an exact ``str``, and its pure
+    Python ``date`` holds the year in a slot, so there the value is
+    written, as the module class.
+    """
+    calls: _Calls = []
+
+    class Name(str):
+        def __eq__(self, other: object) -> bool:
+            calls.append('__eq__')
+            raise RuntimeError('__eq__ of the name')
+
+        def __ne__(self, other: object) -> bool:
+            calls.append('__ne__')
+            raise RuntimeError('__ne__ of the name')
+
+        __hash__ = str.__hash__
+
+    class Field:
+        """A field whose type has the name of a C getter."""
+
+    Field.__name__ = Name('getset_descriptor')
+    placed: typing.Any = type('Placed', (datetime.date,), {'year': Field()})
+    value: object = placed(2020, 1, 2)
+    monkeypatch.setattr(datetime, 'date', placed)
+    expected: str = (
+        'datetime.date(2020, 1, 2)' if _PURE_DATETIME else '<Placed object>'
+    )
+    assert _messages.shown(value) == expected
+    assert calls == []
