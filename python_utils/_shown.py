@@ -17,9 +17,11 @@ them, never through an attribute lookup on the value:
   written, with the quotes that the whole value gets.
 - ``decimal.Decimal`` through ``Decimal.__str__`` as ``Decimal('...')``.
   Where that method is written in Python, as on PyPy, only an instance of
-  ``Decimal`` itself is shown that way. A ``Decimal`` whose digits may not
-  fit in a label is shown by its type, which its size tells before any
-  digit is written.
+  ``Decimal`` itself is shown that way, written from its stored fields
+  without any method of it or a context, when those hold the exact types
+  that the module stores and an exponent of at most six digits (R13-A).
+  A ``Decimal`` whose digits may not fit in a label is shown by its type,
+  which its size tells before any digit is written.
 - ``fractions.Fraction`` from its stored numerator and denominator, as
   ``Fraction(n, d)``.
 - ``datetime.date``, ``datetime.time``, ``datetime.datetime`` and
@@ -86,10 +88,9 @@ _INLINE_DECIMAL_DIGITS: int = 4 * 19
 #: The exponents that the ``Decimal`` written in Python stores for its
 #: special values: infinity, a quiet NaN and a signalling NaN.
 _SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
-#: The bits of the largest exponent of a ``Decimal`` written in Python that
-#: is written: three bits for every character of a label, so the exponent
-#: has fewer digits than a label has characters.
-_MAX_EXPONENT_BITS: int = 3 * _MAX_LENGTH
+#: The largest exponent, up or down, of a ``Decimal`` written in Python
+#: that a label writes: six digits (R13-A).
+_MAX_DECIMAL_EXPONENT: int = 999_999
 
 #: The quotes of each text type whose presence decides how ``repr`` quotes
 #: the whole text.
@@ -364,62 +365,93 @@ def _native_decimal_digits(
     return (extra * 19 + 7) // 8
 
 
-def _is_exact_int(value: object) -> typing.TypeGuard[int]:
-    """Return whether ``value`` is an ``int`` or a ``bool``, no subclass.
+def _python_decimal_fields(
+    value: object, decimal_class: type
+) -> tuple[int, str, int | str, bool]:
+    """Return the sign, digits, exponent and flag of a Python ``Decimal``.
 
-    Args:
-        value: Any value.
-
-    Returns:
-        ``True`` for an ``int`` or a ``bool``, which run no code of the
-        caller in arithmetic, comparisons or formatting.
-    """
-    return type(value) is int or type(value) is bool
-
-
-def _check_python_decimal(value: object, decimal_class: type) -> None:
-    """Check the slots that ``Decimal.__str__`` written in Python reads.
-
-    The constructor of that module keeps the sign and the exponent of a
-    tuple as they are given, so an int or str subclass there ran its own
-    ``__add__``, ``__le__`` or ``__eq__`` while the text was written, and
-    a slot that is set directly can hold anything (PR85-R10-DECIMAL-01).
-    Every slot must hold the exact type that the module stores itself, in
-    the range that it stores, before ``__str__`` runs. A ``bool`` counts
-    for an ``int``, because the constructor keeps a ``bool`` sign or
-    exponent of a tuple as well, and ``bool`` cannot be subclassed. The
-    slots are read through their descriptors, which run no code of the
-    value.
+    The module written in Python keeps the sign and the exponent of a
+    tuple as they are given, and a slot that is set directly can hold
+    anything (PR85-R10-DECIMAL-01). The slots are read through their
+    descriptors, which run no code of the value, and are used only when
+    they hold the exact builtin types that the module stores itself, an
+    ``int`` sign of 0 or 1, ``str`` digits within the label, a ``bool``
+    flag and an ``int`` exponent of at most six digits, or the text of a
+    special value (R13-A).
 
     Args:
         value: A ``Decimal`` of the module written in Python, of the exact
             class.
         decimal_class: ``decimal.Decimal`` of that module.
 
+    Returns:
+        The four fields.
+
     Raises:
-        TypeError: When a slot holds another type or an unknown value,
-            when the exponent has more bits than a label could write, or
-            when the digits may not fit in a label (PR4-R9-ERROR-05).
+        TypeError: When a slot holds another type or an unknown value, or
+            when the digits or the exponent are too long for a label
+            (PR4-R9-ERROR-05).
     """
     slots: collections.abc.Mapping[str, typing.Any] = decimal_class.__dict__
     sign: object = slots['_sign'].__get__(value)
     digits: object = slots['_int'].__get__(value)
     exponent: object = slots['_exp'].__get__(value)
     special: object = slots['_is_special'].__get__(value)
-    if not _is_exact_int(sign) or type(digits) is not str:
+    if type(sign) is not int or type(digits) is not str:
         raise TypeError('a Decimal with a sign or digits of another type')
     if type(special) is not bool or sign not in (0, 1):
         raise TypeError('a Decimal with an unknown sign or flag')
     if special:
         if type(exponent) is not str or exponent not in _SPECIAL_EXPONENTS:
             raise TypeError('a special Decimal with an unknown exponent')
-    elif not _is_exact_int(exponent) or (
-        int.bit_length(exponent) > _MAX_EXPONENT_BITS
+    elif type(exponent) is not int or not (
+        -_MAX_DECIMAL_EXPONENT <= exponent <= _MAX_DECIMAL_EXPONENT
     ):
-        raise TypeError('a Decimal with an exponent that is no small int')
+        raise TypeError('a Decimal with an exponent of more than six digits')
 
-    if str.__len__(digits) > _MAX_LENGTH:
+    if len(digits) > _MAX_LENGTH:
         raise TypeError('a Decimal with more digits than a label')
+
+    return sign, digits, exponent, special
+
+
+def _python_decimal_text(
+    sign: int, digits: str, exponent: int | str, special: bool
+) -> str:
+    """Write the fields of a ``Decimal`` as ``Decimal.__str__`` does.
+
+    This is the rule of ``Decimal.__str__`` written in Python, with the
+    capital ``E`` of the default context: positional for an exponent of
+    at most 0 and fewer than six leading zeros, scientific otherwise.
+
+    Args:
+        sign: 0, or 1 for a negative value.
+        digits: The digits of the coefficient, or the payload of a NaN.
+        exponent: The exponent, or ``'F'``, ``'n'`` or ``'N'`` for
+            infinity, a quiet and a signalling NaN.
+        special: Whether the value is infinity or a NaN.
+
+    Returns:
+        The text.
+    """
+    text: str = '-' if sign else ''
+    if special:
+        names: dict[object, str] = {'F': 'Infinity', 'n': 'NaN', 'N': 'sNaN'}
+        payload: str = '' if exponent == 'F' else digits
+        return text + names[exponent] + payload
+
+    number: int = typing.cast(int, exponent)
+    left: int = number + len(digits)
+    dot: int = left if number <= 0 and left > -6 else 1
+    if dot <= 0:
+        text += '0.' + '0' * -dot + digits
+    elif dot >= len(digits):
+        text += digits + '0' * (dot - len(digits))
+    else:
+        text += digits[:dot] + '.' + digits[dot:]
+    if left != dot:
+        text += f'E{left - dot:+d}'
+    return text
 
 
 def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
@@ -434,11 +466,12 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
         The text that the builtin ``repr`` gives.
 
     Raises:
-        TypeError: When ``Decimal.__str__`` is written in Python and
-            ``value`` is of a subclass, which could intercept it, or when
-            the digits of ``value`` may not fit in a label. A ``Decimal``
-            cannot be written in part, and its whole text could be far
-            longer than the label (PR4-R9-ERROR-05).
+        TypeError: When ``Decimal`` is written in Python and ``value`` is
+            of a subclass, or its fields are outside the rule of
+            ``_python_decimal_fields``, or when the digits of ``value``
+            may not fit in a label. A ``Decimal`` cannot be written in
+            part, and its whole text could be far longer than the label
+            (PR4-R9-ERROR-05).
     """
     write: typing.Any = decimal_class.__dict__['__str__']
     if not issubclass(type(write), types.FunctionType):
@@ -447,16 +480,15 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
 
         return f"Decimal('{write(value)}')"
 
-    # The Python implementation reads the context for its letter case.
-    # A fresh context is the one of the library, not one of the caller.
+    # The module written in Python: no method of it runs and no context is
+    # read or made, the label is written from the stored fields (R13-A).
     if kind is not decimal_class:
-        raise TypeError('a Decimal subclass can intercept __str__')
+        raise TypeError('a Decimal subclass is shown by its type')
 
-    _check_python_decimal(value, decimal_class)
-    context_class: type = typing.cast(
-        type, _loaded_class('decimal', 'Context')
+    fields: tuple[int, str, int | str, bool] = _python_decimal_fields(
+        value, decimal_class
     )
-    return f"Decimal('{write(value, False, context_class())}')"
+    return f"Decimal('{_python_decimal_text(*fields)}')"
 
 
 def _fraction_text(value: object, fraction_class: type) -> str:

@@ -976,15 +976,81 @@ def test_python_decimal_keeps_its_label(
     [(True, (1,), 0), (0, (1,), True), (False, (1,), False)],
     ids=['sign', 'exponent', 'both'],
 )
-def test_python_decimal_with_bool_parts_keeps_its_label(
+def test_python_decimal_with_bool_parts_is_shown_by_its_type(
     monkeypatch: pytest.MonkeyPatch, parts: tuple[typing.Any, ...]
 ) -> None:
-    """Write a Python Decimal with a bool sign (PR85-R10-DECIMAL-01).
+    """Show a Python Decimal with a bool part by its type (R13-A).
 
     The constructor keeps a ``bool`` sign or exponent of a tuple as given.
-    A ``bool`` cannot be subclassed, so it runs no code of the caller, and
-    such a value keeps the text that ``repr`` gives.
+    PR85-R10-DECIMAL-01 wrote such a value, and the host ruling R13-A
+    writes the fields only when they are of the exact builtin types, an
+    ``int`` sign and exponent, so it is shown by its type now.
     """
     monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
     value: object = _pydecimal.Decimal(parts)
-    assert shown(value) == repr(value)
+    assert shown(value) == '<Decimal object>'
+
+
+#: Texts of Python Decimals that a label writes from the stored fields.
+PYTHON_DECIMAL_TEXTS: list[str] = [
+    '1.50',
+    '-0',
+    '0.000',
+    '-0.0000012',
+    '0.0000001',
+    '123E+5',
+    '-1.5E-999998',
+    '1E+999999',
+    '12345678901234567890.5',
+    '-sNaN',
+    'NaN123',
+    'NaN',
+    '-Infinity',
+]
+
+
+@pytest.mark.parametrize('text', PYTHON_DECIMAL_TEXTS)
+def test_python_decimal_is_written_from_its_fields(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Write a Python Decimal without its methods (R13-A).
+
+    ``Decimal.__str__`` written in Python reads the context and runs code
+    of the module, so the label is written from the four stored fields
+    instead, as ``repr`` writes it with the default context, and no
+    method of ``Decimal`` and no ``Context`` is used.
+    """
+    monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
+    value: object = _pydecimal.Decimal(text)
+    expected: str = repr(value)
+
+    def refuse(*args: object, **kwargs: object) -> typing.NoReturn:
+        raise AssertionError('a method of Decimal ran')
+
+    for name in ('__str__', '__repr__', '__format__'):
+        monkeypatch.setattr(_pydecimal.Decimal, name, refuse)
+    monkeypatch.setattr(_pydecimal, 'Context', refuse)
+    assert shown(value) == expected
+
+
+@pytest.mark.parametrize(
+    'slots',
+    [
+        {'_exp': 1000000},
+        {'_exp': -1000000},
+        {'_sign': True},
+        {'_exp': False},
+    ],
+    ids=['exponent of 7 digits up', 'down', 'bool sign', 'bool exponent'],
+)
+def test_python_decimal_outside_the_fields_rule(
+    monkeypatch: pytest.MonkeyPatch, slots: dict[str, object]
+) -> None:
+    """Show a Python Decimal outside the rule by its type (R13-A).
+
+    The fields are written only when the sign and the exponent are an
+    exact ``int``, the digits a ``str`` within the label and the flag a
+    ``bool``, and the exponent has at most 6 digits.
+    """
+    monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
+    assert shown(_python_decimal(slots)) == '<Decimal object>'
