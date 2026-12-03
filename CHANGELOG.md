@@ -837,13 +837,18 @@
   whose exponent has more than six digits. A duplicate of another type that
   4.2.2 wrote with `str`, such as a `datetime.date`, is now written as its
   `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
-  `Duplicate value: 2000-01-02`. A class of `datetime` or `decimal` is read
-  only when its qualified name is the name it was looked up by and no class
-  after it in its method resolution order has that name, so a program that
-  puts a subclass in place of `datetime.date` or `decimal.Decimal`, under its
-  own name or the name of the real class, gets its values written by their
-  type, as `<Day object>`, and a property or method of that subclass is not
-  run.
+  `Duplicate value: 2000-01-02`. A program can put any class in place of
+  `datetime.date`, `datetime.timezone` or `decimal.Decimal`, under any name, so
+  no class of those modules is trusted for what it is called. A field is read
+  only through a getter of C or a slot of the class of the module, and a method
+  is called only on the `Decimal` of `_decimal` and the `timezone` of
+  `_datetime`, told by identity. Anything else, such as a `date` with a `year`
+  property, a `Decimal` with the `__str__` of `object` or a `timezone` with a
+  `__getinitargs__` of its own, is written by its type, as `<Day object>`, and
+  its property or method is not run. The namespace of such a class is asked only
+  when all its keys are exact `str`, and the module only through its namespace,
+  compared key by key. The values of `datetime` and `timezone` written in
+  Python, of PyPy, are written from the slots that their properties read.
 
 ### Special values in logger, terminal, import and exceptions
 

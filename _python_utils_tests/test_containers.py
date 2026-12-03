@@ -9090,28 +9090,33 @@ def test_label_with_the_python_decimal(
 class PythonDate:
     """A date whose fields are properties written in Python, as on PyPy."""
 
-    # A label reads a class of the module only under the name it was looked
-    # up by (CONT-R13-LOADED-CLASS), as the `date` of PyPy is named.
-    __qualname__ = 'date'
+    # The `date` written in Python keeps its fields in slots of the same
+    # name with a leading underscore, which its properties read. A label
+    # reads those slots of an exact value and calls no property
+    # (CONT-R20-LABEL-CLASS-TRUST). The fixture kept its fields in another
+    # attribute and was read through its properties before.
+    __slots__ = ('_day', '_month', '_year')
 
     def __init__(self, year: int, month: int, day: int) -> None:
         """Store the fields."""
-        self.stored: tuple[int, int, int] = (year, month, day)
+        self._year: int = year
+        self._month: int = month
+        self._day: int = day
 
     @property
     def year(self) -> int:
         """The year."""
-        return self.stored[0]
+        return self._year
 
     @property
     def month(self) -> int:
         """The month."""
-        return self.stored[1]
+        return self._month
 
     @property
     def day(self) -> int:
         """The day."""
-        return self.stored[2]
+        return self._day
 
 
 def test_label_with_a_datetime_written_in_python(
@@ -9136,6 +9141,33 @@ def year_that_records(self: object) -> int:
     raise RuntimeError('year of a rebound date')
 
 
+def initargs_that_records(self: object) -> tuple[object, ...]:
+    """Record that ``__getinitargs__`` of a rebound timezone ran, and raise."""
+    LOADED_CLASS_CALLS.append('__getinitargs__')
+    raise RuntimeError('arguments of a rebound timezone')
+
+
+def no_offset(self: object, when: object) -> None:
+    """Tell that a rebound timezone has no offset, so a datetime hashes."""
+
+
+def repr_that_records(self: object) -> str:
+    """Record that the ``__repr__`` of a rebound Decimal ran, and raise."""
+    LOADED_CLASS_CALLS.append('__repr__')
+    raise RuntimeError('repr of a rebound Decimal')
+
+
+class RecordingName(str):
+    """A name whose comparison records that it ran."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        """Record the comparison and compare as ``str`` does."""
+        LOADED_CLASS_CALLS.append('__eq__')
+        return str.__eq__(self, other)
+
+
 def size_that_records(self: object) -> int:
     """Record that ``__sizeof__`` of a rebound Decimal ran, and raise."""
     LOADED_CLASS_CALLS.append('__sizeof__')
@@ -9158,6 +9190,9 @@ def test_label_with_a_class_put_in_the_module_runs_no_hook(
     # (CONT-R13-LOADED-CLASS). A class counts only under the name it was
     # looked up by, with no class after it of that name, so the value is
     # labelled by its type, under its own name or the name of the real one.
+    # Only a getter of C or a slot is read now (CONT-R20-LABEL-CLASS-TRUST):
+    # the `date` written in Python, of PyPy, keeps `_year` in a slot, which
+    # is read, and the one of C has the property in its place.
     module: types.ModuleType
     attribute: str
     namespace: dict[str, object]
@@ -9178,12 +9213,17 @@ def test_label_with_a_class_put_in_the_module_runs_no_hook(
     LOADED_CLASS_CALLS.clear()
     value: object = rebound(*arguments)
 
-    assert label(value) == f'<{name} object>'
+    shown: str = f'<{name} object>'
+    if 'year' in namespace and '_year' in vars(rebound.__base__):
+        shown = 'datetime.date(2000, 1, 2)'
+    written: str = label(value)
+    assert written == shown
     values: containers.UniqueList[object] = containers.UniqueList(
         value, on_duplicate='raise'
     )
-    with pytest.raises(ValueError, match=f'Duplicate value: <{name} object>'):
+    with pytest.raises(ValueError) as raised:
         values.append(value)
+    assert f'Duplicate value: {shown}' in str(raised.value)
     assert LOADED_CLASS_CALLS == []
 
 
@@ -9192,37 +9232,183 @@ def test_label_with_a_module_name_that_holds_no_trusted_class(
     monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Label a real ``date`` by its type when its module name holds another."""
-    # A name in the module that holds no class, or a class whose qualified
-    # name is a `str` subclass, is not taken for the class, so the label
-    # compares no name of a subclass (CONT-R13-LOADED-CLASS).
+    # A name in the module that holds no class is not taken for the class
+    # (CONT-R13-LOADED-CLASS). A class whose qualified name is a `str`
+    # subclass was labelled by its type, after its name was compared
+    # without running the comparison of the subclass. No name of the class
+    # is compared now: a value of it is read through the getters of C that
+    # it takes from `date` (CONT-R20-LABEL-CLASS-TRUST).
     real: type = datetime.date
     replacement: object = 5
     if kind == 'subclass name':
         replacement = type('date', (real,), {})
-        type.__setattr__(
-            replacement, '__qualname__', type('Name', (str,), {})('date')
-        )
+        type.__setattr__(replacement, '__qualname__', RecordingName('date'))
     monkeypatch.setattr(datetime, 'date', replacement)
+    LOADED_CLASS_CALLS.clear()
 
-    assert label(real(2000, 1, 2)) == '<date object>'
+    real_label: str = label(real(2000, 1, 2))
+    assert real_label == '<date object>'
     if kind == 'subclass name':
-        assert label(typing.cast(type, replacement)(2000, 1, 2)) == (
-            '<date object>'
+        replaced: str = label(typing.cast(type, replacement)(2000, 1, 2))
+        assert replaced == 'datetime.date(2000, 1, 2)'
+    assert LOADED_CLASS_CALLS == []
+
+
+@pytest.mark.parametrize('name', ['date', 'Decimal', 'timezone'])
+def test_label_with_an_unrelated_class_in_the_module_runs_no_hook(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Label a value of an unrelated class put in place of a library class."""
+    # A class was trusted for its qualified name, which any class can have
+    # (CONT-R20-LABEL-CLASS-TRUST): a `date` with a `year` property had the
+    # property read, a `Decimal` with the `__str__` of `object` had its
+    # `__repr__` run, and a `timezone` had its `__getinitargs__` called.
+    # Only a getter of C or a slot is read now, and only the methods of
+    # the classes of `_decimal` and `_datetime`, by identity, are called.
+    module: types.ModuleType = datetime
+    namespace: dict[str, object] = {'year': property(year_that_records)}
+    bases: tuple[type, ...] = ()
+    if name == 'Decimal':
+        module = decimal
+        namespace = {'__str__': object.__str__, '__repr__': repr_that_records}
+        # The `object` of PyPy has no `__sizeof__`.
+        if '__sizeof__' in vars(object):
+            namespace['__sizeof__'] = vars(object)['__sizeof__']
+    elif name == 'timezone':
+        namespace = {
+            'utc': None,
+            '__getinitargs__': initargs_that_records,
+            'utcoffset': no_offset,
+        }
+        bases = (datetime.tzinfo,)
+    unrelated: typing.Any = type(name, bases, namespace)
+    monkeypatch.setattr(module, name, unrelated)
+    value: object = unrelated()
+    shown: str = f'<{name} object>'
+    if name == 'timezone':
+        value = datetime.datetime(
+            2000, 1, 2, tzinfo=typing.cast(typing.Any, value)
         )
+        shown = '<datetime object>'
+    LOADED_CLASS_CALLS.clear()
+
+    written: str = label(value)
+    assert written == shown
+    values: containers.UniqueList[object] = containers.UniqueList(
+        value, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match=f'Duplicate value: {shown}'):
+        values.append(value)
+    assert LOADED_CLASS_CALLS == []
 
 
-def test_label_of_a_known_class_reads_it_once() -> None:
-    """Keep the verdict for a class of the module that passed the check."""
-    # Each label is bound before it is compared, because writing it writes
-    # the cache (CONT-R20-CACHE-ASSERT).
-    first: str = label(datetime.date(2000, 1, 2))
-    again: str = label(datetime.date(2000, 1, 3))
-    assert first == 'datetime.date(2000, 1, 2)'
-    assert again == 'datetime.date(2000, 1, 3)'
-    known: dict[int, tuple[type, tuple[type, ...]]] = vars(containers)[
-        '_GENUINE'
-    ]
-    assert known[id(datetime.date)][0] is datetime.date
+def test_label_reads_a_class_of_the_module_again_after_a_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the descriptors of a class of the module at every label."""
+    # The verdict on a class was kept for as long as its method resolution
+    # order stayed, so a `year` slot that was replaced by a property after
+    # a label had the property read (CONT-R20-LABEL-CLASS-TRUST). Nothing
+    # of a class is kept now.
+    day: typing.Any = type('date', (), {'__slots__': ('day', 'month', 'year')})
+    monkeypatch.setattr(datetime, 'date', day)
+    value: typing.Any = day()
+    value.year, value.month, value.day = 2000, 1, 2
+    LOADED_CLASS_CALLS.clear()
+
+    before: str = label(value)
+    type.__setattr__(day, 'year', property(year_that_records))
+    after: str = label(value)
+
+    assert before == 'datetime.date(2000, 1, 2)'
+    assert after == '<date object>'
+    assert LOADED_CLASS_CALLS == []
+
+
+def python_timezone(name: object) -> datetime.datetime:
+    """Return a datetime with a timezone of a class like the one of PyPy."""
+    zone: typing.Any = type(
+        'timezone',
+        (datetime.tzinfo,),
+        {'__slots__': ('_name', '_offset'), 'utcoffset': no_offset},
+    )
+    tzinfo: typing.Any = zone()
+    tzinfo._offset, tzinfo._name = datetime.timedelta(0), name
+    return datetime.datetime(2000, 1, 2, tzinfo=tzinfo)
+
+
+@pytest.mark.parametrize(
+    ('name', 'expected'),
+    [
+        (None, 'datetime.timezone(datetime.timedelta(0))'),
+        ('spam', "datetime.timezone(datetime.timedelta(0), 'spam')"),
+        (5, None),
+    ],
+)
+def test_label_with_a_timezone_written_in_python(
+    monkeypatch: pytest.MonkeyPatch, name: object, expected: str | None
+) -> None:
+    """Write a timezone from its slots, as the one of PyPy keeps them."""
+    # Any `timezone` but the one of `_datetime` is read from its slots
+    # `_offset` and `_name`, of which a name of None means none was given. A
+    # name that is no `str` labels the value by its type
+    # (CONT-R20-LABEL-CLASS-TRUST).
+    value: datetime.datetime = python_timezone(name)
+    monkeypatch.setattr(datetime, 'timezone', type(value.tzinfo))
+
+    written: str = label(value)
+    assert written == (
+        '<datetime object>'
+        if expected is None
+        else f'datetime.datetime(2000, 1, 2, 0, 0, tzinfo={expected})'
+    )
+
+
+@pytest.mark.parametrize('target', ['year', 'utc'])
+def test_label_with_a_colliding_key_in_a_class_of_the_module(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """Ask no namespace of a class of the module with a colliding key."""
+    # A lookup in the namespace of a class that a program put in the module
+    # compares a key of a `str` subclass of the same hash, which runs its
+    # `__eq__` (CONT-R20-LABEL-CLASS-TRUST). Such a namespace is not asked,
+    # and the value is labelled by its type. PyPy stores exact `str` keys.
+    calls: list[str] = []
+    value: typing.Any
+    kind: typing.Any
+    written: str
+    if target == 'year':
+        kind = colliding.make_class(
+            'date', (), {'__slots__': ('day', 'month', 'year')}, 'year', calls
+        )
+        value = kind()
+        value.year, value.month, value.day = 2000, 1, 2
+        monkeypatch.setattr(datetime, 'date', kind)
+        written = 'datetime.date(2000, 1, 2)'
+    else:
+        kind = colliding.make_class(
+            'timezone',
+            (datetime.tzinfo,),
+            {'__slots__': ('_name', '_offset'), 'utcoffset': no_offset},
+            'utc',
+            calls,
+        )
+        zone: typing.Any = kind()
+        zone._offset, zone._name = datetime.timedelta(0), None
+        value = datetime.datetime(2000, 1, 2, tzinfo=zone)
+        monkeypatch.setattr(datetime, 'timezone', kind)
+        written = (
+            'datetime.datetime(2000, 1, 2, 0, 0,'
+            ' tzinfo=datetime.timezone(datetime.timedelta(0)))'
+        )
+    if colliding.has_colliding_key(kind):
+        written = f'<{type(value).__name__} object>'
+    # Setting the fields looks `year` up in the namespace of the class.
+    calls.clear()
+
+    shown: str = label(value)
+    assert shown == written
+    assert calls == []
 
 
 class RecordingHooks:

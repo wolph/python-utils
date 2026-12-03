@@ -249,71 +249,80 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     """
     Returns a class of a standard module that is loaded already, or None.
 
-    No module is imported, which could run an import hook. The name in the
-    module can be rebound, so a caller that is about to read a value
-    through the class checks it with `_genuine` first.
+    No module is imported, which could run an import hook. A program can
+    put any object in `sys.modules` and any class in the module, so only an
+    exact module is read, through its namespace, whose keys are compared
+    one by one as exact `str`: `getattr` would run a `__getattribute__` or
+    `__getattr__` of the program, and a lookup the `__eq__` of a key of a
+    `str` subclass. The class is not trusted for what it is called: a
+    label reads its values only through a getter of C or a slot, and calls
+    a method only of the classes of the C modules `_decimal` and
+    `_datetime`, told by identity, see `_field_reader`
+    (CONT-R20-LABEL-CLASS-TRUST). This is the rule of `_messages.py`.
     """
     module: object = sys.modules.get(module_name)
     if type(module) is not types.ModuleType:
         return None
 
-    namespace: dict[str, object] = types.ModuleType.__getattribute__(
+    namespace: dict[object, object] = types.ModuleType.__getattribute__(
         module, '__dict__'
     )
-    found: object = namespace.get(class_name)
-    # By its type, as `isinstance` would read a `__class__` attribute of an
-    # object that a program put in the place of the class.
-    if _is_subclass(type(found), type):
-        return typing.cast(type, found)
+    key: object
+    found: object
+    for key, found in namespace.items():
+        if type(key) is str and str.__eq__(key, class_name):
+            # By its type, as `isinstance` would read a `__class__`
+            # attribute of an object that a program put in the place of
+            # the class.
+            if _is_subclass(type(found), type):
+                return typing.cast(type, found)
+            return None
 
     return None
 
 
-#: The classes that `_genuine` accepted, by `id`, with their order.
-#: Only the few classes of the standard modules that labels read get in.
-_GENUINE: dict[int, tuple[type, tuple[type, ...]]] = {}
-
-
-def _genuine(found: type, class_name: str) -> bool:
+def _class_entry(klass: type, name: str) -> object:
     """
-    Tells whether `found` is the class it was looked up as.
+    Returns the entry `name` of the namespace of a class, or None.
 
-    The name in the module can be rebound, such as `datetime.date` to a
-    subclass of `date` with a `year` property of its own, which a label
-    would then read as a field of the real class (CONT-R13-LOADED-CLASS).
-    So the class counts only when its qualified name is `class_name` and
-    no class after it in its method resolution order has that name too,
-    which rules out a subclass in its place under either name. The names
-    are read through the descriptors of `type`, so no code of a metaclass
-    runs, and only when a value of the class is about to be read, so a
-    label of any other value pays nothing for the check. This is the rule
-    of the labels in `_shown.py`.
-
-    Args:
-        found (type): The class that `_loaded_class` returned.
-        class_name (str): The name it was looked up by.
-
-    Returns:
-        bool: True when the class can be read as the class of the module.
+    The class is one that `_loaded_class` found, which a program can put in
+    the module, so its namespace is asked only when every key is an exact
+    `str`, see `_exact_names`, and None is returned otherwise.
     """
-    order: tuple[type, ...] = _class_chain(found)
-    # A class that passed keeps its order, so the answer stands as long as
-    # the class and its order are the same objects. The key is the `id`,
-    # since the hash of a class can be a hook of its metaclass.
-    known: tuple[type, tuple[type, ...]] | None = _GENUINE.get(id(found))
-    if known is not None and known[0] is found and known[1] is order:
-        return True
+    namespace: types.MappingProxyType[str, object] = _class_namespace(klass)
+    if not _exact_names(namespace):
+        return None
 
-    names: list[object] = list(map(_TYPE_QUALNAME.__get__, order))
-    # Plain strings only, so the comparisons run no code of a subclass.
-    if any(type(name) is not str for name in names):
-        return False
+    return namespace.get(name)
 
-    if names[0] != class_name or class_name in names[1:]:
-        return False
 
-    _GENUINE[id(found)] = found, order
-    return True
+def _reads_stored(entry: object) -> bool:
+    """
+    Tells whether a namespace entry is a getter of C or a slot.
+
+    Both read the stored field without running code of Python. The type is
+    compared by identity, so nothing of the entry is asked.
+    """
+    return (
+        type(entry) is types.GetSetDescriptorType
+        or type(entry) is types.MemberDescriptorType
+    )
+
+
+def _field_reader(klass: type, name: str) -> typing.Any:
+    """
+    Returns the descriptor of a class that reads a stored field.
+
+    A property or a method of a class that a program put in the module in
+    place of the class of the standard library would run the code of the
+    program (CONT-R20-LABEL-CLASS-TRUST), so anything but a getter of C or
+    a slot raises `TypeError`, which labels the value by its type.
+    """
+    entry: object = _class_entry(klass, name)
+    if not _reads_stored(entry):
+        raise TypeError(f'no stored field {name}')
+
+    return entry
 
 
 #: Every position of a sequence, see `_plain_text`.
@@ -520,25 +529,31 @@ def _decimal_digits(
             value cannot be written from its stored fields, see
             `_python_decimal_text`.
     """
-    write: typing.Any = _class_namespace(decimal_class)['__str__']
-    if type(write) is not types.FunctionType:
+    # Only the `Decimal` of the C module `_decimal`, told by identity, is
+    # written by its own methods, which read the stored digits and refuse a
+    # value of another class. The type of a method tells nothing of where
+    # it comes from: a class put in the module can take the slot wrapper
+    # `object.__str__`, which calls the `__repr__` of the value
+    # (CONT-R20-LABEL-CLASS-TRUST).
+    if decimal_class is _loaded_class('_decimal', 'Decimal'):
         if _least_decimal_digits(value, decimal_class) > _NUMBER_DIGITS:
             return None
 
+        write: typing.Any = _class_namespace(decimal_class)['__str__']
         return _plain_text(write(value))
 
-    # The method written in Python is never called: it reads the context,
-    # whose defaults a program can replace, and computes with the stored
-    # fields, which can run code. The text is written from those fields.
+    # Any other `Decimal`, as the one written in Python, is never asked a
+    # method: that `__str__` reads the context, whose defaults a program
+    # can replace, and computes with the stored fields, which can run code.
+    # The text is written from the slots of an exact value.
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
-    fields: typing.Any = _class_namespace(decimal_class)
     return _python_decimal_text(
-        fields['_sign'].__get__(value),
-        fields['_int'].__get__(value),
-        fields['_exp'].__get__(value),
-        fields['_is_special'].__get__(value),
+        _field_reader(decimal_class, '_sign').__get__(value),
+        _field_reader(decimal_class, '_int').__get__(value),
+        _field_reader(decimal_class, '_exp').__get__(value),
+        _field_reader(decimal_class, '_is_special').__get__(value),
     )
 
 
@@ -744,18 +759,69 @@ _DATETIME_CLASSES: dict[str, str] = {
 }
 
 
-def _datetime_descriptor(base: type, name: str) -> typing.Any:
-    """Returns the descriptor of a field of a `datetime` class."""
-    return next(
-        _class_namespace(owner)[name]
-        for owner in _class_chain(base)
-        if name in _class_namespace(owner)
+#: Reads a field of a `datetime` value by its name, see `_datetime_reader`.
+_FieldReader: typing.TypeAlias = collections.abc.Callable[[str], object]
+
+
+def _datetime_namespaces(base: type) -> list[typing.Any]:
+    """
+    Returns the namespaces of a `datetime` class and its bases.
+
+    The class is one that `_loaded_class` found, so the namespaces are
+    asked only when every key is an exact `str`, see `_exact_names`.
+
+    Raises:
+        TypeError: When a namespace holds a key that is no exact `str`.
+    """
+    namespaces: list[typing.Any] = list(
+        map(_class_namespace, _class_chain(base))
     )
+    if not all(map(_exact_names, namespaces)):
+        raise TypeError('a namespace with a key that is no str')
+
+    return namespaces
 
 
-def _datetime_field(base: type, value: object, name: str) -> object:
-    """Reads a field through the descriptor of a `datetime` class."""
-    return _datetime_descriptor(base, name).__get__(value, base)
+def _found(namespaces: list[typing.Any], name: str) -> object:
+    """Returns the first entry `name` of the namespaces, or None."""
+    namespace: typing.Any
+    for namespace in namespaces:
+        if name in namespace:
+            return namespace[name]
+
+    return None
+
+
+def _datetime_reader(
+    base: type, namespaces: list[typing.Any], value: object
+) -> _FieldReader:
+    """
+    Returns what reads the fields of a `datetime` value without its hooks.
+
+    Each field is found in the namespaces of `base`, the class of the
+    module, never of the value, so an override in a subclass plays no
+    part, and is read by a getter of C or a slot. The module written in
+    Python, which PyPy uses, has properties instead, which a subclass can
+    intercept, so there only a value of `base` itself is read, from the
+    slots of the same name with a leading underscore that the properties
+    read. A property or a method of anything else, as of a class that a
+    program put in the module, is never called (CONT-R20-LABEL-CLASS-TRUST)
+    and raises `TypeError`, which labels the value by its type.
+    """
+    exact: bool = type(value) is base
+
+    def read(name: str) -> object:
+        reader: object = _found(namespaces, name)
+        if not _reads_stored(reader):
+            if not exact:
+                raise TypeError('a datetime subclass can intercept its fields')
+            reader = _found(namespaces, f'_{name}')
+            if type(reader) is not types.MemberDescriptorType:
+                raise TypeError(f'no stored field {name}')
+
+        return typing.cast(typing.Any, reader).__get__(value, base)
+
+    return read
 
 
 def _nonzero(value: object) -> bool:
@@ -784,9 +850,7 @@ def _number_text(value: object, kind: type, room: int) -> str | None:
     writes is shown as having too many, see `_too_many_digits`.
     """
     decimal_class: type | None = _loaded_class('decimal', 'Decimal')
-    if _is_subclass(kind, decimal_class) and _genuine(
-        typing.cast(type, decimal_class), 'Decimal'
-    ):
+    if _is_subclass(kind, decimal_class):
         digits: str | None = _decimal_digits(
             value, kind, typing.cast(type, decimal_class)
         )
@@ -821,19 +885,12 @@ def _tzinfo_text(tzinfo: object, room: int) -> str:
     copied.
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
-    if type(tzinfo) is not timezone_class or not _genuine(
-        typing.cast(type, timezone_class), 'timezone'
-    ):
+    if timezone_class is None or type(tzinfo) is not timezone_class:
         return _type_label(tzinfo, room)
-    exact: type = typing.cast(type, timezone_class)
-    namespace: types.MappingProxyType[str, object] = _class_namespace(exact)
-    if tzinfo is namespace['utc']:
+    if tzinfo is _class_entry(timezone_class, 'utc'):
         return 'datetime.timezone.utc'
 
-    # The offset and the name as they were given, of which the name is left
-    # out when there was none. The exact class asks no subclass.
-    initargs: typing.Any = namespace['__getinitargs__']
-    stored: tuple[object, ...] = initargs(tzinfo)
+    stored: tuple[object, ...] = _timezone_arguments(tzinfo, timezone_class)
     offset: object = stored[0]
     texts: list[str] = [_type_label(offset, room)]
     if type(offset) is _loaded_class('datetime', 'timedelta'):
@@ -846,8 +903,40 @@ def _tzinfo_text(tzinfo: object, room: int) -> str:
     return f'datetime.timezone({", ".join(texts)})'
 
 
+def _timezone_arguments(tzinfo: object, zone: type) -> tuple[object, ...]:
+    """
+    Returns the offset of a timezone, and its name if it was given one.
+
+    The `timezone` of the C module `_datetime`, told by identity, tells
+    them with its method `__getinitargs__`, which refuses a value of
+    another class. The one written in Python keeps them in slots, and a
+    name of None means none was given. Anything else, such as a method of
+    a class that a program put in the module, is never called: the type of
+    a method tells nothing of where it comes from, and a method of `object`
+    that a class takes over can call code of the class
+    (CONT-R20-LABEL-CLASS-TRUST).
+
+    Raises:
+        TypeError: When the class keeps no slots to read them from, or the
+            name is not a `str`.
+    """
+    if zone is _loaded_class('_datetime', 'timezone'):
+        made_with: typing.Any = _class_namespace(zone)['__getinitargs__']
+        given: tuple[object, ...] = made_with(tzinfo)
+        return given
+
+    offset: object = _field_reader(zone, '_offset').__get__(tzinfo)
+    name: object = _field_reader(zone, '_name').__get__(tzinfo)
+    if name is None:
+        return (offset,)
+    if not _is_text(name):
+        raise TypeError('a timezone name that is no str')
+
+    return offset, name
+
+
 def _time_fields(
-    base: type, value: object, fold_first: bool, room: int
+    read: _FieldReader, fold_first: bool, room: int
 ) -> tuple[list[object], str]:
     """
     Returns the shown time fields and the keywords of a time or datetime.
@@ -857,32 +946,29 @@ def _time_fields(
     keywords where they apply. `fold` comes first in the `repr` of a
     `datetime` written in C.
     """
-    second: object = _datetime_field(base, value, 'second')
-    microsecond: object = _datetime_field(base, value, 'microsecond')
-    fields: list[object] = [
-        _datetime_field(base, value, 'hour'),
-        _datetime_field(base, value, 'minute'),
-    ]
+    second: object = read('second')
+    microsecond: object = read('microsecond')
+    fields: list[object] = [read('hour'), read('minute')]
     if _nonzero(microsecond):
         fields += [second, microsecond]
     elif _nonzero(second):
         fields.append(second)
 
     keywords: list[str] = []
-    tzinfo: object = _datetime_field(base, value, 'tzinfo')
+    tzinfo: object = read('tzinfo')
     if tzinfo is not None:
         keywords.append(f', tzinfo={_tzinfo_text(tzinfo, room)}')
-    if _nonzero(_datetime_field(base, value, 'fold')):
+    if _nonzero(read('fold')):
         keywords.insert(0 if fold_first else len(keywords), ', fold=1')
 
     return fields, ''.join(keywords)
 
 
-def _timedelta_arguments(base: type, value: object) -> str:
+def _timedelta_arguments(read: _FieldReader) -> str:
     """Returns `days=`, `seconds=` and `microseconds=` that are not 0."""
     arguments: list[str] = []
     for name in ('days', 'seconds', 'microseconds'):
-        amount: object = _datetime_field(base, value, name)
+        amount: object = read(name)
         if _nonzero(amount):
             arguments.append(f'{name}={_numbers([amount])}')
 
@@ -909,37 +995,28 @@ def _datetime_text(value: object, kind: type, room: int) -> str | None:
     else:
         return None
 
-    if not _genuine(typing.cast(type, base), name):
-        return None
-
     base = typing.cast(type, base)
-    # Native descriptors read the stored field. A property written in
-    # Python reads it through the instance, which a subclass can intercept.
-    native: bool = type(
-        _datetime_descriptor(base, _DATETIME_CLASSES[name])
-    ) in (types.GetSetDescriptorType, types.MemberDescriptorType)
-    if not native and kind is not base:
-        raise TypeError('a datetime subclass can intercept its fields')
-
+    namespaces: list[typing.Any] = _datetime_namespaces(base)
+    # Native descriptors read the stored field, and a property written in
+    # Python is not read, see `_datetime_reader`.
+    native: bool = _reads_stored(_found(namespaces, _DATETIME_CLASSES[name]))
+    read: _FieldReader = _datetime_reader(base, namespaces, value)
     prefix: str = (
         f'datetime.{name}'
         if kind is base
         else _type_text(kind, _TYPE_NAME, room)
     )
     if name == 'timedelta':
-        return f'{prefix}({_timedelta_arguments(base, value)})'
+        return f'{prefix}({_timedelta_arguments(read)})'
 
     fields: list[object] = []
     keywords: str = ''
     if name != 'time':
-        fields = [
-            _datetime_field(base, value, field)
-            for field in ('year', 'month', 'day')
-        ]
+        fields = [read(field) for field in ('year', 'month', 'day')]
     if name != 'date':
         time_fields: list[object]
         time_fields, keywords = _time_fields(
-            base, value, native and name == 'datetime', room
+            read, native and name == 'datetime', room
         )
         fields += time_fields
 
@@ -1194,9 +1271,7 @@ def _text(value: object) -> str:
 
         # A number is cut like a str, so that no message grows with it.
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
-        if _is_subclass(kind, decimal_class) and _genuine(
-            typing.cast(type, decimal_class), 'Decimal'
-        ):
+        if _is_subclass(kind, decimal_class):
             digits: str | None = _decimal_digits(
                 value, kind, typing.cast(type, decimal_class)
             )
