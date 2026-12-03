@@ -2866,26 +2866,50 @@ class _IncomparableParent(str):
     __hash__ = str.__hash__
 
 
-def test_import_global_spec_parent_is_compared_as_in_4_2_2() -> None:
-    """Compare the spec parent as 4.2.2 did (PR85-R11-IMPORT-PARENT).
+@pytest.mark.parametrize(
+    ('parent', 'warns'),
+    [('python_utils', False), ('python_utils_other', True), (None, True)],
+    ids=['same', 'different', 'none'],
+)
+def test_import_global_spec_parent_is_compared_by_its_text(
+    parent: str | None, warns: bool
+) -> None:
+    """Compare the stored text of the spec parent (PR85-R11-IMPORT-PARENT).
 
     With ``__package__`` set, the import system compares it with
-    ``__spec__.parent``, through the comparison of a ``str`` subclass
-    parent, as it did in 4.2.2. The package that ``import_global``
-    resolves counts by the stored text, but the parent that the import
-    system reads is the one of the spec.
+    ``__spec__.parent``, and for a ``str`` subclass parent it ran the
+    ``__eq__`` or ``__ne__`` of that subclass, as in 4.2.2. The import
+    system gets the stored text now, so the import works, and a parent
+    whose text differs still gets the warning of the running interpreter,
+    as a parent that is no string does. This test replaces
+    ``test_import_global_spec_parent_is_compared_as_in_4_2_2``, which
+    pinned the comparison of the subclass.
     """
+    import warnings
+
+    expected: list[tuple[type[Warning], str]] = native_warnings(
+        {
+            '__package__': 'python_utils',
+            '__spec__': FixedSpec(typing.cast(str, parent)),
+        }
+    )
+    assert bool(expected) is warns
+    read: object = None if parent is None else _IncomparableParent(parent)
     scope: dict[str, typing.Any] = {
         '__name__': 'python_utils.spam',
         '__package__': 'python_utils',
-        '__spec__': SimpleNamespace(
-            parent=_IncomparableParent('python_utils')
-        ),
+        '__spec__': SimpleNamespace(parent=read),
     }
-    with pytest.raises(RuntimeError, match='comparison of the spec parent'):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
         import_.import_global(
             '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
         )
+
+    assert [
+        (warning.category, str(warning.message)) for warning in caught
+    ] == expected
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
 
 
 @pytest.mark.parametrize('kind', ['plain key', 'subclass key'])

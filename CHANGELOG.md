@@ -1123,10 +1123,11 @@
   `__name__` of the scope that is a `str` subclass count by the text they
   store when `import_global` resolves the package: 4.2.2 called the
   `split` of a name, so one whose `split` lies imported another module.
-  The import system itself still compares `__package__` with
-  `__spec__.parent`, and does so for a `str` subclass parent through the
-  `__eq__` or `__ne__` of that subclass, as in 4.2.2
-  (PR85-R11-IMPORT-PARENT). A requested name that only claims `str` as its
+  The import system itself compares `__package__` with
+  `__spec__.parent`, and gets the stored text of a `str` subclass parent
+  for it, so the `__eq__` or `__ne__` of that subclass no longer runs
+  there, where it did in 4.2.2, and a parent whose text differs still
+  gets the warning of the running interpreter (PR85-R11-IMPORT-PARENT). A requested name that only claims `str` as its
   `__class__` is skipped like any other name that is not a string, where
   4.2.2 passed it to `getattr`, which raised `TypeError`. The names of
   `modules` and `__all__` are copied to their stored text before they are

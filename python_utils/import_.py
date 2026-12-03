@@ -206,8 +206,14 @@ def _package(
 
         text: str = str.__add__(typing.cast(str, package), '')
         # The import system compares the two and warns, with the category
-        # and the message of the running interpreter.
-        return text, text if spec is None else spec.parent, found
+        # and the message of the running interpreter. A parent of a `str`
+        # subclass is handed over as its stored text, so that comparison
+        # runs no `__eq__` or `__ne__` of the subclass
+        # (PR85-R11-IMPORT-PARENT).
+        read: object = text if spec is None else spec.parent
+        if issubclass(type(read), str):
+            read = str.__add__(typing.cast(str, read), '')
+        return text, read, found
 
     if spec is not None:
         parent: object = spec.parent
@@ -248,10 +254,11 @@ class _SpecView:
     parent that changed or failed on that read would make the import
     disagree with the lookup in ``sys.modules``. The import system still
     finds a difference that was there, and warns about it as it does for
-    the scope itself. ``parent`` is the object that was read, so the
-    import system compares a ``str`` subclass parent through its own
-    ``__eq__`` or ``__ne__``, as in 4.2.2 (PR85-R11-IMPORT-PARENT). The
-    view is not the spec itself, so an identity,
+    the scope itself. ``parent`` is the stored text of a ``str`` or
+    ``str`` subclass parent, so the import system compares it without the
+    ``__eq__`` or ``__ne__`` of the subclass, which 4.2.2 ran
+    (PR85-R11-IMPORT-PARENT). Any other parent is the object that was
+    read. The view is not the spec itself, so an identity,
     ``isinstance`` or equality check against the real spec does not hold
     for it.
     """
@@ -715,10 +722,10 @@ def import_global(  # noqa: C901
             stores, none of its methods is called. The same goes for the
             text of a ``str`` subclass in ``name``, in ``modules`` and in
             the package names of the scope, and a ``dict`` subclass scope
-            is read with the methods of ``dict``. The import system still
-            compares ``__package__`` with a ``__spec__.parent`` of a ``str``
-            subclass through the comparison of that subclass, as in
-            4.2.2. The names that ``dir()``
+            is read with the methods of ``dict``. The import system
+            compares ``__package__`` with the stored text of a
+            ``__spec__.parent`` of a ``str`` subclass, so the comparison of
+            that subclass does not run. The names that ``dir()``
             lists are sorted by their stored text when they are all
             strings, so their own ordering does not run.
 
