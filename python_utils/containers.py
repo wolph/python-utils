@@ -2597,7 +2597,8 @@ class UniqueList(list[HT]):
         if type(self) is not UniqueList and (
             self._base_defines('__init__') or self._base_defines('append')
         ):
-            self._as_one_write(lambda: self._init_through_base(args))
+            # Kept apart, so that the plain path creates no closure.
+            self._as_one_write(self._init_through_base, args)
             return
 
         _LIST_INIT(self)
@@ -2605,7 +2606,7 @@ class UniqueList(list[HT]):
         for arg in args:
             self.append(arg)
 
-    def _init_through_base(self, args: tuple[HT, ...]) -> None:
+    def _init_through_base(self, args: collections.abc.Sequence[HT]) -> None:
         """
         Fills the list when a list base after this class writes it.
 
@@ -2614,7 +2615,7 @@ class UniqueList(list[HT]):
         Without such an `__init__` the list is emptied as by `list`.
 
         Args:
-            args (tuple[HT, ...]): The values to append.
+            args (Sequence[HT]): The values to append.
         """
         if self._base_defines('__init__'):
             # Written out, so that the call of the base is plain to see.
@@ -2635,7 +2636,11 @@ class UniqueList(list[HT]):
         for arg in args:
             self.append(arg)
 
-    def _as_one_write(self, write: collections.abc.Callable[[], None]) -> None:
+    def _as_one_write(
+        self,
+        write: collections.abc.Callable[[collections.abc.Sequence[HT]], None],
+        values: collections.abc.Sequence[HT],
+    ) -> None:
         """
         Runs a write of several steps as one, for a list base that writes.
 
@@ -2649,7 +2654,8 @@ class UniqueList(list[HT]):
         `__init__` when a list base after this class writes the list.
 
         Args:
-            write (Callable[[], None]): The steps of the write.
+            write (Callable[[Sequence[HT]], None]): The steps of the write.
+            values (Sequence[HT]): The values that `write` writes.
         """
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
@@ -2657,7 +2663,7 @@ class UniqueList(list[HT]):
         undone: set[int] = set()
         token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
         try:
-            write()
+            write(values)
         except BaseException:
             if id(self) in undone:
                 _LIST_SETITEM(self, slice(None), before)
@@ -3157,19 +3163,19 @@ class UniqueList(list[HT]):
                 raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
         if type(self) is not UniqueList and self._base_defines('append'):
-            self._as_one_write(lambda: self._append_all(new_values))
+            self._as_one_write(self._append_all, new_values)
             return
 
         value: HT
         for value in new_values:
             self.append(value)
 
-    def _append_all(self, values: list[HT]) -> None:
+    def _append_all(self, values: collections.abc.Sequence[HT]) -> None:
         """
         Appends the values one by one, see `extend`.
 
         Args:
-            values (list[HT]): The values to append.
+            values (Sequence[HT]): The values to append.
         """
         value: HT
         for value in values:
