@@ -1049,9 +1049,10 @@ def test_remap_looks_fractions_up_only_for_a_rational(
 ) -> None:
     """Skip the module lookup for a number that cannot be a Fraction (R1).
 
-    No Fraction has been copied yet, so the first one looks the module up
-    once. After that ``remap`` knows a plain Fraction by its type, and
-    neither it nor a plain int or float looks anything up (host ruling
+    No Fraction has been copied yet, so the first one is told by the slots
+    of its class, which looks no module up (review CVF-R13-04). After that
+    ``remap`` knows a plain Fraction by its type, and neither it nor a
+    plain int or float looks anything up (host ruling
     HOST-R11-PERF-LOOKUP).
     """
     monkeypatch.setattr(converters, '_fraction_parts', [])
@@ -1069,12 +1070,12 @@ def test_remap_looks_fractions_up_only_for_a_rational(
     assert table.lookups == []
 
     assert _remap(Fraction(1, 2), 0.0, 1.0, 0.0, 100.0) == 50.0
-    assert table.lookups == ['fractions']
+    assert table.lookups == []
 
     assert _remap(Fraction(1, 4), 0, 1, 0, 100) == 25.0
     assert converters.remap(5, 0, 10, 0, 100) == 50
     assert converters.remap(0.5, 0, 1, 0, 100) == 50.0
-    assert table.lookups == ['fractions']
+    assert table.lookups == []
 
 
 class _Unrelated:
@@ -4177,6 +4178,49 @@ def test_remap_keeps_the_fraction_parts_it_started_with(
     _PROTOCOL_HOOKS.clear()
     assert _remap(value, low, *bounds[1:]) == expected
     assert _PROTOCOL_HOOKS == []
+
+
+def test_labels_of_a_fraction_of_an_earlier_load_of_fractions() -> None:
+    """Label a Fraction of every load of ``fractions`` alike (CVF-R13-04).
+
+    Only the ``Fraction`` of ``sys.modules`` was known to the labels, so a
+    Fraction made before ``importlib.reload(fractions)`` became
+    ``<Fraction object>``, in a container too. 4.2.2 wrote its ``repr``.
+    The labels read the slots and never call the ``__repr__`` of a
+    subclass. A part beyond the digit limit of ``int`` is cut by the
+    budget of the container, which measures it without writing it.
+    """
+    other: typing.Any = _another_fractions().Fraction
+
+    def refuse(self: object) -> str:
+        raise AssertionError('repr called')
+
+    spam: typing.Any = type('Spam', (other,), {'__repr__': refuse})
+    make: typing.Any
+    for make in (Fraction, other):
+        half: typing.Any = make(1, 2)
+        pair: typing.Any = [half, make(10**5000)]
+        with pytest.raises(
+            TypeError,
+            match=r'^unknown argument for regexp parameter: Fraction\(1, 2\)$',
+        ):
+            converters.to_int('abc', regexp=half)
+        with pytest.raises(
+            ValueError, match=r'^Input range \(1/2 to 1/2\) is empty$'
+        ):
+            _remap(0, half, half, 0, 1)
+        with pytest.raises(
+            TypeError,
+            match=r'^unknown argument for regexp parameter: '
+            r'\[Fraction\(1, 2\), \.\.\.\]$',
+        ):
+            converters.to_int('abc', regexp=pair)
+
+    with pytest.raises(
+        TypeError,
+        match=r'^unknown argument for regexp parameter: Spam\(1, 2\)$',
+    ):
+        converters.to_int('abc', regexp=spam(1, 2))
 
 
 _METACLASS_HOOKS: list[str] = []
