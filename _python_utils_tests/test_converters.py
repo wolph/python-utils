@@ -4956,6 +4956,92 @@ def test_scale_1024_without_the_type_flags(
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    ('kind', 'name', 'expected'),
+    [
+        (complex, '__neg__', True),
+        (range, '__len__', True),
+        (complex, '__index__', False),
+        (str, '__float__', False),
+        (bool, '__float__', True),
+    ],
+    ids=['complex', 'range', 'complex index', 'str', 'bool'],
+)
+def test_type_defines_of_a_built_in_class(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: type[object],
+    name: str,
+    expected: bool,
+) -> None:
+    """Look the order of a built-in class up directly once it is known.
+
+    A class built into the interpreter or an extension cannot change its
+    order, so the verdict that its classes hold exact keys only is kept,
+    and from then on its namespaces are looked up directly, as on 4.2.2.
+    That made ``numpy.int64`` 1.4 times slower before. The cache is emptied
+    at its limit.
+    """
+    type_defines: typing.Any = vars(converters)['_type_defines']
+    orders: dict[int, type[object]] = {}
+    monkeypatch.setattr(converters, '_EXACT_ORDERS', orders)
+    monkeypatch.setattr(converters, '_EXACT_ORDERS_LIMIT', 1)
+    first: bool = type_defines(kind, name)
+    second: bool = type_defines(kind, name)
+    assert (first, second) == (expected, expected)
+    if kind is not bool:
+        assert orders == {id(kind): kind}
+    other: bool = type_defines(bytes, '__float__')
+    assert other is False
+    assert orders == {id(bytes): bytes}
+
+
+class _HookRecordingMeta(type):
+    """A metaclass that records each hook it is asked for, and raises."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __subclasscheck__(cls, subclass: object) -> bool:
+        _HookRecordingMeta.calls.append('__subclasscheck__')
+        raise RuntimeError('__subclasscheck__ was called')
+
+    def __instancecheck__(cls, instance: object) -> bool:
+        _HookRecordingMeta.calls.append('__instancecheck__')
+        raise RuntimeError('__instancecheck__ was called')
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        _HookRecordingMeta.calls.append(name)
+        return type.__getattribute__(cls, name)
+
+    def __eq__(cls, other: object) -> bool:
+        _HookRecordingMeta.calls.append('__eq__')
+        raise RuntimeError('__eq__ was called')
+
+    def __hash__(cls) -> int:
+        _HookRecordingMeta.calls.append('__hash__')
+        raise RuntimeError('__hash__ was called')
+
+
+def test_type_defines_asks_nothing_of_the_metaclass() -> None:
+    """Find the methods of ``int`` with ``issubclass``, without any hook.
+
+    ``issubclass`` with ``int`` or a tuple of exact classes walks the order
+    in C by identity, so a metaclass of the caller that records every hook
+    sees none of them asked.
+    """
+    counted: typing.Any = _HookRecordingMeta('Counted', (int,), {})
+    other: typing.Any = _HookRecordingMeta('Other', (), {'__float__': _half})
+    _HookRecordingMeta.calls.clear()
+    type_defines: typing.Any = vars(converters)['_type_defines']
+    found: list[bool] = [
+        type_defines(counted, '__index__'),
+        type_defines(counted, '__float__'),
+        type_defines(other, '__float__'),
+        type_defines(other, '__index__'),
+    ]
+    assert found == [True, True, True, False]
+    assert _HookRecordingMeta.calls == []
+
+
 def test_exact_key_verdicts_are_weak_and_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

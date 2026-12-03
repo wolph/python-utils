@@ -599,6 +599,20 @@ def _exact_keys(base: type[object]) -> bool:
     return True
 
 
+#: For each name of a special method, those of ``int``, ``float``, ``bool``
+#: and ``object`` that have it in their own namespace, which cannot change.
+_BUILT_IN_DEFINERS: dict[str, tuple[type[object], ...]] = {}
+
+#: The classes built into the interpreter or an extension whose classes in
+#: the method resolution order all hold only exact ``str`` keys, by their
+#: ``id``, compared by identity. Such a class refuses a new ``__bases__``,
+#: so its order and the verdict hold for its life, and it is never freed,
+#: so the reference keeps nothing alive that would go. The cache is emptied
+#: when it holds ``_EXACT_ORDERS_LIMIT`` classes.
+_EXACT_ORDERS: dict[int, type[object]] = {}
+_EXACT_ORDERS_LIMIT: int = 256
+
+
 def _type_defines(kind: type[object], name: str) -> bool:
     """Tell whether instances of ``kind`` have the special method ``name``.
 
@@ -607,18 +621,31 @@ def _type_defines(kind: type[object], name: str) -> bool:
     test. ``hasattr`` on the class would run a ``__getattr__`` or
     ``__getattribute__`` of the caller's metaclass (review R9-ERROR-03).
     Whether a class defines the name does not depend on where in the order
-    it does, so ``int``, ``float``, ``bool`` and ``object``, told by
-    identity, are looked up first, directly: an ``IntEnum`` or another
+    it does, so ``int``, ``float``, ``bool`` and ``object`` are asked first,
+    with ``issubclass`` on those of them that define it: with an exact
+    ``type`` as the class, ``issubclass`` walks the order in C by identity
+    and asks nothing of the metaclass of ``kind``. An ``IntEnum`` or another
     ``int`` subclass is answered by ``int`` without reading its own
-    namespace (review CVF-R20-02).
+    namespace (review CVF-R20-02). A class built into the interpreter or an
+    extension, such as ``numpy.int64``, is then looked up directly once its
+    classes were found to hold exact ``str`` keys only (``_EXACT_ORDERS``).
     """
+    definers: tuple[type[object], ...] | None = _BUILT_IN_DEFINERS.get(name)
+    if definers is None:
+        definers = _built_in_definers(name)
+    if issubclass(kind, definers):
+        return True
+
     mro: tuple[type[object], ...] = _type_mro(kind)
     base: type[object]
-    for base in mro:
-        if (
-            base is int or base is float or base is bool or base is object
-        ) and name in _type_namespace(base):
-            return True
+    if _EXACT_ORDERS.get(id(kind)) is kind or _exact_order(kind, mro):
+        # A loop that stops at the first match is faster than ``any()``.
+        found: bool = False
+        for base in mro:
+            if name in _type_namespace(base):
+                found = True
+                break
+        return found
 
     for base in mro:
         if base is int or base is float or base is bool or base is object:
@@ -632,6 +659,34 @@ def _type_defines(kind: type[object], name: str) -> bool:
             return True
 
     return False
+
+
+def _built_in_definers(name: str) -> tuple[type[object], ...]:
+    """Find and keep the built-in number bases that define ``name``."""
+    definers: tuple[type[object], ...] = tuple(
+        base
+        for base in (int, float, bool, object)
+        if name in _type_namespace(base)
+    )
+    _BUILT_IN_DEFINERS[name] = definers
+    return definers
+
+
+def _exact_order(kind: type[object], mro: tuple[type[object], ...]) -> bool:
+    """Tell, and keep, whether a built-in class has an order of exact keys.
+
+    Only a class built into the interpreter or an extension qualifies,
+    because the order of a class made at run time can change through
+    ``__bases__``, and PyPy gives a new ``__mro__`` tuple on every read, so
+    the order cannot be told by identity either.
+    """
+    if not _built_in(kind) or not all(_exact_keys(base) for base in mro):
+        return False
+
+    if len(_EXACT_ORDERS) >= _EXACT_ORDERS_LIMIT:
+        _EXACT_ORDERS.clear()
+    _EXACT_ORDERS[id(kind)] = kind
+    return True
 
 
 def _has_name(namespace: typing.Iterable[object], name: str) -> bool:
