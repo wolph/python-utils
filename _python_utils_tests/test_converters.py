@@ -4856,7 +4856,8 @@ def test_exact_key_verdicts_are_weak_and_bounded(
     first: typing.Any = type(
         'Spam', (), {'__float__': _half, '__le__': _below}
     )
-    assert converters.scale_1024(first(), 3) == (0.5, 0)
+    scaled: tuple[object, object] = converters.scale_1024(first(), 3)
+    assert scaled == (0.5, 0)
     assert id(first) in verdicts
     reference: weakref.ref[type] = weakref.ref(first)
     key: int = id(first)
@@ -4869,8 +4870,10 @@ def test_exact_key_verdicts_are_weak_and_bounded(
         type('Spam', (), {'__float__': _half, '__le__': _below})
         for _ in range(3)
     ]
-    for kind in classes:
-        assert converters.scale_1024(kind(), 3) == (0.5, 0)
+    results: list[tuple[object, object]] = [
+        converters.scale_1024(kind(), 3) for kind in classes
+    ]
+    assert results == [(0.5, 0)] * 3
     assert list(verdicts) == [id(classes[2])]
 
 
