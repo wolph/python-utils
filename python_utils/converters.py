@@ -2406,9 +2406,10 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     does not. It scales that product by a power of ten, so it has no such
     limit.
 
-    An argument that cannot be read as a number raises ``ValueError`` on
+    Text that is no number, such as ``'abc'``, raises ``ValueError`` on
     every path. On the Decimal path that does not depend on the traps of the
-    current decimal context.
+    current decimal context. An argument of a type that is no number and no
+    text, such as ``None`` or a list, raises ``TypeError``, as in 4.2.2.
 
     A real number that is not an integer selects float arithmetic, whatever
     its type, so a ``fractions.Fraction`` is not cut to an ``int``. A
