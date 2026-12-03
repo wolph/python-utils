@@ -28,7 +28,7 @@ from . import (
     decorators,
     logger as logger_module,
 )
-from ._class_logger import DefaultLogger, backend
+from ._class_logger import BACKEND, DefaultLogger, Marker, marker
 from ._shown import shown, type_name
 
 __all__ = ['Logurud']
@@ -61,6 +61,10 @@ _EXCEPTION_FRAMES: int = int(sys.version_info < (3, 11))
 #: Frames between the `loguru` call in ``Logurud._emit`` and the caller of a
 #: log method: ``_emit`` itself and the log method.
 _DEPTH: int = 2
+#: The same frames for a call that ``LoggerBase`` translates after an
+#: override: ``_emit``, ``_python_utils_translate`` and the ``LoggerBase``
+#: method, whose caller is the override, as 4.2.2 named it.
+_BOTTOM_DEPTH: int = 3
 #: The `loguru` method that ``Logurud._emit`` calls: the severity method of
 #: the same name, or the generic ``log`` for ``Logurud.log``.
 _Method: typing.TypeAlias = typing.Literal[
@@ -309,8 +313,14 @@ class _AsideMethod(_ClassMethod):
     a class this returns the method of the next class after ``Logurud``,
     bound as that lookup binds it, so the call reaches it with the
     arguments of the caller as they are, a message by keyword included,
-    and without a frame in between (PR85-R13-LOGGER-KEYWORD-MESSAGE). For
-    a class that logs through `loguru` it is the classmethod it wraps.
+    and without a frame in between (PR85-R13-LOGGER-KEYWORD-MESSAGE).
+
+    A class that logs through `loguru` gets the same when a class between
+    ``Logurud`` and ``LoggerBase`` overrides the method, as
+    ``Intermediate(LoggerBase)`` in ``class Both(Logurud, Intermediate)``:
+    4.2.2 ran that override, and ``LoggerBase`` translates the call for
+    `loguru` once it gets there (PR85-R14-LOGGER-COOPERATIVE). Otherwise
+    it is the classmethod it wraps, which translates the call itself.
     """
 
     def __init__(self, method: typing.Any) -> None:
@@ -342,11 +352,34 @@ class _AsideMethod(_ClassMethod):
             bound to the class.
         """
         klass: type = type(instance) if owner is None else owner
-        if backend(klass) is Logurud:
+        # `marker` inlined: this runs on every log call.
+        found: Marker = getattr(klass, BACKEND)
+        if found[0] is not klass.__mro__:
+            found = marker(klass)
+        # Mostly no class sits between `Logurud` and `LoggerBase`.
+        if found[1] is Logurud and not (
+            found[2] and _overridden(found[2], self._name)
+        ):
             return super().__get__(instance, klass)
 
         subject: typing.Any = klass if instance is None else instance
         return getattr(super(Logurud, subject), self._name)
+
+
+def _overridden(
+    spaces: tuple[collections.abc.Mapping[str, object], ...], name: str
+) -> bool:
+    """Return whether one of the namespaces ``spaces`` defines ``name``.
+
+    Args:
+        spaces: The namespaces between ``Logurud`` and ``LoggerBase`` in
+            the method resolution order of a class, from its marker.
+        name: The name of a log method.
+
+    Returns:
+        Whether an override of that method comes before ``LoggerBase``.
+    """
+    return any(name in space for space in spaces)
 
 
 def _steps_aside(method: _LogMethod) -> _LogMethod:
@@ -360,6 +393,60 @@ def _steps_aside(method: _LogMethod) -> _LogMethod:
         The same method as an ``_AsideMethod``, typed as it was given.
     """
     return typing.cast(_LogMethod, _AsideMethod(method))
+
+
+def _level_name(level: object) -> int | str:
+    """Return the level for `loguru` of the ``level`` of ``log``.
+
+    `loguru` looks a level up among the ones it has seen before it checks
+    the type: once level 20 has been logged it takes ``20.0`` as well, so
+    the level is checked here. Only an ``int`` is looked up among the
+    `logging` levels. An ``int`` or ``str`` subclass counts by the value
+    it stores, and none of its methods is called.
+
+    Args:
+        level: The level that the caller passed.
+
+    Returns:
+        The name of a standard `logging` level, or the level as a plain
+        ``int`` or ``str``.
+
+    Raises:
+        TypeError: When ``level`` is not an ``int`` or a ``str``. The
+            message shows the level without running any code of it.
+    """
+    # The annotation is a promise of the caller, the check is for the
+    # rest. A bool is an int here, as it is for `logging`, and `loguru`
+    # takes the name of a level as well. The type of the value decides,
+    # not the `__class__` that `isinstance` would ask the value for.
+    # `Any` instead of casts, which would cost calls on every use.
+    supplied: typing.Any = level
+    if not issubclass(type(supplied), (int, str)):
+        raise TypeError(
+            'level must be an int or a str, got '
+            f'{type_name(supplied)}: {shown(supplied)}'
+        )
+
+    # A plain copy of the stored level, so neither the lookup below
+    # nor `loguru` runs a method of an `int` or `str` subclass.
+    # `int.__add__` and `str.__add__` read the stored value on PyPy
+    # too, where `int.__int__` calls the subclass and `str.__str__`
+    # gives a `str` with the length that the subclass reports.
+    # A plain `int` or `str` is used as it is, without a copy.
+    name: int | str
+    number: int
+    if type(supplied) is str:
+        name = supplied
+    elif type(supplied) is int:
+        number = supplied
+        name = _LEVEL_NAMES.get(number, number)
+    elif issubclass(type(supplied), int):
+        number = int.__add__(supplied, 0)
+        name = _LEVEL_NAMES.get(number, number)
+    else:
+        name = str.__add__(supplied, '')
+
+    return name
 
 
 def _as_is(value: object) -> collections.abc.Callable[[], object]:
@@ -380,6 +467,82 @@ def _as_is(value: object) -> collections.abc.Callable[[], object]:
         return value
 
     return get
+
+
+def _translate_after_override(
+    cls: typing.Any,
+    method: str,
+    level: tuple[object, ...],
+    msg: object,
+    args: tuple[object, ...],
+    exc_info: typing.Any,
+    extra: typing.Any,
+    target: typing.Any,
+    keywords: dict[str, typing.Any],
+) -> tuple[int | str, ...] | None:
+    """Translate a call that reached ``LoggerBase`` after an override.
+
+    ``LoggerBase`` calls this, as ``Logurud._python_utils_translate``,
+    for a class that logs through `loguru`,
+    once an override between ``Logurud`` and ``LoggerBase`` has handed
+    the call on (PR85-R14-LOGGER-COOPERATIVE). The rules are the ones
+    of the ``Logurud`` method of the same name. A call that `loguru`
+    takes as it is goes back to the ``LoggerBase`` method, which calls
+    the logger itself, so a logger with ``opt(depth=1)`` names the
+    override as in 4.2.2. Any other call is logged here, through
+    ``_emit`` with ``_BOTTOM_DEPTH``.
+
+    Args:
+        cls: The class whose log method was called, a subclass of
+            ``Logurud``.
+        method: The name of the log method.
+        level: The level of ``log`` as its only item, empty otherwise.
+        msg: The message.
+        args: The positional arguments for the message.
+        exc_info: The ``exc_info`` of the call.
+        extra: The ``extra`` of the call.
+        target: The logger of the class, looked up first.
+        keywords: What ``_log_kwargs`` returned, for `loguru`.
+
+    Returns:
+        The leading arguments for the logger method of the same name,
+        the level for ``log`` and none otherwise, or ``None`` when the
+        call was logged here.
+
+    Raises:
+        TypeError: When the level of ``log`` is not an ``int`` or a
+            ``str``.
+    """
+    lead: tuple[int | str, ...] = (
+        (_level_name(level[0]),) if method == 'log' else ()
+    )
+    pairs: list[tuple[str, object]] | None = (
+        None if extra is None else _extra_pairs(extra)
+    )
+    name: _Method
+    if method == 'exception':
+        # With its default `exc_info` this is the `exception` of
+        # `loguru`, as for `Logurud.exception`.
+        if exc_info is True and _is_forwarded(msg, args, None, pairs):
+            return lead
+        name = 'error'
+    else:
+        if _is_forwarded(msg, args, exc_info, pairs):
+            return lead
+        name = typing.cast(_Method, method)
+
+    cls._emit(
+        target,
+        name,
+        lead,
+        msg,
+        args,
+        exc_info,
+        pairs,
+        keywords,
+        _BOTTOM_DEPTH,
+    )
+    return None
 
 
 class Logurud(logger_module.LoggerBase, DefaultLogger):
@@ -519,6 +682,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         exc_info: _ExcInfoType,
         pairs: list[tuple[str, object]] | None,
         keywords: dict[str, typing.Any],
+        depth: int,
     ) -> None:
         """Log one message on the `loguru` logger of the class.
 
@@ -559,6 +723,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 ``_extra_pairs``.
             keywords: The keyword arguments from ``_log_kwargs`` for
                 `loguru`.
+            depth: The frames between the `loguru` call here and the
+                caller that the record should name: ``_DEPTH`` from a
+                ``Logurud`` method, ``_BOTTOM_DEPTH`` from a ``LoggerBase``
+                method after an override.
 
         Raises:
             TypeError: When ``args`` do not fit a ``%`` message and the
@@ -571,7 +739,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):
             log: collections.abc.Callable[..., None] = getattr(
-                target.opt(depth=_DEPTH, exception=exception), method
+                target.opt(depth=depth, exception=exception), method
             )
             # A `str` subclass with arguments is formatted by `loguru` with
             # its own `format`. The stored text decided the style, so a
@@ -602,9 +770,13 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             key: _as_is(value) for key, value in keywords.items()
         }
         lazy_log: collections.abc.Callable[..., None] = getattr(
-            target.opt(depth=_DEPTH, exception=exception, lazy=True), method
+            target.opt(depth=depth, exception=exception, lazy=True), method
         )
         lazy_log(*level, '{}', render, **lazy)
+
+    #: The translation that ``LoggerBase`` asks for after an override. A
+    #: plain function, so the lookup on the class does not bind it.
+    _python_utils_translate = _translate_after_override
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.debug)
@@ -630,7 +802,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.debug(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'debug', (), msg, args, exc_info, pairs, keywords
+                target,
+                'debug',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
             )
 
     @_steps_aside
@@ -656,7 +836,17 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         if _is_forwarded(msg, args, exc_info, pairs):
             target.info(msg, *args, **keywords)
         else:
-            cls._emit(target, 'info', (), msg, args, exc_info, pairs, keywords)
+            cls._emit(
+                target,
+                'info',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
@@ -682,7 +872,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.warning(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'warning', (), msg, args, exc_info, pairs, keywords
+                target,
+                'warning',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
             )
 
     @_steps_aside
@@ -709,7 +907,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.error(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'error', (), msg, args, exc_info, pairs, keywords
+                target,
+                'error',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
             )
 
     @_steps_aside
@@ -736,7 +942,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.critical(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'critical', (), msg, args, exc_info, pairs, keywords
+                target,
+                'critical',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
             )
 
     @_steps_aside
@@ -768,7 +982,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.exception(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'error', (), msg, args, exc_info, pairs, keywords
+                target,
+                'error',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
             )
 
     @_steps_aside
@@ -797,36 +1019,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 when no sink would take the record. The message shows the
                 level without running any code of it.
         """
-        # The annotation is a promise of the caller, the check is for the
-        # rest. A bool is an int here, as it is for `logging`, and `loguru`
-        # takes the name of a level as well. The type of the value decides,
-        # not the `__class__` that `isinstance` would ask the value for.
-        # `Any` instead of casts, which would cost calls on every use.
-        supplied: typing.Any = level
-        if not issubclass(type(supplied), (int, str)):
-            raise TypeError(
-                'level must be an int or a str, got '
-                f'{type_name(supplied)}: {shown(supplied)}'
-            )
-
-        # A plain copy of the stored level, so neither the lookup below
-        # nor `loguru` runs a method of an `int` or `str` subclass.
-        # `int.__add__` and `str.__add__` read the stored value on PyPy
-        # too, where `int.__int__` calls the subclass and `str.__str__`
-        # gives a `str` with the length that the subclass reports.
-        # A plain `int` or `str` is used as it is, without a copy.
-        name: int | str
-        number: int
-        if type(supplied) is str:
-            name = supplied
-        elif type(supplied) is int:
-            number = supplied
-            name = _LEVEL_NAMES.get(number, number)
-        elif issubclass(type(supplied), int):
-            number = int.__add__(supplied, 0)
-            name = _LEVEL_NAMES.get(number, number)
-        else:
-            name = str.__add__(supplied, '')
+        name: int | str = _level_name(level)
 
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
@@ -839,7 +1032,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.log(name, msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'log', (name,), msg, args, exc_info, pairs, keywords
+                target,
+                'log',
+                (name,),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
             )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:

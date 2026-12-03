@@ -63,6 +63,27 @@ _ExcInfoType: typing.TypeAlias = (
 #: ``Logger.exception`` calls ``Logger.error``, and ``logging`` counts that
 #: frame against the ``stacklevel``. From Python 3.11 it skips its own frames.
 _EXCEPTION_FRAMES: int = int(sys.version_info < (3, 11))
+#: What the ``_python_utils_translate`` of a backend takes: the class, the
+#: name of the log method, the level of ``log`` as its only item (empty
+#: otherwise), the message, its positional arguments, ``exc_info``,
+#: ``extra``, the logger and the keywords from ``_log_kwargs``. It logs a
+#: call that needs translation and returns ``None``, or returns the leading
+#: arguments for a call of the logger that the log method makes itself, so
+#: that the logger sees the frame of the log method as in 4.2.2.
+_Translate: typing.TypeAlias = collections.abc.Callable[
+    [
+        typing.Any,
+        str,
+        tuple[object, ...],
+        object,
+        tuple[object, ...],
+        typing.Any,
+        typing.Any,
+        typing.Any,
+        dict[str, typing.Any],
+    ],
+    tuple[int | str, ...] | None,
+]
 #: Parameter specification capturing a wrapped logger method's arguments.
 _P = typing.ParamSpec('_P')
 #: Covariant return-type variable for wrapped logger methods.
@@ -377,6 +398,11 @@ class LoggerBase(abc.ABC):
     logger: typing.Any
     # logger: LoggerProtocol
 
+    #: The translation of a backend whose logger does not take the calls of
+    #: `logging` as they are, such as ``Logurud``. ``None`` calls the logger
+    #: as it is, as in 4.2.2 (PR85-R14-LOGGER-COOPERATIVE).
+    _python_utils_translate: typing.ClassVar[_Translate | None] = None
+
     @classmethod
     def __get_name(  # pyright: ignore[reportUnusedFunction]
         cls, *name_parts: object
@@ -432,6 +458,19 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls, 'debug', (), msg, args, exc_info, extra, target, keywords
+            )
+            if lead is not None:
+                target.debug(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.debug(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -450,6 +489,19 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls, 'info', (), msg, args, exc_info, extra, target, keywords
+            )
+            if lead is not None:
+                target.info(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.info(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -468,6 +520,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'warning',
+                (),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.warning(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.warning(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -486,6 +559,19 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls, 'error', (), msg, args, exc_info, extra, target, keywords
+            )
+            if lead is not None:
+                target.error(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.error(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -504,6 +590,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'critical',
+                (),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.critical(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.critical(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -522,6 +629,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel + _EXCEPTION_FRAMES, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'exception',
+                (),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.exception(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.exception(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -546,6 +674,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at the integer ``level`` on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'log',
+                (level,),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.log(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.log(  # type: ignore[no-any-return]
             level,
             msg,
