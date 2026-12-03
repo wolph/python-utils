@@ -3045,12 +3045,6 @@ class _UnhashableNumber(metaclass=_UnhashableMeta):
     def __index__(self) -> int:
         return self.value
 
-    def __le__(self, other: int) -> bool:
-        return self.value <= other
-
-    def __lt__(self, other: int) -> bool:
-        return self.value < other
-
 
 @pytest.mark.parametrize(
     ('call', 'expected'),
