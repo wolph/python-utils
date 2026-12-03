@@ -1067,6 +1067,65 @@ def test_logurud_translates_nothing_for_a_record_that_loguru_drops() -> None:
     ]
 
 
+def ignore_message(message: object) -> None:
+    """Take a message of loguru and do nothing with it."""
+
+
+def test_logurud_lets_loguru_bind_the_keywords() -> None:
+    """Raise the binding error of loguru with or without a sink.
+
+    A keyword of ``_log_kwargs`` with the name of a parameter of the loguru
+    method makes loguru's own call fail before loguru checks its sinks, so
+    the call fails the same way without a sink, with a sink above its level
+    and with a sink that takes it (PR85-R16-LOGURU-KEYWORD).
+    """
+    independent: typing.Any = _independent_logger()
+    logger_class: typing.Any = type(loguru_lib.logger)
+    message_name: str = logger_class.info.__code__.co_varnames[1]
+
+    class Tagged(loguru.Logurud):
+        logger = independent
+
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: collections.abc.Mapping[str, object] | None,
+        ) -> dict[str, typing.Any]:
+            """Send a keyword with the name of the message parameter."""
+            return {message_name: 'tag'}
+
+    tagged: typing.Any = Tagged
+
+    def errors() -> list[tuple[type[BaseException], tuple[object, ...]]]:
+        """Return the type and arguments of the error of each call."""
+        found: list[tuple[type[BaseException], tuple[object, ...]]] = []
+        calls: tuple[collections.abc.Callable[[], None], ...] = (
+            lambda: tagged.info('value: %s', 1),
+            lambda: tagged.log(20, 'value: %s', 1),
+            lambda: tagged.info('value: %s', 1, extra={'eggs': 1}),
+        )
+        for call in calls:
+            with pytest.raises(TypeError) as caught:
+                call()
+            found.append((type(caught.value), caught.value.args))
+        return found
+
+    without_sink: list[tuple[type[BaseException], tuple[object, ...]]] = (
+        errors()
+    )
+    independent.add(ignore_message, level=40)
+    above_level: list[tuple[type[BaseException], tuple[object, ...]]] = (
+        errors()
+    )
+    independent.add(ignore_message, level=0)
+    taken: list[tuple[type[BaseException], tuple[object, ...]]] = errors()
+    assert without_sink == above_level
+    assert without_sink == taken
+
+
 def no_sink_scenario() -> None:
     """Log without any sink, which is loguru with ``LOGURU_AUTOINIT=False``."""
     loguru_lib.logger.remove()
