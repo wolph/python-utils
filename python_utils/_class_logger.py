@@ -179,7 +179,8 @@ def backend(cls: type) -> type:
 
     A method of an earlier mixin that is reached anyway, through a
     ``super()`` call of a method that the class defines itself, asks this
-    to hand the call on (PR85-R11-LOGGER-SUPER).
+    whether to hand the call on to the next class in the method resolution
+    order (PR85-R11-LOGGER-SUPER, PR85-R12-LOGGER-MRO).
 
     Args:
         cls: A subclass of ``DefaultLogger``.

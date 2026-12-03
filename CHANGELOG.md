@@ -105,10 +105,9 @@
   of each attribute of the mixin, never by the `__class__` it reports
   (R13-C). A log method that such a class defines itself and
   that calls `super()` reaches the `Logurud` method first, which hands the
-  call on to `LoggerBase` when `Logged` comes last, so it logs through
-  `logging` as in 4.2.2 (PR85-R11-LOGGER-SUPER). The call goes on to the
-  next class after `Logurud` in the MRO, so an override of a class in
-  between, such as `Intermediate(Logged)` in
+  call on to the next class after `Logurud` in the MRO when `Logged` comes
+  last, so it logs through `logging` as in 4.2.2 (PR85-R11-LOGGER-SUPER).
+  An override of a class in between, such as `Intermediate(Logged)` in
   `class Both(Logurud, Intermediate)`, runs as it did in 4.2.2, and gets
   the arguments of the caller, a keyword only when it differs from its
   default (PR85-R12-LOGGER-MRO). The type
