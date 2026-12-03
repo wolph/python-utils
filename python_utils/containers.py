@@ -3060,17 +3060,14 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         elif type(self) is LazyCastedDict:
             # The class has no subclass that can override
             # `_cast_read_value`, so each value is cast as it does, without
-            # a method call per item.
-            stored: typing.Any
-            read: VT
-            value_cast: typing.Any
-            for key, stored in super().items():
-                read = stored
-                value_cast = self._value_cast
-                if stored is not None and value_cast is not None:
-                    read = value_cast(stored)
-
-                yield key, read
+            # a method call per item. The cast result is yielded as it
+            # comes, and neither it nor the value cast is kept in a local
+            # across the `yield`, as on the general path.
+            for key, value in super().items():
+                if value is not None and self._value_cast is not None:
+                    yield key, self._value_cast(value)
+                else:
+                    yield key, value
         else:
             for key, value in super().items():
                 yield key, self._cast_read_value(value)
@@ -3087,17 +3084,13 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         if self._value_cast is None:
             yield from super().values()
         elif type(self) is LazyCastedDict:
-            # As in `items`, without a method call per item.
-            stored: typing.Any
-            read: VT
-            value_cast: typing.Any
-            for stored in super().values():
-                read = stored
-                value_cast = self._value_cast
-                if stored is not None and value_cast is not None:
-                    read = value_cast(stored)
-
-                yield read
+            # As in `items`, without a method call per item and without a
+            # cast or its result in a local across the `yield`.
+            for value in super().values():
+                if value is not None and self._value_cast is not None:
+                    yield self._value_cast(value)
+                else:
+                    yield value
         else:
             for value in super().values():
                 yield self._cast_read_value(value)
