@@ -2738,24 +2738,24 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Returns:
             VT: The value from the dictionary.
         """
+        if self._key_cast is not None:
+            key = self._key_cast(key)
+
+        # The key cast can change the class of the dictionary, so the class
+        # is checked where the general path binds `_cast_read_value` and
+        # resolves `super()`: after the key cast and before the lookup.
         if type(self) is LazyCastedDict:
             # `super()` would reach the method of `dict` itself, so the item
             # is read there directly and cast as `_cast_read_value` does.
             # The casts are read from the attributes for each call and never
             # kept in a local, so a cast is released when its call returns,
             # as on the general path.
-            if self._key_cast is not None:
-                key = self._key_cast(key)
-
             stored: typing.Any = _DICT_GETITEM(self, key)
             read: VT = stored
             if stored is not None and self._value_cast is not None:
                 read = self._value_cast(stored)
 
             return read
-
-        if self._key_cast is not None:
-            key = self._key_cast(key)
 
         value: VT = self._cast_read_value(super().__getitem__(key))
         return value
@@ -2836,6 +2836,7 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             bool: True if the cast key is in the dictionary. False as well
                 for a key that the key cast rejects.
         """
+        lookup: typing.Any
         if type(self) is LazyCastedDict:
             # `super()` would reach the method of `dict` itself, so the key
             # is cast here as `_cast_lookup_key` does and looked up in
@@ -2848,18 +2849,27 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
                 found: bool = _DICT_CONTAINS(self, key)
                 return found
 
+            lookup = key
             if self._key_cast is not None:
                 try:
-                    key = self._key_cast(key)
+                    lookup = self._key_cast(key)
                 except (TypeError, ValueError, ArithmeticError):
                     return False
+        else:
+            lookup = self._cast_lookup_key(key)
 
-            # `_cast_lookup_key` answers `_MISSING` for a rejected key, so
-            # that object is missing whichever way it arrives.
-            return key is not _MISSING and _DICT_CONTAINS(self, key)
+        # `_cast_lookup_key` answers `_MISSING` for a rejected key, so that
+        # object is missing whichever way it arrives.
+        if lookup is _MISSING:
+            return False
 
-        lookup: typing.Any = self._cast_lookup_key(key)
-        return lookup is not _MISSING and super().__contains__(lookup)
+        # The key cast can change the class of the dictionary, and the
+        # general path resolves `super()` after it.
+        if type(self) is LazyCastedDict:
+            contained: bool = _DICT_CONTAINS(self, lookup)
+            return contained
+
+        return super().__contains__(lookup)
 
     def __delitem__(self, key: typing.Any) -> None:
         """
@@ -3011,37 +3021,43 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         ``__missing__`` is not called, as with ``dict.get``. A stored ``None``
         is returned as it is.
         """
+        # `super()` would reach the method of `dict` itself on the class
+        # itself, so there the key is cast as `_cast_lookup_key` does, the
+        # item is read from `dict` directly and cast as `_cast_read_value`
+        # does. As in `__getitem__`, no cast is kept in a local. The key
+        # cast and the hash and `==` of the key can change the class of the
+        # dictionary, so the class is checked again where the general path
+        # resolves `super()` and `_cast_read_value`.
+        lookup: typing.Any
         if type(self) is LazyCastedDict:
-            # `super()` would reach the method of `dict` itself, so the key
-            # is cast as `_cast_lookup_key` does, the item is read from
-            # `dict` directly and cast as `_cast_read_value` does. As in
-            # `__getitem__`, no cast is kept in a local.
+            lookup = key
             if self._key_cast is not None:
                 try:
-                    key = self._key_cast(key)
+                    lookup = self._key_cast(key)
                 except (TypeError, ValueError, ArithmeticError):
                     return default
+        else:
+            lookup = self._cast_lookup_key(key)
 
-            # As in `__contains__`, `_MISSING` is a missing key.
-            if key is _MISSING:
-                return default
-
-            stored: typing.Any = _DICT_GET(self, key, _MISSING)
-            if stored is _MISSING:
-                return default
-
-            if stored is not None and self._value_cast is not None:
-                stored = self._value_cast(stored)
-
-            return stored
-
-        lookup: typing.Any = self._cast_lookup_key(key)
+        # As in `__contains__`, `_MISSING` is a missing key.
         if lookup is _MISSING:
             return default
 
-        value: typing.Any = super().get(lookup, _MISSING)
+        value: typing.Any
+        if type(self) is LazyCastedDict:
+            value = _DICT_GET(self, lookup, _MISSING)
+        else:
+            value = super().get(lookup, _MISSING)
+
         if value is _MISSING:
             return default
+
+        if type(self) is LazyCastedDict:
+            if value is not None and self._value_cast is not None:
+                value = self._value_cast(value)
+
+            return value
+
         return self._cast_read_value(value)
 
     def items(  # type: ignore[override]
@@ -3057,20 +3073,21 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         if self._value_cast is None:
             yield from super().items()
-        elif type(self) is LazyCastedDict:
-            # The class has no subclass that can override
-            # `_cast_read_value`, so each value is cast as it does, without
-            # a method call per item. The cast result is yielded as it
-            # comes, and neither it nor the value cast is kept in a local
-            # across the `yield`, as on the general path.
-            for key, value in super().items():
-                if value is not None and self._value_cast is not None:
-                    yield key, self._value_cast(value)
-                else:
-                    yield key, value
-        else:
-            for key, value in super().items():
+            return
+
+        # On the class itself each value is cast as `_cast_read_value`
+        # does, without a method call per item. The class is checked per
+        # item, where the general path resolves `_cast_read_value`, because
+        # a cast or the consumer can change it between items. The cast
+        # result is yielded as it comes, and neither it nor the value cast
+        # is kept in a local across the `yield`, as on the general path.
+        for key, value in super().items():
+            if type(self) is not LazyCastedDict:
                 yield key, self._cast_read_value(value)
+            elif value is not None and self._value_cast is not None:
+                yield key, self._value_cast(value)
+            else:
+                yield key, value
 
     def values(self) -> collections.abc.Generator[VT, None, None]:  # type: ignore[override]
         """
@@ -3083,17 +3100,16 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         """
         if self._value_cast is None:
             yield from super().values()
-        elif type(self) is LazyCastedDict:
-            # As in `items`, without a method call per item and without a
-            # cast or its result in a local across the `yield`.
-            for value in super().values():
-                if value is not None and self._value_cast is not None:
-                    yield self._value_cast(value)
-                else:
-                    yield value
-        else:
-            for value in super().values():
+            return
+
+        # As in `items`, with the class checked per item.
+        for value in super().values():
+            if type(self) is not LazyCastedDict:
                 yield self._cast_read_value(value)
+            elif value is not None and self._value_cast is not None:
+                yield self._value_cast(value)
+            else:
+                yield value
 
 
 #: The writes of `UniqueList` that a list base after it can take over.
