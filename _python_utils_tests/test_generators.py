@@ -419,7 +419,9 @@ async def test_abatcher_cancellation_waits_a_bounded_time(
         batcher.__anext__()
     )
     try:
-        await source.holding.wait()
+        # Bounded: a consumer that fails before the source holds fails
+        # the test within a second instead of hanging (TIME-FINAL-09).
+        await tasks.wait_until_started(source.holding, consumer)
         consumer.cancel()
         # Bounded by the test as well: the old cleanup never returned.
         done, _ = await asyncio.wait({consumer}, timeout=1)
