@@ -4064,3 +4064,159 @@ def test_remap_fraction_after_a_reload_of_fractions(
     assert _remap(Fraction(10**400), 0, 10**400, 0, 100) == 100.0
     assert _remap(Fraction(3, 4), other.Fraction(1, 2), 1, 0, 100) == 50.0
     assert _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1) == 1.0
+
+
+_METACLASS_HOOKS: list[str] = []
+
+
+class _HashRaisingMeta(type):
+    """A metaclass whose hash records each call and raises."""
+
+    def __hash__(cls) -> int:
+        _METACLASS_HOOKS.append('__hash__')
+        raise RuntimeError('hashed')
+
+
+class _HashRaisingABCMeta(abc.ABCMeta):
+    """An ``abc.ABCMeta`` whose hash records each call and raises."""
+
+    def __hash__(cls) -> int:
+        _METACLASS_HOOKS.append('__hash__')
+        raise RuntimeError('hashed')
+
+
+class _LookupRecordingMeta(type):
+    """A metaclass whose attribute lookup records each name."""
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        _METACLASS_HOOKS.append(name)
+        return type.__getattribute__(cls, name)
+
+
+class _HashRaisingInt(int, metaclass=_HashRaisingMeta):
+    """An int, a ``numbers.Integral`` only through ``int``."""
+
+
+class _HashRaisingFloat(float, metaclass=_HashRaisingMeta):
+    """A float, a ``numbers.Real`` only through ``float``."""
+
+
+class _HashRaisingFraction(Fraction, metaclass=_HashRaisingABCMeta):
+    """A Fraction whose class hashes with code of its own."""
+
+
+class _HashRaisingNumber(metaclass=_HashRaisingMeta):
+    """A number of no abstract number class, as 4.2.2 met it: an int."""
+
+    def __int__(self) -> int:
+        return 5
+
+
+class _LookupRecordingFloat(float, metaclass=_LookupRecordingMeta):
+    """A float whose class records attribute lookups."""
+
+
+# Made here, because PyPy looks ``__init__`` up through the metaclass when
+# an instance is made, which is the test's code, not the library's.
+_LOOKUP_HALF: float = _LookupRecordingFloat(0.5)
+_LOOKUP_2048: float = _LookupRecordingFloat(2048.0)
+
+
+class _QuietMeta(type):
+    """A metaclass with a method that ``issubclass`` never calls."""
+
+    def describe(cls) -> str:
+        return 'quiet'
+
+
+class _QuietABCMeta(abc.ABCMeta):
+    """An ``abc.ABCMeta`` with a method that ``issubclass`` never calls."""
+
+    def describe(cls) -> str:
+        return 'quiet'
+
+
+class _QuietFloat(float, metaclass=_QuietMeta):
+    """A float whose metaclass runs no code in ``issubclass``."""
+
+
+class _QuietFraction(Fraction, metaclass=_QuietABCMeta):
+    """A Fraction whose metaclass runs no code in ``issubclass``."""
+
+
+@pytest.mark.parametrize(
+    ('call', 'expected'),
+    [
+        pytest.param(
+            lambda: _remap(_HashRaisingInt(5), 0, 10, 0, 100),
+            50,
+            id='remap int subclass',
+        ),
+        pytest.param(
+            lambda: _remap(_HashRaisingFloat(0.5), 0, 1, 0, 100),
+            50.0,
+            id='remap float subclass',
+        ),
+        pytest.param(
+            lambda: _remap(_HashRaisingFraction(1, 2), 0, 1, 0, 100),
+            50.0,
+            id='remap Fraction subclass',
+        ),
+        pytest.param(
+            lambda: _remap(_HashRaisingNumber(), 0, 10, 0, 100),
+            50,
+            id='remap other number',
+        ),
+        pytest.param(
+            lambda: _remap(_LOOKUP_HALF, 0, 1, 0, 100),
+            50.0,
+            id='remap float subclass with a lookup hook',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_HashRaisingInt(2048), 9),
+            (2.0, 1),
+            id='scale_1024 int subclass',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_HashRaisingFloat(2048.0), 9),
+            (2.0, 1),
+            id='scale_1024 float subclass',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_HashRaisingFraction(2048), 9),
+            (2.0, 1),
+            id='scale_1024 Fraction subclass',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_LOOKUP_2048, 9),
+            (2.0, 1),
+            id='scale_1024 float subclass with a lookup hook',
+        ),
+        pytest.param(
+            lambda: _remap(_QuietFloat(0.5), 0, 1, 0, 100),
+            50.0,
+            id='remap float subclass, quiet metaclass',
+        ),
+        pytest.param(
+            lambda: _remap(_QuietFraction(1, 2), 0, 1, 0, 100),
+            50.0,
+            id='remap Fraction subclass, quiet metaclass',
+        ),
+    ],
+)
+def test_numbers_of_a_class_whose_metaclass_hashes(
+    call: typing.Callable[[], object], expected: object
+) -> None:
+    """Probe the abstract number classes without the metaclass (CVF-R12-02).
+
+    ``isinstance`` against ``numbers.Real`` hashes the class of the value,
+    and ``_is_instance`` caught only the ``TypeError`` of an unhashable
+    class, so a metaclass whose ``__hash__`` raised anything else escaped.
+    4.2.2 took its int path for ``remap`` of such a number and gave 50.
+    A class with a metaclass of its own is now an instance only through a
+    base whose metaclass runs no code of the caller, as the unhashable
+    classes of ``test_numbers_of_an_unhashable_class`` are.
+    """
+    _METACLASS_HOOKS.clear()
+    assert call() == expected
+    assert _METACLASS_HOOKS == []
