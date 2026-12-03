@@ -78,14 +78,16 @@ def _get_attribute(
     except AttributeError as error:
         # The type decides, because `isinstance` honours the `__class__`
         # that an object reports, which a `Mock` of a module sets.
-        parent: str
+        parent: str | None
         if issubclass(type(module), types.ModuleType):
-            parent = module.__name__
+            parent = _module_name(module)
         else:
             parent = traversed()
             if not _is_registered(module, parent):
-                # The same error as for a missing module, as it always was.
-                raise ImportError(f'No module named {name}') from error
+                parent = None
+        if parent is None:
+            # The same error as for a missing module, as it always was.
+            raise ImportError(f'No module named {name}') from error
 
     submodule: str = f'{parent}.{attr}'
     try:
@@ -97,6 +99,28 @@ def _get_attribute(
             raise
 
         raise ImportError(f'No module named {name}') from error
+
+
+def _module_name(module: typing.Any) -> str | None:
+    """Return the ``__name__`` of ``module`` as the text it stores.
+
+    The name is read as it always was, and a ``str`` subclass counts by its
+    stored text, so its ``__format__`` and ``__str__`` do not run when the
+    name of a submodule is put together (PR85-R13-IMPORT-PARENT-FORMAT).
+
+    Args:
+        module: A module, possibly detached from ``sys.modules``, whose
+            ``__name__`` can be any object.
+
+    Returns:
+        The name as a plain ``str``, or ``None`` when it is no string and
+        so names no package with submodules.
+    """
+    found: object = module.__name__
+    if not issubclass(type(found), str):
+        return None
+
+    return str.__add__(typing.cast(str, found), '')
 
 
 def _missing_name(error: ImportError) -> str:

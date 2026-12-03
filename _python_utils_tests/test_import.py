@@ -250,6 +250,49 @@ def test_import_global_missing_below_detached_module(
     assert str(error) == f'No module named {name}'
 
 
+class FormatBomb(str):
+    """A ``str`` whose own formatting and conversion raise."""
+
+    def __format__(self, spec: str) -> str:
+        """Refuse to be formatted."""
+        raise RuntimeError('formatted')
+
+    def __str__(self) -> str:
+        """Refuse to be converted."""
+        raise RuntimeError('converted')
+
+
+@pytest.mark.parametrize(
+    'detached_name', [FormatBomb('python_utils_detached'), 5, None], ids=repr
+)
+def test_import_global_missing_below_a_module_with_an_odd_name(
+    monkeypatch: pytest.MonkeyPatch, detached_name: object
+) -> None:
+    """Raise ``ImportError`` without formatting the name of a module.
+
+    A detached module whose ``__name__`` is a ``str`` subclass with a
+    ``__format__`` that raises made the missing submodule below it raise
+    that ``RuntimeError``, as in 4.2.2. Its stored text is used now, and a
+    name that is no string names no module (PR85-R13-IMPORT-PARENT-FORMAT).
+    """
+    package: ModuleType = ModuleType('python_utils_odd_parent')
+    detached: ModuleType = ModuleType('python_utils_detached')
+    detached.__name__ = typing.cast(str, detached_name)
+    package.__dict__['alias'] = detached
+    monkeypatch.setitem(sys.modules, 'python_utils_odd_parent', package)
+    name: str = 'python_utils_odd_parent.alias.missing'
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    error: types.Any = import_.import_global(
+        name, exceptions=ImportError, locals_={}, globals_=globals_
+    )
+
+    assert type(error) is ImportError
+    assert ImportError.__dict__['msg'].__get__(error) == (
+        f'No module named {name}'
+    )
+    assert globals_ == {'__name__': __name__}
+
+
 @pytest.mark.parametrize(
     'names', [None, ['virtual', 'none', '_private', 'missing']]
 )

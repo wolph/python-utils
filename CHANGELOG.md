@@ -1340,7 +1340,12 @@
   holds under the name that led to it is imported under that name, so
   `import_global('pkg.fake.child')` imports `pkg.fake.child` once
   `sys.modules` holds such a `Mock` as `pkg.fake`, where 4.2.2 raised the
-  same `AttributeError`. For a relative name, the package of the scope
+  same `AttributeError`. The `__name__` of a module on the way counts by
+  its stored text when it is a `str` subclass, so a detached module whose
+  name has a `__format__` that raises gives the `ImportError` of the
+  missing submodule below it instead of that error, and a `__name__` that
+  is no string names no submodule and gives the same `ImportError`
+  (PR85-R13-IMPORT-PARENT-FORMAT). For a relative name, the package of the scope
   is read once, before the import, by the rule of the import system, and
   the import and the lookup in `sys.modules` both use that answer. Only a
   target that is not a module is looked up there, so a scope whose
