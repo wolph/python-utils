@@ -7516,6 +7516,15 @@ class WaywardListMixin(list[typing.Any]):
 class WaywardUniqueList(containers.UniqueList[typing.Any], WaywardListMixin):
     """A unique list whose list base writes its own way."""
 
+    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        """Initialise as ``UniqueList`` does.
+
+        ``UniqueList.__init__`` calls the ``__init__`` of the mixin through
+        ``super()``, as a list base after it that defines one, so ``wayward``
+        starts with the 0 that the mixin stores.
+        """
+        super().__init__(*args, **kwargs)
+
 
 def wayward(*values: int) -> WaywardUniqueList:
     """Return a wayward list that stores 0 and the values."""
