@@ -428,3 +428,36 @@ def test_module_that_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, 'decimal', None)
     monkeypatch.setitem(sys.modules, 'fractions', types.ModuleType('spam'))
     assert shown(object.__new__(Calls)) == '<Calls object>'
+
+
+@pytest.mark.parametrize(
+    'value',
+    [{'spam': 1}, ['spam'], ('spam',), {'spam'}, [{'spam': ('eggs',)}]],
+    ids=['dict', 'list', 'tuple', 'set', 'nested'],
+)
+def test_shown_imports_nothing(
+    monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """Label a container without calling ``__import__`` (PR4-R9-11).
+
+    On PyPy, subscripting ``dict`` at run time, as a ``typing.cast`` with
+    ``dict[object, object]`` did, imports ``_pypy_generic_alias`` through
+    ``builtins.__import__``, so an import hook of the caller ran while the
+    message of an error was built.
+    """
+    import builtins
+
+    calls: list[str] = []
+    real: typing.Callable[..., object] = builtins.__import__
+
+    def hook(name: str, *args: typing.Any, **kwargs: typing.Any) -> object:
+        calls.append(name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', hook)
+    try:
+        _shown.shown(value)
+    finally:
+        monkeypatch.undo()
+
+    assert calls == []
