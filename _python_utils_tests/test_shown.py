@@ -16,6 +16,7 @@ import typing
 
 import pytest
 
+from _python_utils_tests import int_digits
 from _python_utils_tests.int_copies import record_int_copies
 from python_utils import _shown
 
@@ -605,17 +606,20 @@ def test_int_beyond_the_default_digit_limit() -> None:
     With the digit limit switched off, all its digits were written before
     the label cut them.
     """
-    limit: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(0)
-    try:
+    with int_digits.int_digit_limit(0):
         assert shown(10**4300) == '<int of 14285 bits>'
         assert shown(-(10**4300)) == '<int of 14285 bits>'
         assert shown(10**4300 - 1) == '9' * 180 + '...'
-        sys.set_int_max_str_digits(640)
-        assert shown(10**640) == '<int of 2127 bits>'
-        assert shown(10**640 - 1) == '9' * 180 + '...'
-    finally:
-        sys.set_int_max_str_digits(limit)
+
+    # An interpreter without the setting has no limit, so the first int is
+    # written as far as the label goes.
+    with int_digits.int_digit_limit(640) as limited:
+        first: str = shown(10**640)
+        last: str = shown(10**640 - 1)
+    assert first == (
+        '<int of 2127 bits>' if limited else '1' + '0' * 179 + '...'
+    )
+    assert last == '9' * 180 + '...'
 
 
 #: The length of the names and texts that no label may write in full.
@@ -818,12 +822,9 @@ def test_int_is_sized_before_it_is_copied(
     limit lets through, at most 14285 bits, is copied.
     """
     copies: list[int] = record_int_copies(monkeypatch, _shown)
-    limit: int = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(0)
-    try:
-        assert shown(value) == expected
-    finally:
-        sys.set_int_max_str_digits(limit)
+    with int_digits.int_digit_limit(0):
+        label: str = shown(value)
+    assert label == expected
     assert [bits for bits in copies if bits > 14285] == []
 
 
