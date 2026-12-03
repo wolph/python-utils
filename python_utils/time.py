@@ -21,6 +21,7 @@ import contextlib
 import datetime
 import functools
 import itertools
+import math
 import sys
 import time
 import typing
@@ -150,6 +151,12 @@ def _duration_to_seconds(duration: _aliases.delta_type, name: str) -> float:
     Raises:
         ValueError: If the duration is nan.
     """
+    if type(duration) is int:
+        # Never nan, and beyond the float range it is infinity.
+        return _durations.saturating_float(duration)
+    if type(duration) is float and not math.isnan(duration):
+        # A plain float that is not nan is its own number of seconds.
+        return duration
     return _durations.to_seconds(delta_to_seconds(duration), name)
 
 
