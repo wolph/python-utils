@@ -9,10 +9,12 @@ import _pydecimal
 import datetime
 import decimal
 import fractions
+import gc
 import importlib.util
 import sys
 import types
 import typing
+import weakref
 
 import pytest
 
@@ -1403,12 +1405,36 @@ def test_fraction_classes_are_checked_once() -> None:
     the verdict is kept for the class, which can only get exact ``str``
     keys after it was made.
     """
-    recognised: dict[int, type] = vars(_shown)['_FRACTION_CLASSES']
+    recognised: dict[int, typing.Any] = vars(_shown)['_FRACTION_CLASSES']
     assert shown(fractions.Fraction(1, 3)) == 'Fraction(1, 3)'
-    assert recognised[id(fractions.Fraction)] is fractions.Fraction
+    assert recognised[id(fractions.Fraction)]() is fractions.Fraction
     count: int = len(recognised)
     assert shown(fractions.Fraction(2, 3)) == 'Fraction(2, 3)'
     assert len(recognised) == count
+
+
+def test_fraction_classes_are_not_kept_alive() -> None:
+    """Let a recognised Fraction class go with its last reference.
+
+    The verdict for a class was kept with the class itself, so every load
+    of ``fractions`` that a label saw stayed alive with its module
+    globals. The class is held weakly now, and the cache is emptied at
+    16 classes (PR85-R21-FRACTION-CACHE-LIFETIME).
+    """
+    recognised: dict[int, typing.Any] = vars(_shown)['_FRACTION_CLASSES']
+    classes: list[typing.Any] = []
+    for _ in range(20):
+        classes.append(_second_fractions().Fraction)
+        assert shown(classes[-1](1, 2)) == 'Fraction(1, 2)'
+        assert len(recognised) <= 16
+
+    loads: list[weakref.ref[type]] = list(map(weakref.ref, classes))
+    keys: set[int] = set(map(id, classes))
+    del classes
+    for _ in range(3):
+        gc.collect()
+    assert [load for load in loads if load() is not None] == []
+    assert keys.isdisjoint(recognised)
 
 
 def test_module_namespace_with_a_colliding_key(

@@ -1207,7 +1207,8 @@
   `<Name object>`. A `Fraction` is recognised by the slots `_numerator`
   and `_denominator` of a class in a module named `fractions`, of any
   load of that module, so whether `sys.modules['fractions']` holds the
-  same class does not matter (R13-B). Only as much of a long text, `bytes` value or int is
+  same class does not matter (R13-B). A recognised class is remembered
+  only while it lives (PR85-R21-FRACTION-CACHE-LIFETIME). Only as much of a long text, `bytes` value or int is
   written as the label shows, an int with more than 4300 digits is
   `<int of N bits>` even when `sys.set_int_max_str_digits(0)` lifted the
   limit, and once the 200 characters are used up nothing more is read

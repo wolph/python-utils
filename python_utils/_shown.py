@@ -58,6 +58,7 @@ import operator
 import sys
 import types
 import typing
+import weakref
 
 #: The most levels of containers that are opened, counted from the value.
 _MAX_DEPTH: int = 2
@@ -197,10 +198,14 @@ _DECIMAL_NAMES: frozenset[str] = frozenset({'Decimal'})
 #: namespaces hold only exact ``str`` keys, which is checked once per
 #: class: ``setattr`` on a class stores the name as an exact ``str``, so
 #: only the namespace that a class was made with can hold another key. The
-#: class is kept as the value, so its ``id`` stays taken, and is compared
-#: by identity only: a dict keyed by the class would hash it through its
-#: metaclass (CVF-FINAL-01).
-_FRACTION_CLASSES: dict[int, type] = {}
+#: class is held by a weak reference and compared by identity only: a dict
+#: keyed by the class would hash it through its metaclass (CVF-FINAL-01),
+#: and a strong reference would keep every class alive, one per load of
+#: ``fractions`` (PR85-R21-FRACTION-CACHE-LIFETIME). An entry goes with its
+#: class, and the cache is emptied when it holds
+#: ``_FRACTION_CLASSES_LIMIT`` classes.
+_FRACTION_CLASSES: dict[int, weakref.ref[type]] = {}
+_FRACTION_CLASSES_LIMIT: int = 16
 #: The classes that ``_genuine`` accepted, by ``id``, with their order.
 #: Only the few classes of the standard modules that labels read get in.
 _GENUINE: dict[int, tuple[type, tuple[type, ...]]] = {}
@@ -755,6 +760,38 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
     return f"Decimal('{_python_decimal_text(*fields)}')"
 
 
+def _known_fraction_class(klass: type) -> bool:
+    """Tell whether ``_fraction_slots`` recognised ``klass`` before.
+
+    Args:
+        klass: A class named ``Fraction``.
+
+    Returns:
+        Whether ``_FRACTION_CLASSES`` holds a reference to ``klass``.
+    """
+    reference: weakref.ref[type] | None = _FRACTION_CLASSES.get(id(klass))
+    return reference is not None and reference() is klass
+
+
+def _remember_fraction_class(klass: type) -> None:
+    """Keep ``klass`` in ``_FRACTION_CLASSES`` for as long as it lives.
+
+    Args:
+        klass: A class that ``_fraction_slots`` recognised.
+    """
+    key: int = id(klass)
+
+    # The reference lives only in the cache, so its callback finds it
+    # there, unless the cache was emptied, which drops the reference and
+    # its callback with it.
+    def forget(reference: weakref.ref[type]) -> None:
+        _FRACTION_CLASSES.pop(key, None)
+
+    if len(_FRACTION_CLASSES) >= _FRACTION_CLASSES_LIMIT:
+        _FRACTION_CLASSES.clear()
+    _FRACTION_CLASSES[key] = weakref.ref(klass, forget)
+
+
 def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
     """Return the slots of the ``Fraction`` class among the bases of ``kind``.
 
@@ -787,7 +824,7 @@ def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
         )
         # A lookup compares the name with each stored key of the same hash,
         # so only a namespace of exact ``str`` keys is asked (CVF-FINAL-01).
-        known: bool = _FRACTION_CLASSES.get(id(klass)) is klass
+        known: bool = _known_fraction_class(klass)
         if not known and not all(type(key) is str for key in namespace):
             continue
 
@@ -801,7 +838,7 @@ def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
             and type(denominator) is types.MemberDescriptorType
         ):
             if not known:
-                _FRACTION_CLASSES[id(klass)] = klass
+                _remember_fraction_class(klass)
             return numerator, denominator
 
     return None
