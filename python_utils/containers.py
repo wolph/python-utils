@@ -4552,10 +4552,14 @@ def _guarded_setitem(
         empty: typing.Any = collections.deque[typing.Any]()
         empty[key] = value
     else:
+        # The old item is kept until the items are back in order, as
+        # `collections.deque` does, so that its finaliser, which may write
+        # the deque, runs after the write.
         _DEQUE_ROTATE(self, -position)
-        _DEQUE_POPLEFT(self)
+        replaced: object = _DEQUE_POPLEFT(self)
         _DEQUE_APPENDLEFT(self, value)
         _DEQUE_ROTATE(self, position)
+        del replaced
 
 
 def _guarded_delitem(
@@ -4594,9 +4598,12 @@ def _guarded_delitem(
         empty: typing.Any = collections.deque[typing.Any]()
         del empty[key]
     else:
+        # As in `_guarded_setitem`, the item is kept until the items are
+        # back in order.
         _DEQUE_ROTATE(self, -position)
-        _DEQUE_POPLEFT(self)
+        removed: object = _DEQUE_POPLEFT(self)
         _DEQUE_ROTATE(self, position)
+        del removed
 
 
 def _guarded_insert(

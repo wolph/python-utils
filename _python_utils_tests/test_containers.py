@@ -11,6 +11,7 @@ import datetime
 import decimal
 import fractions
 import functools
+import gc
 import importlib
 import importlib.util
 import itertools
@@ -9519,3 +9520,46 @@ def test_sliceable_deque_keeps_the_writes_of_a_parent_and_a_mixin() -> None:
     assert list(DEQUE_BASE.__iter__(first)) == [1, 9, 3]
     assert list(DEQUE_BASE.__iter__(second)) == [1, 9, 2, 3]
     assert vars(below)['__delitem__'] is vars(containers)['_guarded_delitem']
+
+
+class AppendingFinaliser:
+    """An item whose finaliser appends 99 to the deque that held it."""
+
+    def __init__(self) -> None:
+        """Start without a deque."""
+        self.target: collections.deque[typing.Any] | None = None
+
+    def __del__(self) -> None:
+        """Append 99 to the deque, as a finaliser may."""
+        if self.target is not None:
+            DEQUE_BASE.append(self.target, 99)
+
+
+@pytest.mark.parametrize(
+    ('write', 'kept'),
+    [('delete', [10, 30, 40, 99]), ('assign', [10, 20, 30, 40, 99])],
+)
+def test_sliceable_deque_releases_a_written_item_after_the_write(
+    write: str, kept: list[int]
+) -> None:
+    """Run the finaliser of a removed item once the items are in order."""
+    # The guarded writes rotate the item to the front, take it and rotate
+    # back. They dropped it before rotating back, so on CPython its
+    # finaliser appended to the rotated deque: [99, 30, 40, 10] for the
+    # deletion. `collections.deque` keeps the item until the order is
+    # back, as the guarded writes do now (CONT-R11-01). On an interpreter
+    # without reference counting the finaliser runs in `gc.collect`.
+    victim: AppendingFinaliser | None = AppendingFinaliser()
+    assert victim is not None
+    queue: CountingLengthDeque = CountingLengthDeque([10, 0, 30, 40])
+    DEQUE_BASE.__setitem__(queue, 1, victim)
+    victim.target = queue
+    victim = None
+    if write == 'delete':
+        del queue[1]
+    else:
+        queue[1] = 20
+    gc.collect()
+    gc.collect()
+
+    assert list(DEQUE_BASE.__iter__(queue)) == kept
