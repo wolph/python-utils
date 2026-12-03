@@ -2,6 +2,7 @@
 """Tests for the loguru mixin in ``python_utils.loguru``."""
 
 import collections.abc
+import contextlib
 import copy
 import decimal
 import fractions
@@ -1065,6 +1066,77 @@ def test_logurud_translates_nothing_for_a_record_that_loguru_drops() -> None:
         'Level 37 spam ham\n',
         'INFO spam eggs\n',
     ]
+
+
+@contextlib.contextmanager
+def calls_of(
+    *functions: types.FunctionType,
+) -> collections.abc.Generator[list[str], None, None]:
+    """Collect the names of ``functions`` as they are called, in order.
+
+    A profile function watches the calls, so the functions themselves stay
+    as they are and their code objects are those that loguru runs.
+    """
+    codes: dict[types.CodeType, str] = {
+        function.__code__: function.__name__ for function in functions
+    }
+    names: list[str] = []
+
+    def profile(frame: types.FrameType, event: str, arg: object) -> None:
+        """Note a call of one of the watched functions."""
+        if event == 'call' and frame.f_code in codes:
+            names.append(codes[frame.f_code])
+
+    previous: typing.Any = sys.getprofile()
+    sys.setprofile(profile)
+    try:
+        yield names
+    finally:
+        sys.setprofile(previous)
+
+
+def test_logurud_drops_early_only_what_cannot_differ() -> None:
+    """Skip ``bind`` and ``opt`` only for a call that nothing can change.
+
+    A call with keywords of ``_log_kwargs`` or an ``exc_info`` that is not
+    ``None``, a ``bool`` or an exact ``tuple`` goes the full way to
+    loguru, so its keywords are bound by loguru and the truth test of
+    ``exc_info`` runs before loguru checks its sinks
+    (PR85-R16-FAST-PATH-REGRESSION-TEST).
+    """
+    independent: typing.Any = _independent_logger()
+    logger_class: typing.Any = type(loguru_lib.logger)
+    message_name: str = logger_class.info.__code__.co_varnames[1]
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    class Tagged(MyClass):
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: collections.abc.Mapping[str, object] | None,
+        ) -> dict[str, typing.Any]:
+            """Send a keyword with the name of the message parameter."""
+            return {message_name: 'tag'}
+
+    my_class: typing.Any = MyClass
+    tagged: typing.Any = Tagged
+    with calls_of(logger_class.bind, logger_class.opt) as dropped:
+        my_class.info('%s', Explosive())
+        my_class.info('spam %s', 1, extra={'eggs': Explosive()})
+        my_class.error('spam %s', 1, exc_info=True)
+        my_class.error('spam %s', 1, exc_info=(None, None, None))
+    assert dropped == []
+
+    with calls_of(logger_class.bind, logger_class.opt) as delegated:
+        my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
+        with pytest.raises(TypeError, match='multiple values'):
+            tagged.info('value: %s', 1)
+    assert delegated == ['opt', 'opt']
 
 
 def ignore_message(message: object) -> None:
