@@ -77,23 +77,28 @@ def _check_number(value: typing.Any, name: str) -> None:
 
 
 def _check_count_arguments(
-    start: typing.Any, step: typing.Any, stop: typing.Any
+    arguments: tuple[typing.Any, typing.Any, typing.Any],
+    numbers: tuple[typing.Any, typing.Any, typing.Any],
 ) -> None:
-    """Raise for arguments that are no numbers or give a count without end.
+    """Raise for arguments that give a count without end.
+
+    ``arguments`` are ``start``, ``step`` and ``stop`` as they were passed
+    in, for the messages, and ``numbers`` the numbers that
+    ``_entry_number`` read from them once, for the checks, so a conversion
+    of a caller's number is not asked again here (TIME-R20-01).
 
     Raises:
-        TypeError: If ``start`` or ``step`` is not a number.
         ValueError: If the count would never end or never move.
     """
-    _check_number(start, 'start')
-    _check_number(step, 'step')
-    if not _is_finite(start):
+    start, step, stop = arguments
+    start_number, step_number, stop_number = numbers
+    if not _is_finite(start_number):
         raise ValueError(f'start must be finite: {_special.describe(start)}')
-    if not _is_finite(step):
+    if not _is_finite(step_number):
         raise ValueError(f'step must be finite: {_special.describe(step)}')
     if stop is None:
         return
-    if _special.is_nan(stop):
+    if _special.is_nan(stop_number):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
 
 
@@ -123,33 +128,32 @@ def _entry_number(value: typing.Any) -> typing.Any:
 
 
 def _is_zero(step: typing.Any) -> bool:
-    """Tell whether a step is zero by the value it stores, not its truth.
+    """Tell whether a step is zero by the number it stands for, not its truth.
 
     ``bool()`` asks a subclass for its own ``__bool__``, which can call a
-    step of one false. The plain value of a built-in number type is the
-    one that its sums add up, and a number of another type is the number
-    it converts to, read once by ``_entry_number``. Any other value is
-    asked as it is. The exact float count does not ask here: it reads the
-    step by its exact ratio.
+    step of one false. ``step`` is the number that ``_entry_number`` read
+    once: the plain value of a built-in number type, the one its sums add
+    up, and the number that a number of another type converts to. Any
+    other value is asked as it is. The exact float count does not ask
+    here: it reads the step by its exact ratio.
     """
-    return not _entry_number(step)
+    return not step
 
 
 def _descending(step: typing.Any, stop: typing.Any) -> bool:
     """Tell once whether a count with a ``stop`` counts down.
 
-    The sign of a step of a built-in number type is read from its plain
-    value, and that of a number of another type from the number it
-    converts to, the one its finiteness was read from, so the ordering of
-    the step is never asked (TIME-R10-03). A value that converts to no
-    number is compared with 0 once, here, and not again for every value.
-    A complex step raises the ``TypeError`` of that comparison, as it
-    always did with a ``stop``. Without a ``stop`` the direction is not
-    needed and nothing is compared.
+    ``step`` is the number that ``_entry_number`` read once, the one its
+    finiteness was read from, so the ordering of a caller's step is never
+    asked (TIME-R10-03, TIME-R20-01). A value that converts to no number
+    is compared with 0 once, here, and not again for every value. A
+    complex step raises the ``TypeError`` of that comparison, as it always
+    did with a ``stop``. Without a ``stop`` the direction is not needed and
+    nothing is compared.
     """
     if stop is None:
         return False
-    descending: bool = _entry_number(step) < 0
+    descending: bool = step < 0
     return descending
 
 
@@ -646,17 +650,26 @@ def _count(
     of another type the number it converts to, and every value of the
     count is compared with that.
     """
-    _check_count_arguments(start, step, stop)
-    stop = _entry_number(stop)
+    _check_number(start, 'start')
+    _check_number(step, 'step')
+    # One read of each argument for every check and for the bound, so a
+    # conversion that answers differently each time is asked once
+    # (TIME-R20-01). The sums keep the arguments themselves.
+    step_number: typing.Any = _entry_number(step)
+    stop_number: typing.Any = _entry_number(stop)
+    _check_count_arguments(
+        (start, step, stop), (_entry_number(start), step_number, stop_number)
+    )
+    stop = stop_number
     arithmetic: bool = _has_builtin_arithmetic(
         start
     ) and _has_builtin_arithmetic(step)
     if arithmetic and _counts_in_floats(start, step):
         # The float count tells a step of zero by its exact ratio.
         return _float_count(start, step, stop)
-    if stop is not None and _is_zero(step):
+    if stop is not None and _is_zero(step_number):
         _refuse_zero_step(step)
-    descending: bool = _descending(step, stop)
+    descending: bool = _descending(step_number, stop)
     if not arithmetic:
         return _additive_count(start, step, stop, descending)
     if _special.is_a(start, int) and _special.is_a(step, int):

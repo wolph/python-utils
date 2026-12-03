@@ -6,6 +6,7 @@ import datetime
 import decimal
 import fractions
 import itertools
+import math
 import numbers
 import time
 
@@ -2613,6 +2614,98 @@ async def test_acount_reads_a_convertible_stop_once() -> None:
     rest: types.List[int] = [i async for i in counter]
 
     assert [first, *rest] == [0, 1, 2]
+
+
+class _ShiftingNumber:
+    """A number whose ``__float__`` gives the next of its values each time.
+
+    The sum adds the first value, as a count by the step adds it.
+    """
+
+    def __init__(self, *values: float) -> None:
+        self.values: types.List[float] = list(values)
+        self.reads: int = 0
+
+    def __float__(self) -> float:
+        """Give the next value, and the last one from then on."""
+        self.reads += 1
+        return self.values[min(self.reads, len(self.values)) - 1]
+
+    def __radd__(self, other: int) -> float:
+        """Add the first value."""
+        return other + self.values[0]
+
+    def __add__(self, other: int) -> float:
+        """Add the first value."""
+        return self.values[0] + other
+
+    def __le__(self, other: float) -> bool:
+        """Order by the first value."""
+        return self.values[0] <= other
+
+    def __ge__(self, other: float) -> bool:
+        """Order by the first value."""
+        return self.values[0] >= other
+
+
+async def _first_values(
+    counter: types.AsyncIterator[types.Any], limit: int
+) -> types.List[types.Any]:
+    """Collect at most ``limit`` values, so a count without end stops."""
+    values: types.List[types.Any] = []
+    async for value in counter:
+        values.append(value)
+        if len(values) == limit:
+            break
+    return values
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_stop_once_for_its_checks() -> None:
+    """Check and bound a stop by one conversion (TIME-R20-01).
+
+    The nan check and the bound read the same number, so a stop that
+    converts to 3 first and to nan after it is a bound of 3, read once.
+    """
+    stop: _ShiftingNumber = _ShiftingNumber(3.0, math.nan)
+
+    values: types.List[int] = await _first_values(
+        aio.acount(0, 1, stop=types.cast(types.Any, stop)), 5
+    )
+
+    assert values == [0, 1, 2]
+    assert stop.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_step_once_for_its_checks() -> None:
+    """Check a step by one conversion (TIME-R20-01).
+
+    Finiteness, zero and direction read the same number, so a step that
+    converts to 1 first and to 0 and below zero after it counts up once,
+    by its own sum.
+    """
+    step: _ShiftingNumber = _ShiftingNumber(1.0, 0.0, -1.0)
+
+    values: types.List[float] = await _first_values(
+        aio.acount(0, types.cast(types.Any, step), stop=3), 5
+    )
+
+    assert values == [0, 1.0, 2.0]
+    assert step.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_start_once_for_its_check() -> None:
+    """Check a start by one conversion (TIME-R20-01)."""
+    start: _ShiftingNumber = _ShiftingNumber(1.0, math.nan)
+    first: types.List[object] = await _first_values(
+        aio.acount(types.cast(types.Any, start), 1, stop=3), 1
+    )
+
+    assert first == [start]
+    assert first[0] is start
+    assert start.reads == 1
 
 
 class _IndexStop:
