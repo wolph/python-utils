@@ -330,8 +330,14 @@ def _copy_methods(
             # copies, as a log call looks several of them up, and a
             # class that skipped its resolution is resolved by the first
             # log method that it reaches (PR85-R20-LOGGER-COPIED-SUPER).
+            # A data descriptor, such as a property with a setter, stays
+            # itself as well, so an assignment and a deletion reach it
+            # and it comes before the instance dictionary
+            # (PR85-R21-LOGGER-DATA-DESCRIPTOR).
             copies[name] = (
-                found if name.startswith('_') else _Copied(cls, name, found)
+                found
+                if name.startswith('_') or _is_data_descriptor(found)
+                else _Copied(cls, name, found)
             )
 
     own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
@@ -422,6 +428,24 @@ def _binder(value: object) -> _Binder | None:
             return found
 
     return None
+
+
+def _is_data_descriptor(value: object) -> bool:
+    """Tell whether the type of ``value`` can assign or delete through it.
+
+    Args:
+        value: An attribute of a class.
+
+    Returns:
+        Whether the type of ``value`` or one of its bases defines
+        ``__set__`` or ``__delete__``, as Python finds them.
+    """
+    for kind in type.__dict__['__mro__'].__get__(type(value)):
+        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
+        if '__set__' in space or '__delete__' in space:
+            return True
+
+    return False
 
 
 def _bound(

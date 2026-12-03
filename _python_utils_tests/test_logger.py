@@ -3819,6 +3819,51 @@ def test_copied_log_attribute_without_get_is_given_as_it_is() -> None:
     assert calls == [('mid', 'both'), ('other', 'child')]
 
 
+def test_copied_log_property_keeps_its_setter_and_deleter() -> None:
+    """Assign and delete an ``info`` property through a mixed class.
+
+    ``Both(Logurud, Mid)`` gets the ``info`` property of ``Mid`` copied
+    onto it. 4.2.2 ran the setter and the deleter of the property for an
+    instance of ``Both``. A copy that only binds stores the value in the
+    instance dictionary instead, where the next read does not find it
+    through the property (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+    """
+    calls: list[tuple[str, object]] = []
+
+    def read(self: object) -> object:
+        calls.append(('get', None))
+        return vars(self).get('stored', 'mid')
+
+    def write(self: object, value: object) -> None:
+        calls.append(('set', value))
+        vars(self)['stored'] = value
+
+    def delete(self: object) -> None:
+        calls.append(('delete', None))
+        del vars(self)['stored']
+
+    # Built by `type`, as the type checkers reject a property for a method.
+    mid: typing.Any = type(
+        'Mid',
+        (logger_module.Logged,),
+        {'info': property(read, write, delete)},
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    both: typing.Any = both_class()
+    both.info = 'spam'
+    assert both.info == 'spam'
+    del both.info
+    assert both.info == 'mid'
+    assert calls == [
+        ('set', 'spam'),
+        ('get', None),
+        ('delete', None),
+        ('get', None),
+    ]
+    assert vars(both) == {}
+
+
 def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
     """Remove the methods of an earlier resolution with the bases changed.
 
