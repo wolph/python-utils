@@ -1821,7 +1821,11 @@ def test_pipe_reader_token_cannot_overlap_itself(
     (PR85-R13-PIPE-TOKEN-OVERLAP). The first byte of the token is now
     nowhere else in it, so no end of the token is also its start.
     """
-    monkeypatch.setattr(os, 'urandom', lambda size: b'A' * size)
+
+    def repeated(size: int) -> bytes:
+        return b'A' * size
+
+    monkeypatch.setattr(os, 'urandom', repeated)
     killed: list[bool] = []
     reader, writer = pipe_reader(64, True)
     token: bytes = reader.token
