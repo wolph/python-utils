@@ -364,6 +364,19 @@ def _native_decimal_digits(
     return (extra * 19 + 7) // 8
 
 
+def _is_exact_int(value: object) -> typing.TypeGuard[int]:
+    """Return whether ``value`` is an ``int`` or a ``bool``, no subclass.
+
+    Args:
+        value: Any value.
+
+    Returns:
+        ``True`` for an ``int`` or a ``bool``, which run no code of the
+        caller in arithmetic, comparisons or formatting.
+    """
+    return type(value) is int or type(value) is bool
+
+
 def _check_python_decimal(value: object, decimal_class: type) -> None:
     """Check the slots that ``Decimal.__str__`` written in Python reads.
 
@@ -372,8 +385,11 @@ def _check_python_decimal(value: object, decimal_class: type) -> None:
     ``__add__``, ``__le__`` or ``__eq__`` while the text was written, and
     a slot that is set directly can hold anything (PR85-R10-DECIMAL-01).
     Every slot must hold the exact type that the module stores itself, in
-    the range that it stores, before ``__str__`` runs. The slots are read
-    through their descriptors, which run no code of the value.
+    the range that it stores, before ``__str__`` runs. A ``bool`` counts
+    for an ``int``, because the constructor keeps a ``bool`` sign or
+    exponent of a tuple as well, and ``bool`` cannot be subclassed. The
+    slots are read through their descriptors, which run no code of the
+    value.
 
     Args:
         value: A ``Decimal`` of the module written in Python, of the exact
@@ -390,14 +406,14 @@ def _check_python_decimal(value: object, decimal_class: type) -> None:
     digits: object = slots['_int'].__get__(value)
     exponent: object = slots['_exp'].__get__(value)
     special: object = slots['_is_special'].__get__(value)
-    if type(sign) is not int or type(digits) is not str:
+    if not _is_exact_int(sign) or type(digits) is not str:
         raise TypeError('a Decimal with a sign or digits of another type')
     if type(special) is not bool or sign not in (0, 1):
         raise TypeError('a Decimal with an unknown sign or flag')
     if special:
         if type(exponent) is not str or exponent not in _SPECIAL_EXPONENTS:
             raise TypeError('a special Decimal with an unknown exponent')
-    elif type(exponent) is not int or (
+    elif not _is_exact_int(exponent) or (
         int.bit_length(exponent) > _MAX_EXPONENT_BITS
     ):
         raise TypeError('a Decimal with an exponent that is no small int')

@@ -969,3 +969,22 @@ def test_python_decimal_keeps_its_label(
     monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
     value: object = _pydecimal.Decimal(text)
     assert shown(value) == repr(value)
+
+
+@pytest.mark.parametrize(
+    'parts',
+    [(True, (1,), 0), (0, (1,), True), (False, (1,), False)],
+    ids=['sign', 'exponent', 'both'],
+)
+def test_python_decimal_with_bool_parts_keeps_its_label(
+    monkeypatch: pytest.MonkeyPatch, parts: tuple[typing.Any, ...]
+) -> None:
+    """Write a Python Decimal with a bool sign (PR85-R10-DECIMAL-01).
+
+    The constructor keeps a ``bool`` sign or exponent of a tuple as given.
+    A ``bool`` cannot be subclassed, so it runs no code of the caller, and
+    such a value keeps the text that ``repr`` gives.
+    """
+    monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
+    value: object = _pydecimal.Decimal(parts)
+    assert shown(value) == repr(value)

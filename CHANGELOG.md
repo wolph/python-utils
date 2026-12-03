@@ -331,7 +331,9 @@
   special flag hold the exact types and values that the module stores
   itself, so the int subclass exponent that `Decimal((0, (1,), e))` keeps
   as given never runs its `__add__`, and any other one is
-  `<Decimal object>` (PR85-R10-DECIMAL-01). The type of a name or a
+  `<Decimal object>`. A `bool` sign or exponent, which that constructor
+  keeps as well, counts as an `int`, so `Decimal((True, (1,), 0))` is
+  still written as `Decimal('-1')` (PR85-R10-DECIMAL-01). The type of a name or a
   level is checked by its real class, so an object whose `__class__`
   attribute claims `str` or `int` is rejected like any other object of
   its class. A plain `ImportError`
