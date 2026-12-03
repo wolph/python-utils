@@ -3041,54 +3041,50 @@ class UniqueList(list[HT]):
         Takes the items that a removal took out of the list out of the set.
 
         This runs after the list is written, and a removal succeeds whatever
-        happens here, as in 4.2.2. Each item leaves the set itself in one
-        `discard`, by the hash it has now, as 4.2.2 did, so a removal hashes
-        each item once and takes time in the number of items it removes,
-        not in the length of the list. When a `discard` raises, or finds
-        nothing because the hash of the item changed after it was added,
-        the membership is settled by `_release_failed`.
+        happens here, as in 4.2.2. The items leave the set in one
+        `difference_update`, each by the hash it has now, as 4.2.2 did, so
+        a removal hashes each item once and takes time in the number of
+        items it removes, not in the length of the list. When that raises,
+        or leaves more items than the removal took out because the hash of
+        an item changed after it was added, the membership is settled by
+        `_release_failed`.
 
         Args:
             removed (list[HT]): The items the list no longer stores.
         """
         members: set[HT] = self._set
-        left: list[HT] = []
-        item: HT
+        remaining: int = len(members) - len(removed)
         try:
-            for item in removed:
-                count: int = len(members)
-                members.discard(item)
-                if len(members) == count:
-                    break
-                left.append(item)
-            else:
-                return
+            members.difference_update(removed)
         except BaseException as error:
-            self._release_failed(error, left)
+            self._release_failed(error, removed)
             return
 
-        self._release_failed(None, left)
+        if len(members) != remaining:
+            self._release_failed(None, removed)
 
     def _release_failed(
         self,
         error: BaseException | None,
-        left: collections.abc.Collection[HT],
+        removed: collections.abc.Collection[HT],
     ) -> None:
         """
         Settles the membership after a release that raised or missed.
 
         The membership is built again from the items the list stores. When
         that fails, because an item cannot be hashed or compared, the items
-        that left the set already go back in, so that the set of before
+        that the removal took out are put back, so that the set of before
         stays whole, as in 4.2.2: leaving out an item that cannot be hashed
         now would make a lookup of it answer False once its hash works
-        again, while the list still holds it. When putting them back raises
-        as well, the set stays as it is, the accepted limit of a removal.
+        again, while the list still holds it. An item whose hash changed
+        goes back by the hash it has now. When putting them back raises as
+        well, the set keeps what it holds by then, the accepted limit of a
+        removal.
         No `Exception` of this reaches the caller, see `_survivor_members`.
 
         Args:
             error (BaseException | None): The error of the release, if any.
-            left (Collection[HT]): The items that left the set already.
+            removed (Collection[HT]): The items the list no longer stores.
 
         Raises:
             BaseException: An interruption that is not an `Exception`, of the
@@ -3099,9 +3095,9 @@ class UniqueList(list[HT]):
         members, interrupt = _survivor_members(_LIST_COPY(self))
         if members is not None:
             self._set = members
-        elif left:
+        elif removed:
             with contextlib.suppress(Exception):
-                self._set.update(left)
+                self._set.update(removed)
 
         if interrupt is not None:
             raise interrupt
@@ -3152,7 +3148,11 @@ class UniqueList(list[HT]):
         return name in type(self)._cooperative
 
     def _base_call(
-        self, name: str, *args: typing.Any, removal: bool = False
+        self,
+        name: str,
+        *args: typing.Any,
+        removal: bool = False,
+        **kwargs: typing.Any,
     ) -> typing.Any:
         """
         Calls a write of the list base after this class, see `_through_base`.
@@ -3166,13 +3166,14 @@ class UniqueList(list[HT]):
             name (str): The name of the method.
             *args (typing.Any): The arguments of the write.
             removal (bool, optional): True for a removal. Defaults to False.
+            **kwargs (typing.Any): The keyword arguments of the write.
 
         Returns:
             typing.Any: What the method of the base returns.
         """
         parent: typing.Any = super()
         return self._through_base(
-            lambda: getattr(parent, name)(*args), removal
+            lambda: getattr(parent, name)(*args, **kwargs), removal
         )
 
     def _through_base(
@@ -3648,10 +3649,7 @@ class UniqueList(list[HT]):
             descending = probe[0] == 1
 
         if type(self) is not UniqueList and self._base_defines('sort'):
-            parent: typing.Any = super()
-            self._through_base(
-                lambda: parent.sort(key=key, reverse=descending)
-            )
+            self._base_call('sort', key=key, reverse=descending)
             return
 
         members: set[HT] = self._set
@@ -3786,8 +3784,7 @@ class UniqueList(list[HT]):
             raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
         if self._base_defines('__setitem__'):
-            parent: typing.Any = super()
-            self._through_base(lambda: parent.__setitem__(indices, new_values))
+            self._base_call('__setitem__', indices, new_values)
             return
 
         # Every value is hashed here, before the list changes, and the
@@ -3854,8 +3851,7 @@ class UniqueList(list[HT]):
             return
 
         if type(self) is not UniqueList and self._base_defines('__setitem__'):
-            parent: typing.Any = super()
-            self._through_base(lambda: parent.__setitem__(index, value))
+            self._base_call('__setitem__', index, value)
             return
 
         if known:
