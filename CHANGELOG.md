@@ -400,9 +400,10 @@
   the batcher is closed early: by `aclose()`, by a cancellation while it
   iterates, or by its finalisation once nothing refers to it. A `break`
   alone does not close a batcher that is still referenced, so it stays
-  suspended with its request running until one of those happens, as in
-  4.2.2. `async with contextlib.aclosing(abatcher(...)) as batches:` closes
-  it at the end of the block. A source that caught the cancellation and
+  suspended until one of those happens, as in 4.2.2, and a request that is
+  still on its way keeps running.
+  `async with contextlib.aclosing(abatcher(...)) as batches:` closes it at
+  the end of the block. A source that caught the cancellation and
   kept waiting made that cleanup wait forever in 4.2.2. Such a source is now left running, its request
   stays referenced until it ends, and an error it raises then is reported
   to the event loop instead of being lost.
