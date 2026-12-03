@@ -2436,3 +2436,29 @@ async def test_acount_compares_classes_by_identity() -> None:
     assert [i async for i in aio.acount(0, whole(1), stop=3)] == [0, 1, 2]
     assert [i async for i in aio.acount(real(0.5), 1, stop=2)] == [0.5, 1.5]
     assert [i async for i in aio.acount(0, real(1.0), stop=2)] == [0, 1.0]
+
+
+@pytest.mark.parametrize(
+    'make',
+    [pretend.other_fractions().Fraction, pretend.compared(fractions.Fraction)],
+    ids=['other load', 'compared class'],
+)
+@pytest.mark.asyncio
+async def test_acount_fraction_of_any_load(make: types.Any) -> None:
+    """Count with a ``Fraction`` of any load, by its slots (R13-B)."""
+    half: types.Any = make(1, 2)
+
+    assert [i async for i in aio.acount(half, 1, stop=2)] == [
+        fractions.Fraction(1, 2),
+        fractions.Fraction(3, 2),
+    ]
+    assert [i async for i in aio.acount(0, 0.5, stop=make(3, 2))] == [
+        0,
+        0.5,
+        1.0,
+    ]
+    assert [i async for i in aio.acount(half, 0.5, stop=2)] == [
+        half,
+        1.0,
+        1.5,
+    ]

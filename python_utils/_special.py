@@ -11,6 +11,7 @@ import math
 import numbers
 import operator
 import sys
+import types
 import typing
 
 #: The most levels of containers that a message shows, the outer one
@@ -156,9 +157,9 @@ def _builtin_text(value: typing.Any) -> str | None:
         if not _native(decimal.Decimal.__str__):
             return _pure_decimal_text(value)
         return f"Decimal('{decimal.Decimal.__str__(value)}')"
-    fractions: typing.Any = sys.modules.get('fractions')
-    if fractions is not None and _is(value, fractions.Fraction):
-        return _fraction_text(value, fractions.Fraction)
+    parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
+    if parts is not None:
+        return _fraction_text(value, parts)
     return None
 
 
@@ -243,17 +244,17 @@ def _decimal_digits_text(digits: str, exponent: int) -> str:
     return f'{text}E{left - point:+d}'
 
 
-def _fraction_text(value: typing.Any, fraction: typing.Any) -> str:
+def _fraction_text(
+    value: typing.Any, parts: tuple[typing.Any, typing.Any]
+) -> str:
     """Return a ``Fraction`` from the numerator and denominator it stores.
 
     A part with more digits than ``sys.get_int_max_str_digits()`` allows
     gives the wording 4.2.2 gave such a value, with the name of its type.
     """
     try:
-        numerator: str = int.__repr__(_field(fraction, '_numerator', value))
-        denominator: str = int.__repr__(
-            _field(fraction, '_denominator', value)
-        )
+        numerator: str = int.__repr__(parts[0])
+        denominator: str = int.__repr__(parts[1])
     except ValueError:
         return f'<{_type_name(value)} with too many digits to show>'
     return f'Fraction({numerator}, {denominator})'
@@ -618,11 +619,9 @@ def _measure(value: typing.Any) -> int:
         return _int_digits(value)
     if _is(value, decimal.Decimal):
         return _decimal_digits(value)
-    fractions: typing.Any = sys.modules.get('fractions')
-    if fractions is not None and _is(value, fractions.Fraction):
-        return _int_digits(
-            _field(fractions.Fraction, '_numerator', value)
-        ) + _int_digits(_field(fractions.Fraction, '_denominator', value))
+    parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
+    if parts is not None:
+        return _int_digits(parts[0]) + _int_digits(parts[1])
     datetime: typing.Any = sys.modules.get('datetime')
     if datetime is not None and _is(
         value, (datetime.date, datetime.time, datetime.timedelta)
@@ -799,6 +798,85 @@ def type_has(cls: type, name: str) -> bool:
     return any(name in _read_namespace(base) for base in _read_mro(cls))
 
 
+#: The slots a ``Fraction`` stores its numerator and denominator in.
+_FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
+#: The ``Fraction`` classes recognised so far, compared by identity. A
+#: class is added once, the first time a value of it is checked.
+_fraction_classes: list[type] = []
+
+
+def fraction_class(value: object) -> type | None:
+    """Return the ``Fraction`` class that the type of a value derives from.
+
+    A ``Fraction`` is an instance of a class defined in a ``fractions``
+    module, the one in ``sys.modules`` or any other load of it, that keeps
+    its numerator and denominator in the slots ``_numerator`` and
+    ``_denominator``. The bases and the namespaces of the type are read
+    directly, so no hook of a metaclass runs: ``issubclass`` against the
+    abstract ``Fraction`` would hash the class for the cache of ``ABCMeta``,
+    and a class of a second load of ``fractions`` is no subclass of the
+    first. None for a value of any other type.
+
+    >>> import fractions
+    >>> fraction_class(fractions.Fraction(1, 2)) is fractions.Fraction
+    True
+    >>> fraction_class(0.5) is None
+    True
+    """
+    base: type
+    for base in _read_mro(type(value)):
+        if any(base is known for known in _fraction_classes):
+            return base
+        if _defines_fraction(base):
+            _fraction_classes.append(base)
+            return base
+    return None
+
+
+def _defines_fraction(cls: type) -> bool:
+    """Tell whether a class is a ``Fraction`` of a ``fractions`` module.
+
+    The module named in its namespace is ``fractions``, and the slot
+    descriptors of ``_numerator`` and ``_denominator`` in its namespace are
+    its own, as ``__slots__`` makes them.
+    """
+    namespace: typing.Any = _read_namespace(cls)
+    module: object = namespace.get('__module__')
+    if type(module) is not str or module != 'fractions':
+        return False
+    name: str
+    for name in _FRACTION_SLOTS:
+        slot: typing.Any = namespace.get(name)
+        if not (
+            type(slot) is types.MemberDescriptorType
+            and slot.__objclass__ is cls
+            and slot.__name__ == name
+        ):
+            return False
+    return True
+
+
+def fraction_parts(value: object) -> tuple[typing.Any, typing.Any] | None:
+    """Return the numerator and denominator a ``Fraction`` stores.
+
+    They are read through the slot descriptors of its ``Fraction`` class,
+    so no property of a subclass runs. None for a value that is no
+    ``Fraction``, as ``fraction_class`` tells.
+
+    >>> import fractions
+    >>> fraction_parts(fractions.Fraction(6, 4)), fraction_parts(1)
+    ((3, 2), None)
+    """
+    cls: type | None = fraction_class(value)
+    if cls is None:
+        return None
+    namespace: typing.Any = _read_namespace(cls)
+    return (
+        namespace['_numerator'].__get__(value),
+        namespace['_denominator'].__get__(value),
+    )
+
+
 #: The methods that ``float()`` converts a number with, in the order it
 #: tries them. Without one, it reads the value as text.
 _NUMBER_METHODS: tuple[str, ...] = ('__float__', '__index__')
@@ -858,14 +936,14 @@ def snapshot(value: typing.Any) -> typing.Any:
         if type(value) is decimal.Decimal:
             return value
         return decimal.Decimal(value)
-    fractions: typing.Any = sys.modules.get('fractions')
-    if fractions is not None and _is(value, fractions.Fraction):
+    parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
+    if parts is not None:
+        # The `Fraction` of `sys.modules`, also for one of another load.
+        import fractions
+
         if type(value) is fractions.Fraction:
             return value
-        return fractions.Fraction(
-            _field(fractions.Fraction, '_numerator', value),
-            _field(fractions.Fraction, '_denominator', value),
-        )
+        return fractions.Fraction(*parts)
     cls: type = type(typing.cast(object, value))
     if type_has(cls, '__index__') and not type_has(cls, '__float__'):
         return int.__add__(operator.index(value), 0)
@@ -908,8 +986,7 @@ def plain_number(value: typing.Any) -> typing.Any:
         return value
     if _is(value, (int, float, complex, decimal.Decimal)):
         return snapshot(value)
-    fractions: typing.Any = sys.modules.get('fractions')
-    if fractions is not None and _is(value, fractions.Fraction):
+    if fraction_class(value) is not None:
         return snapshot(value)
     return value
 
@@ -949,7 +1026,11 @@ def is_nan(value: typing.Any) -> bool:
         return math.isnan(_field(complex, 'real', value)) or math.isnan(
             _field(complex, 'imag', value)
         )
-    if _is(value, numbers.Rational) or not converts_as_number(value):
+    if (
+        fraction_class(value) is not None
+        or _is(value, numbers.Rational)
+        or not converts_as_number(value)
+    ):
         return False
     try:
         number: typing.Any = snapshot(value)

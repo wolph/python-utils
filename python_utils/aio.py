@@ -167,8 +167,10 @@ def _exact_fraction(value: typing.Any) -> typing.Any:
     sums of a float or an int use. ``Fraction(value)`` asks a subclass for
     its own ``as_integer_ratio`` or ``numerator`` instead, and a subclass
     can give another value there than the one it adds with. A ``Fraction``
-    goes to ``Fraction()``, which reads its ``numerator`` and
-    ``denominator``, as the sums of a ``Fraction`` with a float do.
+    of any load of ``fractions`` is made from the ``numerator`` and the
+    ``denominator`` it gives, which the sums of a ``Fraction`` with a float
+    read as well. ``Fraction(value)`` would ask ``numbers.Rational``
+    first, which hashes the class of the value.
 
     Returns:
         A ``Fraction`` equal to the value that the sums of ``value`` use.
@@ -180,7 +182,7 @@ def _exact_fraction(value: typing.Any) -> typing.Any:
         return fractions.Fraction(*float.as_integer_ratio(value))
     if _special.is_a(value, int):
         return fractions.Fraction(*int.as_integer_ratio(value))
-    return fractions.Fraction(value)
+    return fractions.Fraction(value.numerator, value.denominator)
 
 
 def _exact_stop(stop: typing.Any) -> typing.Any:
@@ -195,10 +197,10 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
         digits. None for every other type, which only the rounded float is
         compared with.
     """
-    # Imported lazily, only a count with a float needs it.
-    import fractions
-
-    if _special.is_a(stop, (fractions.Fraction, decimal.Decimal)):
+    if (
+        _special.is_a(stop, decimal.Decimal)
+        or _special.fraction_class(stop) is not None
+    ):
         return stop
     if _special.is_a(stop, float) and not math.isfinite(float.__float__(stop)):
         # Infinity has no ratio, and a plain one compares with a Fraction.
@@ -582,18 +584,20 @@ def _has_builtin_arithmetic(value: object) -> bool:
     # which ends where adding the step to a large float changes nothing.
     if _special.is_a(value, float):
         return True
-    # Imported lazily, only a number of another type needs it.
-    import fractions
-
     cls: type[object] = type(value)
     base: type
-    for base in (*_BUILTIN_NUMBERS, fractions.Fraction):
+    for base in _BUILTIN_NUMBERS:
         if _special.is_a(value, base):
-            return all(
-                getattr(cls, name) is getattr(base, name)
-                for name in _ARITHMETIC
-            )
-    return False
+            return _same_arithmetic(cls, base)
+    fraction: type | None = _special.fraction_class(value)
+    return fraction is not None and _same_arithmetic(cls, fraction)
+
+
+def _same_arithmetic(cls: type, base: type) -> bool:
+    """Tell whether a class has the arithmetic of its built-in base."""
+    return all(
+        getattr(cls, name) is getattr(base, name) for name in _ARITHMETIC
+    )
 
 
 def _count(
@@ -650,14 +654,18 @@ def _counts_in_floats(start: typing.Any, step: typing.Any) -> bool:
     ``index * step`` is converted to a float before ``start`` is added and
     overflows where the value itself fits.
     """
-    # Imported lazily, only a count with a float needs it.
-    import fractions
-
-    exact: tuple[type, ...] = (int, float, fractions.Fraction)
     return (
         (_special.is_a(start, float) or _special.is_a(step, float))
-        and _special.is_a(start, exact)
-        and _special.is_a(step, exact)
+        and _exact_number(start)
+        and _exact_number(step)
+    )
+
+
+def _exact_number(value: object) -> bool:
+    """Tell whether a value is an int, a float or a ``Fraction``."""
+    return (
+        _special.is_a(value, (int, float))
+        or _special.fraction_class(value) is not None
     )
 
 

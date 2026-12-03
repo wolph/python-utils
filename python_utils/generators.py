@@ -103,11 +103,13 @@ def _decimal_to_size(number: decimal.Decimal) -> int | None:
 
 def _number_to_int(number: typing.Any) -> int:
     """Convert a plain int, float or ``Fraction`` to an int."""
-    import fractions
-
-    if _special.is_a(number, fractions.Fraction):
-        # Always plain here, so this is the stored value either way.
-        return fractions.Fraction.__trunc__(number)
+    parts: tuple[typing.Any, typing.Any] | None = _special.fraction_parts(
+        number
+    )
+    if parts is not None:
+        # Truncated towards zero from the parts it stores, as `int()` does.
+        whole: int = abs(parts[0]) // parts[1]
+        return -whole if parts[0] < 0 else whole
     return int(number)
 
 
