@@ -665,6 +665,29 @@ def _additive_count(
             yield item
 
 
+def _additive_count_to_ratio(
+    start: typing.Any, step: typing.Any, stop: typing.Any, descending: bool
+) -> collections.abc.Iterator[typing.Any]:
+    """Count by adding ``step``, up to a ``Fraction`` read at entry.
+
+    A value of the caller's class that refuses to be compared with the
+    ``Fraction`` is read as a number for that comparison, as
+    ``_entry_number`` reads it, so the bound read at entry holds, a ratio
+    that the float of the stop rounds included (TIME-R20-02, TIME-R21-02).
+    """
+    counter: itertools.count[typing.Any] = itertools.count(start, step)
+    while True:
+        item: typing.Any = next(counter)
+        reached: bool
+        try:
+            reached = _reached(item, descending, stop)
+        except TypeError:
+            reached = _beyond(_entry_number(item), descending, stop)
+        if reached:
+            return
+        yield item
+
+
 #: The methods that the formula ``start + index * step`` calls.
 _ARITHMETIC: tuple[str, ...] = ('__add__', '__radd__', '__mul__', '__rmul__')
 
@@ -731,16 +754,6 @@ def _count(
     _check_count_arguments(
         (start, step, stop), (start_number, step_number, stop_number)
     )
-    if (
-        not _has_builtin_arithmetic(start) or not _has_builtin_arithmetic(step)
-    ) and _special.fraction_class(stop_number) is not None:
-        # A count in the arithmetic of a caller's class compares its own
-        # values with the bound, and they need not compare with a ratio:
-        # a `numpy.longdouble` refuses a `Fraction`. A bound whose float
-        # rounds it is compared as it is there, as in 4.2.2 (TIME-R20-02).
-        stop_number = (
-            stop if _special.fraction_class(stop) is None else stop_number
-        )
     stop = stop_number
     arithmetic: bool = _has_builtin_arithmetic(
         start
@@ -759,6 +772,10 @@ def _count(
         _refuse_zero_step(step)
     descending: bool = _descending(step_number, stop)
     if not arithmetic:
+        if _special.fraction_class(stop) is not None:
+            # The values of a caller's class need not compare with a
+            # ratio: a `numpy.longdouble` refuses a `Fraction` (TIME-R21-02).
+            return _additive_count_to_ratio(start, step, stop, descending)
         return _additive_count(start, step, stop, descending)
     if _special.is_a(start, int) and _special.is_a(step, int):
         return _additive_count(start, step, stop, descending)

@@ -2720,21 +2720,24 @@ class _PreciseStop:
     and orders by it, where its float rounds it onto 1.
     """
 
+    def __init__(self) -> None:
+        self.ratio: fractions.Fraction = _ABOVE_ONE
+
     def __float__(self) -> float:
         """Give the rounded float."""
-        return 1.0
+        return float(self.ratio)
 
     def as_integer_ratio(self) -> tuple[int, int]:
         """Give the exact ratio."""
-        return _ABOVE_ONE.numerator, _ABOVE_ONE.denominator
+        return self.ratio.numerator, self.ratio.denominator
 
     def __le__(self, other: int) -> bool:
         """Order by the exact ratio."""
-        return other >= _ABOVE_ONE
+        return other >= self.ratio
 
     def __ge__(self, other: int) -> bool:
         """Order by the exact ratio."""
-        return other <= _ABOVE_ONE
+        return other <= self.ratio
 
 
 class _UnitStep:
@@ -2758,18 +2761,77 @@ async def test_acount_keeps_the_exact_ratio_of_a_stop() -> None:
     in built-in arithmetic, and in the arithmetic of a caller's step the
     stop orders itself, as in 4.2.2 (TIME-R20-02).
     """
-    stop: types.Any = _PreciseStop()
+    stop: _PreciseStop = _PreciseStop()
 
-    exact: types.List[int] = [i async for i in aio.acount(1, 1, stop=stop)]
-    own: types.List[int] = [
-        i
-        async for i in aio.acount(
-            0, types.cast(types.Any, _UnitStep()), stop=stop
-        )
+    exact: types.List[int] = [
+        i async for i in aio.acount(1, 1, stop=types.cast(types.Any, stop))
     ]
+    counter: types.AsyncIterator[int] = aio.acount(
+        0, types.cast(types.Any, _UnitStep()), stop=types.cast(types.Any, stop)
+    )
+    first: int = await counter.__anext__()
+    # The bound was read at entry: a stop that moves after it changes
+    # nothing (TIME-R21-02).
+    stop.ratio = fractions.Fraction(0)
+    own: types.List[int] = [first, *[i async for i in counter]]
 
     assert exact == [1]
     assert own == [0, 1]
+
+
+class _LongItems:
+    """Count items that refuse a ``Fraction``, as ``numpy.longdouble`` does.
+
+    The step adds one and gives an item that converts by its exact ratio
+    and refuses to be compared with anything but its own kind.
+    """
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __float__(self) -> float:
+        """Give the value."""
+        return float(self.value)
+
+    def as_integer_ratio(self) -> tuple[int, int]:
+        """Give the exact ratio."""
+        return self.value, 1
+
+    def __add__(self, other: object) -> '_LongItems':
+        """Add one."""
+        return _LongItems(self.value + 1)
+
+    def __ge__(self, other: object) -> bool:
+        """Refuse anything but its own kind."""
+        if type(other) is not _LongItems:
+            return NotImplemented
+        return self.value >= other.value
+
+    def __le__(self, other: object) -> bool:
+        """Refuse anything but its own kind."""
+        if type(other) is not _LongItems:
+            return NotImplemented
+        return self.value <= other.value
+
+
+@pytest.mark.asyncio
+async def test_acount_compares_an_item_by_its_ratio() -> None:
+    """Compare an item that refuses the ratio by its own (TIME-R21-02).
+
+    The bound read at entry is the exact ratio just above 1, which the
+    items of the caller's class refuse to be compared with. Such an item
+    is read as a number for that comparison instead.
+    """
+    values: types.List[types.Any] = await _first_values(
+        aio.acount(
+            types.cast(types.Any, _LongItems(0)),
+            types.cast(types.Any, _UnitStep()),
+            stop=types.cast(types.Any, _PreciseStop()),
+        ),
+        5,
+    )
+
+    assert [types.cast(_LongItems, value).value for value in values] == [0, 1]
 
 
 class _RatioStop:
