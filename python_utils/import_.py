@@ -571,7 +571,9 @@ def import_global(  # noqa: C901
             A requested name that the module does not export is skipped
             without an error, also one that ``dir()`` lists but the module
             does not have, so check the scope afterwards when the name is
-            required.
+            required. An error of writing a name to the scope is passed
+            on, also for a name that the module exports lazily, which
+            4.2.2 skipped without an error when the write failed.
         exceptions (Exception): the exception to catch, e.g. ImportError
         locals_: the `locals()` method (in case you need a different scope)
         globals_: the `globals()` method (in case you need a different scope)
@@ -754,7 +756,9 @@ def import_global(  # noqa: C901
                 if not k or k[0] == '_':
                     continue
                 # Only the lookup is guarded, so an error of the write to the
-                # scope propagates, as in 4.2.2 (PR85-R9-IMPORT-WRITE).
+                # scope propagates (PR85-R9-IMPORT-WRITE). 4.2.2 did so for
+                # a listed name only and skipped a lazy export whose write
+                # failed (PR85-R15-LAZY-WRITE-CHANGELOG).
                 value: object
                 if k in listed:
                     try:
