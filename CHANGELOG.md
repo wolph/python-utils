@@ -162,6 +162,10 @@
   which writes the `repr` of the argument, and now raises
   `TypeError: conversion from Spam to Decimal is not supported`, the
   message CPython already gave.
+  An int, float or str subclass on the Decimal path is read by the value
+  it holds, as CPython read it: on PyPy its own `__int__`, `__float__` or
+  `__len__` was called, so a subclass that overrides them gave another
+  result there.
 - Raise `ValueError` in `remap` for an argument of the Decimal path that is
   no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
   `decimal.InvalidOperation` in 4.2.2 and now raises

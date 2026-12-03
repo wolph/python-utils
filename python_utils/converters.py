@@ -1134,6 +1134,24 @@ def _decimal_takes(argument: object) -> bool:
     return issubclass(type(argument), _DECIMAL_SOURCES)
 
 
+def _builtin_copy(argument: typing.Any) -> typing.Any:
+    """Copy an int or float subclass into the builtin type, without hooks.
+
+    The C ``decimal`` reads the value that an int or a float holds. The pure
+    Python ``decimal`` of PyPy asks it for its ``__int__`` or ``__float__``,
+    which a subclass can override, so the result would depend on the
+    interpreter (review CVF-R9-6). ``int.__add__`` and ``float.__mul__``
+    read the stored value on both, and keep the sign of ``-0.0``. Anything
+    else is returned as it is.
+    """
+    if issubclass(type(argument), int):
+        return int.__add__(argument, 0)
+    elif issubclass(type(argument), float):
+        return float.__mul__(argument, 1.0)
+    else:
+        return argument
+
+
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     """Convert one argument of the Decimal path of ``remap``."""
     # The common cases skip the checks below.
@@ -1146,6 +1164,9 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     elif _is_fraction(argument):
         return _fraction_snapshot(argument)
 
+    # Every check below and ``Decimal()`` read the copy, so the hooks of an
+    # int or float subclass are never called (review CVF-R9-6).
+    argument = _builtin_copy(argument)
     if (
         name != 'value'
         and issubclass(type(argument), float)
@@ -1179,7 +1200,9 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     # The pure Python ``decimal`` of PyPy writes the ``repr`` of the text into
     # its error, so a ``str`` subclass is read as the plain text it holds,
     # which has the same digits and a ``repr`` that cannot fail.
-    text: str = str.__str__(typing.cast(str, argument))
+    # ``str.__add__`` copies the characters: on PyPy ``str.__str__`` of a
+    # subclass asks its ``__len__`` (review CVF-R9-6).
+    text: str = str.__add__(typing.cast(str, argument), '')
     try:
         return decimal.Decimal(text, strict)
     except decimal.InvalidOperation as exception:
