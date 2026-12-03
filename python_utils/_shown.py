@@ -103,7 +103,7 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
         module, '__dict__'
     )
     found: object = namespace.get(class_name)
-    return found if isinstance(found, type) else None
+    return typing.cast(type, found) if issubclass(type(found), type) else None
 
 
 def _type_text(kind: type, descriptor: typing.Any) -> str:
@@ -198,8 +198,12 @@ def _class_text(value: type) -> str:
     """
     qualname: str = _type_text(value, _TYPE_QUALNAME)
     module: object = _TYPE_MODULE.__get__(value)
-    if isinstance(module, str) and str.__str__(module) != 'builtins':
-        qualname = f'{str.__str__(module)}.{qualname}'
+    # The type decides, as `isinstance` would run a `__class__` property
+    # of the stored object (PR85-R9-ERROR-HOOK).
+    if issubclass(type(module), str):
+        text: str = str.__str__(typing.cast(str, module))
+        if text != 'builtins':
+            qualname = f'{text}.{qualname}'
 
     return f"<class '{qualname}'>"
 
@@ -220,7 +224,7 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
             ``value`` is of a subclass, which could intercept it.
     """
     write: typing.Any = decimal_class.__dict__['__str__']
-    if not isinstance(write, types.FunctionType):
+    if not issubclass(type(write), types.FunctionType):
         return f"Decimal('{write(value)}')"
 
     # The Python implementation reads the context for its letter case.
@@ -419,8 +423,8 @@ def _datetime_text(value: object, kind: type) -> str | None:
     base = typing.cast(type, base)
     # Native descriptors read the stored field. A property written in
     # Python reads it through the instance, which a subclass can intercept.
-    native: bool = isinstance(
-        _datetime_descriptor(base, _DATETIME_CLASSES[name]),
+    native: bool = issubclass(
+        type(_datetime_descriptor(base, _DATETIME_CLASSES[name])),
         (types.GetSetDescriptorType, types.MemberDescriptorType),
     )
     if not native and kind is not base:
