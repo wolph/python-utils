@@ -1095,14 +1095,27 @@ def calls_of(
         sys.setprofile(previous)
 
 
-def test_logurud_drops_early_only_what_cannot_differ() -> None:
-    """Skip ``bind`` and ``opt`` only for a call that nothing can change.
+def drops_early_scenario() -> None:
+    """Watch ``bind`` and ``opt`` of loguru for calls that it drops.
 
-    A call with keywords of ``_log_kwargs`` or an ``exc_info`` that is not
-    ``None``, a ``bool`` or an exact ``tuple`` goes the full way to
-    loguru, so its keywords are bound by loguru and the truth test of
-    ``exc_info`` runs before loguru checks its sinks
-    (PR85-R16-FAST-PATH-REGRESSION-TEST).
+    The profile function of ``calls_of`` replaces the profiler of the
+    process, so this runs in a process of its own (PR85-R17-PROFILER-RESTORE).
+    """
+    my_class, tagged, logger_class = early_drop_classes()
+    with calls_of(logger_class.bind, logger_class.opt) as dropped:
+        early_drops(my_class)
+    assert dropped == []
+
+    with calls_of(logger_class.bind, logger_class.opt) as delegated:
+        full_calls(my_class, tagged)
+    assert delegated == ['opt', 'opt']
+
+
+def early_drop_classes() -> tuple[typing.Any, typing.Any, typing.Any]:
+    """Return two classes on a logger without a sink, and its class.
+
+    The second has a ``_log_kwargs`` that sends a keyword with the name of
+    the message parameter of loguru.
     """
     independent: typing.Any = _independent_logger()
     logger_class: typing.Any = type(loguru_lib.logger)
@@ -1123,20 +1136,42 @@ def test_logurud_drops_early_only_what_cannot_differ() -> None:
             """Send a keyword with the name of the message parameter."""
             return {message_name: 'tag'}
 
-    my_class: typing.Any = MyClass
-    tagged: typing.Any = Tagged
-    with calls_of(logger_class.bind, logger_class.opt) as dropped:
-        my_class.info('%s', Explosive())
-        my_class.info('spam %s', 1, extra={'eggs': Explosive()})
-        my_class.error('spam %s', 1, exc_info=True)
-        my_class.error('spam %s', 1, exc_info=(None, None, None))
-    assert dropped == []
+    return MyClass, Tagged, logger_class
 
-    with calls_of(logger_class.bind, logger_class.opt) as delegated:
-        my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
-        with pytest.raises(TypeError, match='multiple values'):
-            tagged.info('value: %s', 1)
-    assert delegated == ['opt', 'opt']
+
+def early_drops(my_class: typing.Any) -> None:
+    """Make the calls that loguru drops before it looks at them."""
+    my_class.info('%s', Explosive())
+    my_class.info('spam %s', 1, extra={'eggs': Explosive()})
+    my_class.error('spam %s', 1, exc_info=True)
+    my_class.error('spam %s', 1, exc_info=(None, None, None))
+
+
+def full_calls(my_class: typing.Any, tagged: typing.Any) -> None:
+    """Make the calls that go the full way to loguru."""
+    my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
+    with pytest.raises(TypeError, match='multiple values'):
+        tagged.info('value: %s', 1)
+
+
+def test_logurud_drops_early_only_what_cannot_differ() -> None:
+    """Skip ``bind`` and ``opt`` only for a call that nothing can change.
+
+    A call with keywords of ``_log_kwargs`` or an ``exc_info`` that is not
+    ``None``, a ``bool`` or an exact ``tuple`` goes the full way to
+    loguru, so its keywords are bound by loguru and the truth test of
+    ``exc_info`` runs before loguru checks its sinks
+    (PR85-R16-FAST-PATH-REGRESSION-TEST). The calls that loguru makes are
+    watched in a process of its own, as a profile function of this
+    process would replace a profiler that runs the tests, and the native
+    profiler of ``cProfile`` cannot be put back on CPython 3.10 and 3.11
+    (PR85-R17-PROFILER-RESTORE). The same calls run here as well, so the
+    coverage of the early drop is measured.
+    """
+    my_class, tagged, _ = early_drop_classes()
+    early_drops(my_class)
+    full_calls(my_class, tagged)
+    run_alone('drops_early_scenario')
 
 
 def ignore_message(message: object) -> None:
