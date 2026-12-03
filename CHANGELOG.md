@@ -278,7 +278,15 @@
   store: 4.2.2 called the `split` of a name, so one whose `split` lies
   imported another module. A requested name that only claims `str` as its
   `__class__` is skipped like any other name that is not a string, where
-  4.2.2 passed it to `getattr`, which raised `TypeError`. A scope that is
+  4.2.2 passed it to `getattr`, which raised `TypeError`. The names of
+  `modules`, `__all__` and `dir()` are copied to their stored text before
+  they are hashed or compared, so `import_global('os', [Name('sep')])`
+  with `class Name(str): __hash__ = None` imports `sep`, where 4.2.2
+  raised `TypeError` from `set(modules)`, and no `__hash__` or `__eq__`
+  of such a name runs. An entry that is no string is left out before it
+  is hashed, so `import_global('os', ['sep', ['x']])` imports `sep`,
+  where 4.2.2 raised `TypeError` for the list (PR85-R10-IMPORT-01). A
+  scope that is
   a `dict` subclass is read for a relative import with the methods of
   `dict`, as `__import__` reads it, so none of the subclass runs
   (PR4-R9-12). The message of the

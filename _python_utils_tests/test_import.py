@@ -2370,3 +2370,105 @@ def test_import_global_sizes_a_level_before_it_is_copied(
         level=_WideLevel(1),
     )
     assert copies == [1]
+
+
+class _UnhashableName(str):
+    """A name whose hash and comparison record their call and raise."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __hash__(self) -> int:
+        self.calls.append('__hash__')
+        raise TypeError('unhashable name')
+
+    def __eq__(self, other: object) -> bool:
+        self.calls.append('__eq__')
+        raise TypeError('incomparable name')
+
+    def __ne__(self, other: object) -> bool:
+        self.calls.append('__ne__')
+        raise TypeError('incomparable name')
+
+
+def _names_module(
+    monkeypatch: pytest.MonkeyPatch, namespace: dict[str, object]
+) -> str:
+    """Register a module with ``namespace`` and return its name."""
+    module_name: str = 'python_utils_names_fixture'
+    module: ModuleType = ModuleType(module_name)
+    module.__dict__.update(namespace)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    return module_name
+
+
+def _lazy_eggs(name: str) -> str:
+    """Answer ``eggs`` as a lazy export of a module."""
+    if name == 'eggs':
+        return 'lazy'
+    raise AttributeError(name)
+
+
+@pytest.mark.parametrize(
+    ('namespace', 'modules', 'expected'),
+    [
+        pytest.param(
+            {'eggs': 1},
+            [_UnhashableName('eggs'), 'eggs', ['not', 'a', 'name']],
+            {'eggs': 1},
+            id='requested',
+        ),
+        pytest.param(
+            {'eggs': 1, '__all__': [_UnhashableName('eggs')]},
+            None,
+            {'eggs': 1},
+            id='__all__',
+        ),
+        pytest.param(
+            {'__getattr__': _lazy_eggs, '__all__': [_UnhashableName('eggs')]},
+            ['eggs'],
+            {'eggs': 'lazy'},
+            id='lazy export',
+        ),
+        pytest.param(
+            {
+                'eggs': 1,
+                '__dir__': lambda: [_UnhashableName('eggs'), 'spam'],
+            },
+            None,
+            {'eggs': 1},
+            id='dir()',
+        ),
+        pytest.param(
+            {
+                'eggs': 1,
+                '__dir__': lambda: [_UnhashableName('eggs')],
+            },
+            ['eggs'],
+            {'eggs': 1},
+            id='dir() listed',
+        ),
+    ],
+)
+def test_import_global_names_are_copied_before_they_are_hashed(
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: dict[str, object],
+    modules: list[typing.Any] | None,
+    expected: dict[str, object],
+) -> None:
+    """Hash only the stored text of a name (PR85-R10-IMPORT-01).
+
+    ``set(modules)`` hashed every requested name before a ``str`` subclass
+    was copied to its stored text, so a subclass without a hash raised
+    ``TypeError`` and one whose hash records ran caller code. The names of
+    ``__all__`` and ``dir()`` went the same way. Every name is copied to a
+    plain ``str`` first, and anything that is no string is skipped before
+    it is hashed.
+    """
+    calls: list[str] = []
+    monkeypatch.setattr(_UnhashableName, 'calls', calls)
+    module_name: str = _names_module(monkeypatch, namespace)
+    scope: dict[str, typing.Any] = {}
+    result: object = import_.import_global(
+        module_name, modules, locals_={}, globals_=scope
+    )
+    assert (result, scope, calls) == (None, expected, [])

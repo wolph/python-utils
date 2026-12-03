@@ -15,6 +15,8 @@ Functions:
 import collections.abc
 import functools
 import importlib
+import itertools
+import operator
 import sys
 import types
 import typing
@@ -405,9 +407,47 @@ def _listed_names(module: object) -> set[str]:
     if type(module) is types.ModuleType:
         namespace: dict[str, object] = module.__dict__
         if '__dir__' not in namespace:
-            return set(namespace)
+            return _exact_names(namespace)
 
-    return set(dir(module))
+    return _exact_names(dir(module))
+
+
+def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
+    """Return the strings among ``names`` as plain ``str``, in a set.
+
+    A ``str`` subclass is copied to its stored text before anything hashes
+    or compares it, so its own ``__hash__`` and ``__eq__`` never run and a
+    subclass without a hash counts like any other name. Anything that is no
+    string is left out before it is hashed (PR85-R10-IMPORT-01). When every
+    name is a plain ``str``, which is the usual case, the names go into the
+    set as they are. The types are compared by identity, so the check runs
+    no code of a metaclass either.
+
+    Args:
+        names: The names. A ``dict``, such as the namespace of a module, or
+            a ``list`` is read twice, which runs no code of the caller, so
+            ``set`` can reuse the hashes that a ``dict`` stores. Anything
+            else is iterated once.
+
+    Returns:
+        The names as plain ``str``.
+    """
+    items: collections.abc.Iterable[object] = names
+    if type(names) is not dict and type(names) is not list:
+        items = list(names)
+    if all(map(operator.is_, map(type, items), itertools.repeat(str))):
+        # A string, because subscribing `set` at run time imports a
+        # module on PyPy, through an import hook of the caller.
+        return typing.cast('set[str]', set(items))
+
+    exact: set[str] = set()
+    for item in items:
+        if type(item) is str:
+            exact.add(item)
+        elif issubclass(type(item), str):
+            exact.add(str.__add__(typing.cast(str, item), ''))
+
+    return exact
 
 
 def import_global(  # noqa: C901
@@ -480,7 +520,7 @@ def import_global(  # noqa: C901
     name = str.__add__(candidate, '')
     frame = None
     name_parts: list[str] = name.split('.')
-    modules_set: set[object] = set()
+    modules_set: set[str] = set()
     try:
         # If locals_ or globals_ are not given, autodetect them by inspecting
         # the current stack
@@ -594,9 +634,11 @@ def import_global(  # noqa: C901
             # If no list of modules is given, autodetect from either __all__
             # or a dir() of the module
             if not modules:
-                modules_set = set(getattr(module, '__all__', dir(module)))
+                modules_set = _exact_names(
+                    getattr(module, '__all__', dir(module))
+                )
             else:
-                modules_set = set(modules)
+                modules_set = _exact_names(modules)
 
             # Add all items in modules to the global scope. A name that dir()
             # does not list can still be a lazy export of the module's
@@ -605,20 +647,11 @@ def import_global(  # noqa: C901
             # that dir() lists but the module does not have is skipped like
             # any other name that it does not export (PR4-R8-04).
             listed: set[str] = _listed_names(module)
-            exported: set[object] = set(getattr(module, '__all__', ()))
-            for requested in modules_set:
-                # The type decides, not the `__class__` that `isinstance`
-                # would ask for, and the stored text is used (PR4-R9-5).
-                # A plain `str`, which every name of a module is, needs no
-                # copy, so it skips the call.
-                k: str
-                if type(requested) is str:
-                    k = requested
-                elif issubclass(type(requested), str):
-                    k = str.__add__(typing.cast(str, requested), '')
-                else:
-                    continue
-
+            exported: set[str] = _exact_names(getattr(module, '__all__', ()))
+            # The names are plain `str` by now: the type decided, not the
+            # `__class__` that `isinstance` would ask for, and the stored
+            # text of a subclass was taken (PR4-R9-5, PR85-R10-IMPORT-01).
+            for k in modules_set:
                 if not k or k[0] == '_':
                     continue
                 # Only the lookup is guarded, so an error of the write to the
