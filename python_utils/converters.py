@@ -1158,22 +1158,73 @@ def _decimal_takes(argument: object) -> bool:
     return issubclass(type(argument), _DECIMAL_SOURCES)
 
 
-def _builtin_copy(argument: typing.Any) -> typing.Any:
-    """Copy an int or float subclass into the builtin type, without hooks.
+def _builtin_scalar(argument: typing.Any) -> typing.Any:
+    """Copy an int, float or str subclass into the builtin type.
 
     The C ``decimal`` reads the value that an int or a float holds. The pure
     Python ``decimal`` of PyPy asks it for its ``__int__`` or ``__float__``,
     which a subclass can override, so the result would depend on the
-    interpreter (review CVF-R9-6). ``int.__add__`` and ``float.__mul__``
-    read the stored value on both, and keep the sign of ``-0.0``. Anything
-    else is returned as it is.
+    interpreter (review CVF-R9-6). ``int.__add__``, ``float.__mul__`` and
+    ``str.__add__`` read the stored value on both, and keep the sign of
+    ``-0.0``. Anything else is returned as it is.
     """
     if issubclass(type(argument), int):
         return int.__add__(argument, 0)
     elif issubclass(type(argument), float):
         return float.__mul__(argument, 1.0)
+    elif issubclass(type(argument), str):
+        return str.__add__(argument, '')
     else:
         return argument
+
+
+#: ``tuple.__add__`` and ``list.__add__``, typed for the items they copy.
+#: The class namespace gives them as plain functions, without the generic
+#: signatures that the type checkers cannot fill in for an unbound method.
+_tuple_add: typing.Callable[
+    [tuple[object, ...], tuple[object, ...]], tuple[object, ...]
+] = vars(tuple)['__add__']
+_list_add: typing.Callable[[list[object], list[object]], list[object]] = vars(
+    list
+)['__add__']
+
+
+def _plain_items(sequence: typing.Any) -> tuple[object, ...]:
+    """Copy the items of a tuple or list, or a subclass, into a tuple.
+
+    ``tuple.__add__`` and ``list.__add__`` read the stored items without
+    calling the ``__len__``, ``__getitem__`` or ``__iter__`` of a subclass.
+    """
+    if issubclass(type(sequence), tuple):
+        return _tuple_add(sequence, ())
+    else:
+        return tuple(_list_add(sequence, []))
+
+
+def _builtin_part(part: typing.Any) -> typing.Any:
+    """Copy one part of a ``(sign, digits, exponent)`` sequence."""
+    if issubclass(type(part), (tuple, list)):
+        return tuple(_builtin_scalar(item) for item in _plain_items(part))
+    else:
+        return _builtin_scalar(part)
+
+
+def _builtin_copy(argument: typing.Any) -> typing.Any:
+    """Copy an argument of the Decimal path into builtin types.
+
+    A number is copied as ``_builtin_scalar`` does. ``Decimal()`` also takes
+    a ``(sign, digits, exponent)`` tuple or list, which the pure Python
+    ``decimal`` of PyPy reads through its ``__len__``, ``__getitem__`` and
+    ``__iter__`` where the C ``decimal`` reads the stored items (review
+    CVF-R9-7). Such a sequence becomes a plain tuple of copied parts, and
+    its digits a plain tuple of copied ints, the two levels that
+    ``Decimal()`` reads. A list becomes a tuple, which ``Decimal()`` reads
+    the same way.
+    """
+    if issubclass(type(argument), (tuple, list)):
+        return tuple(_builtin_part(item) for item in _plain_items(argument))
+    else:
+        return _builtin_scalar(argument)
 
 
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
@@ -1189,7 +1240,8 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
         return _fraction_snapshot(argument)
 
     # Every check below and ``Decimal()`` read the copy, so the hooks of an
-    # int or float subclass are never called (review CVF-R9-6).
+    # int, float, str, tuple or list subclass are never called (review
+    # CVF-R9-6 and CVF-R9-7).
     argument = _builtin_copy(argument)
     if (
         name != 'value'
@@ -1224,9 +1276,10 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     # The pure Python ``decimal`` of PyPy writes the ``repr`` of the text into
     # its error, so a ``str`` subclass is read as the plain text it holds,
     # which has the same digits and a ``repr`` that cannot fail.
-    # ``str.__add__`` copies the characters: on PyPy ``str.__str__`` of a
-    # subclass asks its ``__len__`` (review CVF-R9-6).
-    text: str = str.__add__(typing.cast(str, argument), '')
+    # ``_builtin_copy`` above copied the characters with ``str.__add__``:
+    # on PyPy ``str.__str__`` of a subclass asks its ``__len__`` (review
+    # CVF-R9-6).
+    text: str = argument
     try:
         return decimal.Decimal(text, strict)
     except decimal.InvalidOperation as exception:
@@ -1842,6 +1895,10 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Decimal('1.000000000000000055511151231')
     >>> remap(decimal.Decimal('0.1'), 0, 1, 0, 10)
     Decimal('1.0')
+
+    On the Decimal path a subclass of `int`, `float`, `str`, `tuple` or
+    `list` is read by the value it holds, on PyPy as on CPython, so its own
+    conversion and sequence methods are not called.
 
     Every step of the Decimal arithmetic is rounded to the precision of the
     current decimal context, 28 digits unless it was changed. A value with

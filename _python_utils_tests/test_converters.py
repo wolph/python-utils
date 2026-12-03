@@ -3327,3 +3327,67 @@ def test_remap_decimal_reads_a_subclass_by_its_value(bound: object) -> None:
     assert _remap(decimal.Decimal(5), 0, bound, 0, 100) == decimal.Decimal(50)
     assert _remap(bound, decimal.Decimal(0), 20, 0, 100) == decimal.Decimal(50)
     assert _LIES == []
+
+
+class _LyingTuple(tuple[object, ...]):
+    """A tuple whose sequence methods lie and are recorded."""
+
+    def __len__(self) -> int:
+        _LIES.append('__len__')
+        return 3
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        _LIES.append('__getitem__')
+        lie: typing.Any = (1, (9, 9), 0)
+        return lie[index]
+
+    def __iter__(self) -> typing.Iterator[object]:
+        _LIES.append('__iter__')
+        return iter((1, (9, 9), 0))
+
+
+class _LyingList(list[object]):
+    """A list whose sequence methods lie and are recorded."""
+
+    def __len__(self) -> int:
+        _LIES.append('__len__')
+        return 3
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        _LIES.append('__getitem__')
+        lie: list[object] = [1, [9, 9], 0]
+        return lie[index]
+
+    def __iter__(self) -> typing.Iterator[object]:
+        _LIES.append('__iter__')
+        return iter([1, [9, 9], 0])
+
+
+@pytest.mark.parametrize(
+    'triple',
+    [
+        pytest.param(_LyingTuple((0, (1, 0), 0)), id='tuple subclass'),
+        pytest.param(_LyingList([0, [1, 0], 0]), id='list subclass'),
+        pytest.param((0, _LyingTuple((1, 0)), 0), id='digits subclass'),
+        pytest.param([0, _LyingList([1, 0]), 0], id='digits list subclass'),
+        pytest.param(
+            (_LyingInt(0), (_LyingInt(1), 0), _LyingInt(0)),
+            id='int subclass parts',
+        ),
+    ],
+)
+def test_remap_decimal_reads_a_sequence_by_its_items(triple: object) -> None:
+    """Read a tuple or list subclass by the items it holds (CVF-R9-7).
+
+    ``Decimal()`` takes a ``(sign, digits, exponent)`` tuple or list. The C
+    ``decimal`` reads the stored items, the pure Python ``decimal`` of PyPy
+    asks the sequence for its length, items and iterator, so a subclass
+    that overrides them gave another result there. The sequence and its
+    parts are copied into plain tuples and ints first.
+    """
+    _LIES.clear()
+    assert _remap(decimal.Decimal(5), 0, triple, 0, 100) == decimal.Decimal(50)
+    assert _remap(triple, decimal.Decimal(0), 20, 0, 100) == decimal.Decimal(
+        50
+    )
+    assert _LIES == []

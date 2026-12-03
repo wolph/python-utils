@@ -94,6 +94,9 @@ converters.remap(decimal.Decimal('250.0'), 0.0, 1000.0, 0.0, 100.0)
 A subclass of `Fraction` is read once, as the plain Fraction of its
 `numerator` and `denominator`, and `remap` compares and converts that plain
 Fraction from then on, so its own `__eq__` or `__float__` is not called.
+On the `Decimal` path a subclass of `int`, `float`, `str`, `tuple` or `list`
+is read by the value it holds, on PyPy as on CPython, so its own conversion
+and sequence methods are not called either.
 
 On the `Decimal` path an intermediate value may leave the exponent range of
 the current decimal context, as long as the result fits in it. That recovery
