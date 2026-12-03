@@ -156,25 +156,25 @@
   the class it belongs to, so a subclass that stores the slot or the
   `__dict__` descriptor of an unrelated class under a name of its own
   copies like any other, where the copy raised `TypeError`.
-- Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice
-  up by its position, and a deque walks to a position from one of its ends,
-  so `d[:]` took time quadratic in the length of the deque. A slice now
-  reads the deque once, forwards or in reverse for a negative step, and the
-  time is linear. The results are those of `list` slicing for every start,
-  stop and step, as before. A subclass that overrides `__getitem__` keeps
-  the lookup per item, so its slices hold what its own lookup returns,
-  also when a metaclass reports the `__getitem__` of `SliceableDeque` for
-  it. That lookup is subscription, as for an index, so a `__getitem__`
-  stored on the instance is ignored by a slice as it is by an index, where
-  4.2.2 called it for every item of a slice. So does a deque base after `SliceableDeque` with a `__getitem__` of
-  its own, which an index reaches through `super()`: every item of a slice
-  goes through it, as in 4.2.2. A subclass whose `__len__` reports another
-  length than the deque stores gets the positions of that length from the
-  stored items, as in 4.2.2, in both directions. A position past them is
-  looked up by position as in 4.2.2, which raises `IndexError` on CPython. The parts of the slice are read before the length of
-  the deque, so a part whose `__index__` method changes the deque gives the
-  slice of the deque as it is after that, where 4.2.2 looked up positions
-  of the old length and could raise `IndexError`.
+- Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice up by
+  its position, and a deque walks to a position from one of its ends, so `d[:]`
+  took time quadratic in the length of the deque. A slice now reads the deque
+  once, forwards or in reverse for a negative step, and the time is linear. The
+  results are those of `list` slicing for every start, stop and step, as before.
+  A subclass that overrides `__getitem__` keeps the lookup per item, so its
+  slices hold what its own lookup returns, also when a metaclass reports the
+  `__getitem__` of `SliceableDeque` for it. That lookup is subscription, as for
+  an index, so a `__getitem__` stored on the instance is ignored by a slice as
+  it is by an index, where 4.2.2 called it for every item of a slice. So does a
+  deque base after `SliceableDeque` with a `__getitem__` of its own, which an
+  index reaches through `super()`: every item of a slice goes through it, as in
+  4.2.2. A subclass whose `__len__` reports another length than the deque stores
+  gets the positions of that length from the stored items, as in 4.2.2, in both
+  directions. A position past them is looked up by position as in 4.2.2, which
+  raises `IndexError` on CPython. The parts of the slice are read before the
+  length of the deque, so a part whose `__index__` method changes the deque
+  gives the slice of the deque as it is after that, where 4.2.2 looked up
+  positions of the old length and could raise `IndexError`.
 - Read the index of `SliceableDeque.pop` as an integer. `SliceableDeque([10,
   20, 30]).pop(0.0)` returned `10` in 4.2.2 and `pop(None)` raised
   `IndexError`. Both now raise `TypeError`, as `list.pop` does, and an object
