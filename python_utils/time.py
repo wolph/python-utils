@@ -386,7 +386,15 @@ def _truncate_wall_clock(
     datetime. Whether it is before the first datetime is settled with the
     operators of the base classes, on plain values, and only where the
     subtraction of the base class is the one that runs. A subtraction of a
-    subclass is called, and its result or its error stands.
+    subclass is called, and its error stands. Where it gives a datetime
+    other than the input itself, and the remainder is a timedelta from
+    zero to the distance to the first datetime, the result is the
+    truncated wall clock, as the base classes count it: the own result
+    can keep more than the fields hold, such as the nanoseconds of
+    ``pandas.Timestamp``, or count an aware value in absolute time, across
+    a transition of its zone (TIME-R10-01). Any other result of the
+    subclass stands, so ``pandas.NaT``, which gives itself back, is
+    written as ``NaT``.
 
     An aware result keeps the UTC offset of the input, as a fixed zone,
     also where its truncated wall time falls in a gap or a repeated hour of
@@ -419,12 +427,50 @@ def _truncate_wall_clock(
         # the result of the subtraction of the base class has as well.
         return result.replace(fold=timestamp.fold)
     offset: datetime.timedelta | None = datetime.datetime.utcoffset(timestamp)
+    if (
+        not by_base
+        and result is not timestamp
+        and _special.is_a(result, datetime.datetime)
+    ):
+        truncated: datetime.datetime | None = _truncated(wall_clock, remainder)
+        if truncated is not None:
+            # The own `-` of the subclass ran, and its result stands only
+            # as a check: it can keep more than the fields hold, such as
+            # the nanoseconds of `pandas.Timestamp`, and count an aware
+            # value in absolute time, across a transition of its zone.
+            # The truncated wall clock is the result (TIME-R10-01). The
+            # input itself, as `pandas.NaT` gives back, is no wall clock.
+            kept: datetime.tzinfo | None = (
+                timestamp.tzinfo
+                if offset is None
+                else datetime.timezone(_plain_timedelta(offset))
+            )
+            return truncated.replace(tzinfo=kept, fold=timestamp.fold)
     if type(result) is datetime.datetime:
         if offset is None:
             return result.replace(fold=timestamp.fold)
         zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
         return result.replace(tzinfo=zone, fold=timestamp.fold)
     return _put_back(result, offset, timestamp.fold, by_base)
+
+
+def _truncated(
+    wall_clock: datetime.datetime, remainder: object
+) -> datetime.datetime | None:
+    """Return the wall clock less the remainder, by the base classes.
+
+    None where the remainder is no timedelta, or no plain one would be:
+    below zero, or past the distance to the first datetime. Only the
+    subtraction of a subclass can then say what the result is.
+    """
+    if _special.is_a(remainder, datetime.timedelta):
+        plain: datetime.timedelta = _plain_timedelta(remainder)
+        room: datetime.timedelta = datetime.datetime.__sub__(
+            wall_clock, datetime.datetime.min
+        )
+        if _NO_TIME <= plain <= room:
+            return datetime.datetime.__sub__(wall_clock, plain)
+    return None
 
 
 def _put_back(
@@ -438,9 +484,10 @@ def _put_back(
     Where the subtraction of ``datetime.datetime`` made the result, of the
     subclass, its ``replace`` puts them back as well: the own ``replace``
     of the subclass can give another datetime. A subclass with a
-    subtraction of its own, such as ``pandas.Timestamp``, makes the result
-    itself, and its own ``replace`` is asked, as the ``replace`` of the base
-    class may not be able to make one. So is a result that is no datetime.
+    subtraction of its own makes the result itself where no wall clock is
+    truncated, for a remainder that is no timedelta or is below zero, and
+    its own ``replace`` is asked, as the ``replace`` of the base class may
+    not be able to make one. So is a result that is no datetime.
     Without an offset the result keeps its ``tzinfo``.
     """
     changes: dict[str, typing.Any] = {'fold': fold}
