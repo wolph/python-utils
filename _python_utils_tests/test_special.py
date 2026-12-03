@@ -137,12 +137,8 @@ def test_describe_bytearray_subclass_by_its_own_method() -> None:
 
 
 def test_describe_decimal_subclass_without_its_hooks() -> None:
-    """Write a ``Decimal`` subclass from its stored value where that is C."""
-    expected: str = (
-        '<HookedDecimal object>' if PURE_PYTHON else "Decimal('1.5')"
-    )
-
-    assert _special.describe(HookedDecimal('1.5')) == expected
+    """Write a ``Decimal`` subclass from its stored value (R13-A)."""
+    assert _special.describe(HookedDecimal('1.5')) == "Decimal('1.5')"
 
 
 def test_describe_int_too_long_to_write_by_its_size() -> None:
@@ -827,12 +823,8 @@ def test_describe_zone_as_it_was_made(value: object) -> None:
 
 
 def test_describe_decimal_subclass_in_a_container() -> None:
-    """Measure and write a ``Decimal`` subclass in a container."""
-    expected: str = (
-        '[<HookedDecimal object>]' if PURE_PYTHON else "[Decimal('1.5')]"
-    )
-
-    assert _special.describe([HookedDecimal('1.5')]) == expected
+    """Measure and write a ``Decimal`` subclass in a container (R13-A)."""
+    assert _special.describe([HookedDecimal('1.5')]) == "[Decimal('1.5')]"
 
 
 class HookedText(str):
@@ -918,3 +910,112 @@ def test_plain_number_compares_classes_by_identity() -> None:
 
     assert number == 2
     assert type(number) is int
+
+
+@pytest.fixture
+def pure_decimal(monkeypatch: pytest.MonkeyPatch) -> types.Any:
+    """Give ``_special`` the pure Python ``decimal``, as PyPy has it."""
+    import _pydecimal
+
+    monkeypatch.setattr(_special, 'decimal', _pydecimal)
+    return _pydecimal
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        '1.5',
+        '-0',
+        '0.000001',
+        '0.0000001',
+        '123E+5',
+        '-1.23E-10',
+        '1E+999999',
+        '1E-999999',
+        '100',
+        'NaN',
+        '-NaN123',
+        'sNaN',
+        '-sNaN7',
+        'Infinity',
+        '-Infinity',
+    ],
+)
+def test_describe_pure_decimal_from_its_fields(
+    pure_decimal: types.Any, text: str
+) -> None:
+    """Write a pure Python ``Decimal`` from its four fields (R13-A).
+
+    The text is the one the C ``decimal`` writes for the same value in the
+    default context, and no method of the value or of a context is asked.
+    """
+    value: types.Any = pure_decimal.Decimal(text)
+    expected: str = repr(decimal.Decimal(text))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pure_decimal.Decimal, '__str__', _refuse)
+        patch.setattr(pure_decimal.Decimal, '__repr__', _refuse)
+        patch.setattr(pure_decimal, 'getcontext', _refuse)
+        assert _special.describe(value) == expected
+
+
+def _refuse(*args: types.Any, **kwargs: types.Any) -> types.NoReturn:
+    """Fail the test when called."""
+    raise AssertionError('called')
+
+
+@pytest.mark.parametrize(
+    'name,stored',
+    [
+        ('_int', HookedText('15')),
+        ('_int', '1x'),
+        ('_int', ''),
+        ('_exp', True),
+        ('_exp', 10**6),
+        ('_exp', -(10**6)),
+        ('_exp', 'x'),
+        ('_sign', 2),
+        ('_sign', True),
+        ('_is_special', 1),
+    ],
+)
+def test_describe_pure_decimal_with_odd_fields_by_its_type(
+    pure_decimal: types.Any, name: str, stored: object
+) -> None:
+    """Show a pure Python ``Decimal`` by its type for odd fields (R13-A)."""
+    value: types.Any = pure_decimal.Decimal('-1.5')
+    object.__setattr__(value, name, stored)
+    _Hooked.calls.clear()
+
+    assert _special.describe(value) == '<Decimal object>'
+    assert _Hooked.calls == []
+
+
+def test_describe_pure_decimal_special_with_an_int_exponent(
+    pure_decimal: types.Any,
+) -> None:
+    """Show a special pure ``Decimal`` with an int exponent by its type."""
+    value: types.Any = pure_decimal.Decimal('NaN')
+    object.__setattr__(value, '_exp', 0)
+
+    assert _special.describe(value) == '<Decimal object>'
+
+
+def test_describe_pure_decimal_over_the_digit_budget(
+    pure_decimal: types.Any,
+) -> None:
+    """Show a pure ``Decimal`` with too many digits by its type (R13-A)."""
+    value: types.Any = pure_decimal.Decimal('1')
+    object.__setattr__(value, '_int', '9' * (sys.get_int_max_str_digits() + 1))
+
+    assert _special.describe(value) == '<Decimal object>'
+
+
+def test_describe_pure_decimal_subclass_from_its_fields(
+    pure_decimal: types.Any,
+) -> None:
+    """Write a subclass of the pure ``Decimal`` from its fields as well."""
+    subclass: type = type('Spam', (pure_decimal.Decimal,), {})
+    value: types.Any = subclass('2.5')
+
+    assert _special.describe(value) == "Decimal('2.5')"
