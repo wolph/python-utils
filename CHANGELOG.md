@@ -324,7 +324,10 @@
   process on such a platform with neither a terminal nor `TERM` gets
   `(79, 24)` without a `tput` call. Each `tput` call gets one second to
   answer. After that it is killed, waited for with the same limit, and
-  counts as no answer, where 4.2.2 waited for it without a limit. Its
+  counts as no answer, where 4.2.2 waited for it without a limit. So is a
+  `tput` whose wait is interrupted, by a `KeyboardInterrupt` for one,
+  before the interruption is passed on, and a kill that fails does not
+  replace the error of the wait (PR85-R9-PIPE-INTERRUPT). Its
   output goes to a pipe that a thread reads, and standard input and error
   to `os.devnull`. 4.2.2 read its pipes until their end, so a `tput` that
   leaves a process behind with those pipes open, such as `sleep 5 &` in a

@@ -144,7 +144,13 @@ class FakeProcess:
         status: The exit status when it answers.
         timeouts: The timeout of every wait, in order.
         killed: Whether the process was killed.
+        interruption: What the first wait raises, when anything.
+        kill_error: What the kill raises after it is recorded, when
+            anything.
     """
+
+    interruption: BaseException | None = None
+    kill_error: Exception | None = None
 
     def __init__(
         self,
@@ -171,6 +177,9 @@ class FakeProcess:
     def wait(self, timeout: float | None = None) -> int:
         """Write the output and return the exit status, or time out."""
         self.timeouts.append(timeout)
+        if self.interruption is not None and len(self.timeouts) == 1:
+            raise self.interruption
+
         if len(self.timeouts) <= self.hangs:
             assert timeout is not None, 'a wait without a timeout hangs'
             raise subprocess.TimeoutExpired(self.command, timeout)
@@ -183,6 +192,8 @@ class FakeProcess:
     def kill(self) -> None:
         """Record that the process was killed."""
         self.killed = True
+        if self.kill_error is not None:
+            raise self.kill_error
 
 
 def executable(path: pathlib.Path) -> pathlib.Path:
@@ -2372,3 +2383,49 @@ def test_terminal_size_in_a_notebook(
     fake.stdout = (132, 50)
     expected: tuple[int, int] = (79, 24) if notebook else (131, 50)
     assert terminal.get_terminal_size() == expected
+
+
+@pytest.mark.parametrize(
+    ('interruption', 'hangs'),
+    [(KeyboardInterrupt(), 0), (None, 1)],
+    ids=['interrupted', 'timed out'],
+)
+@pytest.mark.parametrize(
+    'kill_error', [None, OSError('kill refused')], ids=['killed', 'refused']
+)
+def test_capture_stops_the_helper_on_any_way_out_of_the_wait(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: BaseException | None,
+    hangs: int,
+    kill_error: Exception | None,
+) -> None:
+    """Kill and reap the helper, then close (PR85-R9-PIPE-INTERRUPT).
+
+    A ``KeyboardInterrupt`` from the wait left the helper running while
+    the reader was signalled and the pipe closed. The error of a failing
+    kill replaced the one that the wait raised.
+    """
+    fake.tput = (b'100\n', b'40\n')
+    fake.tput_hangs = hangs
+
+    def popen(command: list[str], **kwargs: object) -> FakeProcess:
+        process: FakeProcess = fake.popen(command, **kwargs)
+        process.interruption = interruption
+        process.kill_error = kill_error
+        return process
+
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    expected: type[BaseException] = (
+        subprocess.TimeoutExpired
+        if interruption is None
+        else KeyboardInterrupt
+    )
+    capture_output: typing.Any = vars(terminal)['_capture']
+    with pytest.raises(expected):
+        capture_output([fake.tput_path, 'cols'])
+
+    (process,) = fake.processes
+    assert process.killed
+    assert process.timeouts == [1.0, 1.0]
+    assert_pipes_closed(fake)
