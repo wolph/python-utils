@@ -639,9 +639,21 @@ def _number_to_timedelta(timestamp: typing.Any) -> typing.Any:
 
     None for a number out of the timedelta range, and nan. Any other value
     is returned as it is.
+
+    Text is parsed as the plain text it holds, so the ``ValueError`` of text
+    that is no number never asks a ``str`` subclass for its ``repr``
+    (TIME-R10-05). A subclass whose type converts it as a number, by a
+    ``__float__`` or an ``__index__`` of its own, is converted by that, as
+    ``float()`` did in 4.2.2.
     """
     if _special.is_a(timestamp, str):
-        timestamp = float(timestamp)
+        cls: type = type(timestamp)
+        timestamp = float(
+            timestamp
+            if _special.type_has(cls, '__float__')
+            or _special.type_has(cls, '__index__')
+            else str.__str__(timestamp)
+        )
     elif not _special.is_a(timestamp, (int, float)):
         return timestamp
     return _seconds_to_timedelta(timestamp)

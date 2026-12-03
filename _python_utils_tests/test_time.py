@@ -4721,3 +4721,34 @@ def test_format_time_keeps_a_subclass_that_gives_itself_back(
     value: datetime.datetime = _NotATime(1, 1, 1)
 
     assert python_utils.format_time(value, precision) == 'NaT'
+
+
+class _UnprintableText(str):
+    """Text whose ``repr`` raises."""
+
+    def __repr__(self) -> str:
+        """Refuse to be written."""
+        raise RuntimeError('repr called')
+
+
+class _FloatText(str):
+    """Text that converts itself to a number of its own."""
+
+    def __float__(self) -> float:
+        """Give two seconds, whatever the text says."""
+        return 2.0
+
+
+def test_format_time_reads_text_of_a_str_subclass_as_plain_text() -> None:
+    """Parse the text of a ``str`` subclass, not the subclass (TIME-R10-05).
+
+    The error of text that is no number is the ``ValueError`` of the plain
+    text, and the ``repr`` of the subclass is never asked for it. A
+    subclass with a ``__float__`` of its own is still converted by it, as
+    in 4.2.2.
+    """
+    with pytest.raises(ValueError, match='could not convert string'):
+        python_utils.format_time(_UnprintableText('invalid'))
+
+    assert python_utils.format_time(_UnprintableText('1.5')) == '0:00:01'
+    assert python_utils.format_time(_FloatText('invalid')) == '0:00:02'
