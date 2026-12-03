@@ -170,7 +170,17 @@ def _is_python_function(function: object) -> bool:
     Returns:
         ``True`` for a function that is defined in Python.
     """
-    return isinstance(getattr(function, '__code__', None), types.CodeType)
+    # The types and their own descriptors decide, so neither a
+    # `__class__` nor a `__code__` that an object reports counts
+    # (PR4-R9-7). A bound method is judged by its function.
+    if issubclass(type(function), types.MethodType):
+        function = types.MethodType.__dict__['__func__'].__get__(function)
+
+    if not issubclass(type(function), types.FunctionType):
+        return False
+
+    code: object = types.FunctionType.__dict__['__code__'].__get__(function)
+    return issubclass(type(code), types.CodeType)
 
 
 def _class_attribute(kind: type, name: str) -> object:
@@ -204,7 +214,10 @@ def _runs_python_first(function: object) -> bool:
     That is a function defined in Python, also behind one or more
     ``functools.partial`` objects, a bound method of one, or an object
     whose class has a ``__call__`` that is one, as the ``__call__`` of a
-    class written in Python is (PR4-R8-01). Python checks the arguments of
+    class written in Python is (PR4-R8-01). The type of each object
+    decides, read through the descriptors of ``functools.partial``,
+    ``staticmethod`` and ``classmethod``, not the ``__class__`` that it
+    reports (PR4-R9-7). Python checks the arguments of
     such a function at the call, before its body runs. A native function
     such as ``int.__new__`` checks them in native code, together with their
     values.
@@ -221,14 +234,16 @@ def _runs_python_first(function: object) -> bool:
     seen: set[int] = set()
     while id(function) not in seen:
         seen.add(id(function))
-        if isinstance(function, functools.partial):
-            function = typing.cast(object, function.func)
+        if issubclass(type(function), functools.partial):
+            function = functools.partial.__dict__['func'].__get__(function)
         elif _is_python_function(function):
             return True
         else:
             function = _class_attribute(type(function), '__call__')
-            if isinstance(function, (staticmethod, classmethod)):
-                function = typing.cast(object, function.__func__)
+            if issubclass(type(function), staticmethod):
+                function = staticmethod.__dict__['__func__'].__get__(function)
+            elif issubclass(type(function), classmethod):
+                function = classmethod.__dict__['__func__'].__get__(function)
 
     return False
 
