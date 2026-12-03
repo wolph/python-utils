@@ -10,6 +10,7 @@ does not exist, as on native Windows. The tests with stubs run everywhere.
 """
 
 import collections.abc
+import contextlib
 import ctypes
 import importlib.util
 import os
@@ -296,6 +297,184 @@ def fake(
     return fake_terminal
 
 
+def pipes_are_selectable() -> bool:
+    """Return whether a selector can wait for a pipe that does not block.
+
+    Windows selects sockets only, which ``select`` finds out once it is
+    asked, and Python before 3.12 cannot make a pipe non-blocking there,
+    so the control reader of ``_PipeReader`` cannot run on real pipes.
+    """
+    import selectors
+
+    reader_end, writer_end = os.pipe()
+    try:
+        os.set_blocking(reader_end, False)
+        with selectors.DefaultSelector() as selector:
+            selector.register(reader_end, selectors.EVENT_READ)
+            selector.select(0)
+    except (AttributeError, OSError, ValueError):
+        return False
+    finally:
+        os.close(reader_end)
+        os.close(writer_end)
+    return True
+
+
+#: Whether the control reader can run on real pipes here.
+SELECTABLE_PIPES: bool = pipes_are_selectable()
+#: The pipes that the control reader runs on here (PR85-R9-WINDOWS-TEST).
+PIPE_KINDS: list[str] = ['real', 'memory'] if SELECTABLE_PIPES else ['memory']
+
+
+class MemoryPipes:
+    """Pipes in memory, with ``os`` functions and a selector that use them.
+
+    The control reader of ``_PipeReader`` runs on these where real pipes
+    cannot be selected, as on Windows. A read end is an even descriptor
+    far above those of real files and its write end the next one. Every
+    other descriptor goes to the real function.
+    """
+
+    FIRST: int = 1 << 20
+
+    def __init__(self) -> None:
+        """Start without pipes, keeping the real functions."""
+        import threading
+
+        self.real: dict[str, typing.Any] = {
+            name: getattr(os, name) for name in ('read', 'write', 'close')
+        }
+        self.changed: threading.Condition = threading.Condition()
+        self.queued: dict[int, bytearray] = {}
+        self.opened: set[int] = set()
+        self.non_blocking: set[int] = set()
+        self.next: int = self.FIRST
+
+    def owns(self, descriptor: int) -> bool:
+        """Return whether ``descriptor`` is an end of a pipe in memory."""
+        return descriptor - descriptor % 2 in self.queued
+
+    def ready(self, descriptor: int) -> bool:
+        """Return whether a read end holds data or is at its end."""
+        return (
+            bool(self.queued[descriptor]) or descriptor + 1 not in self.opened
+        )
+
+    def pipe(self) -> tuple[int, int]:
+        """Stand in for ``os.pipe``."""
+        with self.changed:
+            reader_end: int = self.next
+            self.next += 2
+            self.queued[reader_end] = bytearray()
+            self.opened.update((reader_end, reader_end + 1))
+        return reader_end, reader_end + 1
+
+    def read(self, descriptor: int, size: int) -> bytes:
+        """Stand in for ``os.read``, which waits unless non-blocking."""
+        if not self.owns(descriptor):
+            return typing.cast(bytes, self.real['read'](descriptor, size))
+
+        with self.changed:
+            while descriptor in self.opened and not self.ready(descriptor):
+                if descriptor in self.non_blocking:
+                    raise BlockingIOError(11, 'Resource unavailable')
+                self.changed.wait()
+            if descriptor not in self.opened:
+                raise OSError(9, 'Bad file descriptor')
+            chunk: bytes = bytes(self.queued[descriptor][:size])
+            del self.queued[descriptor][:size]
+        return chunk
+
+    def write(self, descriptor: int, data: bytes) -> int:
+        """Stand in for ``os.write``."""
+        if not self.owns(descriptor):
+            return typing.cast(int, self.real['write'](descriptor, data))
+
+        with self.changed:
+            assert descriptor % 2 and descriptor in self.opened
+            self.queued[descriptor - 1] += data
+            self.changed.notify_all()
+        return len(data)
+
+    def close(self, descriptor: int) -> None:
+        """Stand in for ``os.close``."""
+        if not self.owns(descriptor):
+            self.real['close'](descriptor)
+            return
+
+        with self.changed:
+            if descriptor not in self.opened:
+                raise OSError(9, 'Bad file descriptor')
+            self.opened.discard(descriptor)
+            self.changed.notify_all()
+
+    def set_blocking(self, descriptor: int, blocking: bool) -> None:
+        """Stand in for ``os.set_blocking`` on a read end."""
+        assert self.owns(descriptor)
+        if blocking:
+            self.non_blocking.discard(descriptor)
+        else:
+            self.non_blocking.add(descriptor)
+
+    def selector(self) -> 'MemorySelector':
+        """Stand in for ``selectors.DefaultSelector``."""
+        return MemorySelector(self)
+
+
+class MemorySelector(contextlib.AbstractContextManager['MemorySelector']):
+    """A selector that waits for the read ends of ``MemoryPipes``."""
+
+    def __init__(self, pipes: MemoryPipes) -> None:
+        """Start without descriptors."""
+        self.pipes: MemoryPipes = pipes
+        self.descriptors: list[int] = []
+
+    def __exit__(self, *exception: object) -> None:
+        """Forget the descriptors."""
+        self.descriptors.clear()
+
+    def register(self, descriptor: int, events: int) -> None:
+        """Wait for ``descriptor`` from now on."""
+        self.descriptors.append(descriptor)
+
+    def select(self) -> list[tuple[types.SimpleNamespace, int]]:
+        """Wait until a descriptor is ready, and return those that are."""
+        import selectors
+
+        with self.pipes.changed:
+            self.pipes.changed.wait_for(
+                lambda: any(map(self.pipes.ready, self.descriptors))
+            )
+            return [
+                (types.SimpleNamespace(fd=descriptor), selectors.EVENT_READ)
+                for descriptor in self.descriptors
+                if self.pipes.ready(descriptor)
+            ]
+
+
+@pytest.fixture(params=PIPE_KINDS)
+def control_pipes(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """Run the control reader on real pipes, or on ``MemoryPipes``.
+
+    Real pipes where a selector can wait for them, and pipes in memory
+    everywhere, so that the control reader is tested on Windows too
+    (PR85-R9-WINDOWS-TEST). A test that uses ``fake`` as well names this
+    fixture first, so that ``fake`` records the pipes in memory.
+    """
+    import selectors
+
+    kind: str = request.param
+    if kind == 'memory':
+        pipes: MemoryPipes = MemoryPipes()
+        for name in ('pipe', 'read', 'write', 'close', 'set_blocking'):
+            # Windows has no `os.set_blocking` before Python 3.12.
+            monkeypatch.setattr(os, name, getattr(pipes, name), raising=False)
+        monkeypatch.setattr(selectors, 'DefaultSelector', pipes.selector)
+    return kind
+
+
 def assert_pipes_closed(fake: FakeTerminal) -> None:
     """Check that both ends of every pipe were closed once.
 
@@ -451,9 +630,17 @@ def test_tput_that_hangs_behind_pipes_is_given_up(
     assert process.timeouts == [1.0, 1.0]
 
 
-@pytest.mark.parametrize('shared', [False, True], ids=['control', 'shared'])
+@pytest.mark.parametrize(
+    ('shared', 'control_pipes'),
+    [(False, kind) for kind in PIPE_KINDS] + [(True, 'real')],
+    ids=[f'control-{kind}' for kind in PIPE_KINDS] + ['shared'],
+    indirect=['control_pipes'],
+)
 def test_tput_answers_through_a_pipe(
-    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, shared: bool
+    control_pipes: str,
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    shared: bool,
 ) -> None:
     """Read the answer of ``tput`` from a pipe that is never awaited.
 
@@ -466,7 +653,8 @@ def test_tput_answers_through_a_pipe(
     once, and both ends of every pipe are closed. The signal is a control
     pipe of its own, or a token in the output pipe where the two share
     one, so every second pipe is a control pipe in the first mode
-    (R9-PIPE-01).
+    (R9-PIPE-01). The control pipe also runs on pipes in memory, which
+    is the only way it runs on Windows (PR85-R9-WINDOWS-TEST).
     """
     monkeypatch.setattr(terminal, '_SHARED_PIPE', shared)
     monkeypatch.setitem(sys.modules, 'fcntl', None)
@@ -475,6 +663,11 @@ def test_tput_answers_through_a_pipe(
     fake.tput = (b'100\n', b'40\n')
     assert terminal.get_terminal_size() == (99, 40)
     assert len(fake.processes) == 2
+    assert all(
+        (descriptor >= MemoryPipes.FIRST) == (control_pipes == 'memory')
+        for pair in fake.pipes
+        for descriptor in pair
+    )
     outputs: list[tuple[int, int]] = fake.pipes if shared else fake.pipes[::2]
     for process, (_, writer) in zip(fake.processes, outputs, strict=True):
         assert process.options['stdin'] == subprocess.DEVNULL
@@ -1239,10 +1432,12 @@ def test_pipe_reader_that_fails() -> None:
 #: A token without a repeated byte, so that no part of it overlaps another.
 TOKEN: bytes = b'ABCDEFGHIJKLMNOP'
 
+#: The modes of ``_capture`` with a real helper: a control pipe only where
+#: pipes can be selected, which Windows cannot (PR85-R9-WINDOWS-TEST).
 MODES: dict[str, typing.Any] = {
     'argnames': 'shared',
-    'argvalues': [False, True],
-    'ids': ['control', 'shared'],
+    'argvalues': [False, True] if SELECTABLE_PIPES else [True],
+    'ids': ['control', 'shared'] if SELECTABLE_PIPES else ['shared'],
 }
 
 
@@ -1322,7 +1517,9 @@ def test_capture_does_not_wait_for_a_descendant_on_a_shared_pipe(
 
 
 @pytest.mark.parametrize('ended', [False, True], ids=['open', 'ended'])
-def test_pipe_reader_with_the_signal_before_the_output(ended: bool) -> None:
+def test_pipe_reader_with_the_signal_before_the_output(
+    control_pipes: str, ended: bool
+) -> None:
     """Read the queued output when the control pipe is ready first.
 
     The signal comes once the child has ended, so whatever the child
@@ -1343,7 +1540,7 @@ def test_pipe_reader_with_the_signal_before_the_output(ended: bool) -> None:
         os.close(writer)
 
 
-def test_pipe_reader_up_to_the_end_of_the_output() -> None:
+def test_pipe_reader_up_to_the_end_of_the_output(control_pipes: str) -> None:
     """End the reading at the end of the pipe, before any signal."""
     reader, writer = pipe_reader(64, False)
     reader.start(lambda: None)
@@ -1355,7 +1552,7 @@ def test_pipe_reader_up_to_the_end_of_the_output() -> None:
     assert reader.finish(writer)
 
 
-def test_pipe_reader_without_output_yet() -> None:
+def test_pipe_reader_without_output_yet(control_pipes: str) -> None:
     """Read nothing, without waiting, from a pipe that holds nothing."""
     reader, writer = pipe_reader(64, False)
     os.set_blocking(reader.descriptor, False)
@@ -1365,7 +1562,7 @@ def test_pipe_reader_without_output_yet() -> None:
     os.close(writer)
 
 
-def test_pipe_reader_stops_reading_at_the_deadline() -> None:
+def test_pipe_reader_stops_reading_at_the_deadline(control_pipes: str) -> None:
     """Give up on queued output that the deadline cuts short."""
     reader, writer = pipe_reader(64, False)
     reader.deadline = 0.0
@@ -1379,7 +1576,9 @@ def test_pipe_reader_stops_reading_at_the_deadline() -> None:
     os.close(writer)
 
 
-def test_pipe_reader_with_a_control_pipe_holds_the_limit() -> None:
+def test_pipe_reader_with_a_control_pipe_holds_the_limit(
+    control_pipes: str,
+) -> None:
     """Hold no more than the limit and kill once, to the byte (R9-PIPE-01).
 
     After the signal the queued output is only read up to the overflow,
@@ -1397,7 +1596,7 @@ def test_pipe_reader_with_a_control_pipe_holds_the_limit() -> None:
 
 
 def test_pipe_reader_with_a_control_pipe_that_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    control_pipes: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Count a pipe that cannot be made non-blocking as no output."""
 
