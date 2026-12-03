@@ -163,10 +163,12 @@
   holds for `[]`, `b''`, `()`, `{}`, `set()`, `Decimal(0)`,
   `Fraction(0)` and `0j`, none of which is a type that an interval can
   have.
-- End every `acount` of built-in numbers that has a `stop`. With a float
-  `start` or `step` the
-  value at `index` is now the exact `start + index * step`, rounded to a
-  float once, where 4.2.2 added the step again and again. `acount(1e16, 1,
+- End every `acount` of built-in numbers that has a `stop`. When one of
+  `start` and `step` is a float and the other an int, a float or a
+  `Fraction`, the value at `index` is now the exact `start + index * step`,
+  rounded to a float once, where 4.2.2 added the step again and again. A
+  float next to a complex number, as in `acount(0.5, 1j)`, still adds the
+  step again and again. `acount(1e16, 1,
   stop=1e16 + 4)` yielded `1e16` forever in 4.2.2, because adding `1` to
   that float changes nothing, and now yields `1e16`, `1e16` and
   `1.0000000000000002e16` and ends. The first value is `start` as it was
