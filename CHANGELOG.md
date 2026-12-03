@@ -873,7 +873,14 @@
   without its `__get__` running, so an `__init__` descriptor whose
   `__get__` raises `SystemExit` no longer replaces the `TypeError` of
   `Child(1, 2)` for an allocator that takes one value, which 4.2.2 raised
-  as well (PR85-R15-INIT-ERROR-LOOKUP).
+  as well (PR85-R15-INIT-ERROR-LOOKUP). Such a `__get__` counts only for
+  an object of the type that owns it, and a `__get__` that is `None`
+  counts as an unknown descriptor, so a descriptor that borrows the
+  `__get__` of `staticmethod` keeps the `TypeError` of the allocator
+  (PR85-R20-INIT-BINDER-RECEIVER). An `__init__` made with
+  `functools.partialmethod` is judged by the function it wraps, so with
+  an allocator that takes only the class the arguments reach that
+  `__init__` as in 4.2.2 (PR85-R20-INIT-PARTIALMETHOD).
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
@@ -924,7 +931,12 @@
   (R13-C). They are taken for each class from its own `__mro__`, so in
   `class Child(Both, Other)`, with `Both(Logurud, Mid)` and `Other(Mid)`
   each overriding `info`, `Child().info` reaches `Other.info` as in 4.2.2
-  instead of the `Mid.info` taken for `Both` (PR85-R15-INHERITED-DISPATCH). A class for which that hook does not run, because a base
+  instead of the `Mid.info` taken for `Both` (PR85-R15-INHERITED-DISPATCH).
+  A log method taken that way gives the method of the class that it is
+  reached through, so an `info` of `Child` that calls `super().info`
+  reaches `Other.info` as in 4.2.2 too, and so does `Child.info` for a
+  `Child` that has not been resolved yet (PR85-R20-LOGGER-COPIED-SUPER).
+  A log call of such a mixed class is a little slower for it. A class for which that hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping
   what was assigned to it (PR85-R13-LOGGER-INIT-SUBCLASS). A log method that such a class defines itself and
@@ -1200,7 +1212,12 @@
   name it is looked up by and no class after it in its order has that
   name, so with `datetime.date` rebound to a subclass whose `year` is a
   property, a value of that subclass is `<Name object>` and the property
-  is never read (PR85-R15-LABEL-CLASS-TRUST). A label reads the namespace
+  is never read (PR85-R15-LABEL-CLASS-TRUST). A field or method of such a
+  class is read only when it is a native descriptor of the class that
+  holds it, or a function or property getter of the module itself, so an
+  unrelated class named `date`, `timedelta`, `timezone` or `Decimal` put
+  in place of the real one is shown by its type and its code never runs
+  (PR85-R20-LABEL-CLASS-IDENTITY). A label reads the namespace
   of `datetime` or `decimal` only for a value with a class of that name,
   and of a class only when it is named `Fraction`, and asks a namespace
   for a name only when all its keys are exact `str`, so a key of a `str`
