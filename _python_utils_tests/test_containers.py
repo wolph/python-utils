@@ -4410,6 +4410,54 @@ def test_lazy_casted_dict_iterators_keep_no_value_cast(
     )
 
 
+class DroppingValueCast:
+    """A value cast that takes itself out of its dictionary when called."""
+
+    def __init__(
+        self, target: containers.LazyCastedDict[typing.Any, typing.Any]
+    ) -> None:
+        """Remember the dictionary to take the cast out of."""
+        self.target: containers.LazyCastedDict[typing.Any, typing.Any] = target
+
+    def __call__(self, stored: object) -> str:
+        """Initialise the dictionary again without casts, keep the items."""
+        type(self.target).__init__(self.target)
+        return 'plain'
+
+
+@pytest.mark.parametrize('view', ['items', 'values'])
+@pytest.mark.parametrize(
+    'klass', [containers.LazyCastedDict, PlainLazyCastedDict]
+)
+def test_lazy_casted_dict_iterators_let_a_dropped_cast_go(
+    klass: LazyClass, view: str
+) -> None:
+    """Hold no value cast in a suspended iterator, on every interpreter."""
+    # The test above tells the cast apart by a finaliser that runs when the
+    # last reference goes, which PyPy runs later, so there it passed for an
+    # iterator that kept the cast as well (CONT-R20-PYPY-CAST-COVERAGE). A
+    # weak reference to the cast is asked after a collection while the
+    # iterator is suspended at its first item, before it goes on.
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, None, {'a': 1, 'b': 2}
+    )
+    cast: DroppingValueCast = DroppingValueCast(values)
+    klass.__init__(values, None, cast)
+    reference: weakref.ref[DroppingValueCast] = weakref.ref(cast)
+    del cast
+    reads: collections.abc.Generator[typing.Any, None, None] = getattr(
+        values, view
+    )()
+    first: object = next(reads)
+    gc.collect()
+    gc.collect()
+    released: bool = reference() is None
+    reads.close()
+
+    assert first in {'plain', ('a', 'plain')}
+    assert released
+
+
 def read_label(item: typing.Any) -> object:
     """Label a read of `items` by its key and one of `values` by its type."""
     if type(item) is EntryOnFinalise:
