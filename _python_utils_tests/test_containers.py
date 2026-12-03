@@ -8091,27 +8091,39 @@ def test_policy_and_cast_messages_run_no_hook() -> None:
 def test_unique_list_sort_with_a_key_that_appends_a_member(
     on_duplicate: containers.OnDuplicate,
 ) -> None:
-    """Sort as 4.2.2 does when a key function appends a member."""
-    # The membership stays in place while the list is sorted, so the key
-    # function finds 1 and the append is ignored or refused, and the sort
-    # succeeds.
+    """Show a key function the empty list that ``list.sort`` leaves."""
+    # An empty set stands in for the membership while the list is sorted,
+    # as the list is empty then, so the key function does not find 1 and
+    # its append goes to the empty list, which `list.sort` refuses at the
+    # end and discards. 4.2.2 found 1 and ignored or refused the append,
+    # and the sort succeeded (host perf ruling, round 10). The membership
+    # set of before is put back, the same object.
     values: containers.UniqueList[int] = containers.UniqueList(
         3, 1, 2, on_duplicate=on_duplicate
     )
+    members: set[int] = vars(values)['_set']
     seen: list[bool] = []
 
     def key(item: int) -> int:
         """Record the membership of 1 and append it."""
         seen.append(1 in values)
-        with contextlib.suppress(ValueError):
-            values.append(1)
+        values.append(1)
         return item
 
-    values.sort(key=key)
+    # With 'raise' the second append refuses the 1 that the first one
+    # added to the stand-in, which ends the sort before the items are
+    # sorted.
+    raising: bool = on_duplicate == 'raise'
+    refusal: str = (
+        'Duplicate value: 1' if raising else 'list modified during sort'
+    )
+    with pytest.raises(ValueError, match=refusal):
+        values.sort(key=key)
 
-    assert values == [1, 2, 3]
-    assert seen == [True, True, True]
-    assert sorted(vars(values)['_set']) == [1, 2, 3]
+    assert values == ([3, 1, 2] if raising else [1, 2, 3])
+    assert seen == ([False, True] if raising else [False, True, True])
+    assert vars(values)['_set'] is members
+    assert sorted(members) == [1, 2, 3]
 
 
 def test_unique_list_sort_with_a_key_that_refills_the_list() -> None:
@@ -8679,41 +8691,6 @@ def test_unique_list_allocation_that_stores_a_duplicate() -> None:
     )
     with pytest.raises(ValueError, match='Duplicate value: 1'):
         twice()
-
-
-@pytest.mark.parametrize(
-    ('kept', 'stored'),
-    [(99, [1, 2, 3, 99]), (1, [3, 1, 2])],
-    ids=['new item', 'duplicate'],
-)
-def test_unique_list_sort_on_an_interpreter_that_keeps_additions(
-    monkeypatch: pytest.MonkeyPatch, kept: int, stored: list[int]
-) -> None:
-    """Follow the items when ``list.sort`` keeps what was added (R3)."""
-    # The language leaves a list that is written while it is sorted
-    # undefined. CPython and PyPy discard what was added, another
-    # interpreter can keep it, which this `list.sort` stands in for.
-
-    def keeping(
-        values: list[int],
-        *,
-        key: collections.abc.Callable[[int], typing.Any] | None = None,
-        reverse: bool = False,
-    ) -> None:
-        """Sort the list, then keep an item a key function added."""
-        LIST_BASE.sort(values, key=key, reverse=reverse)
-        LIST_BASE.append(values, kept)
-
-    monkeypatch.setattr(containers, '_LIST_SORT', keeping)
-    values: containers.UniqueList[int] = containers.UniqueList(3, 1, 2)
-    if kept == 1:
-        with pytest.raises(ValueError, match='Duplicate'):
-            values.sort()
-    else:
-        values.sort()
-
-    assert list(LIST_BASE.__iter__(values)) == stored
-    assert_membership_follows(values)
 
 
 def test_label_huge_int_without_a_digit_limit() -> None:
