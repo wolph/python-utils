@@ -1111,6 +1111,48 @@ def _identity_delta(
     return left, entered
 
 
+class _StoredMembers(set[typing.Any]):
+    """
+    The membership of a `UniqueList` while a list base initialises it.
+
+    The base can empty the list with `list.__init__`, which `UniqueList`
+    does not see, and then add items through the writes of `UniqueList`.
+    Every lookup builds the set again from the items the list stores, so
+    a write asks the list as it is, as 4.2.2 did by starting from an empty
+    membership, and an item the base kept is still found. The membership
+    after the base returned is derived from the change of the list, see
+    `UniqueList._settle_base`, so this set is used only for the lookups
+    of the writes during the call.
+    """
+
+    __slots__ = ('_owner',)
+
+    def __init__(self, owner: list[typing.Any]) -> None:
+        """
+        Starts from the items the list stores.
+
+        Args:
+            owner (list[typing.Any]): The list whose items are the members.
+        """
+        super().__init__(_LIST_COPY(owner))
+        self._owner: list[typing.Any] = owner
+
+    def __contains__(self, value: object) -> bool:
+        """
+        Tells whether the list stores an item equal to the value now.
+
+        Args:
+            value (object): The value to look up.
+
+        Returns:
+            bool: True when an item the list stores now equals the value.
+        """
+        base: type[set[typing.Any]] = set
+        base.clear(self)
+        base.update(self, _LIST_COPY(self._owner))
+        return base.__contains__(self, value)
+
+
 def _is_hashable(value: object) -> bool:
     """
     Tells whether a value can be hashed now.
@@ -2931,6 +2973,11 @@ class UniqueList(list[HT]):
             before: list[HT] = _LIST_COPY(self)
             members: set[HT] = self._set
             saved: set[HT] = members.copy()
+            # The base can empty the list with `list.__init__` and add
+            # items after that, which this class does not see happen. The
+            # writes of the base ask a membership of the items the list
+            # stores at that moment, see `_StoredMembers`.
+            self._set = _StoredMembers(self)
             try:
                 super().__init__()
             except BaseException as error:
