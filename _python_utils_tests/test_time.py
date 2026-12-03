@@ -4049,3 +4049,53 @@ def test_format_time_reads_the_subtraction_past_the_metaclass(
     result: str = python_utils.format_time(value, datetime.timedelta(hours=1))
 
     assert result == expected
+
+
+class _Ready:
+    """An awaitable that is no coroutine and gives its value at once."""
+
+    def __init__(self, value: int | None) -> None:
+        self.value: int | None = value
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give the value, or end the source for None."""
+        if self.value is None:
+            raise StopAsyncIteration
+        return asyncio.sleep(0, self.value).__await__()
+
+
+class _ReadyElements:
+    """An async iterator whose elements are awaitables of a given class."""
+
+    def __init__(self, ready: type[_Ready]) -> None:
+        self.ready: type[_Ready] = ready
+        self.left: list[int] = [1, 2]
+
+    def __aiter__(self) -> '_ReadyElements':
+        return self
+
+    def __anext__(self) -> _Ready:
+        """Hand over the next element, or the end, as an awaitable."""
+        return self.ready(self.left.pop() if self.left else None)
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_element_by_its_type() -> None:
+    """Tell a coroutine from another awaitable by its type alone (R13-C).
+
+    ``asyncio.iscoroutine`` hashes the class of the element for its cache,
+    and then asks ``collections.abc.Coroutine``, which hashes it again.
+    """
+    compared: type[_Ready] = pretend.compared(_Ready)
+    source: types.Any = _ReadyElements(compared)
+    try:
+        elements: list[int] = [
+            element
+            async for element in python_utils.aio_generator_timeout_detector(
+                source, timeout=10
+            )
+        ]
+    finally:
+        pretend.disarm(compared)
+
+    assert elements == [2, 1]
