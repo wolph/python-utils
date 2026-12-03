@@ -4333,6 +4333,74 @@ def test_lazy_casted_dict_releases_the_key_cast_before_the_lookup(
     assert found == (outcomes[lookup], {'x': 10})
 
 
+def read_label(item: typing.Any) -> object:
+    """Label a read of `items` by its key and one of `values` by its type."""
+    if type(item) is EntryOnFinalise:
+        return type(item).__name__
+
+    key: object = item[0]
+    return key
+
+
+def advance_after_a_dropped_read(
+    klass: LazyClass, view: str
+) -> tuple[object, dict[typing.Any, typing.Any]]:
+    """Drop the first read of an iterator, whose finaliser adds an entry."""
+
+    def cast(stored: object) -> EntryOnFinalise:
+        return EntryOnFinalise(values)
+
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, cast, {'a': 1, 'b': 2}
+    )
+    outcome: object
+    with collector_paused():
+        reads: collections.abc.Iterator[typing.Any] = getattr(values, view)()
+        next(reads)
+        try:
+            outcome = ('value', read_label(next(reads)))
+        except RuntimeError as error:
+            outcome = ('error', type(error), error.args)
+
+        del reads
+
+    gc.collect()
+    gc.collect()
+    return outcome, dict(DICT_BASE.items(values))
+
+
+@pytest.mark.parametrize(
+    ('view', 'second'), [('items', 'b'), ('values', 'EntryOnFinalise')]
+)
+def test_lazy_casted_dict_iterators_keep_no_cast_value(
+    view: str, second: str
+) -> None:
+    """Finalise a dropped read before the next advance, as a subclass does."""
+    # A subclass yields what `_cast_read_value` returns and keeps neither
+    # it nor the value cast. The class itself kept both in generator
+    # locals across the `yield`, so on CPython the finaliser of a dropped
+    # read ran only after the iterator had advanced, and the second item
+    # came out before the size change was reported (CONT-G11-02). Without
+    # reference counting both paths yield the second item.
+    changed: object = (
+        'error',
+        RuntimeError,
+        ('dictionary changed size during iteration',),
+    )
+    expected: tuple[object, dict[typing.Any, typing.Any]] = (
+        advance_after_a_dropped_read(PlainLazyCastedDict, view)
+    )
+    found: tuple[object, dict[typing.Any, typing.Any]] = (
+        advance_after_a_dropped_read(containers.LazyCastedDict, view)
+    )
+    outcome: object = (
+        changed if finalisers_run_at_once() else ('value', second)
+    )
+
+    assert found == expected
+    assert found == (outcome, {'a': 1, 'b': 2, 'x': 10})
+
+
 def create_dict(slotted: typing.Any) -> typing.Any:
     """Create a casted dict of the given class with one item."""
     return slotted(int, int, {'1': '2'})
