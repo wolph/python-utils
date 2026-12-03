@@ -950,7 +950,14 @@
   descriptor, such as a property with a setter, is taken as one, so an
   assignment and a deletion through an instance of `Both` reach the setter
   and deleter of the property that the class of the instance finds, as in
-  4.2.2 (PR85-R21-LOGGER-DATA-DESCRIPTOR). A class for which that hook does not run, because a base
+  4.2.2 (PR85-R21-LOGGER-DATA-DESCRIPTOR). Their `__set__` and `__delete__`
+  are bound through their own type before the call, so a `staticmethod`
+  or `classmethod` gets what Python gives it, one set to `None` raises
+  `TypeError` where a missing one raises `AttributeError`, and a read
+  takes the value of the instance dictionary first when the descriptor
+  has no `__get__` (PR85-R22-LOGGER-DESCRIPTOR-BINDING,
+  PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE). A class for which that
+  hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping
   what was assigned to it (PR85-R13-LOGGER-INIT-SUBCLASS). A log method that such a class defines itself and

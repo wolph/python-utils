@@ -219,6 +219,13 @@ class DefaultLogger:
         _resolve(cls)
 
 
+#: The ``__dict__`` slot of ``DefaultLogger``, which gives the dictionary of
+#: an instance of any subclass.
+_instance_dictionary: collections.abc.Callable[[object], dict[str, object]] = (
+    _namespace(DefaultLogger)['__dict__'].__get__
+)
+
+
 def backend(cls: type) -> type:
     """Return the logging mixin whose logger and methods ``cls`` uses.
 
@@ -440,6 +447,41 @@ class _CopiedData(_Copied):
 
     __slots__ = ()
 
+    def __get__(
+        self, instance: object, owner: type | None = None, /
+    ) -> typing.Any:
+        """Read the attribute as the lookup through ``owner`` would.
+
+        The copy is a data descriptor, which Python asks before the
+        instance dictionary. The descriptor that the class finds might not
+        be one, or have no ``__get__``, and Python takes the value of the
+        instance dictionary first then, as it does here
+        (PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE).
+
+        Args:
+            instance: The instance that the attribute is read on, or
+                ``None`` for a read on the class.
+            owner: The class that the attribute is read on.
+
+        Returns:
+            The value, as Python gives it for the descriptor of the class.
+        """
+        klass: type = type(instance) if owner is None else owner
+        descriptor: object
+        binder: _Binder | None
+        data: bool
+        if klass is self.holder:
+            descriptor, binder, data = self.method, self.binder, True
+        else:
+            descriptor = _method_for(klass, self.holder, self.name)
+            binder, data = _binder(descriptor), _is_data_descriptor(descriptor)
+        if instance is not None and (binder is None or not data):
+            stored: object = _instance_value(instance, self.name)
+            if stored is not _ABSENT:
+                return stored
+
+        return _bound(binder, descriptor, instance, owner)
+
     def __set__(self, instance: object, value: object, /) -> None:
         """Assign ``value`` through the descriptor of the class.
 
@@ -448,11 +490,13 @@ class _CopiedData(_Copied):
             value: The new value.
         """
         descriptor: object = self.selected(instance)
-        setter: typing.Any = _type_attribute(descriptor, '__set__')
-        if setter is None:
+        setter: object = _special(descriptor, '__set__')
+        if setter is _ABSENT:
             self.instead(instance).__setattr__(instance, self.name, value)
         else:
-            setter(descriptor, instance, value)
+            typing.cast('collections.abc.Callable[..., object]', setter)(
+                instance, value
+            )
 
     def __delete__(self, instance: object, /) -> None:
         """Delete the attribute through the descriptor of the class.
@@ -461,11 +505,13 @@ class _CopiedData(_Copied):
             instance: The instance that the attribute is deleted on.
         """
         descriptor: object = self.selected(instance)
-        deleter: typing.Any = _type_attribute(descriptor, '__delete__')
-        if deleter is None:
+        deleter: object = _special(descriptor, '__delete__')
+        if deleter is _ABSENT:
             self.instead(instance).__delattr__(instance, self.name)
         else:
-            deleter(descriptor, instance)
+            typing.cast('collections.abc.Callable[..., object]', deleter)(
+                instance
+            )
 
     def instead(self, instance: object) -> type[object]:
         """Return ``object`` once the class has a copy of its own.
@@ -493,7 +539,20 @@ class _CopiedData(_Copied):
         return object
 
 
-def _type_attribute(value: object, name: str) -> typing.Any:
+class _Absent:
+    """The type of ``_ABSENT``."""
+
+    __slots__ = ()
+
+
+#: What ``_type_attribute`` and ``_instance_value`` return for a name that
+#: is not there. A class can set a special method to ``None``, which
+#: Python then calls, where it skips one that is absent
+#: (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+_ABSENT: typing.Final[_Absent] = _Absent()
+
+
+def _type_attribute(value: object, name: str) -> object:
     """Return the attribute ``name`` of the type of ``value``, unbound.
 
     Args:
@@ -502,28 +561,162 @@ def _type_attribute(value: object, name: str) -> typing.Any:
 
     Returns:
         What the type of ``value`` or the first of its bases that defines
-        ``name`` holds, or ``None`` when none does.
+        ``name`` holds, or ``_ABSENT`` when none does.
     """
     for kind in type.__dict__['__mro__'].__get__(type(value)):
         space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
         if name in space:
-            return space[name]
+            found: object = space[name]
+            return found
 
-    return None
+    return _ABSENT
+
+
+def _special(descriptor: object, name: str) -> object:
+    """Return the special method ``name`` of ``descriptor``, bound.
+
+    Python binds the special method of a descriptor that it calls through
+    the type of that method, so a ``staticmethod`` gets only the arguments
+    and a ``classmethod`` the type of the descriptor
+    (PR85-R22-LOGGER-DESCRIPTOR-BINDING). A method whose type has no
+    ``__get__``, such as a ``None``, is called as it is.
+
+    Args:
+        descriptor: The attribute that the class holds.
+        name: The name of the special method, such as ``__set__``.
+
+    Returns:
+        The method, ready to be called with the remaining arguments, or
+        ``_ABSENT`` when the type of ``descriptor`` has none.
+    """
+    method: object = _type_attribute(descriptor, name)
+    if method is _ABSENT:
+        return _ABSENT
+
+    binder: object = _type_attribute(method, '__get__')
+    if binder is _ABSENT:
+        return method
+
+    bind: collections.abc.Callable[[object, object, type], object] = (
+        typing.cast(
+            'collections.abc.Callable[[object, object, type], object]', binder
+        )
+    )
+    return bind(method, descriptor, type(descriptor))
+
+
+def _call_none(value: object, instance: object, owner: object) -> object:
+    """Call the ``__get__`` that a class set to ``None``, as Python does.
+
+    Args:
+        value: The attribute that the class holds.
+        instance: The instance of the lookup, or ``None``.
+        owner: The class of the lookup.
+
+    Returns:
+        Nothing: calling ``None`` raises the ``TypeError`` that Python
+        raises.
+    """
+    getter: typing.Any = None
+    return getter(value, instance, owner)
+
+
+class _GetProbe:
+    """A descriptor whose ``__get__`` counts the arguments it is given."""
+
+    @staticmethod
+    def __get__(*arguments: object) -> int:
+        """Return the number of arguments.
+
+        Args:
+            *arguments: What the interpreter passes.
+
+        Returns:
+            Two when the interpreter binds ``__get__`` through its type,
+            three when it passes the descriptor as well.
+        """
+        return len(arguments)
+
+
+class _GetProbeHost:
+    """A class whose ``probe`` lookup calls ``_GetProbe.__get__``."""
+
+    probe: typing.ClassVar[object] = _GetProbe()
+
+
+#: Whether the interpreter binds the ``__get__`` that the type of a
+#: descriptor holds before calling it, for a lookup on an instance and for
+#: one on a class. PyPy does for an instance, so a ``staticmethod`` gets
+#: the instance and the owner only. CPython calls it as it is, with the
+#: descriptor first, and so does PyPy for a class.
+_BINDS_GET_FOR_INSTANCE: typing.Final[bool] = _GetProbeHost().probe == 2
+_BINDS_GET_FOR_CLASS: typing.Final[bool] = _GetProbeHost.probe == 2
+
+#: The types of a ``__get__`` that both ways call alike, such as the
+#: function of a class written in Python and the builtin ``__get__`` of a
+#: ``classmethod``.
+_UNBOUND_CALLS: tuple[type, ...] = (
+    types.FunctionType,
+    types.WrapperDescriptorType,
+    types.MethodDescriptorType,
+)
+
+
+def _bound_get(value: object, instance: object, owner: object) -> object:
+    """Call the ``__get__`` of the type of ``value`` as the interpreter does.
+
+    Args:
+        value: The attribute that the class holds.
+        instance: The instance of the lookup, or ``None``.
+        owner: The class of the lookup.
+
+    Returns:
+        What the ``__get__`` returns.
+    """
+    call: collections.abc.Callable[..., object]
+    if _BINDS_GET_FOR_CLASS if instance is None else _BINDS_GET_FOR_INSTANCE:
+        call = typing.cast(
+            'collections.abc.Callable[..., object]',
+            _special(value, '__get__'),
+        )
+        return call(instance, owner)
+
+    call = typing.cast(
+        'collections.abc.Callable[..., object]',
+        _type_attribute(value, '__get__'),
+    )
+    return call(value, instance, owner)
 
 
 def _binder(value: object) -> _Binder | None:
-    """Return the ``__get__`` of the type of ``value``, as Python finds it.
+    """Return the ``__get__`` of the type of ``value``, as Python calls it.
+
+    CPython calls the ``__get__`` that the type holds with the descriptor
+    first, without binding it, unlike ``__set__`` and ``__delete__``, and
+    PyPy binds it for a lookup on an instance, as
+    ``_BINDS_GET_FOR_INSTANCE`` and ``_BINDS_GET_FOR_CLASS`` tell.
 
     Args:
         value: An attribute of a class.
 
     Returns:
         The ``__get__`` that the type of ``value`` or one of its bases
-        defines, or ``None`` when none does.
+        defines, ``_bound_get`` when the interpreter binds one of another
+        kind, ``_call_none`` for one set to ``None``, or ``None`` when
+        none does.
     """
-    found: _Binder | None = _type_attribute(value, '__get__')
-    return found
+    found: object = _type_attribute(value, '__get__')
+    if found is _ABSENT:
+        return None
+    if found is None:
+        return _call_none
+
+    kind: type = type(found)
+    binds: bool = _BINDS_GET_FOR_INSTANCE or _BINDS_GET_FOR_CLASS
+    if binds and not any(kind is plain for plain in _UNBOUND_CALLS):
+        return _bound_get
+
+    return typing.cast('_Binder', found)
 
 
 def _is_data_descriptor(value: object) -> bool:
@@ -534,12 +727,31 @@ def _is_data_descriptor(value: object) -> bool:
 
     Returns:
         Whether the type of ``value`` or one of its bases defines
-        ``__set__`` or ``__delete__``, as Python finds them.
+        ``__set__`` or ``__delete__``, as Python finds them, also as
+        ``None``.
     """
     return (
-        _type_attribute(value, '__set__') is not None
-        or _type_attribute(value, '__delete__') is not None
+        _type_attribute(value, '__set__') is not _ABSENT
+        or _type_attribute(value, '__delete__') is not _ABSENT
     )
+
+
+def _instance_value(instance: object, name: str) -> object:
+    """Return the value of ``name`` in the dictionary of ``instance``.
+
+    The dictionary is the one that Python reads, which ``DefaultLogger``
+    gives every instance of a logging class, not a ``__dict__`` attribute
+    that a class defines.
+
+    Args:
+        instance: An instance of a subclass of ``DefaultLogger``.
+        name: The name of the attribute.
+
+    Returns:
+        The value, or ``_ABSENT`` when the dictionary has no such key.
+    """
+    dictionary: dict[str, object] = _instance_dictionary(instance)
+    return dictionary.get(name, _ABSENT)
 
 
 def _bound(

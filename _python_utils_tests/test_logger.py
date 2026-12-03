@@ -3852,9 +3852,11 @@ def test_copied_log_property_keeps_its_setter_and_deleter() -> None:
     both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
     both: typing.Any = both_class()
     both.info = 'spam'
-    assert both.info == 'spam'
+    stored: object = both.info
+    assert stored == 'spam'
     del both.info
-    assert both.info == 'mid'
+    restored: object = both.info
+    assert restored == 'mid'
     assert calls == [
         ('set', 'spam'),
         ('get', None),
@@ -3921,13 +3923,15 @@ def test_copied_log_property_is_the_one_of_the_subclass() -> None:
     child_class: typing.Any = type(
         'Child', (both_class, other), {'info': property(read)}
     )
-    assert child_class().info == 'other'
+    reached: object = child_class().info
+    assert reached == 'other'
     late_class: typing.Any = type(
         'Late', (_SkipsTheHook, both_class, other), {}
     )
     late: typing.Any = object.__new__(late_class)
     late.info = 'spam'
-    assert late.info == 'spam'
+    late_stored: object = late.info
+    assert late_stored == 'spam'
     del late.info
     assert calls == [
         ('child', 'get'),
@@ -3953,9 +3957,255 @@ def test_copied_log_property_is_the_one_of_the_subclass() -> None:
         'Both', (loguru.Logurud, type('Mid', (mid,), {'info': _SetOnly()})), {}
     )()
     set_only.info = 'ham'
-    assert set_only.info == 'set only'
+    kept: object = set_only.info
+    assert kept == 'set only'
     with pytest.raises(AttributeError):
         del set_only.info
+
+
+class _BoundHooks:
+    """A descriptor whose ``__set__`` and ``__delete__`` are bound kinds."""
+
+    calls: typing.ClassVar[list[tuple[str, object]]] = []
+
+    def __get__(self, instance: object, owner: object = None) -> object:
+        """Give the stored value, or a fixed text."""
+        if instance is None:
+            return self
+        return vars(instance).get('hooked', 'hooks')
+
+    @staticmethod
+    def __set__(instance: object, value: object) -> None:
+        """Note and store the value, without the descriptor."""
+        _BoundHooks.calls.append(('set', value))
+        vars(instance)['hooked'] = value
+
+    @classmethod
+    def __delete__(cls, instance: object) -> None:
+        """Note the deletion with the class, without the descriptor."""
+        cls.calls.append(('delete', cls.__name__))
+        vars(instance).pop('hooked', None)
+
+
+def test_copied_log_descriptor_binds_its_special_methods() -> None:
+    """Bind ``__set__`` and ``__delete__`` through their own type.
+
+    Python binds the special method of a descriptor before calling it, so
+    a ``staticmethod`` ``__set__`` gets the instance and the value and a
+    ``classmethod`` ``__delete__`` the class and the instance, as in 4.2.2
+    (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+    """
+    _BoundHooks.calls = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _BoundHooks()}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    both: typing.Any = both_class()
+    both.info = 'spam'
+    stored: object = both.info
+    del both.info
+    restored: object = both.info
+    assert (stored, restored) == ('spam', 'hooks')
+    assert _BoundHooks.calls == [('set', 'spam'), ('delete', '_BoundHooks')]
+
+
+class _SetsTheDictionary:
+    """A data descriptor without ``__get__`` that stores in the instance."""
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Store a text in the instance dictionary, refuse anything else."""
+        if not isinstance(value, str):
+            raise TypeError(value)
+        vars(instance)['info'] = value
+
+
+def test_copied_log_descriptor_without_get_reads_the_instance() -> None:
+    """Read the instance dictionary before a descriptor without ``__get__``.
+
+    Python gives the value of the instance dictionary for such a data
+    descriptor, and the descriptor itself when there is none, as in 4.2.2
+    (PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE).
+    """
+    descriptor: _SetsTheDictionary = _SetsTheDictionary()
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': descriptor}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both: typing.Any = type('Both', (loguru.Logurud, mid), {})()
+    before: object = both.info
+    both.info = 'spam'
+    after: object = both.info
+    assert (before, after) == (descriptor, 'spam')
+    with pytest.raises(TypeError):
+        both.info = 1
+    with pytest.raises(AttributeError):
+        del both.info
+
+
+class _SetIsNone:
+    """A descriptor whose ``__set__`` is set to ``None``."""
+
+    __set__ = None
+
+    def __get__(self, instance: object, owner: object = None) -> str:
+        """Give a fixed text."""
+        return 'none set'
+
+
+class _GetIsNone:
+    """A data descriptor whose ``__get__`` is set to ``None``."""
+
+    __get__ = None
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+class _StaticGet:
+    """A data descriptor whose ``__get__`` is a ``staticmethod``."""
+
+    @staticmethod
+    def __get__(instance: object, owner: object = None) -> str:
+        """Give a fixed text, which Python never reaches."""
+        return 'static get'
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+class _ClassGet:
+    """A data descriptor whose ``__get__`` is a ``classmethod``."""
+
+    @classmethod
+    def __get__(cls, *arguments: object) -> str:
+        """Give a fixed text, when the interpreter binds the method."""
+        return 'class get'
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+def _observed(action: typing.Callable[[], object]) -> object:
+    """Return what ``action`` returns, or the type of what it raises."""
+    try:
+        return action()
+    except (AttributeError, TypeError) as error:
+        return type(error)
+
+
+def _uses_of(instance: typing.Any) -> list[object]:
+    """Read ``info`` on the class, read, assign and delete it on ``instance``.
+
+    The class gives its descriptor as a fixed text, so the two results
+    compare.
+    """
+    kind: typing.Any = instance.__class__
+    return [
+        _observed(lambda: str(kind.info).split(' object at')[0]),
+        _observed(lambda: instance.info),
+        _observed(lambda: setattr(instance, 'info', 'ham')),
+        _observed(lambda: delattr(instance, 'info')),
+    ]
+
+
+@pytest.mark.parametrize(
+    'kind',
+    [_SetIsNone, _GetIsNone, _StaticGet, _ClassGet],
+    ids=['set None', 'get None', 'static get', 'class get'],
+)
+def test_copied_log_descriptor_calls_its_methods_as_python_does(
+    kind: type,
+) -> None:
+    """Use a copied descriptor as Python uses it on a plain class.
+
+    Python calls a ``__set__`` or ``__get__`` set to ``None``, which
+    raises ``TypeError``, and refuses a missing ``__delete__`` with
+    ``AttributeError``. CPython calls the ``__get__`` of the type with
+    the descriptor first, without binding it, and PyPy binds it, so a
+    ``staticmethod`` or ``classmethod`` ``__get__`` gives what the
+    interpreter gives for a class that holds the descriptor itself, as in
+    4.2.2 (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+    """
+    plain: object = type('Plain', (), {'info': kind()})()
+    mid: typing.Any = type('Mid', (logger_module.Logged,), {'info': kind()})
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both: object = type('Both', (loguru.Logurud, mid), {})()
+    assert _uses_of(both) == _uses_of(plain)
+
+
+def test_unresolved_subclass_reads_its_instance_before_a_callable() -> None:
+    """Read the value that an unresolved subclass stored for ``info``.
+
+    The ``info`` of ``Plain`` is no data descriptor, so Python reads the
+    instance dictionary first, as in 4.2.2
+    (PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE).
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _noted_property('mid', calls)}
+    )
+    plain: typing.Any = type('Plain', (mid,), {'info': _NotedCall('', [])})
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    unresolved: typing.Any = object.__new__(
+        type('Set', (_SkipsTheHook, both_class, plain), {})
+    )
+    before: object = unresolved.info
+    unresolved.info = 'eggs'
+    after: object = unresolved.info
+    assert (type(before), after) == (_NotedCall, 'eggs')
+    assert calls == []
+
+
+def test_super_reaches_the_callable_of_the_subclass() -> None:
+    """Reach ``Other.info`` through ``super()`` when it has no ``__get__``.
+
+    (PR85-R23-LOGGER-DESCRIPTOR-MRO)
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _NotedCall('mid', calls)}
+    )
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _NotedCall('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+
+    def reach(self: object) -> object:
+        make_proxy: typing.Any = super
+        return make_proxy(child_class, self).info
+
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'reach': property(reach)}
+    )
+    child: typing.Any = child_class()
+    child.reach('via super')
+    assert calls == [('other', 'via super')]
+
+
+def test_unresolved_subclass_reaches_its_attribute_without_get() -> None:
+    """Give an unresolved subclass the ``info`` of its own order.
+
+    ``Both`` holds a copy of the ``info`` classmethod of ``Mid``, and the
+    next ``info`` in the order of an unresolved ``Child`` is an object of
+    ``Other`` without a ``__get__``, which Python gives unbound, as in
+    4.2.2 (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid, _ = _mid_and_other(calls)
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _NotedCall('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (_SkipsTheHook, both_class, other), {}
+    )
+    both_class.info('both')
+    child_class.info('child')
+    assert calls == [('mid', 'both'), ('other', 'child')]
 
 
 def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
