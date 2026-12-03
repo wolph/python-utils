@@ -143,6 +143,13 @@ Whether the value equals the item is asked as the `set` asks it, by hash and by
 `==` with the item on the left, never by `!=`, so a value that another position
 stores is a duplicate.
 
+A slice assignment over an item whose hash changed after it was added cannot
+take that item out of the `set` by its hash. The `set` is then built from the
+items the list will store, before the list is written, and when that raises, as
+for a duplicate, nothing is written and the error is raised. An item that stays
+in the list and whose hash changed is not found by the check for duplicates, so
+assigning that same item to another position stores it twice, as in 4.2.2.
+
 An error message writes the refused value without calling its `__str__` or
 `__repr__`, so a method that raises cannot replace the `ValueError`. A `str` or
 a number reads as in 4.2.2, as in `Duplicate value: 2` above, cut after 180

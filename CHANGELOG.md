@@ -578,7 +578,8 @@
   whose build fails puts the old item back and raises. A slice assignment
   builds that membership from the items the list will store, before the list
   is written, and raises without writing when it fails: `l[:] = [item]` on
-  `UniqueList(item)`, after the hash of `item` changed, left two members for
+  `UniqueList(item, on_duplicate='raise')`, after the hash of `item` changed,
+  left two members for
   the one stored item in 4.2.2 and now leaves one. A list that
   `pickle` restores, or that `__setstate__` restores in any other way,
   builds its membership from the items it stores as well. 4.2.2 read the

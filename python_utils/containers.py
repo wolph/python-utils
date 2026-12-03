@@ -4758,6 +4758,14 @@ class UniqueList(list[HT]):
         The new values can reuse the items they replace. They cannot repeat
         each other or an item that stays in the list.
 
+        The membership after the assignment is built before the list is
+        written. The replaced items leave it by their hash. When one of them
+        is not found that way, because its hash changed after it was added,
+        the membership is built from the items the list will store instead,
+        and when that raises, as for a duplicate, nothing is written and the
+        error is raised. An item that stays in the list and whose hash
+        changed is not found by the check for duplicates, as in 4.2.2.
+
         Args:
             indices (slice): The slice to replace.
             values (Iterable[HT]): The values to store.
