@@ -31,9 +31,14 @@
   2024-10-27 in `Europe/Amsterdam`, which is `+01:00`, gives
   `'2024-10-27 00:00:00+01:00'` for a precision of one day, and so the
   result keeps the offset that the input was written with. A naive
-  datetime, one whose `tzinfo` gives no offset and one with a fixed offset
-  are written as before. Code that relied on the
-  conversion to local time needs to call `astimezone()` first. A `datetime`
+  datetime is written as before. One whose `tzinfo` gives no offset raised
+  `TypeError` in 4.2.2 and is now written from its wall clock without an
+  offset. One with a fixed offset is no longer converted either: under
+  `TZ=UTC`, `format_time(datetime.datetime(2000, 1, 2, 3, 45,
+  tzinfo=datetime.timezone(datetime.timedelta(hours=5, minutes=30))))`
+  returned `'2000-01-01 22:15:00'` in 4.2.2 and now returns
+  `'2000-01-02 03:45:00+05:30'`. Code that relied on the conversion to
+  local time needs to call `astimezone()` first. A `datetime`
   subclass goes through the same arithmetic, so `format_time` no longer
   calls `timestamp()` or `fromtimestamp()` and an error from the operators
   of the subclass is raised unchanged. That includes a result before the
