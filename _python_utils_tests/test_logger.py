@@ -3693,6 +3693,132 @@ def test_subclass_of_a_mixed_class_reaches_its_own_override() -> None:
     assert type(child_logger) is logging.Logger
 
 
+def _mid_and_other(calls: list[tuple[str, object]]) -> tuple[type, type]:
+    """Return ``Mid(Logged)`` and ``Other(Mid)``, each noting its ``info``."""
+
+    class Mid(logger_module.Logged):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Mid``."""
+            calls.append(('mid', msg))
+
+    class Other(Mid):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Other``."""
+            calls.append(('other', msg))
+
+    return Mid, Other
+
+
+def test_cooperative_override_of_a_mixed_subclass_reaches_its_next() -> None:
+    """Reach the next ``info`` of the subclass through ``super()``.
+
+    ``Child(Both, Other)`` defines an ``info`` that calls
+    ``super().info``. Its MRO is ``Child, Both, Logurud, Other, Mid``,
+    and 4.2.2 reached ``Other.info``. The ``super()`` call found the copy
+    of ``Mid.info`` that the resolution of ``Both`` assigned to ``Both``
+    and ran that. A copy is resolved for the class that it is reached
+    through now (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid, other = _mid_and_other(calls)
+
+    def info(
+        cls: typing.Any, /, msg: object, *args: object, **kwargs: object
+    ) -> None:
+        calls.append(('child', msg))
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(child_class, cls)
+        proxy.info(msg, *args, **kwargs)
+
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'info': classmethod(info)}
+    )
+    both_class.info('both')
+    child_class.info('class')
+    child_class().info('instance')
+    assert calls == [
+        ('mid', 'both'),
+        ('child', 'class'),
+        ('other', 'class'),
+        ('child', 'instance'),
+        ('other', 'instance'),
+    ]
+
+
+class _SkipsTheHook:
+    """A base whose ``__init_subclass__`` does not call ``super()``."""
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Do nothing, so the hooks of the later bases do not run."""
+
+
+def test_unresolved_mixed_subclass_reaches_its_own_override() -> None:
+    """Reach ``Other.info`` from a subclass that skipped the subclass hook.
+
+    ``Child(Skip, Both, Other)`` is not resolved when it is made, as
+    ``Skip.__init_subclass__`` does not call ``super()``. Its lookup of
+    ``info`` found the copy of ``Mid.info`` on ``Both``, where 4.2.2
+    reached ``Other.info``. The copy resolves the class that it is
+    reached through first (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid, other = _mid_and_other(calls)
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (_SkipsTheHook, both_class, other), {}
+    )
+    child_class.info('first')
+    child_class.info('second')
+    child_class().info('instance')
+    assert calls == [
+        ('other', 'first'),
+        ('other', 'second'),
+        ('other', 'instance'),
+    ]
+
+
+class _NotedCall:
+    """A log method without a ``__get__``, which a lookup gives as it is."""
+
+    def __init__(self, name: str, calls: list[tuple[str, object]]) -> None:
+        """Note calls under ``name`` in ``calls``."""
+        self.name: str = name
+        self.calls: list[tuple[str, object]] = calls
+
+    def __call__(self, msg: object, *args: object, **kwargs: object) -> None:
+        """Note the call."""
+        self.calls.append((self.name, msg))
+
+
+def test_copied_log_attribute_without_get_is_given_as_it_is() -> None:
+    """Give a copied ``info`` that is no descriptor as the class holds it.
+
+    The copy of ``Both`` and the one of an unresolved subclass reach it
+    unbound, as Python gives such an attribute
+    (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _NotedCall('mid', calls)}
+    )
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _NotedCall('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (_SkipsTheHook, both_class, other), {}
+    )
+    both_class.info('both')
+    child_class.info('child')
+    assert calls == [('mid', 'both'), ('other', 'child')]
+
+
 def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
     """Remove the methods of an earlier resolution with the bases changed.
 
@@ -3711,8 +3837,8 @@ def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
     # Built by `type`, as the type checkers reject the mixed bases.
     flip: typing.Any = type('Flip', (loguru.Logurud, Mid), {})
     flip_class: type = flip
-    copied: object = vars(flip_class)['info']
-    assert copied is vars(Mid)['info']
+    copied: typing.Any = vars(flip_class)['info']
+    assert copied.method is vars(Mid)['info']
     flip.__bases__ = (logger_module.Logged, loguru.Logurud)
     resolved: type = backend(flip_class)
     assert resolved is loguru.Logurud

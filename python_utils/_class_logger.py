@@ -322,8 +322,17 @@ def _copy_methods(
             later: type | None = _definer(
                 order[order.index(mixin) + 1 :], name
             )
-            if later is not None:
-                copies[name] = _namespace(later)[name]
+            if later is None:
+                continue
+            found: object = _namespace(later)[name]
+            # The log methods are the ones that an override reaches
+            # through `super()`. The helpers that they call stay plain
+            # copies, as a log call looks several of them up, and a
+            # class that skipped its resolution is resolved by the first
+            # log method that it reaches (PR85-R20-LOGGER-COPIED-SUPER).
+            copies[name] = (
+                found if name.startswith('_') else _Copied(cls, name, found)
+            )
 
     own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
     earlier: dict[str, object] = own.get(COPIES, {})
@@ -333,6 +342,141 @@ def _copy_methods(
     for name, value in copies.items():
         setattr(cls, name, value)
     setattr(cls, COPIES, copies)
+
+
+#: The ``__get__`` of the type of a method, as it is called.
+_Binder = collections.abc.Callable[[object, object, typing.Any], object]
+
+
+class _Copied:
+    """A log method that ``_resolve`` assigned to a class, by its own lookup.
+
+    The lookup through the class it was assigned to gives the method, as
+    the copy itself did. A subclass reaches the copy only through a
+    ``super()`` call of an override of its own, or before it is resolved,
+    when a base skipped ``DefaultLogger.__init_subclass__``. The copy was
+    made for the method resolution order of the class it was assigned to,
+    so the subclass got the method of that order instead of the one that
+    4.2.2 found in its own. The method is looked up in the order of the
+    subclass then, after the class that holds the copy, past the logging
+    mixin that the subclass does not use (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+
+    __slots__ = ('binder', 'holder', 'method', 'name')
+
+    def __init__(self, holder: type, name: str, method: object) -> None:
+        """Keep the class, the name and the method that was copied.
+
+        Args:
+            holder: The class that the copy is assigned to.
+            name: The name of the method.
+            method: The method, as the namespace of its class holds it,
+                or another attribute, such as a ``None`` that stands for
+                no method.
+        """
+        self.holder: type = holder
+        self.name: str = name
+        self.method: object = method
+        self.binder: _Binder | None = _binder(method)
+
+    def __get__(
+        self, instance: object, owner: type | None = None, /
+    ) -> typing.Any:
+        """Return the method that the lookup through ``owner`` should find.
+
+        Args:
+            instance: The instance that the method is looked up on, or
+                ``None`` for a lookup on the class.
+            owner: The class that the method is looked up on.
+
+        Returns:
+            The method, bound as its own descriptor binds it.
+        """
+        klass: type = type(instance) if owner is None else owner
+        if klass is self.holder:
+            # `_bound` inlined: this runs on every log call of the class
+            # that holds the copy.
+            binder: _Binder | None = self.binder
+            if binder is None:
+                return self.method
+            return binder(self.method, instance, owner)
+
+        method: object = _method_for(klass, self.holder, self.name)
+        return _bound(_binder(method), method, instance, owner)
+
+
+def _binder(value: object) -> _Binder | None:
+    """Return the ``__get__`` of the type of ``value``, as Python finds it.
+
+    Args:
+        value: An attribute of a class.
+
+    Returns:
+        The ``__get__`` that the type of ``value`` or one of its bases
+        defines, or ``None`` when none does.
+    """
+    for kind in type.__dict__['__mro__'].__get__(type(value)):
+        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
+        if '__get__' in space:
+            found: _Binder = space['__get__']
+            return found
+
+    return None
+
+
+def _bound(
+    binder: _Binder | None,
+    value: object,
+    instance: object,
+    owner: type | None,
+) -> object:
+    """Return ``value`` as the lookup of a class attribute gives it.
+
+    Args:
+        binder: The ``__get__`` of the type of ``value``, or ``None``.
+        value: The attribute, as the namespace of its class holds it.
+        instance: The instance of the lookup, or ``None``.
+        owner: The class of the lookup.
+
+    Returns:
+        ``value`` bound by ``binder``, or ``value`` itself without one.
+    """
+    if binder is None:
+        return value
+
+    return binder(value, instance, owner)
+
+
+def _method_for(klass: type, holder: type, name: str) -> object:
+    """Return the method ``name`` of ``klass`` after ``holder`` in its MRO.
+
+    The first class after ``holder`` that defines it counts, past the
+    copies of earlier resolutions and past a logging mixin that
+    ``klass`` does not log through, whose method is taken from the
+    classes after that mixin, as ``_copy_methods`` takes it. ``klass`` is
+    resolved first when it was not.
+
+    Args:
+        klass: The class that the lookup runs for.
+        holder: A class in the method resolution order of ``klass``.
+        name: The name of the method.
+
+    Returns:
+        The method, as the namespace of its class holds it.
+    """
+    order: tuple[type, ...]
+    last: type
+    order, last, _ = marker(klass)
+    found: type | None = _definer(order[order.index(holder) + 1 :], name)
+    # The copy of `holder` was made from a class after it in this order,
+    # as the method resolution order of `klass` keeps that of `holder`,
+    # so a class that defines the method is always found.
+    assert found is not None
+    while found is not last and DefaultLogger in found.__bases__:
+        found = _definer(order[order.index(found) + 1 :], name)
+        assert found is not None
+
+    return _namespace(found)[name]
 
 
 def _between(
