@@ -50,9 +50,9 @@ _READ_SIZE: int = 4096
 #: ``tput`` once ``tput`` has ended, to end the reading of its output, where
 #: the end is signalled in that pipe itself.
 _TOKEN_SIZE: int = 16
-#: The longest step, in seconds, of the wait of a reader of a shared pipe
-#: that a selector can wait for, between two looks at whether the parent
-#: has given the read end up.
+#: The longest step, in seconds, of the wait of a reader that a selector
+#: waits for, between two looks at whether the parent has given the read
+#: ends up.
 _POLL_INTERVAL: float = 0.1
 #: Whether the end of the reading is signalled in the output pipe itself.
 #: Windows cannot wait for two pipes at once, so it writes a token there.
@@ -373,6 +373,11 @@ class _PipeReader:
     def select(self, control: int) -> None:
         """Read the output pipe until its end or the signal on ``control``.
 
+        The wait takes steps of ``_POLL_INTERVAL`` seconds at most, and
+        the thread stops once the parent has given it up, also when no
+        signal arrives because a process holds copies of both write ends
+        (PR85-R12-PIPE-FORK).
+
         Args:
             control: The read end of the control pipe.
         """
@@ -382,13 +387,17 @@ class _PipeReader:
         with selectors.DefaultSelector() as selector:
             selector.register(self.descriptor, selectors.EVENT_READ)
             selector.register(control, selectors.EVENT_READ)
-            while True:
-                ready: set[int] = {key.fd for key, _ in selector.select()}
+            while not self.abandoned:
+                ready: set[int] = {
+                    key.fd for key, _ in selector.select(_POLL_INTERVAL)
+                }
                 if control in ready:
                     self.drain()
                     return
-                if self.read_available():
+                if self.descriptor in ready and self.read_available():
                     return
+
+            self.cut_short = True
 
     def read_shared(self) -> None:
         """Read a pipe that carries the token, up to it or the end.
@@ -545,7 +554,8 @@ class _PipeReader:
     def signal(self, writer: int) -> None:
         """Tell the thread that the child has ended.
 
-        The control pipe is closed, which never waits. The token is
+        A byte is written on the control pipe, which is closed then,
+        neither of which waits. The token is
         written by a thread of its own on a copy of ``writer``, and waited
         for until the deadline, so a pipe that does not take it cannot
         hold the parent.
@@ -581,10 +591,22 @@ class _PipeReader:
         writing.join(timeout=max(self.deadline - time.monotonic(), 0))
 
     def close_control_writer(self) -> None:
-        """Close the write end of the control pipe, once."""
+        """Write a byte on the control pipe and close its write end, once.
+
+        The byte is the signal, as a process that the child forked
+        without ``exec`` can hold a copy of the write end, which keeps the
+        control pipe from its end (PR85-R12-PIPE-FORK). One byte fits in
+        the empty pipe, so the write does not wait. When it fails, the
+        closing is still the signal, and the thread stops once the parent
+        gives it up.
+        """
         if not self.signalled and self.control is not None:
             self.signalled = True
-            os.close(self.control[1])
+            try:
+                with contextlib.suppress(OSError):
+                    os.write(self.control[1], b'\0')
+            finally:
+                os.close(self.control[1])
 
     def close(self) -> None:
         """Close the read ends of the output and the control pipe."""
