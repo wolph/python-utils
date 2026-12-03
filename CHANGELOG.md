@@ -299,9 +299,16 @@
   written as the label shows, an int with more than 4300 digits is
   `<int of N bits>` even when `sys.set_int_max_str_digits(0)` lifted the
   limit, and once the 200 characters are used up nothing more is read
-  (PR85-R9-LABEL-BUDGET). The type of a name or a level is checked by its real
-  class, so an object whose `__class__` attribute claims `str` or `int`
-  is rejected like any other object of its class. A plain `ImportError`
+  (PR85-R9-LABEL-BUDGET). The same holds for the name of a class, of its
+  module, of a `datetime` or `bytearray` subclass, of an attached
+  `tzinfo` class and of a `datetime.timezone`, which are cut to the room
+  that is left, and a `Decimal` whose digits may not fit in the label is
+  `<Decimal object>`. The fields of a `datetime` value are copied as
+  plain ints, so the `__bool__` of a fold that PyPy stores as an int
+  subclass is never called (PR4-R9-ERROR-05). The type of a name or a
+  level is checked by its real class, so an object whose `__class__`
+  attribute claims `str` or `int` is rejected like any other object of
+  its class. A plain `ImportError`
   of a multi-dot `import_global` name is raised again as
   `ModuleNotFoundError` with the stored message of the error, never its
   own `__str__`. Whether it is plain is decided by its type, so an

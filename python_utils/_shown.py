@@ -17,7 +17,9 @@ them, never through an attribute lookup on the value:
   written, with the quotes that the whole value gets.
 - ``decimal.Decimal`` through ``Decimal.__str__`` as ``Decimal('...')``.
   Where that method is written in Python, as on PyPy, only an instance of
-  ``Decimal`` itself is shown that way.
+  ``Decimal`` itself is shown that way. A ``Decimal`` whose digits may not
+  fit in a label is shown by its type, which its size tells before any
+  digit is written.
 - ``fractions.Fraction`` from its stored numerator and denominator, as
   ``Fraction(n, d)``.
 - ``datetime.date``, ``datetime.time``, ``datetime.datetime`` and
@@ -36,6 +38,10 @@ them, never through an attribute lookup on the value:
 - Anything else, and any of the above whose rule fails, as
   ``<QualifiedName object>``, with the qualified name of its type read
   through the descriptor of ``type``, and ``<object>`` when even that fails.
+
+Every part of a label whose length the caller decides, such as the name of
+a class, of its module or of a ``datetime.timezone``, is read only as far
+as the label has room for it, and gets ``...`` where it is cut.
 
 No module is imported to show a value: a class of a module that was never
 loaded has no instances to show.
@@ -71,6 +77,10 @@ _Writer = collections.abc.Callable[[typing.Any], str]
 #: The smallest int with more digits than the default limit of
 #: ``sys.get_int_max_str_digits()`` allows, 4300.
 _TOO_MANY_DIGITS: int = 10**4300
+
+#: The digits that a ``Decimal`` of the module written in C holds in the
+#: object itself: four words of 19 digits.
+_INLINE_DECIMAL_DIGITS: int = 4 * 19
 
 #: The quotes of each text type whose presence decides how ``repr`` quotes
 #: the whole text.
@@ -121,27 +131,54 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     return typing.cast(type, found) if issubclass(type(found), type) else None
 
 
-def _type_text(kind: type, descriptor: typing.Any) -> str:
+def _cut(text: str, limit: int) -> str:
+    """Return the start of ``text`` that a label has room for.
+
+    Only the first ``limit + 1`` characters are copied, through the
+    methods of ``str`` itself, so a long text is never copied in full and
+    no method of a ``str`` subclass runs (PR4-R9-ERROR-05).
+
+    Args:
+        text: A ``str``, possibly of a subclass.
+        limit: The characters that are left for it.
+
+    Returns:
+        A plain ``str``: ``text``, or its first ``limit`` characters and
+        ``...`` when it is longer.
+    """
+    # `str.__getitem__` copies the stored text, where `str.__str__` calls
+    # the `__len__` of a `str` subclass on PyPy (PR4-R9-ERROR-04).
+    start: str = str.__getitem__(text, slice(0, limit + 1))
+    if str.__len__(start) > limit:
+        return str.__getitem__(start, slice(0, limit)) + _MORE
+
+    return start
+
+
+def _type_text(
+    kind: type, descriptor: typing.Any, limit: int = _MAX_LENGTH
+) -> str:
     """Return a name of ``kind`` through a descriptor of ``type``.
 
     Args:
         kind: A class.
         descriptor: ``type.__dict__['__name__']`` or the one for
             ``__qualname__``.
+        limit: The characters that are left for the name.
 
     Returns:
-        The name as a plain ``str``, also when it is a ``str`` subclass.
+        The name, cut as ``_cut`` does, as a plain ``str``, also when it is
+        a ``str`` subclass.
     """
-    # `str.__add__` copies the stored text, where `str.__str__` calls the
-    # `__len__` of a `str` subclass on PyPy (PR4-R9-ERROR-04).
-    return str.__add__(descriptor.__get__(kind), '')
+    return _cut(descriptor.__get__(kind), limit)
 
 
-def type_label(value: object) -> str:
+def type_label(value: object, limit: int = _MAX_LENGTH) -> str:
     """Return the label of ``value`` by its type alone.
 
     Args:
         value: Any value.
+        limit: The characters that are left for the qualified name.
 
     Returns:
         ``<QualifiedName object>``, or ``<object>`` when the qualified name
@@ -151,7 +188,7 @@ def type_label(value: object) -> str:
     '<int object>'
     """
     try:
-        return f'<{_type_text(type(value), _TYPE_QUALNAME)} object>'
+        return f'<{_type_text(type(value), _TYPE_QUALNAME, limit)} object>'
     except Exception:
         return '<object>'
 
@@ -163,8 +200,8 @@ def type_name(value: object) -> str:
         value: Any value.
 
     Returns:
-        The ``__name__`` of the type, read without asking its metaclass,
-        or ``object`` when it cannot be read.
+        The ``__name__`` of the type, read without asking its metaclass
+        and cut after 200 characters, or ``object`` when it cannot be read.
 
     >>> type_name(5.0)
     'float'
@@ -254,36 +291,64 @@ def _text(base: type, write: _Writer, value: object, limit: int) -> str:
         ``limit`` characters and is longer.
     """
     start: object = _start(base, value, limit)
-    text: str = write(start)
-    if start is not value and base is bytearray:
-        # The copy is a `bytearray`, and the `repr` of a subclass starts
-        # with the name of the subclass instead.
-        name: str = str.__add__(_TYPE_NAME.__get__(type(value)), '')
-        text = name + text[len('bytearray') :]
+    if base is not bytearray or type(value) is bytearray:
+        return write(start)
 
-    return text
+    # The `repr` of a subclass starts with the whole name of the subclass,
+    # so a copy of `bytearray` itself is written and the name is cut
+    # first (PR4-R9-ERROR-05).
+    if start is value:
+        start = bytearray.__dict__['__getitem__'](value, slice(None))
+    name: str = _type_text(type(value), _TYPE_NAME, limit)
+    return name + write(start)[len('bytearray') :]
 
 
-def _class_text(value: type) -> str:
+def _class_text(value: type, limit: int) -> str:
     """Return ``<class 'module.name'>`` for a class.
 
     Args:
         value: A class.
+        limit: The characters that are left for the label.
 
     Returns:
         The text that ``type.__repr__`` gives, built from the stored module
-        and qualified name.
+        and qualified name, each cut as ``_cut`` does.
     """
-    qualname: str = _type_text(value, _TYPE_QUALNAME)
+    qualname: str = _type_text(value, _TYPE_QUALNAME, limit)
     module: object = _TYPE_MODULE.__get__(value)
     # The type decides, as `isinstance` would run a `__class__` property
     # of the stored object (PR85-R9-ERROR-HOOK).
     if issubclass(type(module), str):
-        text: str = str.__add__(typing.cast(str, module), '')
+        text: str = _cut(typing.cast(str, module), limit)
         if text != 'builtins':
             qualname = f'{text}.{qualname}'
 
     return f"<class '{qualname}'>"
+
+
+def _native_decimal_digits(
+    value: object, kind: type, decimal_class: type
+) -> int:
+    """Return the most digits that a native ``Decimal`` can hold.
+
+    ``Decimal.__sizeof__`` of the module written in C counts the words of
+    the coefficient that do not fit in the object itself, and a word holds
+    19 digits in 8 bytes, or 9 in 4. Nothing is written for it.
+
+    Args:
+        value: A ``Decimal``, possibly of a subclass.
+        kind: The type of ``value``.
+        decimal_class: ``decimal.Decimal``.
+
+    Returns:
+        An upper bound of the number of digits.
+    """
+    size: int = decimal_class.__dict__['__sizeof__'](value)
+    extra: int = size - type.__dict__['__basicsize__'].__get__(kind)
+    if extra <= 0:
+        return _INLINE_DECIMAL_DIGITS
+
+    return (extra * 19 + 7) // 8
 
 
 def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
@@ -299,16 +364,26 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
 
     Raises:
         TypeError: When ``Decimal.__str__`` is written in Python and
-            ``value`` is of a subclass, which could intercept it.
+            ``value`` is of a subclass, which could intercept it, or when
+            the digits of ``value`` may not fit in a label. A ``Decimal``
+            cannot be written in part, and its whole text could be far
+            longer than the label (PR4-R9-ERROR-05).
     """
     write: typing.Any = decimal_class.__dict__['__str__']
     if not issubclass(type(write), types.FunctionType):
+        if _native_decimal_digits(value, kind, decimal_class) > _MAX_LENGTH:
+            raise TypeError('a Decimal with more digits than a label')
+
         return f"Decimal('{write(value)}')"
 
     # The Python implementation reads the context for its letter case.
     # A fresh context is the one of the library, not one of the caller.
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
+
+    digits: str = decimal_class.__dict__['_int'].__get__(value)
+    if str.__len__(digits) > _MAX_LENGTH:
+        raise TypeError('a Decimal with more digits than a label')
 
     context_class: type = typing.cast(
         type, _loaded_class('decimal', 'Context')
@@ -373,6 +448,32 @@ def _datetime_field(base: type, value: object, name: str) -> object:
     return _datetime_descriptor(base, name).__get__(value, base)
 
 
+def _datetime_number(base: type, value: object, name: str) -> int:
+    """Read a numeric field of a ``datetime`` value as a plain int.
+
+    The module written in Python, as on PyPy, stores an int subclass as
+    the ``fold`` unchanged, whose ``__bool__`` and ``__eq__`` are hooks of
+    the caller. The copy through ``int.__add__`` runs none of them
+    (PR4-R9-ERROR-05).
+
+    Args:
+        base: The ``datetime`` class that ``value`` derives from.
+        value: The instance.
+        name: The name of the field, such as ``fold``.
+
+    Returns:
+        The stored number.
+
+    Raises:
+        TypeError: When the field is not an int.
+    """
+    field: object = _datetime_field(base, value, name)
+    if not issubclass(type(field), int):
+        raise TypeError(f'the {name} of a datetime value is not an int')
+
+    return int.__add__(typing.cast(int, field), 0)
+
+
 def _numbers(values: list[object]) -> str:
     """Return the ints of a ``datetime`` repr, separated by commas.
 
@@ -386,11 +487,13 @@ def _numbers(values: list[object]) -> str:
     return ', '.join(_int_text(typing.cast(int, item)) for item in values)
 
 
-def _tzinfo_text(tzinfo: object) -> str:
+def _tzinfo_text(tzinfo: object, limit: int) -> str:
     """Return the text of an attached ``tzinfo``, without asking it.
 
     Args:
         tzinfo: The ``tzinfo`` of a ``time`` or a ``datetime``.
+        limit: The characters that are left for the label, which bounds
+            the name of a type or of a timezone.
 
     Returns:
         ``datetime.timezone.utc``, ``datetime.timezone(offset[, name])``
@@ -399,7 +502,7 @@ def _tzinfo_text(tzinfo: object) -> str:
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
     if type(tzinfo) is not timezone_class:
-        return type_label(tzinfo)
+        return type_label(tzinfo, limit)
     if tzinfo is typing.cast(type, timezone_class).__dict__['utc']:
         return 'datetime.timezone.utc'
 
@@ -408,16 +511,19 @@ def _tzinfo_text(tzinfo: object) -> str:
     exact: type = typing.cast(type, timezone_class)
     stored: tuple[object, ...] = exact.__dict__['__getinitargs__'](tzinfo)
     offset: object = stored[0]
-    texts: list[str] = [type_label(offset)]
+    texts: list[str] = [type_label(offset, limit)]
     if type(offset) is _loaded_class('datetime', 'timedelta'):
-        texts[0] = typing.cast(str, _datetime_text(offset, type(offset)))
+        texts[0] = typing.cast(
+            str, _datetime_text(offset, type(offset), limit)
+        )
 
-    texts += [str.__repr__(typing.cast(str, name)) for name in stored[1:]]
+    # Only the start of a long name is written (PR4-R9-ERROR-05).
+    texts += [_text(str, str.__repr__, name, limit) for name in stored[1:]]
     return f'datetime.timezone({", ".join(texts)})'
 
 
 def _time_fields(
-    base: type, value: object, fold_first: bool
+    base: type, value: object, fold_first: bool, limit: int
 ) -> tuple[list[object], str]:
     """Return the shown time fields and the keywords of a time or datetime.
 
@@ -427,17 +533,18 @@ def _time_fields(
         fold_first: Whether ``fold`` comes before ``tzinfo``, as in the
             ``repr`` of a ``datetime`` of the module written in C. Its
             ``time`` and the module written in Python put it after.
+        limit: The characters that are left for the label.
 
     Returns:
         The hour and minute, with the second when it or the microsecond
         is not 0 and the microsecond when it is not 0, and the text of the
         ``tzinfo`` and ``fold`` keywords where they apply.
     """
-    second: object = _datetime_field(base, value, 'second')
-    microsecond: object = _datetime_field(base, value, 'microsecond')
+    second: int = _datetime_number(base, value, 'second')
+    microsecond: int = _datetime_number(base, value, 'microsecond')
     fields: list[object] = [
-        _datetime_field(base, value, 'hour'),
-        _datetime_field(base, value, 'minute'),
+        _datetime_number(base, value, 'hour'),
+        _datetime_number(base, value, 'minute'),
     ]
     if microsecond:
         fields += [second, microsecond]
@@ -447,8 +554,8 @@ def _time_fields(
     keywords: list[str] = []
     tzinfo: object = _datetime_field(base, value, 'tzinfo')
     if tzinfo is not None:
-        keywords.append(f', tzinfo={_tzinfo_text(tzinfo)}')
-    if _datetime_field(base, value, 'fold'):
+        keywords.append(f', tzinfo={_tzinfo_text(tzinfo, limit)}')
+    if _datetime_number(base, value, 'fold'):
         keywords.insert(0 if fold_first else len(keywords), ', fold=1')
 
     return fields, ''.join(keywords)
@@ -467,19 +574,21 @@ def _timedelta_arguments(base: type, value: object) -> str:
     """
     arguments: list[str] = []
     for name in ('days', 'seconds', 'microseconds'):
-        amount: object = _datetime_field(base, value, name)
+        amount: int = _datetime_number(base, value, name)
         if amount:
             arguments.append(f'{name}={_numbers([amount])}')
 
     return ', '.join(arguments) or '0'
 
 
-def _datetime_text(value: object, kind: type) -> str | None:
+def _datetime_text(value: object, kind: type, limit: int) -> str | None:
     """Return the text of a ``datetime`` value as the builtin ``repr`` has it.
 
     Args:
         value: Any value.
         kind: The type of ``value``.
+        limit: The characters that are left for the label, which bounds
+            the name of a subclass and of an attached ``tzinfo``.
 
     Returns:
         The text, or ``None`` when ``value`` is not a ``date``, ``time``,
@@ -509,7 +618,9 @@ def _datetime_text(value: object, kind: type) -> str | None:
         raise TypeError('a datetime subclass can intercept its fields')
 
     prefix: str = (
-        f'datetime.{name}' if kind is base else _type_text(kind, _TYPE_NAME)
+        f'datetime.{name}'
+        if kind is base
+        else _type_text(kind, _TYPE_NAME, limit)
     )
     if name == 'timedelta':
         return f'{prefix}({_timedelta_arguments(base, value)})'
@@ -518,12 +629,12 @@ def _datetime_text(value: object, kind: type) -> str | None:
     keywords: str = ''
     if name != 'time':
         fields = [
-            _datetime_field(base, value, field)
+            _datetime_number(base, value, field)
             for field in ('year', 'month', 'day')
         ]
     if name != 'date':
         time_fields, keywords = _time_fields(
-            base, value, native and name == 'datetime'
+            base, value, native and name == 'datetime', limit
         )
         fields += time_fields
 
@@ -586,7 +697,7 @@ class _Labeller:
 
             return self.take(self.scalar(value, left))
         except Exception:
-            return self.take(type_label(value))
+            return self.take(type_label(value, left))
 
     def scalar(self, value: object, limit: int) -> str:
         """Return the label of a value that is not a container.
@@ -610,7 +721,7 @@ class _Labeller:
                 return write(value)
 
         if _is_subclass(kind, type):
-            return _class_text(typing.cast(type, value))
+            return _class_text(typing.cast(type, value), limit)
 
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
         if _is_subclass(kind, decimal_class):
@@ -620,11 +731,11 @@ class _Labeller:
         if _is_subclass(kind, fraction_class):
             return _fraction_text(value, typing.cast(type, fraction_class))
 
-        text: str | None = _datetime_text(value, kind)
+        text: str | None = _datetime_text(value, kind, limit)
         if text is not None:
             return text
 
-        return type_label(value)
+        return type_label(value, limit)
 
     def container(self, value: object, depth: int) -> str | None:
         """Return the label of a list, tuple or dict, item by item.
