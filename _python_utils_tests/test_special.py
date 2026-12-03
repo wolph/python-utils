@@ -1460,9 +1460,10 @@ def test_date_labels_read_the_datetime_modules_without_hooks(
 
     A module ``__getattr__`` runs for a name its namespace lacks. The
     classes of ``_datetime``, or of ``datetime`` where there is no C
-    module, as on PyPy, are read from the namespace, and a missing one
-    leaves them unverified, so the hook does not run while an error
-    message is built and the value is shown by its type (TIME-R26-04).
+    module, as on PyPy, are read from the namespace, so the hook does not
+    run while an error message is built (TIME-R26-04). A missing class
+    leaves the others verified, so a genuine date and a zero timedelta
+    keep their labels (TIME-R27-02).
     """
     calls: list[str] = []
     module: types.Any = sys.modules.get('_datetime', datetime)
@@ -1480,11 +1481,15 @@ def test_date_labels_read_the_datetime_modules_without_hooks(
     with pytest.raises(TypeError) as raised:
         python_utils.delta_to_seconds(day)
     listed: str = _special.describe([day, 'a' * 300])
+    with pytest.raises(ValueError) as zero:
+        python_utils.format_time(1, datetime.timedelta(0))
 
-    label: str = _special.type_label(day)
     assert calls == []
-    assert label in str(raised.value)
-    assert listed.startswith(f'[{label}, ')
+    assert str(raised.value).endswith('datetime.date(2000, 1, 2)')
+    assert listed.startswith('[datetime.date(2000, 1, 2), ')
+    assert str(zero.value) == (
+        'precision must be positive, not datetime.timedelta(0)'
+    )
 
 
 def test_stored_wall_clock_needs_the_date_classes(

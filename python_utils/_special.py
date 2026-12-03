@@ -295,7 +295,7 @@ _BUILTIN_REPRS: tuple[tuple[type, typing.Any], ...] = (
 
 
 #: ``date``, ``time``, ``datetime`` and ``timedelta``, in that order.
-_DateClasses = tuple[type, type, type, type]
+_DateClasses = tuple[type | None, type | None, type | None, type | None]
 
 
 def _field(cls: typing.Any, name: str, value: typing.Any) -> typing.Any:
@@ -454,10 +454,10 @@ def stored_wall_clock(value: typing.Any) -> typing.Any:
     >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
     datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
     """
-    classes: _DateClasses | None = date_classes('datetime')
-    if classes is None:
+    datetime: type | None = date_classes('datetime')[2]
+    if datetime is None:
         raise TypeError('the datetime module holds no date classes')
-    return wall_clock_reader(classes[2])(value)
+    return wall_clock_reader(datetime)(value)
 
 
 def wall_clock_reader(
@@ -494,24 +494,22 @@ def _date_text(value: typing.Any) -> str | None:
     written that way, because no hook of a subclass can run for it, and a
     subclass is shown by its type. None for a value of any other type.
     """
-    classes: _DateClasses | None = date_classes('datetime')
-    if classes is None:
-        return None
+    classes: _DateClasses = date_classes('datetime')
     date, time, datetime, timedelta = classes
-    if not _is(value, (date, time, timedelta)):
+    if not _of_any(value, (date, time, timedelta)):
         return None
     label: _DateLabel | None = date_label(value, classes)
     if label is None:
         return type_label(value)
-    if _is(value, timedelta):
+    if _of(value, timedelta):
         return _timedelta_text(value, classes)
     numbers: list[str] = []
     fields: typing.Any = None
-    if _is(value, time):
+    if _of(value, time):
         fields = time
     else:
         numbers = _numbers(value, date, _DATE_NAMES)
-        if _is(value, datetime):
+        if _of(value, datetime):
             fields = datetime
     if fields is None:
         return f'{_class_name(value, classes)}({", ".join(numbers)})'
@@ -717,8 +715,8 @@ def _measure(value: typing.Any) -> int:
 
 def _date_measure(value: typing.Any) -> int | None:
     """Return the length ``_date_length`` gives, None for no date or time."""
-    classes: _DateClasses | None = date_classes('datetime')
-    if classes is None or not _is(value, (classes[0], classes[1], classes[3])):
+    classes: _DateClasses = date_classes('datetime')
+    if not _of_any(value, (classes[0], classes[1], classes[3])):
         return None
     return _date_length(value, classes)
 
@@ -741,9 +739,9 @@ def _date_length(value: typing.Any, classes: _DateClasses) -> int:
         return _qualname_length(value)
     length: int = 0 if is_one_of(value, classes) else _qualname_length(value)
     fields: typing.Any = None
-    if _is(value, time):
+    if _of(value, time):
         fields = time
-    elif _is(value, datetime):
+    elif _of(value, datetime):
         fields = datetime
     if fields is None:
         return length
@@ -769,7 +767,7 @@ def _zone_length(tzinfo: typing.Any, label: '_DateLabel') -> int:
     return length + sum(str.__len__(name) for name in stored[1:])
 
 
-def date_classes(module_name: str) -> _DateClasses | None:
+def date_classes(module_name: str) -> _DateClasses:
     """Return ``date``, ``time``, ``datetime`` and ``timedelta`` of a module.
 
     These are the classes that ``repr`` writes by module. Each is the class
@@ -779,8 +777,10 @@ def date_classes(module_name: str) -> _DateClasses | None:
     ``datetime.date`` and ``datetime.datetime``, is passed over, and an
     instance of the replacement counts as one of a subclass
     (TIME-R13-FG-03). The classes are read from the namespace of the
-    module, as ``field_class`` reads them, so no hook of the module runs,
-    and None where one of them is missing (TIME-R26-04).
+    module, as ``field_class`` reads them, so no hook of the module runs
+    (TIME-R26-04). Each is None where it is missing, and the others are
+    kept, so a label that reads none of the missing ones keeps its text
+    (TIME-R27-02).
 
     >>> import datetime
     >>> date_classes('datetime') == (
@@ -791,12 +791,9 @@ def date_classes(module_name: str) -> _DateClasses | None:
     ... )
     True
     """
-    classes: list[type | None] = [
+    date, time, datetime, timedelta = [
         field_class(module_name, name, field) for name, field in _CLASS_FIELDS
     ]
-    if any(cls is None for cls in classes):
-        return None
-    date, time, datetime, timedelta = typing.cast(list[type], classes)
     return date, time, datetime, timedelta
 
 
@@ -843,15 +840,29 @@ def date_label(value: typing.Any, classes: _DateClasses) -> _DateLabel | None:
 
 
 def _read_classes(value: typing.Any, classes: _DateClasses) -> tuple[int, ...]:
-    """Return the indexes of the date classes whose fields a label reads."""
+    """Return the indexes of the date classes whose fields a label reads.
+
+    A date needs ``datetime`` as well where that class is missing, since
+    the value could be a datetime that would be written as a date.
+    """
     _, time, datetime, timedelta = classes
-    if _is(value, timedelta):
+    if _of(value, timedelta):
         return (3,)
-    if _is(value, time):
+    if _of(value, time):
         return (1,)
-    if _is(value, datetime):
+    if datetime is None or _of(value, datetime):
         return (0, 2)
     return (0,)
+
+
+def _of(value: typing.Any, cls: type | None) -> bool:
+    """Tell whether a value is of a class that was resolved, by its type."""
+    return cls is not None and _is(value, cls)
+
+
+def _of_any(value: typing.Any, classes: tuple[type | None, ...]) -> bool:
+    """Tell whether a value is of one of the classes that were resolved."""
+    return any(_of(value, cls) for cls in classes)
 
 
 def _writes_offset(offset: object, label: _DateLabel) -> bool:
@@ -880,28 +891,26 @@ def label_kinds(classes: _DateClasses) -> tuple[str | None, ...]:
     replaces part of the fields, or defines them all, is neither. Each
     class is verified on its own (TIME-R26-03).
     """
-    # Read from the namespace of the C module, and none where it is not
-    # loaded or misses one (TIME-R26-04).
-    c_classes: tuple[type, ...] = date_classes('_datetime') or ()
+    # Read from the namespace of the C module, each None where it is not
+    # loaded or misses the class (TIME-R26-04, TIME-R27-02).
+    c_classes: _DateClasses = date_classes('_datetime')
     return tuple(
-        _class_kind(
-            cls, index, c_classes[index] if c_classes else None, c_classes
-        )
-        for index, cls in enumerate(classes)
+        _class_kind(cls, index, c_classes) for index, cls in enumerate(classes)
     )
 
 
 def _class_kind(
-    cls: type,
-    index: int,
-    c_cls: type | None,
-    c_classes: tuple[type, ...],
+    cls: type | None, index: int, c_classes: _DateClasses
 ) -> str | None:
     """Return what one date class is verified as, as ``label_kinds`` tells.
 
     ``index`` is the place of the class in ``date``, ``time``,
-    ``datetime`` and ``timedelta``.
+    ``datetime`` and ``timedelta``, and ``c_classes`` are those of the C
+    module, each None where it is missing. A missing class is None.
     """
+    if cls is None:
+        return None
+    c_cls: type | None = c_classes[index]
     namespace: typing.Any = _read_namespace(cls)
     descriptors: list[object] = [
         namespace.get(name) for name in _OWN_FIELDS[index]
@@ -909,7 +918,7 @@ def _class_kind(
     if cls is c_cls:
         native: bool = all(_c_field_of(field, cls) for field in descriptors)
         return 'c' if native else None
-    if any(has_base(cls, known) for known in c_classes):
+    if any(known is not None and has_base(cls, known) for known in c_classes):
         return None
     pure: bool = all(type(field) is property for field in descriptors)
     return 'pure' if pure and _pure_stdlib_class(cls, index) else None
@@ -1004,7 +1013,7 @@ def field_class(module_name: str, name: str, field: str) -> type | None:
     )
 
 
-def is_one_of(value: object, classes: tuple[type, ...]) -> bool:
+def is_one_of(value: object, classes: tuple[type | None, ...]) -> bool:
     """Tell whether the type of a value is one of ``classes``, by identity.
 
     ``type(value) in classes`` compares the classes with ``==``, which the
