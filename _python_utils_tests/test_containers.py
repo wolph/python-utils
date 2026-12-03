@@ -4401,6 +4401,169 @@ def test_lazy_casted_dict_iterators_keep_no_cast_value(
     assert found == (outcome, {'a': 1, 'b': 2, 'x': 10})
 
 
+class ReadingMixin(dict[typing.Any, typing.Any]):
+    """A dict base whose reads mark what they return."""
+
+    def __getitem__(self, key: typing.Any) -> typing.Any:
+        """Read the stored value and mark it."""
+        return ('mixin', super().__getitem__(key))
+
+    def __contains__(self, key: object) -> bool:
+        """Answer the opposite of `dict`."""
+        return not super().__contains__(key)
+
+    def get(
+        self, key: typing.Any, default: typing.Any = None, /
+    ) -> typing.Any:
+        """Read the stored value or the default and mark it."""
+        return ('mixin', super().get(key, default))
+
+
+def mark_read(self: object, value: object) -> object:
+    """Mark a value instead of casting it."""
+    return ('switched', value)
+
+
+#: A layout-compatible subclass with a read hook and a reading base. It is
+#: made with `type`, because its bases type `items` and `values` apart.
+SwitchedLazyCastedDict: type = type(
+    'SwitchedLazyCastedDict',
+    (containers.LazyCastedDict, ReadingMixin),
+    {'_cast_read_value': mark_read},
+)
+
+
+def switch_class(
+    values: containers.LazyCastedDict[typing.Any, typing.Any],
+) -> None:
+    """Make a dictionary a `SwitchedLazyCastedDict`."""
+    values.__class__ = SwitchedLazyCastedDict
+
+
+class SwitchingKey:
+    """A key equal to ``'k'`` whose hash switches the class of a dictionary."""
+
+    def __init__(
+        self, target: containers.LazyCastedDict[typing.Any, typing.Any]
+    ) -> None:
+        """Remember the dictionary to switch."""
+        self.target: containers.LazyCastedDict[typing.Any, typing.Any] = target
+
+    def __hash__(self) -> int:
+        """Switch the class and hash as ``'k'``."""
+        switch_class(self.target)
+        return hash('k')
+
+    def __eq__(self, other: object) -> bool:
+        """Equal ``'k'``."""
+        return other == 'k'
+
+
+def lookup_after_a_switch(
+    klass: LazyClass, switch: str, lookup: str
+) -> object:
+    """Look ``'k'`` up while a key cast or a key hash switches the class."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, str, {'k': 1}
+    )
+    key: object = 'k'
+    if switch == 'cast':
+
+        def cast(key: object) -> object:
+            switch_class(values)
+            return key
+
+        klass.__init__(values, cast, str)
+    else:
+        key = SwitchingKey(values)
+
+    reads: dict[str, collections.abc.Callable[[], object]] = {
+        'index': lambda: values[key],
+        'in': lambda: key in values,
+        'get': lambda: values.get(key),
+    }
+    return read_outcome(reads[lookup])
+
+
+@pytest.mark.parametrize(
+    ('switch', 'lookup', 'outcome'),
+    [
+        ('cast', 'index', ('value', ('switched', ('mixin', 1)))),
+        ('cast', 'in', ('value', False)),
+        ('cast', 'get', ('value', ('switched', ('mixin', 1)))),
+        ('hash', 'index', ('value', '1')),
+        ('hash', 'in', ('value', True)),
+        ('hash', 'get', ('value', ('switched', 1))),
+    ],
+)
+def test_lazy_casted_dict_lookups_follow_a_class_switch(
+    switch: str, lookup: str, outcome: object
+) -> None:
+    """Dispatch on the class a callback leaves, as a subclass does."""
+    # A subclass resolves `super()` and `_cast_read_value` where the
+    # general path reaches them, so a key cast or a key hash that assigns
+    # `__class__` decides which methods finish the read. The class itself
+    # checked its type only on entry and finished the read inline
+    # (CONT-G11-03). `[k]` binds `_cast_read_value` before the lookup, so
+    # a switch in the hash leaves it inline, while `get` reads it after.
+    expected: object = lookup_after_a_switch(
+        PlainLazyCastedDict, switch, lookup
+    )
+    found: object = lookup_after_a_switch(
+        containers.LazyCastedDict, switch, lookup
+    )
+
+    assert found == expected
+    assert found == outcome
+
+
+def iterate_after_a_switch(
+    klass: LazyClass, view: str, switch: str
+) -> list[object]:
+    """Iterate while the consumer or the value cast switches the class."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, str, {'a': 1, 'b': 2}
+    )
+    if switch == 'cast':
+
+        def cast(stored: object) -> str:
+            switch_class(values)
+            return str(stored)
+
+        klass.__init__(values, None, cast)
+
+    reads: collections.abc.Iterator[object] = getattr(values, view)()
+    first: object = next(reads)
+    switch_class(values)
+    return [first, *reads]
+
+
+@pytest.mark.parametrize(
+    ('view', 'reads'),
+    [
+        ('items', [('a', '1'), ('b', ('switched', 2))]),
+        ('values', ['1', ('switched', 2)]),
+    ],
+)
+@pytest.mark.parametrize('switch', ['consumer', 'cast'])
+def test_lazy_casted_dict_iterators_follow_a_class_switch(
+    view: str, reads: list[object], switch: str
+) -> None:
+    """Read each later item through the class it has by then."""
+    # The general path resolves `_cast_read_value` per item. The class
+    # itself decided once, on the first advance, and cast every later
+    # item inline (CONT-G11-03).
+    expected: list[object] = iterate_after_a_switch(
+        PlainLazyCastedDict, view, switch
+    )
+    found: list[object] = iterate_after_a_switch(
+        containers.LazyCastedDict, view, switch
+    )
+
+    assert found == expected
+    assert found == reads
+
+
 def create_dict(slotted: typing.Any) -> typing.Any:
     """Create a casted dict of the given class with one item."""
     return slotted(int, int, {'1': '2'})
