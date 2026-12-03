@@ -204,25 +204,24 @@
   `ValueError` when the list reads the policy.
 - Keep the membership of a `UniqueList` in sync when a sort key changes the
   list. With `l = UniqueList(3, 1, 2)` and a key function that calls
-  `l.append(99)`, `l.sort(key=f)` raises `ValueError` and restores
-  `[1, 2, 3]`, as a `list` does. In 4.2.2 `99 in l` stayed `True` afterwards
-  and `l.append(99)` was ignored. A sort ends with the items it started
-  with, so `sort` now puts the membership of that moment back when it ends:
-  `99 in l` is `False` and the value can be appended. A key function that
-  calls `l.clear()` left a list of three items that reported none of them
-  as a member, and they now stay members. A copy of the membership stands
-  in for it while the list is sorted, and the membership of that moment,
-  which nothing changed, is put back and not built again from the items,
-  so a subclass with its own `__iter__` and items that can no longer be
-  hashed do not change it. An equal object of its own that a key function
-  stored in place of a member does not stay the member, as it did in
-  4.2.2. A key function still sees the membership of before the sort
-  while the list is sorted, as in 4.2.2. A list base after
-  `UniqueList` whose own `sort` changes the items, by appending after the
-  sort for example, leaves other objects in the list. The membership then follows what left and entered the list,
-  compared by identity, so only the items that entered are hashed. When
-  one of them cannot be a member, `sort` puts back the list and the
-  membership of before the sort and raises the error.
+  `l.append(99)`, `l.sort(key=f)` raises `ValueError` and restores `[1, 2, 3]`,
+  as a `list` does. In 4.2.2 `99 in l` stayed `True` afterwards and
+  `l.append(99)` was ignored. A sort ends with the items it started with, so
+  `sort` now puts the membership of that moment back when it ends: `99 in l` is
+  `False` and the value can be appended. A key function that calls `l.clear()`
+  left a list of three items that reported none of them as a member, and they
+  now stay members. A copy of the membership stands in for it while the list is
+  sorted, and the membership of that moment, which nothing changed, is put back
+  and not built again from the items, so a subclass with its own `__iter__` and
+  items that can no longer be hashed do not change it. An equal object of its
+  own that a key function stored in place of a member does not stay the member,
+  as it did in 4.2.2. A key function still sees the membership of before the
+  sort while the list is sorted, as in 4.2.2. A list base after `UniqueList`
+  whose own `sort` changes the items, by appending after the sort for example,
+  leaves other objects in the list. The membership then follows what left and
+  entered the list, compared by identity, so only the items that entered are
+  hashed. When one of them cannot be a member, `sort` puts back the list and
+  the membership of before the sort and raises the error.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
@@ -269,65 +268,62 @@
   stored `[a, r]` in 4.2.2, raised and left `b` a member. It now stores
   `[a, r]` with `a` and `r` as the members.
 - Keep the list and the membership of a `UniqueList` in step when a write
-  fails. Every write of a single item, item assignment, a deletion,
-  `insert`, `append`, `pop` and `remove`, writes the list first and the
-  membership after it, so a list base after `UniqueList` that refuses a
-  write leaves the membership as it was. `insert` added the value to the
-  membership before the list in 4.2.2 and took it out again by hashing it,
-  which could raise, replace the error of the write and leave the value a
-  member that `in` found and a retry refused. `append` added the value to
-  the membership before the list as well and did not take it out when the
-  list refused it, so a list base that refuses `l.append(v)`,
-  `l.extend([v])` or `l += [v]` left `v` a member that was not in the
-  list. An addition, `append`, `insert` and the new value of an item
-  assignment, that cannot enter the membership after the write, because
-  its `__hash__` or an `__eq__` that the set calls for two items of the
-  same hash raises, takes the write back by position, which hashes and
-  compares nothing, and raises that error. With `a` and `b` two items of
-  the same hash and a list base whose `insert` makes the `__eq__` of `a`
-  raise, `l.insert(1, b)` on `UniqueList(a)` stored `b` in 4.2.2 and now
-  raises with `[a]` left. A removal, `pop`, `del` with an index or a slice
-  and `remove`, succeeds whatever the membership does after the write, as
-  in 4.2.2: when taking the items out raises or does not find them, the
-  membership is built again from the items the list keeps, and when that
-  raises as well it stays as it was. The items are hashed before the list
-  is written and taken out with those stored hashes, so a removal calls
-  `__hash__` once per item, as in 4.2.2, and an interruption such as
-  `KeyboardInterrupt` from that `__hash__` leaves the list as it was,
-  where 4.2.2 had removed the items. No `Exception` while the membership
-  follows a removal reaches the caller, and an interruption that is not an
-  `Exception`, such as `KeyboardInterrupt`, is raised once the membership
-  is built from the items the list keeps, because swallowing it would be
-  worse than losing the removed value. An item assignment is one write: the old item leaves the
-  membership first, by the hash it had before the list is written, the
-  list is written next and the new value enters the membership after it.
-  When the old item cannot leave nothing is written, and when the new
-  value cannot enter the old item goes back to its position and to the
-  membership, so the error leaves the list and the membership as they
-  were. With `a`, `b`, `c` and `r` items of one hash and an `__eq__` of
-  `a` that raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)`
-  raised in 4.2.2 with `[a, r, c]` stored and `b` and `r` both members.
-  It now raises with `[a, b, c]` left and the members of before. When `r`
-  has a hash of its own, the assignment now succeeds with `b` no longer a
-  member, where 4.2.2 left `b` behind. Slice assignment builds its new membership before
-  the list is written and installs it after, so a list base after
-  `UniqueList` that reads the membership while it writes sees the
-  membership of before the assignment, for a slice as for a single item.
-  4.2.2 counted the new values of a slice as members before the list held
-  them. A new value that equals the item it replaces, but is another
-  object, now becomes the member that stands for it, for a single item
-  and for a slice. 4.2.2 kept the old item as the member, so after
-  `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to `a` once it
-  had left the list made `b in l` false and let `l.append(b)` store `b`
-  a second time. `remove` searches the stored items once, as
-  `list.remove` does, and deletes the item it finds by its position, so
-  such a list base sees a deletion where 4.2.2 called its `remove`. The error of a comparison is
-  raised as it is, a `StopIteration` included, and a value that is not in
-  the list raises the error of `list.remove`, as in 4.2.2. A list base
-  after `UniqueList` with a `pop` of its own decides which item `pop`
-  removes: it gets the index as it was given, read once, and the item it
-  returns leaves the membership, as in 4.2.2. That item is hashed after
-  the write, because it is not known before.
+  fails. Every write of a single item, item assignment, a deletion, `insert`,
+  `append`, `pop` and `remove`, writes the list first and the membership after
+  it, so a list base after `UniqueList` that refuses a write leaves the
+  membership as it was. `insert` added the value to the membership before the
+  list in 4.2.2 and took it out again by hashing it, which could raise, replace
+  the error of the write and leave the value a member that `in` found and a
+  retry refused. `append` added the value to the membership before the list as
+  well and did not take it out when the list refused it, so a list base that
+  refuses `l.append(v)`, `l.extend([v])` or `l += [v]` left `v` a member that
+  was not in the list. An addition, `append`, `insert` and the new value of an
+  item assignment, that cannot enter the membership after the write, because
+  its `__hash__` or an `__eq__` that the set calls for two items of the same
+  hash raises, takes the write back by position, which hashes and compares
+  nothing, and raises that error. With `a` and `b` two items of the same hash
+  and a list base whose `insert` makes the `__eq__` of `a` raise, `l.insert(1,
+  b)` on `UniqueList(a)` stored `b` in 4.2.2 and now raises with `[a]` left. A
+  removal, `pop`, `del` with an index or a slice and `remove`, succeeds
+  whatever the membership does after the write, as in 4.2.2: when taking the
+  items out raises or does not find them, the membership is built again from
+  the items the list keeps, and when that raises as well it stays as it was.
+  The items are hashed before the list is written and taken out with those
+  stored hashes, so a removal calls `__hash__` once per item, as in 4.2.2, and
+  an interruption such as `KeyboardInterrupt` from that `__hash__` leaves the
+  list as it was, where 4.2.2 had removed the items. No `Exception` while the
+  membership follows a removal reaches the caller, and an interruption that is
+  not an `Exception`, such as `KeyboardInterrupt`, is raised once the
+  membership is built from the items the list keeps, because swallowing it
+  would be worse than losing the removed value. An item assignment is one
+  write: the old item leaves the membership first, by the hash it had before
+  the list is written, the list is written next and the new value enters the
+  membership after it. When the old item cannot leave nothing is written, and
+  when the new value cannot enter the old item goes back to its position and to
+  the membership, so the error leaves the list and the membership as they were.
+  With `a`, `b`, `c` and `r` items of one hash and an `__eq__` of `a` that
+  raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)` raised in
+  4.2.2 with `[a, r, c]` stored and `b` and `r` both members. It now raises
+  with `[a, b, c]` left and the members of before. When `r` has a hash of its
+  own, the assignment now succeeds with `b` no longer a member, where 4.2.2
+  left `b` behind. Slice assignment builds its new membership before the list
+  is written and installs it after, so a list base after `UniqueList` that
+  reads the membership while it writes sees the membership of before the
+  assignment, for a slice as for a single item. 4.2.2 counted the new values of
+  a slice as members before the list held them. A new value that equals the
+  item it replaces, but is another object, now becomes the member that stands
+  for it, for a single item and for a slice. 4.2.2 kept the old item as the
+  member, so after `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to
+  `a` once it had left the list made `b in l` false and let `l.append(b)` store
+  `b` a second time. `remove` searches the stored items once, as `list.remove`
+  does, and deletes the item it finds by its position, so such a list base sees
+  a deletion where 4.2.2 called its `remove`. The error of a comparison is
+  raised as it is, a `StopIteration` included, and a value that is not in the
+  list raises the error of `list.remove`, as in 4.2.2. A list base after
+  `UniqueList` with a `pop` of its own decides which item `pop` removes: it
+  gets the index as it was given, read once, and the item it returns leaves the
+  membership, as in 4.2.2. That item is hashed after the write, because it is
+  not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
