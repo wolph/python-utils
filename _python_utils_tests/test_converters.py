@@ -1075,11 +1075,17 @@ def test_remap_looks_fractions_up_only_for_a_rational(
     first: float = _remap(Fraction(1, 2), 0.0, 1.0, 0.0, 100.0)
     assert first == 50.0
     assert table.lookups == []
+    parts: list[typing.Any] = vars(converters)['_fraction_parts']
+    assert parts[0][0] is Fraction
 
+    # A warm Fraction is known by its type, so its class is not looked for.
+    searched: list[type] = []
+    monkeypatch.setattr(converters, '_fraction_class', searched.append)
     cached: float = _remap(Fraction(1, 4), 0, 1, 0, 100)
     whole: float = converters.remap(5, 0, 10, 0, 100)
     half: float = converters.remap(0.5, 0, 1, 0, 100)
     assert (cached, whole, half) == (25.0, 50, 50.0)
+    assert searched == []
     assert table.lookups == []
 
 
@@ -4126,10 +4132,20 @@ def test_remap_fraction_after_a_reload_of_fractions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Remap the Fractions of both loads after a reload (CVF-R12-01)."""
+    monkeypatch.setattr(converters, '_fraction_parts', [])
+    parts: list[typing.Any] = vars(converters)['_fraction_parts']
     other: typing.Any = _another_fractions()
-    assert _remap(Fraction(1, 2), 0, 1, 0, 100) == 50.0
+    # Each call below fills or replaces the cache, so its result is bound
+    # before it is asserted.
+    original: float = _remap(Fraction(1, 2), 0, 1, 0, 100)
+    assert original == 50.0
+    assert parts[0][0] is Fraction
+
     monkeypatch.setitem(sys.modules, 'fractions', other)
-    assert _remap(other.Fraction(1, 4), 0, 1, 0, 100) == 25.0
+    reloaded: float = _remap(other.Fraction(1, 4), 0, 1, 0, 100)
+    assert reloaded == 25.0
+    assert parts[0][0] is other.Fraction
+
     assert _remap(Fraction(10**400), 0, 10**400, 0, 100) == 100.0
     assert _remap(Fraction(3, 4), other.Fraction(1, 2), 1, 0, 100) == 50.0
     assert _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1) == 1.0
