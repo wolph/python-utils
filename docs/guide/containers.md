@@ -109,31 +109,32 @@ strict = containers.UniqueList(1, 2, 3, on_duplicate='raise')
 strict.append(2)        # ValueError: Duplicate value: 2
 ```
 
-A write of a single item changes the list first and the internal `set` after
-it. When `insert`, `append` or `extend` cannot add the value to the `set`,
-because its `__hash__` or an `__eq__` called for two items of the same hash
-raises, the write of the list is taken back by position and the error is
-raised. An item assignment changes the `set` before the list: the new value
-enters it and the old item leaves it, each in one step, so when either step
-raises, nothing is written, the new value leaves again and the first error is
-raised. When the new value cannot leave either and the `set` cannot be built
-from the items, the list is unchanged but the new value stays in the `set`, an
-accepted limit. While `sort` runs, the list is empty and so is the `set` that
-stands in for it, so a key function finds no member in the list, where 4.2.2
-answered from the items of before the sort.
+The order of the list and the internal `set` depends on the write. An addition,
+`insert`, `append` or `extend`, changes the list first and the `set` after it.
+When `insert`, `append` or `extend` cannot add the value to the `set`, because
+its `__hash__` or an `__eq__` called for two items of the same hash raises, the
+write of the list is taken back by position and the error is raised. An item
+assignment changes the `set` before the list: the new value enters it and the
+old item leaves it, each in one step, so when either step raises, nothing is
+written, the new value leaves again and the first error is raised. When the new
+value cannot leave either and the `set` cannot be built from the items, the list
+is unchanged but the new value stays in the `set`, an accepted limit. While
+`sort` runs, the list is empty and so is the `set` that stands in for it, so a
+key function finds no member in the list, where 4.2.2 answered from the items of
+before the sort.
 
-`pop`, `del` and `remove` keep the items they removed from the list, and `pop`
-returns its item, whatever the `set` does after the write, as in 4.2.2. When the
-items cannot be taken out of the `set`, it is built again from the items the
-list keeps, and when that fails as well the `set` of before stays as it was.
-When several items leave and the rebuild fails as well, the removed items go
-back into the `set`. No `Exception` of that step reaches the caller. An
-interruption that is not an `Exception`, such as `KeyboardInterrupt`, is raised
-once the `set` is settled, so the item stays removed and `pop` raises instead of
-returning it. An item whose `__hash__` or `__eq__` method changes the list while
-one of them writes it, or answers otherwise during the write than before it, is
-not supported. The list and its internal `set` can then disagree, and
-`UniqueList` does not detect it.
+`pop`, `del` and `remove` change the list first and then hash the removed items,
+once each, to take them out of the `set`, as in 4.2.2. They keep the items they
+removed from the list, and `pop` returns its item, whatever the `set` does after
+the write. When the items cannot be taken out of the `set`, it is built again
+from the items the list keeps, and when that fails as well the removed items go
+back into the `set`, so the `set` of before stays whole. No `Exception` of that
+step reaches the caller. An interruption that is not an `Exception`, such as
+`KeyboardInterrupt`, is raised once the `set` is settled, so the item stays
+removed and `pop` raises instead of returning it. An item whose `__hash__` or
+`__eq__` method changes the list while one of them writes it, or answers
+otherwise during the write than before it, is not supported. The list and its
+internal `set` can then disagree, and `UniqueList` does not detect it.
 
 An item or slice assignment of a value that equals the item it replaces, but
 is another object, makes the new object the member of the `set`. The old item
