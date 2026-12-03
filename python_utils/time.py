@@ -1130,10 +1130,17 @@ async def aio_generator_timeout_detector(
                 # 4.2.2 did there (TIME-R13-01). The request is made
                 # before the timeout starts, as `wait_for` got it as its
                 # argument (TIME-R11-01), and the element is yielded
-                # outside the timeout, which covers the wait alone.
+                # outside the timeout, which covers the wait alone. The
+                # request is let go before the element is yielded or a
+                # timeout is handled, as `wait_for` let go of it, so the
+                # suspended detector keeps no scratch of the request alive
+                # (TIME-G11-01).
                 request: collections.abc.Awaitable[_T] = generator.__anext__()
-                async with asyncio.timeout(timeout_s):
-                    element: _T = await request
+                try:
+                    async with asyncio.timeout(timeout_s):
+                        element: _T = await request
+                finally:
+                    del request
                 yield element
             else:
                 yield await _next_within(generator, timeout_s)
