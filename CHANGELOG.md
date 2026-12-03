@@ -155,7 +155,10 @@
     subclass. Only the parameters that a keyword can reach are reserved
     (PR4-R8-02): a class-body logger that wraps `loguru` with
     `bind(self, /, **values)` binds `extra={'self': 1}`, where the branch
-    rejected the key `'self'`. An `extra` that is not a mapping, or a key of it that is
+    rejected the key `'self'`. Those parameters are read only from a
+    `bind` that is a Python function or a bound method of one by its type,
+    so a `bind` that only claims to be a method reserves nothing
+    (PR4-R9-8). An `extra` that is not a mapping, or a key of it that is
     not a `str`, raises `TypeError` naming it before anything is logged
     (PR4-R9-1): `extra=[('a', 1)]` and `extra={1: 2}` gave the record the
     extra `{'extra': [('a', 1)]}` and `{'extra': {1: 2}}` in 4.2.2.

@@ -119,12 +119,17 @@ def _bind_parameters(bind: object) -> frozenset[str]:
 
     Returns:
         The names that ``bind(**values)`` cannot take as keys. Empty when
-        ``bind`` is not a Python function or a bound method of one.
+        ``bind`` is not a Python function or a bound method of one by its
+        type, whatever ``__class__`` it reports (PR4-R9-8).
     """
-    if isinstance(bind, types.MethodType):
-        bind = bind.__func__
-    code: object = getattr(bind, '__code__', None)
-    if not isinstance(code, types.CodeType):
+    # The types decide and their own descriptors are read, so a `__class__`
+    # or `__code__` that an object reports does not count (PR4-R9-8).
+    if issubclass(type(bind), types.MethodType):
+        bind = types.MethodType.__dict__['__func__'].__get__(bind)
+    if not issubclass(type(bind), types.FunctionType):
+        return frozenset()
+    code: typing.Any = types.FunctionType.__dict__['__code__'].__get__(bind)
+    if not issubclass(type(code), types.CodeType):
         return frozenset()
 
     count: int = code.co_argcount + code.co_kwonlyargcount
