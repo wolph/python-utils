@@ -69,6 +69,7 @@ import operator
 import sys
 import types
 import typing
+import weakref
 
 if typing.TYPE_CHECKING:
     import _typeshed  # noqa: F401
@@ -620,11 +621,35 @@ _FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
 #: The classes that `_fraction_class` recognised, by their `id`. Their
 #: namespaces hold only exact `str` keys, which is checked once per class:
 #: `setattr` on a class stores the name as an exact `str`, so only the
-#: namespace that a class was made with can hold another key. There is one
-#: such class per load of `fractions`. The class is kept as the value, so
-#: its `id` stays taken, and is compared by identity only: a dict keyed by
-#: the class would hash it through its metaclass.
-_FRACTION_CLASSES: dict[int, type] = {}
+#: namespace that a class was made with can hold another key. The class is
+#: held by a weak reference, compared by identity only: a dict keyed by the
+#: class would hash it through its metaclass, and a strong reference would
+#: keep every class alive, one per load of `fractions` and any class made
+#: with the same name, module and slots (CONT-R20-FRACTION-CACHE). An entry
+#: goes with its class, and the cache is emptied when it holds
+#: `_FRACTION_CLASSES_LIMIT` classes. The rule of `_messages.py`.
+_FRACTION_CLASSES: dict[int, weakref.ref[type]] = {}
+_FRACTION_CLASSES_LIMIT: int = 16
+
+
+def _known_fraction_class(cls: type) -> bool:
+    """Tells whether `_fraction_class` recognised `cls` before."""
+    reference: weakref.ref[type] | None = _FRACTION_CLASSES.get(id(cls))
+    return reference is not None and reference() is cls
+
+
+def _remember_fraction_class(cls: type) -> None:
+    """Keeps a recognised class in `_FRACTION_CLASSES` while it lives."""
+    key: int = id(cls)
+
+    def forget(reference: weakref.ref[type]) -> None:
+        # The class is gone, so no other class has its `id` yet. An entry
+        # dropped from a full cache takes its callback with it.
+        _FRACTION_CLASSES.pop(key, None)
+
+    if len(_FRACTION_CLASSES) >= _FRACTION_CLASSES_LIMIT:
+        _FRACTION_CLASSES.clear()
+    _FRACTION_CLASSES[key] = weakref.ref(cls, forget)
 
 
 def _exact_names(namespace: typing.Any) -> bool:
@@ -670,7 +695,7 @@ def _fraction_class(kind: type) -> type | None:
             continue
 
         namespace: types.MappingProxyType[str, object] = _class_namespace(base)
-        known: bool = _FRACTION_CLASSES.get(id(base)) is base
+        known: bool = _known_fraction_class(base)
         if not known and not _exact_names(namespace):
             continue
 
@@ -684,7 +709,7 @@ def _fraction_class(kind: type) -> type | None:
             and str.__eq__(module, 'fractions')
         ):
             if not known:
-                _FRACTION_CLASSES[id(base)] = base
+                _remember_fraction_class(base)
             return base
 
     return None

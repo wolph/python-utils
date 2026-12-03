@@ -23,6 +23,7 @@ import sys
 import types
 import typing
 import unittest.mock
+import weakref
 
 import pytest
 
@@ -8657,9 +8658,9 @@ def test_fraction_classes_are_checked_once() -> None:
     """Scan the namespace of a Fraction class once."""
     # The check for keys of another type than `str` reads every key, so the
     # verdict is kept per class (CVF-FINAL-01).
-    recognised: dict[int, type] = vars(containers)['_FRACTION_CLASSES']
+    recognised: dict[int, typing.Any] = vars(containers)['_FRACTION_CLASSES']
     assert label(fractions.Fraction(1, 2)) == 'Fraction(1, 2)'
-    assert recognised[id(fractions.Fraction)] is fractions.Fraction
+    assert recognised[id(fractions.Fraction)]() is fractions.Fraction
     count: int = len(recognised)
     assert label(fractions.Fraction(1, 3)) == 'Fraction(1, 3)'
     assert len(recognised) == count
@@ -8702,6 +8703,58 @@ def test_label_of_a_class_without_a_module() -> None:
     assert '__module__' not in vars(kind)
 
     assert label(kind) == "<class 'Spam'>"
+
+
+def fraction_like() -> type:
+    """Return a new class that ``_fraction_class`` recognises."""
+    return type(
+        'Fraction',
+        (),
+        {
+            '__module__': 'fractions',
+            '__slots__': ('_numerator', '_denominator'),
+        },
+    )
+
+
+def test_fraction_classes_are_not_kept_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let a recognised Fraction class go."""
+    # The cache of recognised classes held every class strongly and never
+    # let one go, one per load of `fractions` and any class made with the
+    # same name, module and slots (CONT-R20-FRACTION-CACHE). It holds weak
+    # references now, an entry goes with its class, and the cache is
+    # emptied at its limit.
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES_LIMIT', 2)
+    find: collections.abc.Callable[[type], type | None] = vars(containers)[
+        '_fraction_class'
+    ]
+    first: type = fraction_like()
+    found: type | None = find(first)
+    assert found is first
+    reference: weakref.ref[type] = weakref.ref(first)
+    key: int = id(first)
+    del first, found
+    gc.collect()
+    assert reference() is None
+    assert key not in recognised
+
+    second: type = fraction_like()
+    third: type = fraction_like()
+    fourth: type = fraction_like()
+    cls: type
+    for cls in (second, third, fourth):
+        found = find(cls)
+        assert found is cls
+    # The fourth class emptied the full cache, which holds it alone.
+    assert list(recognised) == [id(fourth)]
+    # A class that was emptied out leaves the entry of another class.
+    del second, cls
+    gc.collect()
+    assert list(recognised) == [id(fourth)]
 
 
 def test_label_fraction_without_its_slots() -> None:
