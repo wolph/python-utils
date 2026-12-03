@@ -9866,3 +9866,37 @@ def test_unique_list_remove_raises_the_error_of_the_membership_check() -> None:
         id(second),
     ]
     assert member_ids(values) == sorted((id(first), id(second)))
+
+
+#: The calls of a method of ``HookedExponent``.
+EXPONENT_CALLS: list[str] = []
+
+
+class HookedExponent(int):
+    """An exponent whose arithmetic records a call and raises."""
+
+    def __add__(self, other: object) -> int:
+        """Record the call and raise."""
+        EXPONENT_CALLS.append('__add__')
+        raise RuntimeError('hooked exponent')
+
+    __radd__ = __add__
+
+
+def test_label_shows_a_python_decimal_with_a_hooked_field_by_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Write a Decimal by its type when a stored field could run code."""
+    # The Python `Decimal` keeps the exponent of a tuple as given, and its
+    # `__str__` adds to it, so an `int` subclass ran its `__add__` in an
+    # error message (CONT-R12-01). Every field is checked first.
+    monkeypatch.setitem(sys.modules, 'decimal', pydecimal)
+    hooked: object = pydecimal.Decimal((0, (1,), HookedExponent(0)))
+    EXPONENT_CALLS.clear()
+    shown: list[str] = [label(hooked), text(hooked)]
+
+    assert EXPONENT_CALLS == []
+    assert shown == ['<Decimal object>'] * 2
+    plain: object = pydecimal.Decimal((0, (1,), 0))
+
+    assert [label(plain), text(plain)] == ["Decimal('1')", '1']

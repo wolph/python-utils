@@ -431,7 +431,8 @@ def _decimal_digits(
 
     Raises:
         TypeError: When `Decimal.__str__` is written in Python and `value`
-            is of a subclass, which could intercept it.
+            is of a subclass, which could intercept it, or has a stored
+            field that is not of the exact builtin type.
     """
     write: typing.Any = decimal_class.__dict__['__str__']
     if not isinstance(write, types.FunctionType):
@@ -445,8 +446,23 @@ def _decimal_digits(
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
-    # It keeps the digits as text, in a slot of the exact class.
-    stored: str = decimal_class.__dict__['_int'].__get__(value)
+    # It keeps its fields in slots of the exact class, and its `__str__`
+    # computes with them, so a field of a subclass of `int` or `str`, which
+    # the constructor from a tuple keeps as given, could run code. Each
+    # field has to be of the exact builtin type.
+    fields: typing.Any = decimal_class.__dict__
+    sign: object = fields['_sign'].__get__(value)
+    stored: object = fields['_int'].__get__(value)
+    exponent: object = fields['_exp'].__get__(value)
+    special: object = fields['_is_special'].__get__(value)
+    if not (
+        type(sign) is int
+        and type(stored) is str
+        and (type(exponent) is int or type(exponent) is str)
+        and type(special) is bool
+    ):
+        raise TypeError('a field of the Decimal is not of a builtin type')
+
     if str.__len__(stored) > _NUMBER_DIGITS:
         return None
 
@@ -2781,7 +2797,8 @@ class UniqueList(list[HT]):
     read as their `repr`, containers item by item in at most 200
     characters, and any other value by its type, as `<Spam object>`. A
     `Decimal` subclass is written by its type as well where the `decimal`
-    module is written in Python, as on PyPy.
+    module is written in Python, as on PyPy, and so is a `Decimal` of that
+    module with a stored field of a subclass of `int` or `str`.
 
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
