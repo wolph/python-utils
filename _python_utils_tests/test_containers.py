@@ -8496,3 +8496,14 @@ def test_label_huge_int_without_a_digit_limit() -> None:
         sys.set_int_max_str_digits(limit)
 
     assert label(10**4299).startswith('1000')
+
+
+def test_label_reads_no_class_of_a_replaced_module_class(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a class of a loaded module by its type, not `isinstance` (R1)."""
+    monkeypatch.setattr(decimal, 'Decimal', class_probe(calls)())
+    monkeypatch.setattr(fractions, 'Fraction', class_probe(calls)())
+
+    assert label(Calls()).startswith('<')
+    assert calls.names == []
