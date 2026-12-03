@@ -1453,6 +1453,7 @@ _LIST_CLEAR: typing.Any = vars(list)['clear']
 _LIST_REVERSE: typing.Any = vars(list)['reverse']
 _LIST_SORT: typing.Any = vars(list)['sort']
 _LIST_ITER: typing.Any = vars(list)['__iter__']
+_LIST_INDEX: typing.Any = vars(list)['index']
 _LIST_INIT: typing.Any = vars(list)['__init__']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
@@ -3581,7 +3582,10 @@ class UniqueList(list[HT]):
         The stored items are searched once, in order, as `list.remove`
         does: an item that is the value itself matches without a
         comparison, and otherwise `item == value` decides, with the item on
-        the left. The error of a comparison is passed on as it is. The item
+        the left. When the membership holds the value, `list.index` does
+        the search, and otherwise `_position_of`. The membership is asked
+        first, which hashes the value. The error of a comparison is passed
+        on as it is. The item
         that matches leaves the list first and the membership after that,
         see `_released`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
@@ -3597,26 +3601,23 @@ class UniqueList(list[HT]):
         Raises:
             ValueError: If the value is not in the list.
         """
-        # An ordinary loop and no generator, which would turn a
-        # `StopIteration` of a comparison into a `RuntimeError`.
         position: int
-        index: int
         item: HT
-        for index, item in enumerate(_LIST_ITER(self)):
-            if item is value or item == value:
-                position = index
-                break
+        known: bool
+        try:
+            known = value in self._set
+        except Exception:
+            known = False
+
+        if known:
+            # `list.index` compares as the loop below does, item on the
+            # left and the identity first, in C. The membership holds an
+            # equal item, so it finds one and raises only the error of a
+            # comparison.
+            position = _LIST_INDEX(self, value)
+            item = _LIST_GETITEM(self, position)
         else:
-            # An empty list raises the error of a miss and compares nothing.
-            # Its `remove` always raises here, which the type says.
-            empty: list[HT] = []
-            missing: collections.abc.Callable[[HT], typing.NoReturn] = (
-                typing.cast(
-                    'collections.abc.Callable[[HT], typing.NoReturn]',
-                    empty.remove,
-                )
-            )
-            missing(value)
+            position, item = self._position_of(value)
 
         if type(self) is not UniqueList and self._base_defines('__delitem__'):
             self._base_call('__delitem__', position, removal=True)
@@ -3624,6 +3625,42 @@ class UniqueList(list[HT]):
 
         _LIST_DELITEM(self, position)
         self._released([item])
+
+    def _position_of(self, value: HT) -> tuple[int, HT]:
+        """
+        Finds a value that the membership does not hold, as `list.remove`.
+
+        An item whose hash differs from that of the value can still equal
+        it, so the stored items are searched in order: an item that is the
+        value itself matches without a comparison, and otherwise
+        `item == value` decides, with the item on the left.
+
+        Args:
+            value (HT): The value to find.
+
+        Returns:
+            tuple[int, HT]: The position of the first item that matches,
+                and that item.
+
+        Raises:
+            ValueError: The error of `list.remove`, if no item matches.
+        """
+        # An ordinary loop and no generator, which would turn a
+        # `StopIteration` of a comparison into a `RuntimeError`.
+        index: int
+        item: HT
+        for index, item in enumerate(_LIST_ITER(self)):
+            if item is value or item == value:
+                return index, item
+
+        # An empty list raises the error of a miss and compares nothing.
+        # Its `remove` always raises here, which the type says.
+        empty: list[HT] = []
+        missing: collections.abc.Callable[[HT], typing.NoReturn] = typing.cast(
+            'collections.abc.Callable[[HT], typing.NoReturn]',
+            empty.remove,
+        )
+        return missing(value)
 
     def clear(self) -> None:
         """
