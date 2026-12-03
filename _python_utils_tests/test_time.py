@@ -12,6 +12,7 @@ import itertools
 import os
 import sys
 import time
+import types as types_module
 import weakref
 
 import pytest
@@ -4874,3 +4875,89 @@ async def test_aio_generator_timeout_detector_unhashable_future(
         await asyncio.wait_for(_collect_ints(detector), timeout=5)
     assert elements == [7]
     assert [future.cancelled() for future in pending.made] == [True]
+
+
+class _IntElements:
+    """An async iterator whose ``__anext__`` hands over a plain int."""
+
+    def __aiter__(self) -> '_IntElements':
+        return self
+
+    def __anext__(self) -> types.Any:
+        """Hand over something that cannot be awaited."""
+        return 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_refuses_a_non_awaitable(
+    timeout: float,
+) -> None:
+    """Raise ``TypeError`` for a request that cannot be awaited.
+
+    ``asyncio.wait_for`` of 4.2.2 refused it with ``TypeError``, and the
+    detector does the same instead of a timeout: ``on_timeout`` is never
+    called for it (TIME-R11-03).
+    """
+    timeouts: list[object] = []
+
+    def on_timeout(*args: object) -> None:
+        timeouts.append(args)
+
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_IntElements()), timeout=timeout, on_timeout=on_timeout
+    )
+
+    with pytest.raises(TypeError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert timeouts == []
+
+
+def _as_any(value: object) -> types.Any:
+    """Give a value as ``Any``, for an argument of a looser kind."""
+    return value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_reads_generator_coroutines(
+    timeout: float,
+) -> None:
+    """Await a generator-based coroutine and a custom awaitable as before.
+
+    Neither has a class that ``asyncio.iscoroutine`` knows on every
+    version, and both can be awaited, so neither is refused
+    (TIME-R11-03).
+    """
+
+    @types_module.coroutine
+    def generator_based() -> types.Generator[None, None, int]:
+        yield None
+        return 1
+
+    class Awaitable:
+        def __await__(self) -> types.Generator[None, None, int]:
+            yield None
+            return 2
+
+    class Elements:
+        def __init__(self) -> None:
+            self.requests: list[types.Any] = [generator_based(), Awaitable()]
+
+        def __aiter__(self) -> 'Elements':
+            return self
+
+        def __anext__(self) -> types.Any:
+            if not self.requests:
+                raise StopAsyncIteration
+            return self.requests.pop(0)
+
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(Elements()), timeout=timeout, on_timeout=None
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(detector), timeout=5
+    )
+
+    assert elements == ([] if timeout < 0 else [1, 2])

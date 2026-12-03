@@ -983,15 +983,41 @@ def _read_task(
     """
     import asyncio
 
-    if _special.has_base(type(awaitable), asyncio.Future):
+    cls: type = type(awaitable)
+    if _special.has_base(cls, asyncio.Future):
         return typing.cast('asyncio.Future[_T]', awaitable)
-    built_in: bool = not _read_flags(type(awaitable)) & _HEAP_TYPE
-    coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T] = (
-        awaitable
-        if built_in and asyncio.iscoroutine(awaitable)
-        else _awaited(awaitable)
-    )
+    built_in: bool = not _read_flags(cls) & _HEAP_TYPE
+    coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T]
+    if built_in and asyncio.iscoroutine(awaitable):
+        coroutine = awaitable
+    elif _special.type_has(cls, '__await__') or _iterable_coroutine(awaitable):
+        coroutine = _awaited(awaitable)
+    else:
+        # Refused before a task is made, as `asyncio.ensure_future` refused
+        # it for `wait_for`: no timeout for what cannot be awaited at all
+        # (TIME-R11-03).
+        raise TypeError(
+            'An asyncio.Future, a coroutine or an awaitable is required'
+        )
     return asyncio.ensure_future(coroutine)
+
+
+def _iterable_coroutine(value: object) -> bool:
+    """Tell whether a value is a generator-based coroutine.
+
+    That is a generator of a function decorated with ``types.coroutine``,
+    which ``await`` takes although its class has no ``__await__``. Only a
+    plain generator is asked for its code, so no code of the caller runs.
+    """
+    # Imported lazily, as asyncio is: only the detector needs them, and
+    # asyncio has loaded both by then.
+    import inspect
+    import types
+
+    if type(value) is not types.GeneratorType:
+        return False
+    code: types.CodeType = typing.cast(typing.Any, value).gi_code
+    return bool(code.co_flags & inspect.CO_ITERABLE_COROUTINE)
 
 
 async def _awaited(awaitable: collections.abc.Awaitable[_T]) -> _T:
