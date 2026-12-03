@@ -735,7 +735,12 @@ class _Labeller:
             if _is_subclass(kind, base):
                 if base in _SEQUENCE_SCALARS:
                     sequence: typing.Any = base
-                    if sequence.__len__(value) > _LABEL_LENGTH:
+                    # A `bytearray` subclass, whose `repr` writes its name,
+                    # goes through `prefix` at any length, so that the name
+                    # is cut before it is written.
+                    if sequence.__len__(value) > _LABEL_LENGTH or (
+                        base is bytearray and kind is not bytearray
+                    ):
                         return self.prefix(value, kind, sequence, write)
 
                 written: str = write(value)
@@ -760,7 +765,8 @@ class _Labeller:
 
         The value is not written whole and then cut. The start is a value
         of `base` itself, so the name of a `bytearray` subclass, which its
-        `repr` shows, is put back from the type.
+        `repr` shows, is put back from the type, cut to what is left of
+        the budget. A `bytearray` subclass comes here at any length.
         """
         start: object = base.__getitem__(value, _LABEL_PREFIX)
         written: str = write(start)
