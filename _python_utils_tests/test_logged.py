@@ -1043,10 +1043,13 @@ def test_new_keeps_the_error_of_an_object_that_claims_a_python_allocator() -> (
     Calling the object runs the native ``object.__new__``, which rejects
     the value together with its arguments. The object claims to be a
     ``functools.partial`` of a function written in Python, which
-    ``isinstance`` believed, so the error was dropped and the instance
-    created without the value.
+    ``isinstance`` believed, so the error was dropped and the allocator
+    called again without the value.
     """
     child_class: typing.Any = logged_child(logger.Logged, ClaimsPartial())
-    # The message is that of the interpreter, which differs on PyPy.
-    with pytest.raises(TypeError):
+    # The error of `object.__new__`, which PyPy calls with the object as
+    # well, so it rejects the object as the type.
+    with pytest.raises(
+        TypeError, match=r'exactly one argument|is not a type object'
+    ):
         child_class(5)
