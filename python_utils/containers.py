@@ -613,7 +613,9 @@ def _fraction_class(kind: type) -> type | None:
             )
             and type(module) is str
             and module == 'fractions'
-            and _TYPE_NAME.__get__(base) == 'Fraction'
+            # With the method of `str`, which the `__eq__` of a name of a
+            # `str` subclass cannot replace (CONT-R15-05).
+            and str.__eq__(_TYPE_NAME.__get__(base), 'Fraction')
         ):
             return base
 

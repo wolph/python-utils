@@ -8561,6 +8561,53 @@ def test_label_fraction_lookalike_by_type(
     assert label(lookalike) == '<Fraction object>'
 
 
+def test_label_of_a_fraction_named_with_a_str_subclass() -> None:
+    """Compare the name of a class named ``Fraction`` as plain text."""
+    # A class named `Fraction` of the module `fractions`, with both slots,
+    # whose name is of a `str` subclass that refuses to be compared, ran
+    # the `__eq__` of its name, as `==` asks the left side (CONT-R15-05).
+    # The name is compared with the method of `str` now, as text, so the
+    # class is told like any class with the slots of `Fraction` in a
+    # `fractions` module and written from them. A module of such a subclass
+    # is refused by its type before it is compared, and the class is then
+    # labelled by its type.
+    calls: list[str] = []
+
+    class Name(str):
+        """A name that refuses to be compared."""
+
+        def __eq__(self, other: object) -> bool:
+            """Record the call and raise."""
+            calls.append('__eq__')
+            raise RuntimeError('__eq__ of the name')
+
+        def __ne__(self, other: object) -> bool:
+            """Record the call and raise."""
+            calls.append('__ne__')
+            raise RuntimeError('__ne__ of the name')
+
+        __hash__ = str.__hash__
+
+    class Fraction:
+        """A class with the slots of ``fractions.Fraction``."""
+
+        __slots__ = ('_denominator', '_numerator')
+
+    Fraction.__name__ = Name('Fraction')
+    Fraction.__qualname__ = 'Fraction'
+    Fraction.__module__ = 'fractions'
+    value: typing.Any = Fraction()
+    value._numerator = 1
+    value._denominator = 2
+
+    assert label(value) == 'Fraction(1, 2)'
+    assert text(value) == '1/2'
+    assert label([value]) == '[Fraction(1, 2)]'
+    Fraction.__module__ = Name('fractions')
+    assert label(value) == '<Fraction object>'
+    assert calls == []
+
+
 def test_label_fraction_without_its_slots() -> None:
     """Show a Fraction whose slots were never set by its type."""
     empty: object = object.__new__(
