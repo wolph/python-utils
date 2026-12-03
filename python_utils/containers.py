@@ -3645,25 +3645,23 @@ class UniqueList(list[HT]):
         """
         Sorts the list in place and keeps the membership in sync.
 
-        The list is empty while `list.sort` sorts it, and a sort ends with
-        the items it started with: what a key function adds to the list or
-        removes from it is discarded. A copy of the membership stands in
-        for it while the list is sorted, so a key function that asks
-        `v in l` gets the answer of before the sort, as in 4.2.2, and sees
-        its own changes. The membership set of the moment the sort started
-        is put back when the sort ends, whether the sort succeeded or not,
-        the same object with the same member objects, because nothing
-        changed it. It is not built again from the items, which would hash
-        them, and that can fail for an item that changed after it was
-        added.
+        The list is empty while `list.sort` sorts it, on CPython and PyPy
+        alike, and a sort ends with the items it started with: what a key
+        function adds to the list or removes from it is discarded. An empty
+        set stands in for the membership while the list is sorted, so a key
+        function that asks `v in l` gets False, as the empty list shows,
+        where 4.2.2 answered from the membership of before the sort. The
+        membership set of the moment the sort started is put back when the
+        sort ends, whether the sort succeeded or not, the same object with
+        the same member objects, because nothing changed it. It is not
+        built again from the items, which would hash them, and that can
+        fail for an item that changed after it was added.
 
-        When the list holds other objects after the sort than before it,
-        which an interpreter that keeps what a key function adds, or a
-        list base after this class with a `sort` of its own, can cause,
-        the membership follows what left and entered the list, compared by
-        identity, as for every write of such a base, see `_through_base`.
-        When that fails, the list and the membership of before the sort
-        are put back and the error is raised.
+        A list base after this class with a `sort` of its own can leave
+        other objects in the list, so the membership follows what left and
+        entered the list, compared by identity, as for every write of such
+        a base, see `_through_base`. When that fails, the list and the
+        membership of before the sort are put back and the error is raised.
 
         `reverse` is read before the sort, because reading it can run code
         as well: the `__bool__` or `__index__` method of the object that
@@ -3685,51 +3683,21 @@ class UniqueList(list[HT]):
             probe.sort(reverse=reverse)
             descending = probe[0] == 1
 
-        if self._base_defines('sort'):
+        if type(self) is not UniqueList and self._base_defines('sort'):
             parent: typing.Any = super()
             self._through_base(
                 lambda: parent.sort(key=key, reverse=descending)
             )
             return
 
-        before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
-        # What a key function writes goes to the stand-in, see `_sorted`.
-        self._set = members.copy()
+        # What a key function writes goes to the stand-in and is discarded
+        # with it, as `list.sort` discards what it writes to the list.
+        self._set = set()
         try:
             _LIST_SORT(self, key=key, reverse=descending)
-        except BaseException as error:
-            self._sorted(before, members, error)
-            raise
-
-        self._sorted(before, members, None)
-
-    def _sorted(
-        self,
-        before: list[HT],
-        members: set[HT],
-        error: BaseException | None,
-    ) -> None:
-        """
-        Puts the membership back after `list.sort`, see `sort`.
-
-        A key function changed the copy that stood in for the membership,
-        and `members` holds the member objects of before. So an equal
-        object that a key function stored in their place does not stay the
-        member, and no `__eq__` of an item is called. When the list holds
-        as many items as before, `list.sort` left the same objects in it,
-        and `members` is put back as it is. Otherwise the membership
-        follows the change of the storage, see `_settle_base`.
-
-        Args:
-            before (list[HT]): The stored items before the sort.
-            members (set[HT]): The membership set before the sort, which
-                nothing changed.
-            error (BaseException | None): The error of the sort, if any.
-        """
-        self._set = members
-        if _LIST_LEN(self) != len(before):
-            self._settle_base(before, members, members.copy(), False, error)
+        finally:
+            self._set = members
 
     def _find_duplicates(
         self,

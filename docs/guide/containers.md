@@ -118,7 +118,9 @@ enters it and the old item leaves it, each in one step, so when either step
 raises, nothing is written, the new value leaves again and the first error is
 raised. When the new value cannot leave either and the `set` cannot be built
 from the items, the list is unchanged but the new value stays in the `set`, an
-accepted limit.
+accepted limit. While `sort` runs, the list is empty and so is the `set` that
+stands in for it, so a key function finds no member in the list, where 4.2.2
+answered from the items of before the sort.
 
 `pop`, `del` and `remove` keep the items they removed from the list, and `pop`
 returns its item, whatever the `set` does after the write, as in 4.2.2. When
