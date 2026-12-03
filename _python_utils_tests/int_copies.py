@@ -37,16 +37,16 @@ class RecordingInt(metaclass=_LikeInt):
         """Return the bits of ``value`` as ``int`` does."""
         return int.bit_length(value)
 
-    @staticmethod
-    def __gt__(value: int, other: int) -> bool:
-        """Compare as ``int`` does."""
-        return int.__gt__(value, other)
 
-    @staticmethod
-    def __add__(value: int, other: int) -> int:
-        """Record the size of ``value`` and add as ``int`` does."""
-        RecordingInt.copies.append(int.bit_length(value))
-        return int.__add__(value, other)
+def _int_gt(value: int, other: int) -> bool:
+    """Compare as ``int`` does."""
+    return int.__gt__(value, other)
+
+
+def _int_add(value: int, other: int) -> int:
+    """Record the size of ``value`` and add as ``int`` does."""
+    RecordingInt.copies.append(int.bit_length(value))
+    return int.__add__(value, other)
 
 
 def _int_repr(value: int) -> str:
@@ -54,8 +54,11 @@ def _int_repr(value: int) -> str:
     return int.__repr__(value)
 
 
-# `int.__repr__(value)` in the module under test reads this attribute. Set
-# after the class, as a `__repr__` without `self` does not match `object`.
+# `int.__gt__(value, other)` and its kin in the module under test read
+# these attributes. They are set after the class, as a special method
+# without `self` does not match the one that `object` or `int` defines.
+type.__setattr__(RecordingInt, '__gt__', staticmethod(_int_gt))
+type.__setattr__(RecordingInt, '__add__', staticmethod(_int_add))
 type.__setattr__(RecordingInt, '__repr__', staticmethod(_int_repr))
 
 
