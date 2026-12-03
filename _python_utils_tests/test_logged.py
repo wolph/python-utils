@@ -2,12 +2,14 @@
 
 import abc
 import functools
+import gc
 import inspect
 import io
 import logging
 import sys
 import types
 import typing
+import weakref
 
 import pytest
 
@@ -1413,6 +1415,80 @@ def test_new_retries_for_a_wrapped_init(mixin: type, wrapped: object) -> None:
     )
     child: object = child_class(2)
     assert type(child) is child_class
+
+
+def _retrying_class(mixin: type, own: bool = False) -> typing.Any:
+    """Return a class whose allocator takes only the class.
+
+    Its ``__init__`` takes the value, so each construction with a value
+    retries the allocator without it. It is the class's own with ``own``,
+    and inherited from its base otherwise.
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    if not own:
+        type.__setattr__(base, '__init__', init_with_a_fixed_value)
+        return type('Child', (mixin, base), {})
+
+    return type('Child', (mixin, base), {'__init__': init_with_a_fixed_value})
+
+
+@pytest.mark.parametrize('own', [False, True], ids=['inherited', 'own'])
+@pytest.mark.parametrize('change', ['init', 'bases'])
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_kept_init_decision_follows_the_class(
+    mixin: type, change: str, own: bool
+) -> None:
+    """Decide again once the ``__init__`` or the order of a class changed.
+
+    The decision for a class is kept, and used only while the class has
+    the same order and the same ``__init__`` entry
+    (PR85-R22-LOGGER-RETRY-PERFORMANCE).
+    """
+    ExitingInit.calls.clear()
+    child_class: typing.Any = _retrying_class(mixin, own)
+    first: typing.Any = child_class(1, 2)
+    second: typing.Any = child_class(3, 4)
+    assert (first.seen, second.seen) == ((1, 2), (3, 4))
+    if change == 'init':
+        type.__setattr__(child_class, '__init__', ExitingInit())
+    else:
+        other: type = type('Other', (), {})
+        type.__setattr__(
+            other, '__new__', staticmethod(python_new_of_the_class_only)
+        )
+        child_class.__bases__ = (mixin, other)
+    if own and change == 'bases':
+        # The class keeps its own `__init__`, which takes the value.
+        third: typing.Any = child_class(5, 6)
+        assert third.seen == (5, 6)
+    else:
+        with pytest.raises(TypeError, match='takes 1 positional argument'):
+            child_class(1, 2)
+    assert ExitingInit.calls == []
+
+
+def test_kept_init_decisions_go_with_their_classes() -> None:
+    """Let a class go while its decision is kept, and bound the cache.
+
+    (PR85-R22-LOGGER-RETRY-PERFORMANCE)
+    """
+    decisions: dict[int, object] = vars(logger)['_INIT_DECISIONS']
+    classes: list[typing.Any] = []
+    for _ in range(70):
+        classes.append(_retrying_class(logger.Logged))
+        assert classes[-1](1, 2).seen == (1, 2)
+        assert len(decisions) <= 64
+
+    keys: set[int] = set(map(id, classes))
+    references: list[weakref.ref[type]] = list(map(weakref.ref, classes))
+    del classes
+    for _ in range(3):
+        gc.collect()
+    assert [each for each in references if each() is not None] == []
+    assert keys.isdisjoint(decisions)
 
 
 class _SubclassedPartialmethod(functools.partialmethod[typing.Any]):
