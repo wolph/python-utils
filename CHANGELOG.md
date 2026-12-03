@@ -101,7 +101,10 @@
   where that constructor assigned its logger last: `loguru` for
   `class Both(Logged, Logurud)` and `logging` for
   `class Both(Logurud, Logged)`, now also before the first instance
-  (PR85-R10-LOGGER-01). The type
+  (PR85-R10-LOGGER-01). A log method that such a class defines itself and
+  that calls `super()` reaches the `Logurud` method first, which hands the
+  call on to `LoggerBase` when `Logged` comes last, so it logs through
+  `logging` as in 4.2.2 (PR85-R11-LOGGER-SUPER). The type
   checkers accept the call on the class as well: `wraps_classmethod` now
   returns a type that binds `cls` on the class and on an instance, where
   basedpyright reported `Argument missing for parameter "msg"` for

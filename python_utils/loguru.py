@@ -28,7 +28,7 @@ from . import (
     decorators,
     logger as logger_module,
 )
-from ._class_logger import DefaultLogger
+from ._class_logger import DefaultLogger, backend
 from ._shown import shown, type_name
 
 __all__ = ['Logurud']
@@ -284,6 +284,30 @@ def _is_loguru_message(msg: object, args: tuple[object, ...]) -> bool:
     return issubclass(type(text), str) and str.__contains__(text, '{')
 
 
+def _standard(cls: type, name: str) -> typing.Any:
+    """Return the `logging` method ``name`` of ``cls``, if it logs there.
+
+    A class that inherits ``Logurud`` and then ``Logged`` logs through
+    `logging`, as in 4.2.2, and takes the methods of ``LoggerBase``. A
+    ``Logurud`` method is still reached through a ``super()`` call of a
+    method that such a class defines itself, and hands the call on to the
+    method of ``LoggerBase``, one frame further up (PR85-R11-LOGGER-SUPER).
+
+    Args:
+        cls: The class whose log method was called.
+        name: The name of the log method.
+
+    Returns:
+        The method of ``LoggerBase``, bound to ``cls``, or ``None`` when
+        ``cls`` logs through `loguru`.
+    """
+    if backend(cls) is Logurud:
+        return None
+
+    method: typing.Any = vars(logger_module.LoggerBase)[name]
+    return method.__get__(None, cls)
+
+
 def _as_is(value: object) -> collections.abc.Callable[[], object]:
     """Return a function that returns ``value``.
 
@@ -530,6 +554,18 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
+        standard: typing.Any = _standard(cls, 'debug')
+        if standard is not None:
+            standard(
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -556,6 +592,18 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
+        standard: typing.Any = _standard(cls, 'info')
+        if standard is not None:
+            standard(
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -580,6 +628,18 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
+        standard: typing.Any = _standard(cls, 'warning')
+        if standard is not None:
+            standard(
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -606,6 +666,18 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
+        standard: typing.Any = _standard(cls, 'error')
+        if standard is not None:
+            standard(
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -632,6 +704,18 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
+        standard: typing.Any = _standard(cls, 'critical')
+        if standard is not None:
+            standard(
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -658,6 +742,18 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
+        standard: typing.Any = _standard(cls, 'exception')
+        if standard is not None:
+            standard(
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         # The ``stacklevel`` that 4.2.2 passed on for `logging`.
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
@@ -702,6 +798,19 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 when no sink would take the record. The message shows the
                 level without running any code of it.
         """
+        standard: typing.Any = _standard(cls, 'log')
+        if standard is not None:
+            standard(
+                level,
+                msg,
+                *args,
+                exc_info=exc_info,
+                stack_info=stack_info,
+                stacklevel=stacklevel + 1,
+                extra=extra,
+            )
+            return
+
         # The annotation is a promise of the caller, the check is for the
         # rest. A bool is an int here, as it is for `logging`, and `loguru`
         # takes the name of a level as well. The type of the value decides,
