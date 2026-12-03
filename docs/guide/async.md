@@ -164,7 +164,11 @@ version, each item is read in a task of its own with a copy of the context, as t
 timeout fires the detector waits at most five seconds for the generator to
 take its cancellation. A negative `timeout` fires at once, unless the request
 for the item is done already, as a done future or a task of an eager task
-factory can be.
+factory can be. A positive `timeout` shorter than one turn of the event loop
+races with an item that arrives in that same turn: which of the two comes
+first depends on the order in which the loop runs its timer and the
+callbacks of the item, as it did with `asyncio.wait_for` in 4.2.2, so give
+such a short timeout some room if the outcome matters.
 
 ```python
 from python_utils import time
