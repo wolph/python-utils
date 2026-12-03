@@ -389,8 +389,8 @@
   otherwise have succeeded (PR85-R10-PIPE-01). The token then never
   reaches the pipe, so where a selector can wait for a pipe, the thread
   that reads it waits in steps of a tenth of a second and stops once the
-  parent gives the pipe up at the deadline of the cleanup, closing its
-  end, also while a process that `tput` left behind holds the pipe open
+  parent gives the pipe up, which it does at once when `os.dup` fails,
+  closing its end, also while a process that `tput` left behind holds the pipe open
   (PR85-R11-PIPE-ABANDON). On Windows, where no selector can wait for a
   pipe, that thread and its end of the pipe stay until such a process
   closes the pipe or ends. Its

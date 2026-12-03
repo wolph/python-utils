@@ -2743,8 +2743,8 @@ def test_shared_reader_ends_by_the_deadline_without_its_signal(
     descendant that holds a write end of it keeps the end of the pipe
     away, so the reader that the parent handed the read end to waited in
     ``os.read`` for as long as the descendant ran. Where a selector can
-    wait for a pipe, the reader now waits in steps and stops at the
-    deadline of the cleanup, closing the read end. Where it cannot, as on
+    wait for a pipe, the reader now waits in steps and stops once the
+    parent gives it up, closing the read end. Where it cannot, as on
     Windows, the reader still waits for the end of the pipe, which the
     docstring of ``_PipeReader`` names as a limit.
     """
@@ -2769,8 +2769,7 @@ def test_shared_reader_ends_by_the_deadline_without_its_signal(
         raise OSError(24, 'Too many open files')
 
     use_mode(monkeypatch, True)
-    timeout: float = 1.0
-    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', timeout)
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', REAL_TIMEOUT)
     monkeypatch.setattr(terminal, '_PipeReader', make_reader)
     monkeypatch.setattr(os, 'close', close)
     monkeypatch.setattr(os, 'dup', dup)
@@ -2779,8 +2778,10 @@ def test_shared_reader_ends_by_the_deadline_without_its_signal(
         with pytest.raises(OSError, match='Too many open files'):
             capture(DESCENDANT, str(pid_file))
 
+        # The parent gives the reader up at once when `os.dup` fails, so
+        # the reader stops within `_POLL_INTERVAL`, far below the deadline.
         (reader,) = readers
-        reader.thread.join(timeout + 1.0)
+        reader.thread.join(2.0)
         assert reader.thread.is_alive() is not SELECTABLE_PIPES
         assert (reader.descriptor in closed) is SELECTABLE_PIPES
     finally:
