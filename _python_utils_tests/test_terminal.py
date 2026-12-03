@@ -3152,12 +3152,20 @@ def test_shared_reader_peeks_soon_after_output_arrives(
     on Windows does not wait a tenth of a second for an answer that is
     already there (PR85-R11-PIPE-ABANDON). The poll interval is made long
     here, so a pause of that length fails the test.
+
+    The token is a known one. A random token that starts with the newline,
+    once in 256 runs, holds the newline back as a possible start of the
+    token until the token or the end of the pipe arrives, which this test
+    never writes, so ``reader.data`` stopped at ``b'132'``.
     """
     import time
 
     stand_in_peek(monkeypatch)
     monkeypatch.setattr(terminal, '_POLL_INTERVAL', REAL_TIMEOUT)
+    # Before the reader, which draws its token when it is made.
+    monkeypatch.setattr(os, 'urandom', known_token)
     reader, writer = pipe_reader(64, True)
+    assert not set(reader.token[:1]) & set(b'132\n')
     try:
         reader.start(lambda: None)
         time.sleep(0.2)
