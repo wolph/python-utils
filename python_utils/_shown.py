@@ -77,6 +77,8 @@ _Writer = collections.abc.Callable[[typing.Any], str]
 #: The smallest int with more digits than the default limit of
 #: ``sys.get_int_max_str_digits()`` allows, 4300.
 _TOO_MANY_DIGITS: int = 10**4300
+#: The bits of ``_TOO_MANY_DIGITS``: an int with more is larger still.
+_TOO_MANY_DIGITS_BITS: int = _TOO_MANY_DIGITS.bit_length()
 
 #: The digits that a ``Decimal`` of the module written in C holds in the
 #: object itself: four words of 19 digits.
@@ -223,16 +225,20 @@ def _int_text(value: int) -> str:
     """
     # The digits of an int without a limit take time that grows faster
     # than the int, for a text that the label cuts (PR85-R9-LABEL-BUDGET).
-    # `int.__add__` copies the stored number, where `int.__abs__` calls the
-    # `__int__` of a subclass on PyPy.
-    number: int = int.__add__(value, 0)
-    if -_TOO_MANY_DIGITS < number < _TOO_MANY_DIGITS:
-        try:
-            return int.__repr__(value)
-        except ValueError:
-            pass
+    # `int.bit_length` reads the stored size first, so only an int that
+    # the limit can let through is copied (PR4-R9-ERROR-06). `int.__add__`
+    # copies the stored number, where `int.__abs__` calls the `__int__` of
+    # a subclass on PyPy.
+    bits: int = int.bit_length(value)
+    if bits <= _TOO_MANY_DIGITS_BITS:
+        number: int = int.__add__(value, 0)
+        if -_TOO_MANY_DIGITS < number < _TOO_MANY_DIGITS:
+            try:
+                return int.__repr__(value)
+            except ValueError:
+                pass
 
-    return f'<int of {int.bit_length(value)} bits>'
+    return f'<int of {bits} bits>'
 
 
 #: The builtin scalar types and how each writes a value it stores, in the

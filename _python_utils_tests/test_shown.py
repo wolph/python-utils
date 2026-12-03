@@ -14,6 +14,7 @@ import typing
 
 import pytest
 
+from _python_utils_tests.int_copies import record_int_copies
 from python_utils import _shown
 
 shown = _shown.shown
@@ -787,3 +788,38 @@ def test_datetime_number_that_is_no_int() -> None:
     number: typing.Any = vars(_shown)['_datetime_number']
     with pytest.raises(TypeError, match='the fold of a datetime value'):
         number(Fields, Fields(), 'fold')
+
+
+#: An int of eight million bits, a megabyte of digits in memory.
+WIDE: int = 2**8_000_000
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        (WIDE, '<int of 8000001 bits>'),
+        (-WIDE, '<int of 8000001 bits>'),
+        (fractions.Fraction(WIDE, 3), 'Fraction(<int of 8000001 bits>, 3)'),
+        (fractions.Fraction(3, WIDE), 'Fraction(3, <int of 8000001 bits>)'),
+        (10**4300 - 1, '9' * 180 + '...'),
+    ],
+    ids=['int', 'negative', 'numerator', 'denominator', 'widest shown'],
+)
+def test_int_is_sized_before_it_is_copied(
+    monkeypatch: pytest.MonkeyPatch, value: object, expected: str
+) -> None:
+    """Copy no int that is too large to show (PR4-R9-ERROR-06).
+
+    The int, or each part of a Fraction, was copied with ``int.__add__``
+    before its size was known, a megabyte for a label of 21 characters.
+    ``int.bit_length`` decides first, and only an int that the digit
+    limit lets through, at most 14285 bits, is copied.
+    """
+    copies: list[int] = record_int_copies(monkeypatch, _shown)
+    limit: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        assert shown(value) == expected
+    finally:
+        sys.set_int_max_str_digits(limit)
+    assert [bits for bits in copies if bits > 14285] == []

@@ -305,7 +305,11 @@
   that is left, and a `Decimal` whose digits may not fit in the label is
   `<Decimal object>`. The fields of a `datetime` value are copied as
   plain ints, so the `__bool__` of a fold that PyPy stores as an int
-  subclass is never called (PR4-R9-ERROR-05). The type of a name or a
+  subclass is never called (PR4-R9-ERROR-05). The size of an int, of
+  each part of a `Fraction` and of an `import_global` level is read with
+  `int.bit_length` or compared through `int` itself before the number is
+  copied, so an int too large to show or a level beyond the limit is
+  never copied (PR4-R9-ERROR-06). The type of a name or a
   level is checked by its real class, so an object whose `__class__`
   attribute claims `str` or `int` is rejected like any other object of
   its class. A plain `ImportError`

@@ -334,13 +334,14 @@ def _check_level_limit(level: int) -> None:
     """Reject a ``level`` that does not fit a C int.
 
     Args:
-        level: The number of parent packages to go up.
+        level: The number of parent packages to go up, possibly an ``int``
+            subclass, which is compared through ``int`` itself.
 
     Raises:
         ValueError: When ``level`` is above ``2**31 - 1``, for which Python
             raises ``OverflowError``.
     """
-    if level > _MAX_LEVEL:
+    if int.__gt__(level, _MAX_LEVEL):
         raise ValueError(
             f'level must be at most {_MAX_LEVEL}, got {shown(level)}'
         )
@@ -501,11 +502,13 @@ def import_global(  # noqa: C901
             # and under an absolute name it is rejected below.
             supplied_level: typing.Any = level
             if issubclass(type(supplied_level), int):
-                # One plain copy of the stored number, so no comparison of
-                # an `int` subclass runs. `int.__add__` reads the number
+                # The limit is checked on the stored number before it is
+                # copied, so a huge level is refused without a copy of it
+                # (PR4-R9-ERROR-06). Then one plain copy, so no comparison
+                # of an `int` subclass runs. `int.__add__` reads the number
                 # on PyPy too, where `int.__int__` calls the subclass.
+                _check_level_limit(supplied_level)
                 level = int.__add__(supplied_level, 0)
-                _check_level_limit(level)
 
             # Relative imports are supported (from .spam import eggs). Each
             # leading dot counts as one level, so ``..spam`` goes up two.
