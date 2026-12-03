@@ -5749,15 +5749,26 @@ def test_format_time_looks_up_the_wall_clock_fields_once(
 ) -> None:
     """Read the fields of a subclass through descriptors looked up once.
 
-    The descriptors of the class that defines the fields are looked up
-    when the module is imported, so formatting a datetime of an ordinary
-    subclass does not walk the MRO of that class for each field again
-    (TIME-R25-03). The result stays the one of the stored fields.
+    The descriptors of the class that defines the fields are looked up on
+    the first use of the wall clock, when its record is made, so a later
+    datetime of an ordinary subclass does not walk the MRO of that class
+    for each field again (TIME-R25-03). The test starts from an empty
+    record, so it holds whichever test ran before it (TIME-R27-03). The
+    result stays the one of the stored fields.
     """
 
     class Stamp(datetime.datetime):
         """An ordinary datetime subclass."""
 
+    fields: set[str] = {
+        'year',
+        'month',
+        'day',
+        'hour',
+        'minute',
+        'second',
+        'microsecond',
+    }
     lookups: list[str] = []
     look_up: types.Any = _special.class_attribute
 
@@ -5767,12 +5778,17 @@ def test_format_time_looks_up_the_wall_clock_fields_once(
         return look_up(cls, name)
 
     value: Stamp = Stamp(2001, 2, 3, 4, 5, 6, 7)
+    monkeypatch.setattr(python_utils.time, '_WALL_CLOCK', [])
     monkeypatch.setattr(_special, 'class_attribute', recording)
 
-    text: str = python_utils.format_time(value)
+    first: str = python_utils.format_time(value)
+    on_first_use: set[str] = set(lookups)
+    lookups.clear()
+    second: str = python_utils.format_time(value)
 
-    assert text == '2001-02-03 04:05:06'
-    assert not set(lookups) & {'year', 'month', 'day', 'hour', 'microsecond'}
+    assert first == second == '2001-02-03 04:05:06'
+    assert fields <= on_first_use
+    assert not set(lookups) & fields
 
 
 def _rewrite_aliases(
