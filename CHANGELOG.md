@@ -882,7 +882,11 @@
   worked out from the callable that it stores, so with an allocator that
   takes only the class the arguments reach that `__init__` as in 4.2.2,
   also for a builtin, a `functools.partial` or a `staticmethod`
-  (PR85-R20-INIT-PARTIALMETHOD).
+  (PR85-R20-INIT-PARTIALMETHOD). A class namespace on the way, of the class, of
+  the `__init__` or of the callable that it stores, is only read when its
+  keys are all exact `str`, so no `__eq__` of a key runs and such a class
+  keeps the `TypeError` of the allocator
+  (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP).
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of

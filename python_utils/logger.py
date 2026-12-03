@@ -208,13 +208,21 @@ def _is_python_function(function: object) -> bool:
 #: is not defined, so that an attribute which holds ``None`` differs from it.
 _ABSENT: object = object()
 
+#: What ``_class_attribute`` gives when a namespace that it has to read holds
+#: a key that is not an exact ``str``, whose ``__eq__`` the lookup would run.
+_UNREADABLE: object = object()
+
 
 def _class_attribute(kind: type, name: str, default: object = None) -> object:
     """Return the attribute ``name`` as the namespace of a class holds it.
 
     It is looked up along the method resolution order of ``kind``, as
     Python looks up a special method, without binding it and without
-    asking the metaclass.
+    asking the metaclass. A namespace is only searched when its keys are
+    all exact ``str``, as a key of a ``str`` subclass with the hash of
+    ``name`` would have its ``__eq__`` run by the lookup
+    (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP). The keys are read by
+    iteration, which compares nothing.
 
     Args:
         kind: The class.
@@ -222,13 +230,18 @@ def _class_attribute(kind: type, name: str, default: object = None) -> object:
         default: What to return when no class defines it.
 
     Returns:
-        The attribute, or ``default`` when no class defines it.
+        The attribute, ``default`` when no class defines it, or
+        ``_UNREADABLE`` when a namespace before the one that defines it
+        holds a key that is not an exact ``str``.
     """
     order: tuple[type, ...] = type.__dict__['__mro__'].__get__(kind)
     for owner in order:
         namespace: types.MappingProxyType[str, object] = type.__dict__[
             '__dict__'
         ].__get__(owner)
+        for key in namespace:
+            if type(key) is not str:
+                return _UNREADABLE
         if name in namespace:
             return namespace[name]
 
@@ -267,6 +280,8 @@ def _runs_python_first(function: object) -> bool:
             return True
         else:
             function = _class_attribute(type(function), '__call__')
+            if function is _UNREADABLE:
+                return False
             if issubclass(type(function), staticmethod):
                 function = staticmethod.__dict__['__func__'].__get__(function)
             elif issubclass(type(function), classmethod):
@@ -442,6 +457,8 @@ def _partialmethod_call(stored: object) -> object | None:
         descriptor, whose ``__get__`` would have to run.
     """
     binder: object = _class_attribute(type(stored), '__get__', _ABSENT)
+    if binder is _UNREADABLE:
+        return None
     if binder is _ABSENT:
         return _partialmethod_wrapper
 
@@ -471,6 +488,8 @@ def _known_callable(found: object) -> object | None:
         ``None`` included, whose ``__get__`` would have to run to find out.
     """
     binder: object = _class_attribute(type(found), '__get__', _ABSENT)
+    if binder is _UNREADABLE:
+        return None
     if binder is _ABSENT:
         return found
 
@@ -499,9 +518,12 @@ def _raw_init(cls: type) -> object | None:
     Returns:
         What the call of ``__init__`` runs first, or ``None`` for a
         descriptor of another type, whose ``__get__`` would have to run to
-        find out.
+        find out, and for a namespace that ``_class_attribute`` does not
+        read.
     """
     found: object = _class_attribute(cls, '__init__')
+    if found is _UNREADABLE:
+        return None
     kind: type = type(found)
     if kind is not functools.partialmethod:
         return _known_callable(found)
