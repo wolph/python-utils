@@ -2684,23 +2684,38 @@ class UniqueList(list[HT]):
     `ValueError`, when the list is created or, for a value that a subclass
     sets on the class, when the list reads it.
 
-    Every write of a single item writes the list first and the membership
-    after it, so a list base after this class that refuses a write leaves
-    the membership as it was. The rule for what follows the write:
+    The list and the membership follow each other in an order that
+    depends on the write:
 
-    - An addition, `insert`, `append` and the new value of an item
-      assignment, enters the membership with `set.add`. When that raises,
-      the write of the list is taken back by position, which hashes and
-      compares nothing, and the error is raised. `extend`
-      and `+=` append one value after the other.
-    - A removal, `pop`, `del` with an index or a slice, `remove` and the
-      old item of an item assignment, succeeds whatever the membership
-      does after the write, as in 4.2.2. The items are hashed before the
-      write and taken out after it with those stored hashes. When that
-      raises or does not find them, the membership is built again from
-      the items the list keeps, and when that raises as well it stays as
-      it was, see `_released`. A removal through a list base after this
-      class follows the same rule, see `_through_base`.
+    - An addition, `insert` and `append`, writes the list first and the
+      membership after it, so a list base after this class that refuses
+      the write leaves the membership as it was. The value enters the
+      membership with `set.add`. When that raises, the write of the list
+      is taken back by position, which hashes and compares nothing, and
+      the error is raised. `extend` and `+=` append one value after the
+      other.
+    - A removal, `pop`, `del` with an index or a slice and `remove`,
+      writes the list first and then hashes the removed items, once each,
+      to take them out of the membership, as in 4.2.2. It succeeds
+      whatever the membership does: when taking the items out raises or
+      does not find them, the membership is built again from the items
+      the list keeps, and when that raises as well the removed items are
+      put back, see `_released`. No `Exception` of that step reaches the
+      caller. An interruption that is not an `Exception`, such as
+      `KeyboardInterrupt`, from the `__hash__` of a removed item reaches
+      the caller after the item has left the list, once the membership is
+      settled.
+    - An item assignment changes the membership before the list: the new
+      value enters it, the old item leaves it by the hash it had before,
+      and only then is the list written, so it takes constant time. When a
+      step raises, the steps before it are taken back and the first error
+      is raised. When every way back raises as well, the new value stays a
+      member that the list does not store, an accepted limit.
+    - A slice assignment builds the new membership before the list is
+      written and installs it after.
+    - `sort` lets an empty set stand in for the membership while the list
+      is sorted, as the list is empty then, and puts the membership back
+      when the sort ends.
 
     A list base after this class, a mixin between it and `list`, that
     defines the method of a write gets that write through `super()`, as
@@ -2708,14 +2723,13 @@ class UniqueList(list[HT]):
     or write and then raise, so the membership follows what really left
     and entered the list, compared by identity, on both exits. When that
     fails the list and the membership of before the write are put back
-    and the error is raised, see `_through_base`. This holds for
-    `__init__`, `append`, `insert`, `pop`, `remove`, `clear`, `reverse`,
-    item and slice assignment and deletion. A `pop` of such a base
-    decides which item leaves and what `pop` returns.
+    and the error is raised, see `_through_base`. A removal through such
+    a base keeps what the base did, as a removal does without one. This
+    holds for `__init__`, `append`, `insert`, `pop`, `remove`, `clear`,
+    `reverse`, `sort`, item and slice assignment and deletion. A `pop` of
+    such a base decides which item leaves and what `pop` returns.
 
-    Slice assignment builds the new membership before the list is written
-    and installs it after, and `sort` raises when it has to build the
-    membership and cannot. A `__hash__` or `__eq__` method of an item that
+    A `__hash__` or `__eq__` method of an item that
     changes the list while one of them writes it, or that answers
     otherwise during the write than it did before it, is not supported.
     The list and its membership can then disagree, and the list does not
