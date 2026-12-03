@@ -1046,7 +1046,8 @@ async def context_after_read(
                 source(), timeout=timeout, total_timeout=total_timeout
             )
         )
-        assert await detector.__anext__() == 0
+        outcome: types.Any = await detector.__anext__()
+        assert outcome == 0
         seen: str = _seen_by.get()
         await detector.aclose()
         return seen
@@ -1083,7 +1084,8 @@ async def test_aio_generator_timeout_detector_infinite_timeout_shares_context(
     ]:
         assert unlimited == 'source'
 
-    assert await context_after_read(timeout, total_timeout) == 'source'
+    outcome: types.Any = await context_after_read(timeout, total_timeout)
+    assert outcome == 'source'
 
 
 @pytest.mark.asyncio
@@ -1104,7 +1106,8 @@ async def test_aio_generator_timeout_detector_infinite_timeout_cancels() -> (
             blocked(), timeout=TOO_LONG, total_timeout=TOO_LONG
         )
     )
-    assert await detector.__anext__() == 0
+    outcome: types.Any = await detector.__anext__()
+    assert outcome == 0
     consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
     try:
         await tasks.wait_until_started(started, consumer)
@@ -3514,7 +3517,8 @@ async def test_aio_generator_timeout_detector_decorator_bounded_timeout(
         )()
     )
     try:
-        assert await detector.__anext__() == 0
+        outcome: types.Any = await detector.__anext__()
+        assert outcome == 0
         # Bounded by the test as well, without cancelling: `wait_for` waits
         # for the cancellation of a source that never lets it end.
         reading: asyncio.Task[object] = asyncio.ensure_future(
@@ -3547,7 +3551,8 @@ async def test_aio_generator_timeout_detector_decorator_bounded_cancel(
         )()
     )
     try:
-        assert await detector.__anext__() == 0
+        outcome: types.Any = await detector.__anext__()
+        assert outcome == 0
         reading: asyncio.Task[object] = asyncio.ensure_future(
             detector.__anext__()
         )
@@ -3577,7 +3582,8 @@ async def test_aio_generator_timeout_detector_element_after_its_timeout() -> (
         python_utils.aio_generator_timeout_detector(source(), timeout=0.01)
     )
 
-    assert [element async for element in detector] == [0, 'late']
+    outcome: types.Any = [element async for element in detector]
+    assert outcome == [0, 'late']
 
 
 #: The result of ``context_after_read`` with a finite timeout in 4.2.2:
@@ -3608,7 +3614,8 @@ async def test_aio_generator_timeout_detector_finite_timeout_context(
         with pytest.raises(asyncio.TimeoutError):
             await context_after_read(timeout, None)
     else:
-        assert await context_after_read(timeout, None) == FINITE_TIMEOUT_SEEN
+        outcome: types.Any = await context_after_read(timeout, None)
+        assert outcome == FINITE_TIMEOUT_SEEN
 
 
 class _ReadyElement:
@@ -3653,7 +3660,8 @@ async def test_aio_generator_timeout_detector_awaitable_elements() -> None:
         python_utils.aio_generator_timeout_detector(source, timeout=60)
     )
 
-    assert [element async for element in detector] == [1, 2]
+    outcome: types.Any = [element async for element in detector]
+    assert outcome == [1, 2]
 
 
 def _no_current_task(
@@ -3693,7 +3701,8 @@ async def test_aio_generator_timeout_detector_outside_a_task(
         return element, level
 
     # A task of its own, so the level never reaches another test.
-    assert await asyncio.ensure_future(consumer()) == (
+    outcome: types.Any = await asyncio.ensure_future(consumer())
+    assert outcome == (
         'before the call',
         'before the call',
     )
@@ -3751,7 +3760,8 @@ async def test_aio_generator_timeout_detector_finite_timeout_tokens() -> None:
     ``ValueError`` of a token from another context, as in 4.2.2.
     """
     if sys.version_info >= (3, 12):
-        assert await _levels_through_detector(60) == [
+        outcome: types.Any = await _levels_through_detector(60)
+        assert outcome == [
             'before the call',
             'inside',
             'inside',
@@ -3770,11 +3780,13 @@ async def test_aio_generator_timeout_detector_context_without_timeout() -> (
 ):
     """Match the finite timeout without any timeout on 3.12 and later."""
     if sys.version_info >= (3, 12):
-        assert await _levels_through_detector(60) == (
+        outcome: types.Any = await _levels_through_detector(60) == (
             await _levels_through_detector(0)
         )
+        assert outcome
     else:
-        assert await _levels_through_detector(0) == [
+        outcome = await _levels_through_detector(0)
+        assert outcome == [
             'before the call',
             'inside',
             'inside',
@@ -3803,7 +3815,8 @@ async def test_aio_generator_timeout_detector_finite_timeout_cancels() -> None:
     detector: types.AsyncGenerator[int, None] = (
         python_utils.aio_generator_timeout_detector(blocked(), timeout=60)
     )
-    assert await detector.__anext__() == 0
+    outcome: types.Any = await detector.__anext__()
+    assert outcome == 0
     consumer: asyncio.Task[int] = asyncio.ensure_future(detector.__anext__())
     try:
         await tasks.wait_until_started(started, consumer)
@@ -3865,7 +3878,8 @@ async def test_aio_generator_timeout_detector_element_after_a_wait() -> None:
         python_utils.aio_generator_timeout_detector(waiting(), timeout=60)
     )
 
-    assert [element async for element in detector] == [0, 1, 2]
+    outcome: types.Any = [element async for element in detector]
+    assert outcome == [0, 1, 2]
 
 
 @pytest.mark.asyncio
@@ -3895,7 +3909,8 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
         detector: types.AsyncGenerator[int, None] = (
             python_utils.aio_generator_timeout_detector(source(), timeout=60)
         )
-        assert [element async for element in detector] == [1, 2]
+        outcome: types.Any = [element async for element in detector]
+        assert outcome == [1, 2]
     finally:
         loop.set_task_factory(None)
 
