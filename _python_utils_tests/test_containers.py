@@ -8825,6 +8825,10 @@ def test_label_with_the_python_decimal(
 class PythonDate:
     """A date whose fields are properties written in Python, as on PyPy."""
 
+    # A label reads a class of the module only under the name it was looked
+    # up by (CONT-R13-LOADED-CLASS), as the `date` of PyPy is named.
+    __qualname__ = 'date'
+
     def __init__(self, year: int, month: int, day: int) -> None:
         """Store the fields."""
         self.stored: tuple[int, int, int] = (year, month, day)
@@ -8859,6 +8863,97 @@ def test_label_with_a_datetime_written_in_python(
     assert label(PythonDate(2000, 1, 2)) == 'datetime.date(2000, 1, 2)'
     assert label(stamp) == '<Stamp object>'
     assert calls.names == []
+
+
+def year_that_records(self: object) -> int:
+    """Record that the ``year`` of a rebound date was read, and raise."""
+    LOADED_CLASS_CALLS.append('year')
+    raise RuntimeError('year of a rebound date')
+
+
+def size_that_records(self: object) -> int:
+    """Record that ``__sizeof__`` of a rebound Decimal ran, and raise."""
+    LOADED_CLASS_CALLS.append('__sizeof__')
+    raise RuntimeError('size of a rebound Decimal')
+
+
+#: The hooks of a class put in place of a class of a standard module that
+#: a label ran.
+LOADED_CLASS_CALLS: list[str] = []
+
+
+@pytest.mark.parametrize('name', ['Day', 'date', 'Dec', 'Decimal'])
+def test_label_with_a_class_put_in_the_module_runs_no_hook(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Label a value of a class put in place of ``date`` or ``Decimal``."""
+    # With `datetime.date` rebound to a subclass whose `year` is a property,
+    # or `decimal.Decimal` to one with a `__sizeof__` of its own, the label
+    # took the subclass for the class of the module and ran that hook
+    # (CONT-R13-LOADED-CLASS). A class counts only under the name it was
+    # looked up by, with no class after it of that name, so the value is
+    # labelled by its type, under its own name or the name of the real one.
+    module: types.ModuleType
+    attribute: str
+    namespace: dict[str, object]
+    arguments: tuple[object, ...]
+    if name in {'Day', 'date'}:
+        module, attribute = datetime, 'date'
+        namespace = {'year': property(year_that_records)}
+        arguments = (2000, 1, 2)
+    else:
+        module, attribute = decimal, 'Decimal'
+        namespace = {
+            '__str__': vars(decimal.Decimal)['__str__'],
+            '__sizeof__': size_that_records,
+        }
+        arguments = ('1.5',)
+    rebound: typing.Any = type(name, (getattr(module, attribute),), namespace)
+    monkeypatch.setattr(module, attribute, rebound)
+    LOADED_CLASS_CALLS.clear()
+    value: object = rebound(*arguments)
+
+    assert label(value) == f'<{name} object>'
+    values: containers.UniqueList[object] = containers.UniqueList(
+        value, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match=f'Duplicate value: <{name} object>'):
+        values.append(value)
+    assert LOADED_CLASS_CALLS == []
+
+
+@pytest.mark.parametrize('kind', ['no class', 'subclass name'])
+def test_label_with_a_module_name_that_holds_no_trusted_class(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Label a real ``date`` by its type when its module name holds another."""
+    # A name in the module that holds no class, or a class whose qualified
+    # name is a `str` subclass, is not taken for the class, so the label
+    # compares no name of a subclass (CONT-R13-LOADED-CLASS).
+    real: type = datetime.date
+    replacement: object = 5
+    if kind == 'subclass name':
+        replacement = type('date', (real,), {})
+        type.__setattr__(
+            replacement, '__qualname__', type('Name', (str,), {})('date')
+        )
+    monkeypatch.setattr(datetime, 'date', replacement)
+
+    assert label(real(2000, 1, 2)) == '<date object>'
+    if kind == 'subclass name':
+        assert label(typing.cast(type, replacement)(2000, 1, 2)) == (
+            '<date object>'
+        )
+
+
+def test_label_of_a_known_class_reads_it_once() -> None:
+    """Keep the verdict for a class of the module that passed the check."""
+    assert label(datetime.date(2000, 1, 2)) == 'datetime.date(2000, 1, 2)'
+    assert label(datetime.date(2000, 1, 3)) == 'datetime.date(2000, 1, 3)'
+    known: dict[int, tuple[type, tuple[type, ...]]] = vars(containers)[
+        '_GENUINE'
+    ]
+    assert known[id(datetime.date)][0] is datetime.date
 
 
 class RecordingHooks:

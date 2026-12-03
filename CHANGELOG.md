@@ -829,7 +829,13 @@
   whose exponent has more than six digits. A duplicate of another type that
   4.2.2 wrote with `str`, such as a `datetime.date`, is now written as its
   `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
-  `Duplicate value: 2000-01-02`.
+  `Duplicate value: 2000-01-02`. A class of `datetime` or `decimal` is read
+  only when its qualified name is the name it was looked up by and no class
+  after it in its method resolution order has that name, so a program that
+  puts a subclass in place of `datetime.date` or `decimal.Decimal`, under its
+  own name or the name of the real class, gets its values written by their
+  type, as `<Day object>`, and a property or method of that subclass is not
+  run.
 
 ### Special values in logger, terminal, import and exceptions
 

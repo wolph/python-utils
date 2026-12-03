@@ -244,7 +244,9 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     """
     Returns a class of a standard module that is loaded already, or None.
 
-    No module is imported, which could run an import hook.
+    No module is imported, which could run an import hook. The name in the
+    module can be rebound, so a caller that is about to read a value
+    through the class checks it with `_genuine` first.
     """
     module: object = sys.modules.get(module_name)
     if type(module) is not types.ModuleType:
@@ -260,6 +262,53 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
         return typing.cast(type, found)
 
     return None
+
+
+#: The classes that `_genuine` accepted, by `id`, with their order.
+#: Only the few classes of the standard modules that labels read get in.
+_GENUINE: dict[int, tuple[type, tuple[type, ...]]] = {}
+
+
+def _genuine(found: type, class_name: str) -> bool:
+    """
+    Tells whether `found` is the class it was looked up as.
+
+    The name in the module can be rebound, such as `datetime.date` to a
+    subclass of `date` with a `year` property of its own, which a label
+    would then read as a field of the real class (CONT-R13-LOADED-CLASS).
+    So the class counts only when its qualified name is `class_name` and
+    no class after it in its method resolution order has that name too,
+    which rules out a subclass in its place under either name. The names
+    are read through the descriptors of `type`, so no code of a metaclass
+    runs, and only when a value of the class is about to be read, so a
+    label of any other value pays nothing for the check. This is the rule
+    of the labels in `_shown.py`.
+
+    Args:
+        found (type): The class that `_loaded_class` returned.
+        class_name (str): The name it was looked up by.
+
+    Returns:
+        bool: True when the class can be read as the class of the module.
+    """
+    order: tuple[type, ...] = _class_chain(found)
+    # A class that passed keeps its order, so the answer stands as long as
+    # the class and its order are the same objects. The key is the `id`,
+    # since the hash of a class can be a hook of its metaclass.
+    known: tuple[type, tuple[type, ...]] | None = _GENUINE.get(id(found))
+    if known is not None and known[0] is found and known[1] is order:
+        return True
+
+    names: list[object] = list(map(_TYPE_QUALNAME.__get__, order))
+    # Plain strings only, so the comparisons run no code of a subclass.
+    if any(type(name) is not str for name in names):
+        return False
+
+    if names[0] != class_name or class_name in names[1:]:
+        return False
+
+    _GENUINE[id(found)] = found, order
+    return True
 
 
 #: Every position of a sequence, see `_plain_text`.
@@ -413,7 +462,8 @@ def _least_decimal_digits(value: object, decimal_class: type) -> int:
     The C `decimal` allocates its digits in words, exactly once they need
     more than `_DECIMAL_LEAST_WORDS`, so the size of the value counts them.
     """
-    size: int = decimal_class.__dict__['__sizeof__'](value)
+    sizeof: typing.Any = _class_namespace(decimal_class)['__sizeof__']
+    size: int = sizeof(value)
     # `object.__sizeof__` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _DECIMAL_WORD[0]
     if words <= _DECIMAL_LEAST_WORDS:
@@ -436,7 +486,7 @@ def _decimal_digits(
             value cannot be written from its stored fields, see
             `_python_decimal_text`.
     """
-    write: typing.Any = decimal_class.__dict__['__str__']
+    write: typing.Any = _class_namespace(decimal_class)['__str__']
     if type(write) is not types.FunctionType:
         if _least_decimal_digits(value, decimal_class) > _NUMBER_DIGITS:
             return None
@@ -449,7 +499,7 @@ def _decimal_digits(
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
-    fields: typing.Any = decimal_class.__dict__
+    fields: typing.Any = _class_namespace(decimal_class)
     return _python_decimal_text(
         fields['_sign'].__get__(value),
         fields['_int'].__get__(value),
@@ -602,9 +652,9 @@ _DATETIME_CLASSES: dict[str, str] = {
 def _datetime_descriptor(base: type, name: str) -> typing.Any:
     """Returns the descriptor of a field of a `datetime` class."""
     return next(
-        owner.__dict__[name]
-        for owner in base.__mro__
-        if name in owner.__dict__
+        _class_namespace(owner)[name]
+        for owner in _class_chain(base)
+        if name in _class_namespace(owner)
     )
 
 
@@ -639,7 +689,9 @@ def _number_text(value: object, kind: type, room: int) -> str | None:
     writes is shown as having too many, see `_too_many_digits`.
     """
     decimal_class: type | None = _loaded_class('decimal', 'Decimal')
-    if _is_subclass(kind, decimal_class):
+    if _is_subclass(kind, decimal_class) and _genuine(
+        typing.cast(type, decimal_class), 'Decimal'
+    ):
         digits: str | None = _decimal_digits(
             value, kind, typing.cast(type, decimal_class)
         )
@@ -674,15 +726,19 @@ def _tzinfo_text(tzinfo: object, room: int) -> str:
     copied.
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
-    if type(tzinfo) is not timezone_class:
+    if type(tzinfo) is not timezone_class or not _genuine(
+        typing.cast(type, timezone_class), 'timezone'
+    ):
         return _type_label(tzinfo, room)
     exact: type = typing.cast(type, timezone_class)
-    if tzinfo is exact.__dict__['utc']:
+    namespace: types.MappingProxyType[str, object] = _class_namespace(exact)
+    if tzinfo is namespace['utc']:
         return 'datetime.timezone.utc'
 
     # The offset and the name as they were given, of which the name is left
     # out when there was none. The exact class asks no subclass.
-    stored: tuple[object, ...] = exact.__dict__['__getinitargs__'](tzinfo)
+    initargs: typing.Any = namespace['__getinitargs__']
+    stored: tuple[object, ...] = initargs(tzinfo)
     offset: object = stored[0]
     texts: list[str] = [_type_label(offset, room)]
     if type(offset) is _loaded_class('datetime', 'timedelta'):
@@ -756,6 +812,9 @@ def _datetime_text(value: object, kind: type, room: int) -> str | None:
         if _is_subclass(kind, base):
             break
     else:
+        return None
+
+    if not _genuine(typing.cast(type, base), name):
         return None
 
     base = typing.cast(type, base)
@@ -1040,7 +1099,9 @@ def _text(value: object) -> str:
 
         # A number is cut like a str, so that no message grows with it.
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
-        if _is_subclass(kind, decimal_class):
+        if _is_subclass(kind, decimal_class) and _genuine(
+            typing.cast(type, decimal_class), 'Decimal'
+        ):
             digits: str | None = _decimal_digits(
                 value, kind, typing.cast(type, decimal_class)
             )
