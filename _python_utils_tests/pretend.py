@@ -7,6 +7,7 @@ by the type alone never asks it. These values raise ``ClassAskedError``
 when it is asked.
 """
 
+import importlib.util
 import typing
 
 
@@ -97,3 +98,15 @@ def compared(base: type) -> type:
     )
     cls: type = meta(f'Compared{base.__name__}', (base,), {})
     return cls
+
+
+def other_fractions() -> typing.Any:
+    """Return a second load of ``fractions``, not the one in ``sys.modules``.
+
+    Its ``Fraction`` is another class than ``fractions.Fraction``, with
+    the same slots, as a module loaded twice or reloaded has it.
+    """
+    spec: typing.Any = importlib.util.find_spec('fractions')
+    module: typing.Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

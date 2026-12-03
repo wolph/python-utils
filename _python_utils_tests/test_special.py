@@ -1019,3 +1019,52 @@ def test_describe_pure_decimal_subclass_from_its_fields(
     value: types.Any = subclass('2.5')
 
     assert _special.describe(value) == "Decimal('2.5')"
+
+
+def test_fraction_of_another_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Recognise a ``Fraction`` of any load of ``fractions`` (R13-B)."""
+    value: types.Any = pretend.other_fractions().Fraction(1, 3)
+    assert type(value) is not fractions.Fraction
+
+    assert _special.describe(value) == 'Fraction(1, 3)'
+    assert _special.describe([value]) == '[Fraction(1, 3)]'
+    copy: object = _special.snapshot(value)
+    assert type(copy) is fractions.Fraction
+    assert copy == fractions.Fraction(1, 3)
+    assert type(_special.plain_number(value)) is fractions.Fraction
+    assert not _special.is_nan(value)
+    # Not even an import of `fractions` is needed to recognise it.
+    monkeypatch.delitem(sys.modules, 'fractions')
+    assert _special.describe(value) == 'Fraction(1, 3)'
+
+
+def test_fraction_without_asking_its_metaclass() -> None:
+    """Recognise a ``Fraction`` without hashing its class (R13-B)."""
+    value: types.Any = pretend.compared(fractions.Fraction)(1, 2)
+
+    assert _special.describe(value) == 'Fraction(1, 2)'
+    assert _special.describe([value]) == '[Fraction(1, 2)]'
+    assert type(_special.snapshot(value)) is fractions.Fraction
+    assert type(_special.plain_number(value)) is fractions.Fraction
+    assert not _special.is_nan(value)
+
+
+@pytest.mark.parametrize(
+    'namespace',
+    [
+        {'__module__': 'spam', '__slots__': ('_numerator', '_denominator')},
+        {'__module__': 'fractions'},
+        {'__module__': 'fractions', '__slots__': ('_numerator',)},
+        {
+            '__module__': 'fractions',
+            '_numerator': fractions.Fraction.__dict__['_numerator'],
+            '_denominator': fractions.Fraction.__dict__['_denominator'],
+        },
+    ],
+    ids=['other module', 'no slots', 'one slot', 'slots of another class'],
+)
+def test_fraction_lookalike(namespace: dict[str, object]) -> None:
+    """Show a class without the slots of a ``fractions`` class by its type."""
+    lookalike: type = type('Fraction', (), dict(namespace))
+
+    assert _special.describe(lookalike()) == '<Fraction object>'

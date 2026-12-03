@@ -1701,3 +1701,17 @@ async def test_abatcher_judges_the_size_by_its_type() -> None:
 
     with pytest.raises(TypeError):
         await python_utils.abatcher(source(), pretend.value()).__anext__()
+
+
+@pytest.mark.parametrize(
+    'make',
+    [pretend.other_fractions().Fraction, pretend.compared(fractions.Fraction)],
+    ids=['other load', 'compared class'],
+)
+def test_batcher_fraction_size_of_any_load(make: types.Any) -> None:
+    """Take a ``Fraction`` size of any load, by its slots (R13-B)."""
+    batches: list[list[int]] = list(
+        python_utils.generators.batcher(range(5), make(4, 2))
+    )
+
+    assert batches == [[0, 1], [2, 3], [4]]

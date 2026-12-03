@@ -364,11 +364,14 @@
   arithmetic. Both now raise the `TypeError` of the check, and a
   `__class__` that raises is never asked. The classes are compared by
   identity, so the `__eq__` and `__hash__` of a metaclass are not asked
-  either. A check against an abstract class of `numbers` or `fractions`,
-  such as `numbers.Rational` or `Fraction`, may still call the `__hash__`
-  of the metaclass of the caller's class for the cache of `ABCMeta`, as
-  `isinstance` did in 4.2.2, so that a class registered with such an
-  abstract class keeps counting as one.
+  either. A `Fraction` is recognised by the slots `_numerator` and
+  `_denominator` of a class defined in a `fractions` module, so its
+  metaclass is not asked, and a `Fraction` of a second load of
+  `fractions` counts as one as well. A check against another abstract
+  class, such as `numbers.Rational` or `collections.abc.Awaitable`, may
+  still call the `__hash__` of the metaclass of the caller's class for
+  the cache of `ABCMeta`, as `isinstance` did in 4.2.2, so that a class
+  registered with such an abstract class keeps counting as one.
 - Tell an item from an error by the state of the cancelled request when
   `abatcher` cleans up. A source that returns an exception object as its
   item while it is cancelled, such as `ValueError('an item')`, was reported
