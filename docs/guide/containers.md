@@ -138,6 +138,9 @@ not supported. The list and its internal `set` can then disagree, and
 An item or slice assignment of a value that equals the item it replaces, but
 is another object, makes the new object the member of the `set`. The old item
 can change once it has left the list, and `in` still finds the stored object.
+Whether the value equals the item is asked as the `set` asks it, by hash and by
+`==` with the item on the left, never by `!=`, so a value that another position
+stores is a duplicate.
 
 An error message writes the refused value without calling its `__str__` or
 `__repr__`, so a method that raises cannot replace the `ValueError`. A `str` or

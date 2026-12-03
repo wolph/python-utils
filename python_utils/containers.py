@@ -3899,16 +3899,32 @@ class UniqueList(list[HT]):
         """
         Applies the policy to a member that another item stands for.
 
+        The value stands for the item it replaces when a set of that item
+        holds it: the same object, or one of the same hash that the item
+        compares equal to, with the item on the left, as the membership
+        compares. `!=` and a reflected `==` are not asked, so they cannot
+        let a value that another position stores replace the item. An item
+        that cannot be hashed any more is compared with `==` alone.
+
         Args:
             old_value (HT): The item that the value would replace.
             value (HT): The value, which the membership holds.
 
         Returns:
-            bool: True when the value is neither the item nor equal to it,
-                so that it is a duplicate and ignored. One that is refused
-                raises instead.
+            bool: True when the value does not stand for the item, so that
+                it is a duplicate and ignored. One that is refused raises
+                instead.
         """
-        if value is not old_value and value != old_value:
+        if value is old_value:
+            return False
+
+        same: bool
+        try:
+            same = value in {old_value}
+        except Exception:
+            same = bool(old_value == value)
+
+        if not same:
             policy: object = self.on_duplicate
             if policy is not _IGNORE:
                 _refuse(value, policy)
