@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import abc
 import collections.abc
-import itertools
 import types
 import typing
 
@@ -319,46 +318,6 @@ def _copy_methods(
         order: The method resolution order of ``cls``.
         mixins: The logging mixins in ``order``, more than one.
     """
-    copies: dict[str, object] = _mixin_copies(cls, order, mixins)
-    # A copy of a base that the direct lookup of `cls` would reach before
-    # the class that defines the name gets an entry of `cls` in front of
-    # it, so a lookup on an instance of a resolved class never reaches the
-    # copy of another class, which `_CopiedData` relies on to tell it from
-    # a `super()` lookup (PR85-R24-SUPER-INSTANCE-SHADOW).
-    for name in _shadowing_copies(order):
-        if name in copies:
-            continue
-        definer: type | None = _definer(order, name)
-        # The copy of the base was taken from a class after it in its
-        # order, which is part of this order, so a definition is found.
-        assert definer is not None
-        copies[name] = _copy_of(cls, name, _namespace(definer)[name])
-
-    own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
-    earlier: dict[str, object] = own.get(COPIES, {})
-    for name, value in earlier.items():
-        if name not in copies and own.get(name) is value:
-            delattr(cls, name)
-    for name, value in copies.items():
-        setattr(cls, name, value)
-    setattr(cls, COPIES, copies)
-
-
-def _mixin_copies(
-    cls: type, order: tuple[type, ...], mixins: list[type]
-) -> dict[str, object]:
-    """Return the entries for the methods of the earlier mixins.
-
-    Args:
-        cls: A subclass of ``DefaultLogger``.
-        order: The method resolution order of ``cls``.
-        mixins: The logging mixins in ``order``, more than one.
-
-    Returns:
-        The entry for each method that an earlier mixin defines and that
-        ``cls`` would find there, taken from the first class after that
-        mixin that defines it.
-    """
     copies: dict[str, object] = {}
     for mixin in mixins[:-1]:
         for name, value in list(_namespace(mixin).items()):
@@ -378,68 +337,32 @@ def _mixin_copies(
             )
             if later is None:
                 continue
-            copies[name] = _copy_of(cls, name, _namespace(later)[name])
+            found: object = _namespace(later)[name]
+            # The log methods are the ones that an override reaches
+            # through `super()`. The helpers that they call stay plain
+            # copies, as a log call looks several of them up, and a
+            # class that skipped its resolution is resolved by the first
+            # log method that it reaches (PR85-R20-LOGGER-COPIED-SUPER).
+            # A data descriptor, such as a property with a setter, gets a
+            # copy that is one as well, so it comes before the instance
+            # dictionary and an assignment and a deletion reach it
+            # (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+            copied: object = found
+            if not name.startswith('_'):
+                kind: type[_Copied] = (
+                    _CopiedData if _is_data_descriptor(found) else _Copied
+                )
+                copied = kind(cls, name, found)
+            copies[name] = copied
 
-    return copies
-
-
-def _copy_of(cls: type, name: str, found: object) -> object:
-    """Return the entry that ``_copy_methods`` assigns to ``cls``.
-
-    The log methods are the ones that an override reaches through
-    ``super()``. The helpers that they call stay plain copies, as a log
-    call looks several of them up, and a class that skipped its resolution
-    is resolved by the first log method that it reaches
-    (PR85-R20-LOGGER-COPIED-SUPER). A data descriptor, such as a property
-    with a setter, gets a copy that is one as well, so it comes before the
-    instance dictionary and an assignment and a deletion reach it
-    (PR85-R21-LOGGER-DATA-DESCRIPTOR).
-
-    Args:
-        cls: The class that the entry is assigned to.
-        name: The name of the attribute.
-        found: The attribute, as the namespace of its class holds it.
-
-    Returns:
-        The entry.
-    """
-    if name.startswith('_'):
-        return found
-
-    kind: type[_Copied] = (
-        _CopiedData if _is_data_descriptor(found) else _Copied
-    )
-    return kind(cls, name, found)
-
-
-def _shadowing_copies(order: tuple[type, ...]) -> list[str]:
-    """Return the names whose direct lookup along ``order`` finds a copy.
-
-    Args:
-        order: The method resolution order of a class.
-
-    Returns:
-        Each name that a base copied, where that copy is the first entry
-        for the name after the class itself, and the class has no entry of
-        its own other than a copy of an earlier resolution.
-    """
-    candidates: dict[str, None] = {}
-    for klass in order[1:]:
-        candidates.update(dict.fromkeys(_namespace(klass).get(COPIES, {})))
-
-    names: list[str] = []
-    for name in candidates:
-        if _definer(order[:1], name) is not None:
-            continue
-        # A copy is only made for a name that a logging mixin in this
-        # order defines, so a class holds it.
-        first: type = next(
-            klass for klass in order[1:] if name in _namespace(klass)
-        )
-        if _definer((first,), name) is None:
-            names.append(name)
-
-    return names
+    own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
+    earlier: dict[str, object] = own.get(COPIES, {})
+    for name, value in earlier.items():
+        if name not in copies and own.get(name) is value:
+            delattr(cls, name)
+    for name, value in copies.items():
+        setattr(cls, name, value)
+    setattr(cls, COPIES, copies)
 
 
 #: The ``__get__`` of the type of a method, as it is called.
@@ -553,20 +476,12 @@ class _CopiedData(_Copied):
         descriptor: object
         binder: _Binder | None
         data: bool
-        through_super: bool = False
         if klass is self.holder:
             descriptor, binder, data = self.method, self.binder, True
         else:
-            # Decided before `_method_for`, which may resolve `klass` and
-            # give it entries of its own.
-            through_super = _held_before(klass, self.holder, self.name)
             descriptor = _method_for(klass, self.holder, self.name)
             binder, data = _binder(descriptor), _is_data_descriptor(descriptor)
-        if (
-            instance is not None
-            and not through_super
-            and (binder is None or not data)
-        ):
+        if instance is not None and (binder is None or not data):
             stored: object = _instance_value(instance, self.name)
             if stored is not _ABSENT:
                 return stored
@@ -641,44 +556,6 @@ class _Absent:
 #: Python then calls, where it skips one that is absent
 #: (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
 _ABSENT: typing.Final[_Absent] = _Absent()
-
-
-def _held_before(klass: type, holder: type, name: str) -> bool:
-    """Tell whether a class before ``holder`` in ``klass`` holds ``name``.
-
-    Python gives a descriptor's ``__get__`` the same instance and class
-    for a lookup on the instance and for a ``super()`` lookup, so the copy
-    tells them apart by where it sits. A direct lookup finds the first
-    class in the order that holds the name, and a resolved class has an
-    entry of its own in front of any copy of a base (``_copy_methods``).
-    So when a class before ``holder`` holds the name, the copy was reached
-    past it, by ``super()``, which never reads the instance dictionary
-    (PR85-R24-SUPER-INSTANCE-SHADOW). A class that is not resolved yet has
-    no such entry, so the first ``super()`` lookup through it is taken as a
-    direct one.
-
-    The keys are read by iteration and only an exact ``str`` is compared,
-    as a lookup by name would run the ``__eq__`` of a key of a ``str``
-    subclass with the hash of ``name``. Such a key does not count as
-    holding the name.
-
-    Args:
-        klass: The class of the instance of the lookup.
-        holder: The class that holds the copy, in the order of ``klass``.
-        name: The name of the attribute.
-
-    Returns:
-        Whether the lookup was a ``super()`` lookup.
-    """
-    order: tuple[type, ...] = type.__dict__['__mro__'].__get__(klass)
-    before: collections.abc.Iterable[type] = itertools.takewhile(
-        lambda owner: owner is not holder, order
-    )
-    return any(
-        type(key) is str and key == name
-        for owner in before
-        for key in _namespace(owner)
-    )
 
 
 def _type_attribute(value: object, name: str) -> object:
