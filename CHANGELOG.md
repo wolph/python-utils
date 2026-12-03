@@ -402,7 +402,12 @@
   closing its end, also while a process that `tput` left behind holds the pipe open
   (PR85-R11-PIPE-ABANDON). On Windows, where no selector can wait for a
   pipe, that thread and its end of the pipe stay until such a process
-  closes the pipe or ends. Its
+  closes the pipe or ends. Elsewhere the parent signals the end of
+  `tput` with a byte on a control pipe of the reader before it closes
+  it, so a process that `tput` forked without `exec`, and that holds
+  copies of both write ends, no longer costs the answer, and a reader
+  that no signal reaches stops in the same steps once the parent gives
+  it up (PR85-R12-PIPE-FORK). Its
   output goes to a pipe that a thread reads, and standard input and error
   to `os.devnull`. 4.2.2 read its pipes until their end, so a `tput` that
   leaves a process behind with those pipes open, such as `sleep 5 &` in a

@@ -438,13 +438,19 @@ class MemorySelector(contextlib.AbstractContextManager['MemorySelector']):
         """Wait for ``descriptor`` from now on."""
         self.descriptors.append(descriptor)
 
-    def select(self) -> list[tuple[types.SimpleNamespace, int]]:
-        """Wait until a descriptor is ready, and return those that are."""
+    def select(
+        self, timeout: float | None = None
+    ) -> list[tuple[types.SimpleNamespace, int]]:
+        """Wait until a descriptor is ready, or ``timeout`` seconds.
+
+        Returns:
+            The descriptors that are ready.
+        """
         import selectors
 
         with self.pipes.changed:
             self.pipes.changed.wait_for(
-                lambda: any(map(self.pipes.ready, self.descriptors))
+                lambda: any(map(self.pipes.ready, self.descriptors)), timeout
             )
             return [
                 (types.SimpleNamespace(fd=descriptor), selectors.EVENT_READ)
@@ -2817,3 +2823,95 @@ def test_shared_reader_without_a_selector_for_pipes(
     assert not reader.failed
     assert bytes(reader.data) == b'132\n'
     reader.close()
+
+
+@pytest.mark.parametrize(**MODES)
+def test_capture_with_copies_of_both_write_ends(
+    monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """Answer while a worker holds both write ends (PR85-R12-PIPE-FORK).
+
+    A worker that the helper forks without ``exec`` keeps a copy of the
+    write end of the output pipe and of the control pipe, so closing the
+    write end of the parent never ended the control pipe, and the valid
+    answer was lost to the timeout. The parent now writes a byte on the
+    control pipe as well. Here the copies are made in the parent, which
+    holds them just as such a worker would.
+    """
+    import time
+
+    use_mode(monkeypatch, shared)
+    timeout: float = 5.0
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', timeout)
+    pipes: list[tuple[int, int]] = []
+    real_pipe: typing.Callable[[], tuple[int, int]] = os.pipe
+
+    def pipe() -> tuple[int, int]:
+        ends: tuple[int, int] = real_pipe()
+        pipes.append(ends)
+        return ends
+
+    copies: list[int] = []
+    real_popen: typing.Any = subprocess.Popen
+
+    def popen(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        copies.extend(os.dup(writer) for _, writer in pipes)
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(os, 'pipe', pipe)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    started: float = time.monotonic()
+    try:
+        answer: bytes = capture(
+            'import sys; sys.stdout.buffer.write(b"132\\n")'
+        )
+    finally:
+        for copy in copies:
+            os.close(copy)
+
+    assert answer == b'132\n'
+    assert time.monotonic() - started < timeout
+    assert len(copies) == (1 if shared else 2)
+
+
+def test_control_reader_stops_without_its_signal(
+    control_pipes: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop a control reader that no signal reaches (PR85-R12-PIPE-FORK).
+
+    When the byte cannot be written and a copy of the write end keeps
+    the control pipe open, which closing it here stands in for, the
+    thread used to wait in the selector for as long as the copy lived.
+    It now stops once the parent gives it up, and closes the read ends.
+    """
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', 0.05)
+    reader, writer = pipe_reader(64, False)
+    control_writer: int = reader.control[1]
+    real_write: typing.Callable[[int, bytes], int] = os.write
+    real_close: typing.Callable[[int], None] = os.close
+    closed: list[int] = []
+
+    def write(descriptor: int, data: bytes) -> int:
+        if descriptor == control_writer:
+            raise OSError(32, 'Broken pipe')
+        return real_write(descriptor, data)
+
+    def close(descriptor: int) -> None:
+        closed.append(descriptor)
+        if descriptor != control_writer:
+            real_close(descriptor)
+
+    monkeypatch.setattr(os, 'write', write)
+    monkeypatch.setattr(os, 'close', close)
+    reader.start(lambda: None)
+    try:
+        ended: bool = reader.finish(writer)
+        assert not ended
+        assert reader.abandoned
+        reader.thread.join(REAL_TIMEOUT)
+        assert not reader.thread.is_alive()
+        assert reader.cut_short
+        assert {reader.descriptor, reader.control[0]} <= set(closed)
+    finally:
+        real_close(control_writer)
+        real_close(writer)
