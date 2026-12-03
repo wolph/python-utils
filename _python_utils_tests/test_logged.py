@@ -139,7 +139,8 @@ def test_new_forwards_arguments_to_base() -> None:
 
     eggs: Eggs = Eggs(5)
     assert eggs.value == 5
-    assert Eggs.logger.name.endswith('.Eggs')
+    eggs_logger: typing.Any = Eggs.logger
+    assert eggs_logger.name.endswith('.Eggs')
 
 
 def test_new_accepts_arguments_for_init() -> None:
@@ -594,9 +595,11 @@ def test_logger_is_created_at_first_use() -> None:
     LateSpam()
     assert spam in logging.Logger.manager.loggerDict
     assert eggs not in logging.Logger.manager.loggerDict
-    assert LateSpam.logger.name == spam
+    late_spam_logger: typing.Any = LateSpam.logger
+    assert late_spam_logger.name == spam
 
-    assert LateEggs.logger.name == eggs
+    late_eggs_logger: typing.Any = LateEggs.logger
+    assert late_eggs_logger.name == eggs
     assert eggs in logging.Logger.manager.loggerDict
     assert 'logger' not in vars(LateEggs)
 
@@ -638,15 +641,23 @@ def test_subclass_gets_its_own_logger() -> None:
         pass
 
     Parent()
-    assert Parent.logger.name.endswith('.Parent')
-    assert Child.logger.name.endswith('.Child')
-    assert Child.logger is not Parent.logger
+    parent_logger: typing.Any = Parent.logger
+    assert parent_logger.name.endswith('.Parent')
+    child_logger: typing.Any = Child.logger
+    assert child_logger.name.endswith('.Child')
+    child_logger = Child.logger
+    parent_logger = Parent.logger
+    assert child_logger is not parent_logger
 
     Child()
-    assert Parent.logger.name.endswith('.Parent')
-    assert Child.logger.name.endswith('.Child')
+    parent_logger = Parent.logger
+    assert parent_logger.name.endswith('.Parent')
+    child_logger = Child.logger
+    assert child_logger.name.endswith('.Child')
     made: typing.Any = Child()
-    assert made.logger is Child.logger
+    made_logger: typing.Any = made.logger
+    child_logger = Child.logger
+    assert made_logger is child_logger
 
 
 def test_classes_with_one_name_share_a_logger() -> None:
@@ -673,17 +684,24 @@ def test_classes_with_one_name_share_a_logger() -> None:
         Twin.__name__, (Twin,), {'__module__': Twin.__module__}
     )
     unrelated: type[logger.Logged] = other_twin()
-    assert copy.logger is Twin.logger
-    assert unrelated.logger is Twin.logger
+    copy_logger: typing.Any = copy.logger
+    twin_logger: typing.Any = Twin.logger
+    assert copy_logger is twin_logger
+    unrelated_logger: typing.Any = unrelated.logger
+    twin_logger = Twin.logger
+    assert unrelated_logger is twin_logger
     found_logger: logging.Logger = logging.getLogger(f'{Twin.__module__}.Twin')
-    assert Twin.logger is found_logger
+    twin_logger = Twin.logger
+    assert twin_logger is found_logger
 
     level: int = Twin.logger.level
     try:
         copy.logger.setLevel(logging.ERROR)
-        assert Twin.logger.level == logging.ERROR
+        twin_logger = Twin.logger
+        assert twin_logger.level == logging.ERROR
         made: typing.Any = unrelated()
-        assert made.logger.level == logging.ERROR
+        made_logger: typing.Any = made.logger
+        assert made_logger.level == logging.ERROR
     finally:
         Twin.logger.setLevel(level)
 
@@ -702,11 +720,14 @@ def test_subclass_inherits_class_body_logger() -> None:
     class Child(Parent):
         pass
 
-    assert Child.logger is custom
+    child_logger: typing.Any = Child.logger
+    assert child_logger is custom
     Parent()
     Child()
-    assert Parent.logger is custom
-    assert Child.logger is custom
+    parent_logger: typing.Any = Parent.logger
+    assert parent_logger is custom
+    child_logger = Child.logger
+    assert child_logger is custom
 
 
 def test_logger_assigned_on_class_wins() -> None:
@@ -726,19 +747,26 @@ def test_logger_assigned_on_class_wins() -> None:
     class Sibling(Parent):
         logger = logging.getLogger('python_utils.tests.sibling')
 
-    assert Child.logger.name.endswith('.Child')
+    child_logger: typing.Any = Child.logger
+    assert child_logger.name.endswith('.Child')
     Parent.logger = custom
-    assert Parent.logger is custom
-    assert Child.logger is custom
-    assert Sibling.logger.name == 'python_utils.tests.sibling'
+    parent_logger: typing.Any = Parent.logger
+    assert parent_logger is custom
+    child_logger = Child.logger
+    assert child_logger is custom
+    sibling_logger: typing.Any = Sibling.logger
+    assert sibling_logger.name == 'python_utils.tests.sibling'
 
     class Late(Parent):
         pass
 
-    assert Late.logger is custom
+    late_logger: typing.Any = Late.logger
+    assert late_logger is custom
     made: typing.Any = Late()
-    assert made.logger is custom
-    assert Late.logger is custom
+    made_logger: typing.Any = made.logger
+    assert made_logger is custom
+    late_logger = Late.logger
+    assert late_logger is custom
 
 
 @pytest.mark.parametrize(
@@ -765,10 +793,14 @@ def test_logger_is_never_the_root_logger(
         class_name, (logger.Logged,), {'__module__': module}
     )
     found_logger: logging.Logger = logging.getLogger()
-    assert odd.logger is not found_logger
-    assert odd.logger.name == expected
+    odd_logger: typing.Any = odd.logger
+    assert odd_logger is not found_logger
+    odd_logger = odd.logger
+    assert odd_logger.name == expected
     made: typing.Any = odd()
-    assert made.logger is odd.logger
+    made_logger: typing.Any = made.logger
+    odd_logger = odd.logger
+    assert made_logger is odd_logger
 
 
 #: Marks a name that the namespace of a class does not hold.
@@ -807,17 +839,25 @@ def test_logged_default_logger_after_an_assignment_is_deleted(
 
     custom: logging.Logger = logging.getLogger('python_utils.tests.custom')
     logger.Logged.logger = custom
-    assert Child.logger is custom
+    child_logger: typing.Any = Child.logger
+    assert child_logger is custom
     made: typing.Any = Child()
-    assert made.logger is custom
+    made_logger: typing.Any = made.logger
+    assert made_logger is custom
     del logger.Logged.logger
     found_logger: logging.Logger = logging.getLogger(f'{__name__}.Child')
-    assert Child.logger is found_logger
+    child_logger = Child.logger
+    assert child_logger is found_logger
     made = Child()
-    assert made.logger is Child.logger
-    assert logger.Logged.logger.name == 'python_utils.logger.Logged'
+    made_logger = made.logger
+    child_logger = Child.logger
+    assert made_logger is child_logger
+    logged_logger: typing.Any = logger.Logged.logger
+    assert logged_logger.name == 'python_utils.logger.Logged'
     made = logger.Logged()
-    assert made.logger is logger.Logged.logger
+    made_logger = made.logger
+    logged_logger = logger.Logged.logger
+    assert made_logger is logged_logger
 
 
 class LoggerPerClass:
@@ -852,18 +892,25 @@ def test_logged_logger_of_a_mixin_after_it() -> None:
     class Other(logger.Logged, PerClass):
         pass
 
-    assert Child.logger is custom
+    child_logger: typing.Any = Child.logger
+    assert child_logger is custom
     made: typing.Any = Child()
-    assert made.logger is custom
-    assert Child.logger is custom
-    assert Other.logger.name == 'python_utils.tests.per.Other'
+    made_logger: typing.Any = made.logger
+    assert made_logger is custom
+    child_logger = Child.logger
+    assert child_logger is custom
+    other_logger: typing.Any = Other.logger
+    assert other_logger.name == 'python_utils.tests.per.Other'
     made = Other()
-    assert made.logger is Other.logger
+    made_logger = made.logger
+    other_logger = Other.logger
+    assert made_logger is other_logger
     assert '_python_utils_logger' not in vars(Child)
     assert '_python_utils_logger' not in vars(Other)
     del Configured.logger
     found_logger: logging.Logger = logging.getLogger(f'{__name__}.Child')
-    assert Child.logger is found_logger
+    child_logger = Child.logger
+    assert child_logger is found_logger
 
 
 class Allocator:
