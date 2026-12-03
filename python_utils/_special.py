@@ -963,8 +963,9 @@ def snapshot(value: typing.Any) -> typing.Any:
     value, so the comparisons, ``__float__`` or ``__bool__`` of a subclass
     are not asked again and again, and cannot answer differently each time.
     An int, a float or a complex number of any subclass is the plain one it
-    stores, a ``Decimal`` or a ``Fraction`` of a subclass a plain copy of
-    its stored value. A value of another type is converted once, as
+    stores, a ``Decimal`` of a subclass a plain copy of its stored value,
+    and every ``Fraction`` a new plain one made from the numerator and the
+    denominator it stores. A value of another type is converted once, as
     ``float()`` would: through ``__index__`` when its type has only that
     method, else through ``float()`` itself.
 
@@ -987,11 +988,11 @@ def snapshot(value: typing.Any) -> typing.Any:
         return decimal.Decimal(value)
     parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
     if parts is not None:
-        # The `Fraction` of `sys.modules`, also for one of another load.
+        # The `Fraction` of `sys.modules`, also for one of another load. A
+        # copy for a plain one as well: its stored numerator can be set
+        # after the read, which would change the snapshot (TIME-FINAL-04).
         import fractions
 
-        if type(value) is fractions.Fraction:
-            return value
         return fractions.Fraction(*parts)
     cls: type = type(typing.cast(object, value))
     if type_has(cls, '__index__') and not type_has(cls, '__float__'):

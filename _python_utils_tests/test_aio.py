@@ -2516,3 +2516,30 @@ async def test_acount_reads_the_arithmetic_past_the_metaclass() -> None:
 
     outcome: types.Any = [i async for i in aio.acount(whole(0), 1, stop=3)]
     assert outcome == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('role', ['stop', 'start'])
+async def test_acount_reads_a_fraction_once_at_entry(role: str) -> None:
+    """Keep the count of a ``Fraction`` read at entry (TIME-FINAL-04).
+
+    The ``Fraction`` that the caller passed in is read once, into a copy of
+    its own, so a change of its stored numerator after the first value
+    changes neither the bound nor the values of the count.
+    """
+    value: types.Any = fractions.Fraction(3)
+    one: types.Any = fractions.Fraction(1)
+    six: types.Any = fractions.Fraction(6)
+    counter: types.AsyncIterator[types.Any] = (
+        aio.acount(0, 1, stop=value)
+        if role == 'stop'
+        else aio.acount(value, one, stop=six)
+    )
+    first: types.Any = await counter.__anext__()
+    object.__setattr__(value, '_numerator', 1)
+
+    rest: types.List[types.Any] = [item async for item in counter]
+
+    # The first value of a count from a `Fraction` is that object itself.
+    assert first is (value if role == 'start' else 0)
+    assert rest == ([1, 2] if role == 'stop' else [4, 5])

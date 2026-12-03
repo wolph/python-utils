@@ -496,3 +496,20 @@ def test_sample_compares_classes_by_identity(base: type) -> None:
     rate: typing.Any = pretend.compared(base)(1)
 
     assert decorators.sample(rate)(lambda: 'spam')() == 'spam'
+
+
+def test_sample_reads_a_fraction_rate_once() -> None:
+    """Keep the rate of a ``Fraction`` read at decoration (TIME-FINAL-04).
+
+    The ``Fraction`` is read into a copy of its own, so a change of its
+    stored numerator afterwards does not change the rate of the calls.
+    """
+    import fractions
+
+    rate: fractions.Fraction = fractions.Fraction(1)
+    sampled: typing.Callable[[], typing.Any] = decorators.sample(
+        typing.cast(typing.Any, rate)
+    )(lambda: 1)
+    object.__setattr__(rate, '_numerator', 0)
+
+    assert [sampled() for _ in range(20)] == [1] * 20
