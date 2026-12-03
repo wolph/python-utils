@@ -446,12 +446,14 @@ class _AsideMethod(_ClassMethod):
 
 
 def _after_logurud(subject: typing.Any, name: str) -> typing.Any:
-    """Look ``name`` up on the class after ``Logurud`` for ``subject``.
+    """Look ``name`` up after ``Logurud`` in the MRO of ``subject``.
 
-    This is what ``super()`` in a method of ``Logurud`` finds, bound as
-    that lookup binds it. It is a function of the module instead of a line
-    in ``_AsideMethod.__get__``, because ``super`` is not called there
-    with the class that encloses it.
+    The search starts at the class after ``Logurud`` in the method
+    resolution order of ``subject``, and the attribute of the first class
+    that defines ``name`` is returned bound to ``subject``: what
+    ``super()`` in a method of ``Logurud`` finds. It is a function of the
+    module instead of a line in ``_AsideMethod.__get__``, because
+    ``super`` is not called there with the class that encloses it.
 
     Args:
         subject: The class or instance that the method is looked up on,
@@ -460,8 +462,8 @@ def _after_logurud(subject: typing.Any, name: str) -> typing.Any:
         name: The name of the method.
 
     Returns:
-        The attribute of the next class after ``Logurud`` in the method
-        resolution order of ``subject``.
+        The attribute of the first class after ``Logurud`` in the method
+        resolution order of ``subject`` that defines ``name``.
     """
     return getattr(super(Logurud, subject), name)
 
