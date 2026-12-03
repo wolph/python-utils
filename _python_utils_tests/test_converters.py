@@ -3391,3 +3391,30 @@ def test_remap_decimal_reads_a_sequence_by_its_items(triple: object) -> None:
         50
     )
     assert _LIES == []
+
+
+class _HidingMeta(_UnhashableMeta):
+    """An unhashable metaclass that refuses to give the ``__mro__``."""
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        if name == '__mro__':
+            raise RuntimeError('no __mro__')
+        return super().__getattribute__(name)
+
+
+class _HiddenNumber(metaclass=_HidingMeta):
+    """A number of a class with such a metaclass."""
+
+    def __int__(self) -> int:
+        return 5
+
+
+def test_remap_number_of_a_class_that_hides_its_mro() -> None:
+    """Read the bases of an unhashable class without its metaclass.
+
+    The fallback for a class that ``isinstance`` cannot hash read
+    ``type(value).__mro__`` through the metaclass (CVF-R10-05). 4.2.2
+    converted the number with ``int()``.
+    """
+    number: typing.Any = _HiddenNumber()
+    assert _remap(number, 0, 10, 0, 100) == 50
