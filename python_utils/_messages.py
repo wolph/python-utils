@@ -373,10 +373,31 @@ def _loaded(module: str, name: str) -> type | None:
     """Return a class of a module that is loaded, or ``None``.
 
     A value of a class cannot exist before its module is loaded, so a
-    module that nobody imported needs no import here either.
+    module that nobody imported needs no import here either. A program can
+    put any object in ``sys.modules``, so only an exact module is read, and
+    only through its namespace, whose keys are compared as exact ``str``
+    one by one: ``getattr`` would run the ``__getattribute__`` of another
+    object or the ``__getattr__`` of a module subclass, and a lookup the
+    ``__eq__`` of a key of a ``str`` subclass (lead review of CVF-R20-01).
     """
-    found: object = getattr(sys.modules.get(module), name, None)
-    return typing.cast(type, found) if issubclass(type(found), type) else None
+    found_module: object = sys.modules.get(module)
+    if type(found_module) is not types.ModuleType:
+        return None
+
+    namespace: dict[object, object] = types.ModuleType.__getattribute__(
+        found_module, '__dict__'
+    )
+    key: object
+    value: object
+    for key, value in namespace.items():
+        if type(key) is str and key == name:
+            return (
+                typing.cast(type, value)
+                if issubclass(type(value), type)
+                else None
+            )
+
+    return None
 
 
 def _brackets(mro: tuple[type, ...]) -> tuple[type, str, str] | None:

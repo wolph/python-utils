@@ -1393,6 +1393,63 @@ def test_label_with_a_decimal_class_put_in_the_module(
     assert calls == []
 
 
+class _RecordingModule(types.ModuleType):
+    """A module subclass that records every attribute it is asked for."""
+
+    calls: typing.ClassVar[_Calls] = []
+
+    def __getattribute__(self, name: str) -> typing.Any:
+        _RecordingModule.calls.append(name)
+        raise RuntimeError(f'{name} was looked up')
+
+    def __getattr__(self, name: str) -> typing.Any:
+        _RecordingModule.calls.append(name)
+        raise RuntimeError(f'{name} was looked up')
+
+
+class _RecordingObject:
+    """An object that is no module and records every attribute lookup."""
+
+    calls: typing.ClassVar[_Calls] = []
+
+    def __getattribute__(self, name: str) -> typing.Any:
+        _RecordingObject.calls.append(name)
+        raise RuntimeError(f'{name} was looked up')
+
+
+@pytest.mark.parametrize('name', ['_decimal', 'decimal'])
+@pytest.mark.parametrize(
+    'kind', [types.ModuleType, _RecordingModule, _RecordingObject]
+)
+def test_label_with_an_object_put_in_sys_modules(
+    monkeypatch: pytest.MonkeyPatch, name: str, kind: type
+) -> None:
+    """Read only an exact module of ``sys.modules``, by its namespace.
+
+    The class of a loaded module was read with ``getattr``, which ran the
+    ``__getattribute__`` of an object that a program put in
+    ``sys.modules`` and the ``__getattr__`` of a module subclass. Only an
+    exact module is read now, through its namespace, so a Decimal whose
+    module was replaced, also by an empty module, is labelled by its type,
+    and a Decimal of the pure Python module of PyPy is still written when
+    only ``_decimal`` was.
+    """
+    value: object = decimal.Decimal('1.5')
+    calls: _Calls = vars(kind).get('calls', [])
+    calls.clear()
+    replacement: object = (
+        kind() if kind is _RecordingObject else kind('decimal')
+    )
+    monkeypatch.setitem(sys.modules, name, replacement)
+    expected: str = (
+        "Decimal('1.5')"
+        if name == '_decimal' and _PURE_DECIMAL
+        else '<Decimal object>'
+    )
+    assert _messages.shown(value) == expected
+    assert calls == []
+
+
 def test_label_with_a_timezone_method_of_object(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
