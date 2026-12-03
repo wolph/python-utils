@@ -213,7 +213,12 @@
   `Decimal('50.0')`. `int`, `bool`, `float` and `Decimal` arguments keep
   their path. A subclass of `Fraction` is read once, through its
   `numerator` and `denominator`, and `remap` works on that plain Fraction
-  from then on, so its own `__eq__` or `__float__` is not called.
+  from then on, so its own `__eq__` or `__float__` is not called. A class
+  that is registered with `numbers.Real` counts as real, also when its
+  metaclass has a `__hash__`, `__eq__` or attribute hook of its own: the
+  registries of the number classes are read as weak references and
+  compared by identity, so those hooks are not called. A class registered
+  through an abstract class of your own is not found that way.
 - Raise `ValueError` in `remap` for a bound that is nan or infinite, on the
   float and on the Decimal path. `remap(0.5, float('inf'), float('inf'),
   0.0, 1.0)` returned `nan` in 4.2.2 and

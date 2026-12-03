@@ -1094,6 +1094,9 @@ def test_fraction_classes_are_checked_once() -> None:
     )
     assert recognised[id(fractions.Fraction)] is fractions.Fraction
     count: int = len(recognised)
+    plain: type = type('Fraction', (), {'__module__': 'fractions'})
+    assert _messages.fraction_class_of(plain.__mro__) is None
+    assert id(plain) not in recognised
     assert _messages.fraction_class_of(fractions.Fraction.__mro__) is (
         fractions.Fraction
     )

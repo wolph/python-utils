@@ -949,8 +949,8 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     CVF-R12-02). Such a class is only asked through its bases: every base
     whose metaclass runs no code of the caller is asked in turn, which
     finds ``int`` for ``numbers.Integral``. A class with such a metaclass
-    can be registered with an abstract class, but finding that would run
-    its code, so it is not found.
+    that was registered with an abstract class is found in the registries,
+    see ``_registered``.
     """
     kind: type[object] = type(value)
     if _plain_metaclass(kind):
@@ -963,6 +963,55 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     for base in _type_mro(kind):
         if _plain_metaclass(base) and issubclass(base, class_):
             return True
+
+    return _registered(_type_mro(kind), class_)
+
+
+#: The reader of the registry of an abstract class.
+_RegistryReader: typing.TypeAlias = typing.Callable[
+    [type[object]], tuple[typing.Any, ...]
+]
+#: The registry of an abstract class as a set of weak references, read by
+#: ``abc._get_dump``, or ``None`` on an interpreter without it, where a
+#: registration of a class whose metaclass has hooks is not found.
+_abc_registry_of: _RegistryReader | None = vars(abc).get('_get_dump')
+#: The abstract number classes whose registries are read. Reading the
+#: registry of a class asks the class for an attribute, so only these are
+#: opened, never an abstract class of the caller.
+_NUMBER_CLASSES: tuple[type[object], ...] = (
+    numbers.Number,
+    numbers.Complex,
+    numbers.Real,
+    numbers.Rational,
+    numbers.Integral,
+)
+
+
+def _registered(mro: tuple[type[object], ...], class_: type[object]) -> bool:
+    """Tell whether a class of ``mro`` is registered with ``class_``.
+
+    That is what ``issubclass`` finds for a class whose metaclass runs code
+    of its own (review CVF-R12-02), without asking the class: the
+    registries of ``class_`` and of the number classes below it are read
+    as weak references, and what they hold is compared with the classes of
+    ``mro`` by identity. Reading a registry asks the abstract class for an
+    attribute, so an abstract class of the caller is never opened, and a
+    class registered through one, or through ``fractions.Fraction``, is
+    not found. Neither is a ``__subclasshook__`` called, which the number
+    classes do not have.
+    """
+    if _abc_registry_of is None:
+        return False
+
+    abstract: type[object]
+    for abstract in _NUMBER_CLASSES:
+        if not any(base is class_ for base in _type_mro(abstract)):
+            continue
+        reference: typing.Any
+        for reference in _abc_registry_of(abstract)[0]:
+            entry: object = reference()
+            if any(entry is base for base in mro):
+                return True
 
     return False
 

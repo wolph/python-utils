@@ -4,6 +4,7 @@ import abc
 import array
 import contextlib
 import decimal
+import gc
 import importlib
 import importlib.util
 import math
@@ -4402,6 +4403,213 @@ def test_numbers_of_a_class_whose_metaclass_hashes(
     _METACLASS_HOOKS.clear()
     assert call() == expected
     assert _METACLASS_HOOKS == []
+
+
+#: The hooks of ``_RegistryHookMeta`` that were called while armed.
+_REGISTRY_HOOKS: list[str] = []
+#: Whether ``_RegistryHookMeta`` records its hooks: only around the call.
+_REGISTRY_ARMED: list[bool] = [False]
+
+
+class _RegistryHookMeta(type):
+    """A metaclass with every hook that ``issubclass`` can call.
+
+    Registering a class with an abstract class hashes it, so the hooks
+    only record once armed, around the call of the library.
+    """
+
+    def __hash__(cls) -> int:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append('__hash__')
+        return type.__hash__(cls)
+
+    def __eq__(cls, other: object) -> bool:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append('__eq__')
+        return cls is other
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append(f'__getattribute__ {name}')
+        return type.__getattribute__(cls, name)
+
+    def __getattr__(cls, name: str) -> typing.Any:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append(f'__getattr__ {name}')
+        raise AttributeError(name)
+
+
+class _RegisteredReal(metaclass=_RegistryHookMeta):
+    """A number registered with ``numbers.Real``, of a class with hooks."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        return self.value
+
+
+class _RegisteredIntegral(metaclass=_RegistryHookMeta):
+    """A number registered with ``numbers.Integral``, with hooks."""
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+class _RegisteredBelow(metaclass=_RegistryHookMeta):
+    """A number registered with an abstract class that is registered."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        return self.value
+
+
+class _CallerRational(numbers.Rational):
+    """An abstract class of the caller below ``numbers.Real``."""
+
+
+numbers.Real.register(_RegisteredReal)
+numbers.Integral.register(_RegisteredIntegral)
+_CallerRational.register(_RegisteredBelow)
+
+
+@pytest.mark.parametrize(
+    ('call', 'expected'),
+    [
+        pytest.param(
+            lambda: _remap(_RegisteredReal(0.5), 0, 1, 0, 100),
+            50.0,
+            id='remap registered Real',
+        ),
+        pytest.param(
+            lambda: _remap(0.5, 0, _RegisteredReal(1.0), 0, 100),
+            50.0,
+            id='remap registered Real bound',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_RegisteredIntegral(2048), 9),
+            (2.0, 1),
+            id='scale_1024 registered Integral',
+        ),
+        pytest.param(
+            lambda: _remap(_HashRaisingNumber(), 0, 10, 0, 100),
+            50,
+            id='remap number of no abstract class',
+        ),
+    ],
+)
+def test_numbers_registered_by_a_class_whose_metaclass_hooks(
+    call: typing.Callable[[], object], expected: object
+) -> None:
+    """Find a registration without asking the class (CVF-R12-02).
+
+    A class whose metaclass has ``__hash__``, ``__eq__`` or an attribute
+    hook of its own was asked only through its bases, so a registration
+    with ``numbers.Real`` or ``numbers.Integral`` was not found and
+    ``remap`` took its int path, where ``int()`` refused a number with
+    only ``__float__``. The registries of the number classes are read as
+    weak references now and compared by identity, so the number takes the
+    float path that a class with a plain metaclass takes, and no hook runs.
+    """
+    _REGISTRY_HOOKS.clear()
+    _METACLASS_HOOKS.clear()
+    _REGISTRY_ARMED[0] = True
+    try:
+        result: object = call()
+    finally:
+        _REGISTRY_ARMED[0] = False
+    assert result == expected
+    assert type(result) is type(expected)
+    assert _REGISTRY_HOOKS == []
+    assert _METACLASS_HOOKS == []
+
+
+def _remap_armed(value: object) -> None:
+    """Remap ``value`` with the hooks of ``_RegistryHookMeta`` armed."""
+    _REGISTRY_HOOKS.clear()
+    _REGISTRY_ARMED[0] = True
+    try:
+        with pytest.raises(TypeError):
+            _remap(value, 0, 1, 0, 100)
+    finally:
+        _REGISTRY_ARMED[0] = False
+    assert _REGISTRY_HOOKS == []
+
+
+def test_a_registration_through_an_abstract_class_of_the_caller() -> None:
+    """Leave the registry of an abstract class of the caller (CVF-R12-02).
+
+    Reading a registry asks the abstract class for an attribute, so only
+    the registries of the number classes are read. A class registered
+    through an abstract class of the caller is not found, and ``int()``
+    refuses a number with only ``__float__`` as in 4.2.2.
+    """
+    _remap_armed(_RegisteredBelow(0.25))
+
+
+def test_a_registration_without_the_registry_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Find no registration on an interpreter without ``abc._get_dump``."""
+    monkeypatch.setattr(converters, '_abc_registry_of', None)
+    _remap_armed(_RegisteredReal(0.5))
+
+
+class _RecordedRegistry:
+    """A registry attribute of an abstract class that records its reads."""
+
+    def __init__(self, stored: object, calls: list[str]) -> None:
+        self.stored: object = stored
+        self.calls: list[str] = calls
+
+    def __get__(self, instance: object, owner: object = None) -> object:
+        self.calls.append('__get__')
+        return self.stored
+
+
+def test_registries_of_abstract_classes_of_the_caller_are_not_read() -> None:
+    """Read no registry of an abstract class of the caller (CVF-R12-02).
+
+    An abstract class below ``numbers.Real`` can hold its registry under a
+    key that compares itself, or behind a descriptor of its own, and
+    reading the registry runs either. The number of no abstract class is
+    looked for in the registries of the number classes only.
+    """
+    calls: list[str] = []
+    colliding_abstract: typing.Any = colliding.make_class(
+        'CollidingRational',
+        (numbers.Rational,),
+        {},
+        '_abc_impl',
+        calls,
+        metaclass=abc.ABCMeta,
+    )
+
+    class DescribedRational(numbers.Rational):
+        """An abstract class whose registry is behind a descriptor."""
+
+    name: str = next(
+        name
+        for name in ('_abc_impl', '_abc_registry')
+        if name in vars(DescribedRational)
+    )
+    setattr(
+        DescribedRational,
+        name,
+        _RecordedRegistry(vars(DescribedRational)[name], calls),
+    )
+    calls.clear()
+    try:
+        assert _remap(_HashRaisingNumber(), 0, 10, 0, 100) == 50
+        assert calls == []
+    finally:
+        del colliding_abstract, DescribedRational
+        gc.collect()
 
 
 def test_exact_digits_reads_no_digits_of_a_pure_decimal(
