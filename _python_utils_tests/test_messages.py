@@ -16,7 +16,7 @@ import typing
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from python_utils import _messages, converters, formatters
 
 #: Every call that a hook of the caller received.
@@ -1036,3 +1036,65 @@ def test_label_of_a_pure_decimal_with_a_part_of_another_type(
     with pytest.raises(TypeError, match=r'<Decimal object>$'):
         converters.to_int('1', regexp=typing.cast(typing.Any, value))
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    'target', ['__module__', '_numerator', '_denominator']
+)
+def test_label_of_a_fraction_with_a_colliding_key(target: str) -> None:
+    """Tell a Fraction without comparing a key of its class (CVF-FINAL-01).
+
+    The test of a Fraction looked ``__module__`` and the two slots up in
+    the namespace of every class named ``Fraction``, and a lookup compares
+    a stored key of the same hash with the name. A ``str`` subclass key ran
+    its ``__eq__`` there. Only a namespace of exact ``str`` keys is asked
+    now, so such a class is no Fraction and gets the label of its type.
+    PyPy stores the key as an exact ``str``, so there it is a Fraction.
+    """
+    calls: _Calls = []
+    pretender: typing.Any = colliding.make_class(
+        'Fraction',
+        (),
+        {
+            '__slots__': ('_numerator', '_denominator'),
+            '__module__': 'fractions',
+        },
+        target,
+        calls,
+    )
+    value: typing.Any = object.__new__(pretender)
+    value._numerator = 1
+    value._denominator = 2
+    # Setting the slots looks them up in the namespace of the class, which
+    # compares the key too: no call of this package.
+    calls.clear()
+    if colliding.has_colliding_key(pretender):
+        expected: tuple[str, str] = ('<Fraction object>', '<Fraction object>')
+    else:
+        expected = ('Fraction(1, 2)', '1/2')
+    assert _messages.shown(value) == expected[0]
+    assert _messages.shown_number(value) == expected[1]
+    assert _messages.shown([value]) == f'[{expected[0]}]'
+    assert _messages.fraction_class_of(type(value).__mro__) is (
+        None if colliding.has_colliding_key(pretender) else pretender
+    )
+    assert calls == []
+
+
+def test_fraction_classes_are_checked_once() -> None:
+    """Scan the namespace of a Fraction class once (CVF-FINAL-01).
+
+    The check for keys of another type than ``str`` reads every key, which
+    costs more than the rest of the test. A class can only get exact
+    ``str`` keys after it was made, so the verdict is kept for the class.
+    """
+    recognised: dict[int, type] = vars(_messages)['_FRACTION_CLASSES']
+    assert _messages.fraction_class_of(fractions.Fraction.__mro__) is (
+        fractions.Fraction
+    )
+    assert recognised[id(fractions.Fraction)] is fractions.Fraction
+    count: int = len(recognised)
+    assert _messages.fraction_class_of(fractions.Fraction.__mro__) is (
+        fractions.Fraction
+    )
+    assert len(recognised) == count

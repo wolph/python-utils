@@ -533,6 +533,13 @@ _type_namespace: _NamespaceOf = type.__dict__['__dict__'].__get__
 _type_name: typing.Callable[[type[object]], str] = type.__dict__[
     '__name__'
 ].__get__
+#: The getter of ``type.__flags__``, and the flag of a class made at run
+#: time, ``Py_TPFLAGS_HEAPTYPE``, whose namespace can hold a key of a
+#: ``str`` subclass. CPython and PyPy set it alike.
+_type_flags: typing.Callable[[type[object]], int] = type.__dict__[
+    '__flags__'
+].__get__
+_HEAP_TYPE: int = 1 << 9
 
 
 def _type_defines(kind: type[object], name: str) -> bool:
@@ -543,12 +550,29 @@ def _type_defines(kind: type[object], name: str) -> bool:
     test. ``hasattr`` on the class would run a ``__getattr__`` or
     ``__getattribute__`` of the caller's metaclass (review R9-ERROR-03).
     """
-    # A loop that stops at the first match is faster here than ``any()``.
+    # A lookup would run the ``__eq__`` of a key of a ``str`` subclass with
+    # the same hash, so the namespace of a class made at run time is
+    # scanned for the exact name (review CVF-FINAL-01). A class built into
+    # the interpreter or an extension, such as ``int`` or a NumPy scalar,
+    # refuses new attributes and holds exact ``str`` keys only, so it is
+    # looked up directly. The common bases are told by identity first,
+    # which is faster than reading their flags. A loop that stops at the
+    # first match is faster here than ``any()``.
     found: bool = False
     base: type[object]
     for base in _type_mro(kind):
-        if name in _type_namespace(base):
-            found = True
+        namespace: typing.Mapping[str, object] = _type_namespace(base)
+        if (
+            base is not object
+            and base is not int
+            and base is not bool
+            and base is not float
+            and _type_flags(base) & _HEAP_TYPE
+        ):
+            found = _messages.namespace_has(namespace, name)
+        else:
+            found = name in namespace
+        if found:
             break
 
     return found
@@ -959,7 +983,8 @@ def _plain_metaclass(kind: type[object]) -> bool:
 
     That holds for ``type`` and ``abc.ABCMeta``, and for any metaclass
     whose classes other than these and ``object`` define none of
-    ``_METACLASS_HOOKS`` in their namespaces.
+    ``_METACLASS_HOOKS`` in their namespaces and have only exact ``str``
+    keys there.
     """
     meta: type[typing.Any] = typing.cast('type[typing.Any]', type(kind))
     if meta is type or meta is abc.ABCMeta:
@@ -970,10 +995,14 @@ def _plain_metaclass(kind: type[object]) -> bool:
         if base is type or base is abc.ABCMeta or base is object:
             continue
 
-        namespace: typing.Mapping[str, object] = _type_namespace(base)
-        name: str
-        for name in _METACLASS_HOOKS:
-            if name in namespace:
+        # The keys are read one by one and only an exact ``str`` is
+        # compared, so the ``__eq__`` of a key of a ``str`` subclass never
+        # runs (review CVF-FINAL-01). Such a key can stand for any of the
+        # hooks, because Python fills the slots of a new class by lookups
+        # that compare it, so it counts as one.
+        key: object
+        for key in _type_namespace(base):
+            if type(key) is not str or key in _METACLASS_HOOKS:
                 return False
 
     return True

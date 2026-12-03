@@ -19,7 +19,7 @@ from fractions import Fraction
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from python_utils import converters, formatters
 
 #: Untyped handles for calls with arguments outside the annotations.
@@ -4444,3 +4444,46 @@ def test_exact_digits_of_ordinary_decimals(text: str) -> None:
     top: int = max(number.adjusted(), 0)
     bottom: int = min(exponent, 0)
     assert count((number, one)) == 2 * (top - bottom + 2) + 1
+
+
+@pytest.mark.parametrize('target', ['__float__', '__index__'])
+def test_scale_1024_of_a_class_with_a_colliding_key(target: str) -> None:
+    """Find a special method without comparing other keys (CVF-FINAL-01).
+
+    ``scale_1024`` asked the namespace of each class of the number whether
+    it has ``__float__`` or ``__index__``, and that lookup compared a key of
+    a ``str`` subclass with the same hash through the key's ``__eq__``.
+    The namespace is scanned for the exact name now. The class has neither
+    method, so the number is refused.
+    """
+    calls: list[str] = []
+    kind: typing.Any = colliding.make_class('Spam', (), {}, target, calls)
+    with pytest.raises(TypeError, match=r'^x must be a number, got <Spam'):
+        converters.scale_1024(kind(), 3)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    'target', ['__hash__', '__eq__', '__getattribute__', '__getattr__']
+)
+def test_remap_of_a_class_whose_metaclass_has_a_colliding_key(
+    target: str,
+) -> None:
+    """Read the namespace of a metaclass without comparing keys (CVF-FINAL-01).
+
+    The test for the hooks of a metaclass looked each hook up in the
+    namespaces of the metaclass, which ran the ``__eq__`` of a ``str``
+    subclass key with the same hash. Such a key counts as a hook now,
+    because Python fills the slots of a class with lookups that compare it,
+    so the class is asked only through its bases, as for any other hook.
+    The value is no number then, and ``int()`` refuses it as in 4.2.2.
+    """
+    calls: list[str] = []
+    meta: typing.Any = colliding.make_class('Meta', (type,), {}, target, calls)
+    value: typing.Any = meta('Spam', (), {})()
+    # Making the class compares names with the key too, which is no call of
+    # this package.
+    calls.clear()
+    with pytest.raises(TypeError):
+        converters.remap(value, 0, 1, 0, 1)
+    assert calls == []

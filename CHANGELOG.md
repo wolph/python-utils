@@ -150,7 +150,10 @@
   its `__repr__`, and a str subclass is written with `str.__repr__`. The
   checks that end in such an error read the class of the value and the
   namespaces of its bases, so a `__class__` property of the value or a
-  `__getattr__` of its metaclass is not called either. In 4.2.2 an error of
+  `__getattr__` of its metaclass is not called either. A namespace is read
+  key by key and only keys of the exact type `str` count, so a key of a
+  `str` subclass with the hash of a name is never asked to compare itself
+  with it. In 4.2.2 an error of
   the `__repr__` of the value took the place of the error being reported.
   `to_int('abc', regexp=spam)` for an object `spam` whose `__repr__` raises
   now raises `TypeError: unknown argument for regexp parameter:

@@ -259,6 +259,46 @@ def _has(mro: tuple[type, ...], base: type) -> bool:
     return any(entry is base for entry in mro)
 
 
+#: The classes that ``fraction_class_of`` recognised, by their ``id``. Their
+#: namespaces hold only exact ``str`` keys, which is checked once per class:
+#: ``setattr`` on a class stores the name as an exact ``str``, so only the
+#: namespace that a class was made with can hold another key. There is one
+#: such class per load of ``fractions``. The class is kept as the value, so
+#: its ``id`` stays taken, and is compared by identity only: a dict keyed
+#: by the class would hash it through its metaclass.
+_FRACTION_CLASSES: dict[int, type] = {}
+
+
+def exact_names(namespace: typing.Any) -> bool:
+    """Tell whether every key of a class namespace is an exact ``str``.
+
+    A lookup by name compares the name with each stored key of the same
+    hash, and a key of a ``str`` subclass runs its own ``__eq__`` there
+    (review CVF-FINAL-01). Only the namespace a class was made with can
+    hold such a key, because ``setattr`` on a class stores an exact
+    ``str``. The keys are read by iteration, which compares nothing.
+    """
+    return all(type(key) is str for key in namespace)
+
+
+def namespace_has(namespace: typing.Any, name: str) -> bool:
+    """Tell whether a class namespace has the exact ``str`` key ``name``.
+
+    Keys of another type are passed over unread, so the ``__eq__`` of a
+    ``str`` subclass key never runs (review CVF-FINAL-01). Python finds a
+    special method by its exact name as well. A loop that stops at the
+    first match takes half the time of ``any()`` over a generator here.
+    """
+    found: bool = False
+    key: object
+    for key in namespace:
+        if type(key) is str and key == name:
+            found = True
+            break
+
+    return found
+
+
 def fraction_class_of(mro: tuple[type, ...]) -> type | None:
     """Return the ``fractions.Fraction`` among the classes of ``mro``.
 
@@ -269,20 +309,32 @@ def fraction_class_of(mro: tuple[type, ...]) -> type | None:
     the earlier load (review CVF-R12-01). This is the one test of this
     package that tells a Fraction (review CVF-R13-04). The classes and
     their namespaces are read through ``type``, never through a metaclass,
-    and ``fractions`` is never looked up or imported.
+    and ``fractions`` is never looked up or imported. Only a class whose
+    namespace has exact ``str`` keys is asked for its slots, so no key of a
+    ``str`` subclass compares itself with them (review CVF-FINAL-01).
     """
     base: type
     for base in mro:
+        # The name is compared with the method of ``str``, which a ``str``
+        # subclass cannot override.
+        if not str.__eq__(_NAME.__get__(base), 'Fraction'):
+            continue
+
         namespace: typing.Any = _NAMESPACE.__get__(base)
+        known: bool = _FRACTION_CLASSES.get(id(base)) is base
+        if not known and not exact_names(namespace):
+            continue
+
         module: object = namespace.get('__module__')
         if (
             type(namespace.get('_numerator')) is types.MemberDescriptorType
             and type(namespace.get('_denominator'))
             is types.MemberDescriptorType
-            and str.__eq__(_NAME.__get__(base), 'Fraction')
             and type(module) is str
             and str.__eq__(module, 'fractions')
         ):
+            if not known:
+                _FRACTION_CLASSES[id(base)] = base
             return base
 
     return None
