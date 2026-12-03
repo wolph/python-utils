@@ -1713,6 +1713,63 @@ def _read_sort_reverse(
     return args, kwargs
 
 
+#: Searches an iterator in order as `list.remove` does, see
+#: `UniqueList.remove`.
+_INDEX_OF: typing.Any = operator.indexOf
+
+
+def _miss_of_index_of() -> tuple[object, ...]:
+    """
+    Returns the arguments of the error that `operator.indexOf` gives a miss.
+
+    Returns:
+        tuple[object, ...]: The arguments, a message that names no value.
+    """
+    arguments: tuple[object, ...] = ()
+    try:
+        _INDEX_OF((), _MISSING)
+    except ValueError as error:
+        arguments = error.args
+
+    return arguments
+
+
+#: The arguments of the error of a miss of `operator.indexOf`.
+_INDEX_OF_MISS: tuple[object, ...] = _miss_of_index_of()
+
+
+def _is_index_miss(error: ValueError) -> bool:
+    """
+    Tells a miss of `operator.indexOf` from an error of a comparison.
+
+    The miss is a `ValueError` that `operator.indexOf` raises itself, so
+    its traceback ends in the frame that called it, with the message that
+    names no value. A comparison that raises the same is not told apart.
+    Nothing of the error is called: its type and its arguments are
+    compared as builtins.
+
+    Args:
+        error (ValueError): The error that the search raised.
+
+    Returns:
+        bool: True for the error of a miss.
+    """
+    if type(error) is not ValueError:
+        return False
+
+    traceback: types.TracebackType | None = error.__traceback__
+    if traceback is not None and traceback.tb_next is not None:
+        return False
+
+    arguments: tuple[object, ...] = error.args
+    return (
+        type(arguments) is tuple
+        and len(arguments) == 1
+        and type(arguments[0]) is str
+        and arguments == _INDEX_OF_MISS
+    )
+
+
 def _class_chain(klass: type) -> tuple[type, ...]:
     """
     Returns the method resolution order of a class as `type` stores it.
@@ -4204,19 +4261,15 @@ class UniqueList(list[HT]):
         Removes a value from the list.
 
         The stored items are searched once, in order, as `list.remove`
-        does: an item that is the value itself matches without a
-        comparison, and otherwise `item == value` decides, with the item on
-        the left. When the membership holds the value, `list.index` does
-        the search, and otherwise `_position_of`. The membership is asked
-        first, which hashes the value and compares it with a stored item
-        of the same hash. When that raises, `_position_of` searches in
-        list order, and the error of a comparison there is passed on as it
-        is, with the list untouched. A comparison can then run twice for the
-        same pair, so an `__eq__` that answers otherwise the second time is
-        not supported, as for the writes. The item
-        that matches leaves the list first and the membership after that,
-        see `_released`. A value that is not in the list raises the error
-        of `list.remove`, without another comparison.
+        does, by `operator.indexOf` over the iterator of `list` itself: an
+        item that is the value itself matches without a comparison, and
+        otherwise `item == value` decides, with the item on the left. The
+        membership is not asked, so every comparison runs once, in the
+        order of 4.2.2, and the error of one is passed on as it is, with
+        the list untouched. The item that matches leaves the list first
+        and the membership after that, see `_released`. A value that is
+        not in the list raises the error of `list.remove`, without another
+        comparison.
 
         A list base after this class with a `remove` of its own gets the
         value, as in 4.2.2, and searches for it and removes it itself, see
@@ -4240,66 +4293,34 @@ class UniqueList(list[HT]):
             return
 
         position: int
-        item: HT
-        known: bool
         try:
-            known = value in self._set
-        except Exception:
-            # A value that cannot be hashed, or a comparison of the
-            # membership that raises, is searched item by item, as
-            # `list.remove` does: in list order, so that the error of a
-            # comparison is raised only when that search meets it, with
-            # the list untouched.
-            known = False
+            position = _INDEX_OF(_LIST_ITER(self), value)
+        except ValueError as error:
+            if not _is_index_miss(error):
+                raise
 
-        if known:
-            # `list.index` compares as the loop below does, item on the
-            # left and the identity first, in C. The membership holds an
-            # equal item, so it finds one and raises only the error of a
-            # comparison.
-            position = _LIST_INDEX(self, value)
-            item = _LIST_GETITEM(self, position)
-        else:
-            position, item = self._position_of(value)
+            position = -1
 
+        if position < 0:
+            # Outside the handler, so that the error has no context. An
+            # empty list compares nothing and raises the error of a miss.
+            empty: list[HT] = []
+            empty.remove(value)
+
+        # As `pop`: one write of the list and one `discard`, see
+        # `_released`. The item is still a member whenever that fails.
+        item: HT = _LIST_GETITEM(self, position)
         _LIST_DELITEM(self, position)
-        self._released([item])
+        members: set[HT] = self._set
+        remaining: int = len(members) - 1
+        try:
+            members.discard(item)
+        except BaseException as error:
+            self._release_failed(error, ())
+            return
 
-    def _position_of(self, value: HT) -> tuple[int, HT]:
-        """
-        Finds a value that the membership does not hold, as `list.remove`.
-
-        An item whose hash differs from that of the value can still equal
-        it, so the stored items are searched in order: an item that is the
-        value itself matches without a comparison, and otherwise
-        `item == value` decides, with the item on the left.
-
-        Args:
-            value (HT): The value to find.
-
-        Returns:
-            tuple[int, HT]: The position of the first item that matches,
-                and that item.
-
-        Raises:
-            ValueError: The error of `list.remove`, if no item matches.
-        """
-        # An ordinary loop and no generator, which would turn a
-        # `StopIteration` of a comparison into a `RuntimeError`.
-        index: int
-        item: HT
-        for index, item in enumerate(_LIST_ITER(self)):
-            if item is value or item == value:
-                return index, item
-
-        # An empty list raises the error of a miss and compares nothing.
-        # Its `remove` always raises here, which the type says.
-        empty: list[HT] = []
-        missing: collections.abc.Callable[[HT], typing.NoReturn] = typing.cast(
-            'collections.abc.Callable[[HT], typing.NoReturn]',
-            empty.remove,
-        )
-        return missing(value)
+        if len(members) != remaining:
+            self._release_failed(None, ())
 
     def clear(self) -> None:
         """

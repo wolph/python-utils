@@ -682,17 +682,16 @@
   4.2.2, and one with only a `__delitem__` of its own is not called by `remove`,
   as in 4.2.2. The error of a comparison is raised as it is, a `StopIteration`
   included, and a value that is not in the list raises the error of
-  `list.remove`, as in 4.2.2. `remove` asks the membership first, which hashes
-  the value, and a value it holds is searched by `list.index` in C, without a
-  loop in Python. When that check raises, the value is searched item by item, in
-  list order, and the error of a comparison is raised only when that search
-  meets it, as `list.remove` raises it, with the list untouched: when the value
-  itself is stored before the item whose comparison raises, it is found by
-  identity and removed, as in 4.2.2. A comparison may run in both searches, so
-  an `__eq__` that answers otherwise for the same pair the second time is not
-  supported, as for writes. A value the membership does not hold, one that
-  cannot be hashed or equals an item of another hash, is searched item by item
-  as well. A list base after `UniqueList` with a `pop` of its own decides which
+  `list.remove`, as in 4.2.2. `remove` searches the stored items once, in list
+  order, with `operator.indexOf` over the iterator of `list` in C, and does not
+  ask the membership, so it runs the comparisons of `list.remove` of 4.2.2, each
+  once, and the error of a comparison is raised as `list.remove` raises it, with
+  the list untouched: when the value itself is stored before the item whose
+  comparison raises, it is found by identity and removed, as in 4.2.2, and a
+  comparison that raises only the first time it runs is raised, where asking the
+  membership first and searching after it ran it twice and removed the value. A
+  value that cannot be hashed, or equals an item of another hash, is found the
+  same way. A list base after `UniqueList` with a `pop` of its own decides which
   item `pop` removes: it gets the index object as it was given and the item it
   returns leaves the membership, as in 4.2.2. That item is hashed after the
   write, because it is not known before.

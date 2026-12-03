@@ -11001,6 +11001,132 @@ def test_unique_list_remove_raises_the_error_of_the_membership_check() -> None:
     assert member_ids(values) == sorted((id(first), id(second)))
 
 
+class OnceRaising:
+    """Items of one hash whose comparison with a target raises once."""
+
+    armed: typing.ClassVar[bool] = False
+    target: typing.ClassVar[object] = None
+    error: typing.ClassVar[ValueError] = ValueError('only once')
+    calls: typing.ClassVar[list[tuple[int, int]]] = []
+
+    def __hash__(self) -> int:
+        """Share one hash."""
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        """Record the pair, raise the first time for the target."""
+        cls: type[OnceRaising] = OnceRaising
+        cls.calls.append((id(self), id(other)))
+        if cls.armed and other is cls.target:
+            cls.armed = False
+            raise cls.error
+
+        return self is other
+
+
+def test_unique_list_remove_runs_each_comparison_once() -> None:
+    """Raise the error of a comparison that raises only the first time."""
+    # The membership was asked first, which compared `first` with
+    # `second` and raised, and the search in list order after it compared
+    # the pair again, which answered False, so `second` was removed. 4.2.2
+    # raised with both items stored (CONT-R14-04, residual). The stored
+    # items are searched once, in order, without the membership.
+    first: OnceRaising = OnceRaising()
+    second: OnceRaising = OnceRaising()
+    values: containers.UniqueList[OnceRaising] = containers.UniqueList(
+        first, second
+    )
+    OnceRaising.calls.clear()
+    OnceRaising.target = second
+    OnceRaising.armed = True
+    try:
+        with pytest.raises(ValueError) as raised:
+            values.remove(second)
+    finally:
+        OnceRaising.armed = False
+
+    assert raised.value is OnceRaising.error
+    assert OnceRaising.calls == [(id(first), id(second))]
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(first),
+        id(second),
+    ]
+    assert member_ids(values) == sorted((id(first), id(second)))
+
+
+def test_unique_list_remove_compares_as_list_remove() -> None:
+    """Run the comparisons of ``list.remove`` for a miss, and no more."""
+    # The membership compared the value with every item of its hash, and
+    # the search in list order compared them all again. A removal compares
+    # in the membership after the write as well, as `_release` of 4.2.2
+    # did, so only a miss shows the search alone.
+    first: OnceRaising = OnceRaising()
+    second: OnceRaising = OnceRaising()
+    missing: OnceRaising = OnceRaising()
+    plain: list[OnceRaising] = [first, second]
+    values: containers.UniqueList[OnceRaising] = containers.UniqueList(
+        first, second
+    )
+    OnceRaising.calls.clear()
+    with pytest.raises(ValueError):
+        plain.remove(missing)
+    expected: list[tuple[int, int]] = list(OnceRaising.calls)
+    OnceRaising.calls.clear()
+    with pytest.raises(ValueError):
+        values.remove(missing)
+
+    assert OnceRaising.calls == expected
+    assert expected == [(id(first), id(missing)), (id(second), id(missing))]
+    assert list(LIST_BASE.__iter__(values)) == plain
+
+
+class ComparisonValueError(ValueError):
+    """A ValueError of a comparison, of a subclass."""
+
+
+def raise_the_miss(self: object, other: object) -> bool:
+    """Raise the error that ``operator.indexOf`` gives a miss."""
+    raise ValueError('sequence.index(x): x not in sequence')
+
+
+def raise_a_subclass(self: object, other: object) -> bool:
+    """Raise a ``ValueError`` of a subclass."""
+    raise ComparisonValueError('sequence.index(x): x not in sequence')
+
+
+@pytest.mark.parametrize('compare', [raise_the_miss, raise_a_subclass])
+def test_unique_list_remove_passes_on_a_value_error_of_a_comparison(
+    compare: collections.abc.Callable[[object, object], bool],
+) -> None:
+    """Raise a ``ValueError`` of a comparison as it is, not as a miss."""
+    kind: type = type(
+        'Comparing', (), {'__eq__': compare, '__hash__': object.__hash__}
+    )
+    item: object = kind()
+    values: containers.UniqueList[object] = containers.UniqueList(item)
+    with pytest.raises(ValueError) as raised:
+        values.remove(object())
+
+    assert raised.value.__traceback__ is not None
+    assert type(raised.value) is not ValueError or (
+        raised.value.__traceback__.tb_next is not None
+    )
+    assert list(LIST_BASE.__iter__(values)) == [item]
+
+
+def test_unique_list_remove_raises_the_miss_of_a_list() -> None:
+    """Raise the error that ``list.remove`` gives a miss, with no context."""
+    values: containers.UniqueList[int] = containers.UniqueList(1, 2)
+    with pytest.raises(ValueError) as expected:
+        [1, 2].remove(3)
+    with pytest.raises(ValueError) as raised:
+        values.remove(3)
+
+    assert raised.value.args == expected.value.args
+    assert raised.value.__context__ is None
+    assert list(values) == [1, 2]
+
+
 #: The calls of a method of ``HookedExponent``.
 EXPONENT_CALLS: list[str] = []
 
