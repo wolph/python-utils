@@ -37,8 +37,11 @@ again. The first value is `start` as it was passed in, as for
 `itertools.count`. So `acount(0, 0.1, stop=1.0)` yields ten values, the int
 `0` and then `0.1` to `0.9`, where 4.2.2 yielded eleven and ended on
 `0.9999999999999999`. A float next to a complex number, as in
-`acount(0.5, 1j)`, still adds the step again and again, and so does a number
-of a class that is not built in.
+`acount(0.5, 1j)`, still adds the step again and again. So does a number of a
+class that is not built in, and an int or `Fraction` subclass with arithmetic
+of its own: an int subclass whose `__add__` adds 100 more, started at 1 with a
+step of `0.5`, yields `101.5` as its second value, as in 4.2.2. A float subclass always
+counts with the formula, whatever arithmetic it defines.
 
 ## `abatcher` — batch by size *or* time
 
