@@ -460,11 +460,12 @@ def _listed_names(module: object) -> set[str]:
     """Return the names that ``dir(module)`` lists, as a set.
 
     ``dir()`` of a plain module without a ``__dir__`` of its own lists the
-    keys of its namespace, which are taken as they are, without the sorted
-    list that ``dir()`` makes first. That list cost most of the time of an
-    ``import_global`` call. Every other object is asked through ``dir()``,
-    which sorts the names that a ``__dir__`` returns and so compares them,
-    as in 4.2.2 (PR85-R11-IMPORT-DIR).
+    keys of its namespace, which are taken as they are when every key is a
+    plain ``str``, without the sorted list that ``dir()`` makes first. That
+    list cost most of the time of an ``import_global`` call. Every other
+    object, and a namespace with any other key, is asked through ``dir()``,
+    which sorts the names and so compares them, as in 4.2.2
+    (PR85-R11-IMPORT-DIR, PR85-R12-IMPORT-DIR-FASTPATH).
 
     Args:
         module: The module, or other object, that is imported from.
@@ -474,10 +475,28 @@ def _listed_names(module: object) -> set[str]:
     """
     if type(module) is types.ModuleType:
         namespace: dict[str, object] = module.__dict__
-        if '__dir__' not in namespace:
-            return _exact_names(namespace)
+        # The types first, so the lookup of `__dir__` compares no key of
+        # another type.
+        if _all_plain(namespace) and '__dir__' not in namespace:
+            return set(namespace)
 
     return _exact_names(dir(module))
+
+
+def _all_plain(names: collections.abc.Iterable[object]) -> bool:
+    """Return whether every one of ``names`` is a plain ``str``.
+
+    The types are compared by identity, so no code of a name or of its
+    metaclass runs.
+
+    Args:
+        names: The names, a ``dict`` or a ``list``, which can be read
+            again.
+
+    Returns:
+        Whether every name is of the exact type ``str``.
+    """
+    return all(map(operator.is_, map(type, names), itertools.repeat(str)))
 
 
 def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
@@ -508,7 +527,7 @@ def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
     items: collections.abc.Iterable[object] = names
     if type(names) is not dict and type(names) is not list:
         items = list(names)
-    if all(map(operator.is_, map(type, items), itertools.repeat(str))):
+    if _all_plain(items):
         # A string, because subscribing `set` at run time imports a
         # module on PyPy, through an import hook of the caller.
         return typing.cast('set[str]', set(items))

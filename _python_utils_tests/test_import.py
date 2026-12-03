@@ -2758,3 +2758,31 @@ def test_import_global_relative_scope_keeps_a_spec_of_none(
     hook_scope: dict[str, typing.Any] = relative[0][2]
     assert '__spec__' in hook_scope
     assert hook_scope['__spec__'] is None
+
+
+@pytest.mark.parametrize('modules', [['eggs'], None], ids=['requested', 'all'])
+@pytest.mark.parametrize(
+    ('key', 'error'),
+    [(5, TypeError), (_UnorderedName('spam'), RuntimeError)],
+    ids=['int key', 'str subclass key'],
+)
+def test_import_global_namespace_with_other_keys_goes_through_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    modules: list[str] | None,
+    key: object,
+    error: type[Exception],
+) -> None:
+    """Let ``dir()`` sort mixed keys (PR85-R12-IMPORT-DIR-FASTPATH).
+
+    The namespace of a plain module was taken without ``dir()``, so a key
+    that is no ``str``, or a ``str`` subclass, was never compared, and the
+    requested names were copied where 4.2.2 raised from the sort of
+    ``dir()`` before it wrote anything. The shortcut now holds only for a
+    namespace whose keys are all plain ``str``.
+    """
+    module_name: str = _names_module(monkeypatch, {'eggs': 1})
+    _DICT.__setitem__(sys.modules[module_name].__dict__, key, None)
+    scope: dict[str, typing.Any] = {}
+    with pytest.raises(error):
+        import_.import_global(module_name, modules, locals_={}, globals_=scope)
+    assert scope == {}
