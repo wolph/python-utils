@@ -224,7 +224,8 @@
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
   that the list keeps, after the list is written, as in 4.2.2. A removal
-  succeeds whether that build works or not, as in 4.2.2. A list that
+  succeeds whether that build works or not, as in 4.2.2, and an assignment
+  whose build fails puts the old item back and raises. A list that
   `pickle` restores, or that `__setstate__` restores in any other way,
   builds its membership from the items it stores as well. 4.2.2 read the
   list through `__iter__` for both, so in a subclass whose `__iter__` skips
@@ -292,9 +293,18 @@
   `KeyboardInterrupt` from that `__hash__` leaves the list as it was,
   where 4.2.2 had removed the items. An interruption while the items are
   taken out is passed on after the membership is built from the items
-  the list keeps. An item assignment adds the new value before the old
-  item leaves, so a value that cannot enter leaves the old item in the
-  list and a member. Slice assignment builds its new membership before
+  the list keeps. An item assignment is one write: the old item leaves the
+  membership first, by the hash it had before the list is written, the
+  list is written next and the new value enters the membership after it.
+  When the old item cannot leave nothing is written, and when the new
+  value cannot enter the old item goes back to its position and to the
+  membership, so the error leaves the list and the membership as they
+  were. With `a`, `b`, `c` and `r` items of one hash and an `__eq__` of
+  `a` that raises once `r` is stored, `l[1] = r` on `UniqueList(a, b, c)`
+  raised in 4.2.2 with `[a, r, c]` stored and `b` and `r` both members.
+  It now raises with `[a, b, c]` left and the members of before. When `r`
+  has a hash of its own, the assignment now succeeds with `b` no longer a
+  member, where 4.2.2 left `b` behind. Slice assignment builds its new membership before
   the list is written and installs it after, so a list base after
   `UniqueList` that reads the membership while it writes sees the
   membership of before the assignment, for a slice as for a single item.

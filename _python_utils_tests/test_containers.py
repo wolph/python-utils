@@ -5308,11 +5308,12 @@ def test_unique_list_removal_with_a_comparison_after_the_write(
 
 
 def test_unique_list_index_assignment_with_a_late_comparison() -> None:
-    """Replace the item as 4.2.2 does when a comparison raises afterwards."""
-    # The replacement enters the membership after the write. The replaced
-    # item leaves it last, as a removal does: its lookup compares it with
-    # `first`, which raises once position 1 holds the replacement, and the
-    # membership stays as it was, as in 4.2.2 (CONT-R6-01).
+    """Take the replaced item out before the write, so no late comparison."""
+    # The replaced item leaves the membership first, by the hash it got
+    # before the write, while every comparison still returns. The lookup
+    # of `second` compares it with `first`, which would raise once
+    # position 1 holds the replacement. 4.2.2 took it out after the write
+    # and left it behind as a member (CONT-R9-REVIEW-01).
     first: CollidingTrap = CollidingTrap(1)
     second: CollidingTrap = CollidingTrap(1)
     third: CollidingTrap = CollidingTrap(1)
@@ -5326,9 +5327,103 @@ def test_unique_list_index_assignment_with_a_late_comparison() -> None:
 
     first.trap = lambda: False
     assert list(values) == [first, replacement, third]
-    assert member_ids(values) == sorted(
-        map(id, (first, second, third, replacement))
+    assert member_ids(values) == sorted(map(id, (first, third, replacement)))
+
+
+def test_unique_list_index_assignment_rolls_back_a_failed_member() -> None:
+    """Put the list and the membership back when the new member fails."""
+    # The replacement shares the hash of `first`, whose comparison raises
+    # once position 1 holds the replacement, so it cannot become a member.
+    # The replacement is one write: the old item goes back to its position
+    # and to the membership, and the error is raised (CONT-R9-REVIEW-01).
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    third: CollidingTrap = CollidingTrap(1)
+    replacement: CollidingTrap = CollidingTrap(1)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second, third, on_duplicate='raise'
     )
+    first.trap = lambda: values[1] is replacement
+
+    with pytest.raises(RuntimeError, match='after the write'):
+        values[1] = replacement
+
+    first.trap = lambda: False
+    assert list(values) == [first, second, third]
+    assert member_ids(values) == sorted(map(id, (first, second, third)))
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(second)
+
+
+def test_unique_list_index_assignment_rebuilds_a_failed_put_back() -> None:
+    """Build the membership from the items when the old item cannot return."""
+    # The comparison with `first` raises for the new member and once more
+    # when the old item goes back. The list holds the old item again by
+    # then, so the membership is built from the items (CONT-R9-REVIEW-01).
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    replacement: CollidingTrap = CollidingTrap(1)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second
+    )
+    pending: list[int] = []
+
+    def trap() -> bool:
+        """Raise for the new member and for the next comparison after it."""
+        if values[1] is replacement:
+            pending.append(1)
+            return True
+
+        if pending:
+            pending.pop()
+            return True
+
+        return False
+
+    first.trap = trap
+
+    with pytest.raises(RuntimeError, match='after the write'):
+        values[1] = replacement
+
+    first.trap = lambda: False
+    assert list(values) == [first, second]
+    assert member_ids(values) == sorted(map(id, (first, second)))
+
+
+def test_unique_list_index_assignment_refused_before_the_write() -> None:
+    """Raise before the write when the replaced item cannot leave."""
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second
+    )
+    first.trap = lambda: True
+
+    with pytest.raises(RuntimeError, match='after the write'):
+        values[1] = CollidingTrap(2)
+
+    first.trap = lambda: False
+    assert list(values) == [first, second]
+    assert member_ids(values) == sorted(map(id, (first, second)))
+
+
+def test_unique_list_index_assignment_rolls_back_a_failed_rebuild() -> None:
+    """Put the old item back when the membership cannot be built again."""
+    # The old item has a new hash, so its entry is not found and the
+    # membership is built from the items after the write. The replacement
+    # equals `other`, whose hash changed as well, so the build finds a
+    # duplicate and the assignment is taken back (CONT-R9-REVIEW-01).
+    point: Point = Point(1)
+    other: Point = Point(5)
+    values: containers.UniqueList[Point] = containers.UniqueList(point, other)
+    point.x = 2
+    other.x = 3
+
+    with pytest.raises(ValueError, match='Duplicate'):
+        values[0] = Point(3)
+
+    assert list(values) == [point, other]
+    assert member_ids(values) == sorted(map(id, (point, other)))
 
 
 class RefusingRemovalMixin(list[typing.Any]):
