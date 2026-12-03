@@ -3110,6 +3110,11 @@ def test_shared_reader_peeks_where_no_selector_waits(
     import time
 
     reader, writer = pipe_reader(64, True)
+    # The release hands the read end over and tells the reader to stop, so
+    # it runs outside an `assert`, which `python -O` strips, and once in
+    # any case, also when an earlier step fails (PR85-R20-PIPE-ASSERT-
+    # RELEASE).
+    released: list[bool] = []
     try:
         reader.start(lambda: None)
         os.write(writer, b'132\n' + reader.token[:1])
@@ -3117,13 +3122,17 @@ def test_shared_reader_peeks_where_no_selector_waits(
         while len(reader.data) < 4 and time.monotonic() < deadline:
             time.sleep(0.01)
 
-        assert reader.release()
+        released.append(reader.release())
+        assert released == [True]
         reader.thread.join(2.0)
         assert not reader.thread.is_alive()
         assert reader.cut_short
         assert bytes(reader.data) == b'132\n' + reader.token[:1]
         assert reader.descriptor in closed
     finally:
+        if not released:
+            reader.release()
+        reader.thread.join(2.0)
         real_close(writer)
 
 
