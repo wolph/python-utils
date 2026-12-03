@@ -4215,6 +4215,124 @@ def test_lazy_casted_dict_reads_match_a_subclass(
     assert found == expected
 
 
+#: A class of lazily casting dictionaries, to read through either path.
+LazyClass = type[containers.LazyCastedDict[typing.Any, typing.Any]]
+
+#: `dict` itself, to store and read an item without the casts.
+DICT_BASE: type[dict[typing.Any, typing.Any]] = dict
+
+
+@contextlib.contextmanager
+def collector_paused() -> collections.abc.Generator[None, None, None]:
+    """Keep the cycle collector from finalising objects in the block."""
+    enabled: bool = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def finalisers_run_at_once() -> bool:
+    """Tell whether an object is finalised when its last reference goes."""
+    finalised: list[bool] = []
+
+    class Probe:
+        """An object that records its finalisation."""
+
+        def __del__(self) -> None:
+            """Record the finalisation."""
+            finalised.append(True)
+
+    with collector_paused():
+        Probe()
+        return bool(finalised)
+
+
+class EntryOnFinalise:
+    """An object whose finaliser stores ``'x': 10`` in a dictionary."""
+
+    def __init__(
+        self, target: containers.LazyCastedDict[typing.Any, typing.Any]
+    ) -> None:
+        """Remember the dictionary to write to."""
+        self.target: containers.LazyCastedDict[typing.Any, typing.Any] = target
+
+    def __del__(self) -> None:
+        """Store the entry as `dict` itself does."""
+        DICT_BASE.__setitem__(self.target, 'x', 10)
+
+
+class SelfDroppingKeyCast(EntryOnFinalise):
+    """A key cast that takes itself out of its dictionary and answers 'x'."""
+
+    def __call__(self, key: object) -> str:
+        """Initialise the dictionary again without casts."""
+        type(self.target).__init__(self.target)
+        return 'x'
+
+
+#: The reads that cast a key and look it up, by name.
+LAZY_LOOKUPS: dict[
+    str,
+    collections.abc.Callable[
+        [containers.LazyCastedDict[typing.Any, typing.Any]], object
+    ],
+] = {
+    'index': lambda values: values['k'],
+    'in': lambda values: 'k' in values,
+    'get': lambda values: values.get('k', 'default'),
+}
+
+
+def lookup_after_dropping_the_cast(
+    klass: LazyClass, lookup: str
+) -> tuple[object, dict[typing.Any, typing.Any]]:
+    """Look a key up with a cast that the lookup finalises."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass()
+    klass.__init__(values, SelfDroppingKeyCast(values))
+    with collector_paused():
+        outcome: object = read_outcome(LAZY_LOOKUPS[lookup], values)
+
+    gc.collect()
+    gc.collect()
+    return outcome, dict(DICT_BASE.items(values))
+
+
+@pytest.mark.parametrize('lookup', sorted(LAZY_LOOKUPS))
+def test_lazy_casted_dict_releases_the_key_cast_before_the_lookup(
+    lookup: str,
+) -> None:
+    """Look up the cast key after the key cast is gone, as a subclass does."""
+    # A subclass calls the key cast through `_cast_lookup_key` or as an
+    # attribute and drops it when the call returns. The class itself kept
+    # it in a local through the lookup, so on CPython the finaliser of a
+    # cast that the dictionary no longer held stored the entry only after
+    # the lookup had missed it (CONT-G11-01). Without reference counting
+    # the finaliser runs in `gc.collect`, after the lookup on both paths.
+    seen: dict[str, object] = {
+        'index': ('value', 10),
+        'in': ('value', True),
+        'get': ('value', 10),
+    }
+    missed: dict[str, object] = {
+        'index': ('error', KeyError, ('x',)),
+        'in': ('value', False),
+        'get': ('value', 'default'),
+    }
+    expected: tuple[object, dict[typing.Any, typing.Any]] = (
+        lookup_after_dropping_the_cast(PlainLazyCastedDict, lookup)
+    )
+    found: tuple[object, dict[typing.Any, typing.Any]] = (
+        lookup_after_dropping_the_cast(containers.LazyCastedDict, lookup)
+    )
+    outcomes: dict[str, object] = seen if finalisers_run_at_once() else missed
+
+    assert found == expected
+    assert found == (outcomes[lookup], {'x': 10})
+
+
 def create_dict(slotted: typing.Any) -> typing.Any:
     """Create a casted dict of the given class with one item."""
     return slotted(int, int, {'1': '2'})
