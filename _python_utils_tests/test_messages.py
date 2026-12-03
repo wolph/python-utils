@@ -885,3 +885,47 @@ def test_label_of_an_int_beyond_the_string_limit(limit: int) -> None:
             else int.__repr__(value)
         )
         assert _messages.shown(value) == expected
+
+
+@pytest.mark.parametrize(
+    ('slot', 'kind'),
+    [
+        pytest.param('_int', 'text', id='digits'),
+        pytest.param('_exp', 'number', id='exponent'),
+        pytest.param('_sign', 'number', id='sign'),
+        pytest.param('_int', 'list', id='digits of a list'),
+        pytest.param('_int', 'unset', id='no parts stored'),
+    ],
+)
+def test_label_of_a_pure_decimal_with_a_part_of_another_type(
+    monkeypatch: pytest.MonkeyPatch, slot: str, kind: str
+) -> None:
+    """Label an exact Decimal whose stored part is no plain builtin (R1).
+
+    The slots of the pure Python ``decimal`` can be written, and its
+    ``__str__`` calls ``len`` and other methods of the parts, which the
+    subclass of a part answers (review CVF-R11-03). Such a Decimal gets
+    the label of its type, as a subclass does.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    calls: _Calls = []
+    parts: dict[str, object] = {
+        'text': _recording(str, calls)('1'),
+        'number': _recording(int, calls)(0),
+        'list': ['1'],
+    }
+    value: object = pure.Decimal('1')
+    if kind == 'unset':
+        value = object.__new__(pure.Decimal)
+    else:
+        slots: dict[str, typing.Any] = typing.cast(
+            'dict[str, typing.Any]', vars(pure.Decimal)
+        )
+        slots[slot].__set__(value, parts[kind])
+    calls.clear()
+    assert _messages.shown(value) == '<Decimal object>'
+    assert _messages.shown([value, 'x' * 300]) == '[<Decimal object>, ...]'
+    with pytest.raises(TypeError, match=r'<Decimal object>$'):
+        converters.to_int('1', regexp=typing.cast(typing.Any, value))
+    assert calls == []
