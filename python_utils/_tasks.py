@@ -19,9 +19,10 @@ from python_utils import _special
 #: when it ends. A module constant, so a test can shorten it.
 CANCEL_TIMEOUT: float = 5.0
 
-#: The tasks that cleanup stopped waiting for, each kept until it ends. The
-#: event loop holds only a weak reference to a task.
-ABANDONED: set[asyncio.Future[typing.Any]] = set()
+#: The tasks that cleanup stopped waiting for, each kept until it ends,
+#: under its ``id``: a Future of the caller need not be hashable
+#: (TIME-R10-02). The event loop holds only a weak reference to a task.
+ABANDONED: dict[int, asyncio.Future[typing.Any]] = {}
 
 
 def report_outcome(future: asyncio.Future[typing.Any], message: str) -> None:
@@ -51,11 +52,11 @@ def _abandon(future: asyncio.Future[typing.Any], message: str) -> None:
     Its outcome is retrieved and reported by ``report_outcome`` then, so
     the event loop never warns that its exception was never retrieved.
     """
-    ABANDONED.add(future)
+    ABANDONED[id(future)] = future
 
     def ended(done: asyncio.Future[typing.Any]) -> None:
         """Let go of the future and retrieve its outcome."""
-        ABANDONED.discard(done)
+        ABANDONED.pop(id(done), None)
         report_outcome(done, message)
 
     future.add_done_callback(ended)
@@ -114,6 +115,34 @@ async def cancel_within(
         The futures that were done in time. Their outcome is for the
         caller to retrieve.
     """
+    return set(await _cancel_all(futures, message))
+
+
+async def cancel_one(future: asyncio.Future[typing.Any], message: str) -> bool:
+    """Cancel one future and wait for it, as ``cancel_within`` does.
+
+    The future is never hashed, so a Future of a class that cannot be
+    hashed is cancelled and waited for as well (TIME-R10-02).
+
+    Returns:
+        Whether the future was done in time. Its outcome is for the caller
+        to retrieve then.
+    """
+    finished: list[asyncio.Future[typing.Any]] = await _cancel_all(
+        (future,), message
+    )
+    return bool(finished)
+
+
+async def _cancel_all(
+    futures: collections.abc.Collection[asyncio.Future[typing.Any]],
+    message: str,
+) -> list[asyncio.Future[typing.Any]]:
+    """Cancel futures and wait for them, without hashing any of them.
+
+    Returns:
+        The futures that were done in time, in the order of ``futures``.
+    """
     future: asyncio.Future[typing.Any]
     for future in futures:
         future.cancel()
@@ -126,10 +155,10 @@ async def cancel_within(
             else:
                 _abandon(future, message)
         raise
-    finished: set[asyncio.Future[typing.Any]] = set()
+    finished: list[asyncio.Future[typing.Any]] = []
     for future in futures:
         if future.done():
-            finished.add(future)
+            finished.append(future)
         else:
             _abandon(future, message)
     return finished

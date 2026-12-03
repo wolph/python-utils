@@ -1030,21 +1030,18 @@ async def _next_within(
 
     awaitable: collections.abc.Awaitable[_T] = generator.__anext__()
     task: asyncio.Future[_T] = _read_task(awaitable)
+    # The task is never hashed: a Future of the caller that `__anext__`
+    # hands over need not be hashable, as for `wait_for` (TIME-R10-02).
     try:
         if timeout_s > 0:
-            await _tasks.wait_at_most({task}, timeout_s)
+            await _tasks.wait_at_most((task,), timeout_s)
     except BaseException:
         # The consumer was cancelled while it waited for the element.
-        future: asyncio.Future[typing.Any]
-        for future in await _tasks.cancel_within(
-            {task}, _DETECTOR_SOURCE_FAILED
-        ):
-            _tasks.report_outcome(future, _DETECTOR_SOURCE_FAILED)
+        if await _tasks.cancel_one(task, _DETECTOR_SOURCE_FAILED):
+            _tasks.report_outcome(task, _DETECTOR_SOURCE_FAILED)
         raise
     if not task.done():
-        finished: set[asyncio.Future[typing.Any]] = await _tasks.cancel_within(
-            {task}, _DETECTOR_SOURCE_FAILED
-        )
+        finished: bool = await _tasks.cancel_one(task, _DETECTOR_SOURCE_FAILED)
         if not finished or task.cancelled():
             raise asyncio.TimeoutError
     return task.result()

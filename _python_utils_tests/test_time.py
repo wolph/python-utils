@@ -4812,3 +4812,65 @@ def test_format_time_writes_no_offset_for_an_offsetless_input(
     hour: datetime.timedelta = datetime.timedelta(hours=1)
 
     assert python_utils.format_time(value, hour) == '2000-01-02 03:00:00'
+
+
+#: A loop Future that cannot be hashed.
+_UnhashableFuture: type = type(
+    '_UnhashableFuture', (asyncio.Future,), {'__hash__': None}
+)
+
+
+class _UnhashableElements:
+    """An async iterator whose ``__anext__`` hands over unhashable Futures.
+
+    The first Future holds 7 when ``resolved`` is set and stays pending
+    otherwise. The next one ends the iteration.
+    """
+
+    def __init__(self, resolved: bool) -> None:
+        self.resolved: bool = resolved
+        self.made: list[types.Any] = []
+
+    def __aiter__(self) -> '_UnhashableElements':
+        return self
+
+    def __anext__(self) -> types.Any:
+        """Hand over the next Future."""
+        future: types.Any = _UnhashableFuture(loop=asyncio.get_running_loop())
+        if self.made:
+            future.set_exception(StopAsyncIteration())
+            return future
+        if self.resolved:
+            future.set_result(7)
+        self.made.append(future)
+        return future
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 0.01], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_unhashable_future(
+    timeout: float,
+) -> None:
+    """Wait for and cancel a Future that cannot be hashed (TIME-R10-02).
+
+    ``asyncio.wait_for`` of 4.2.2 waited for such a Future itself and never
+    hashed it. A done one gives its result, a pending one is cancelled and
+    the timeout raised, for a timeout below zero and, in the task of its
+    own before 3.12, for a positive one.
+    """
+    done: types.Any = _UnhashableElements(resolved=True)
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(
+            python_utils.aio_generator_timeout_detector(done, timeout=timeout)
+        ),
+        timeout=5,
+    )
+    pending: types.Any = _UnhashableElements(resolved=False)
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        pending, timeout=timeout
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert elements == [7]
+    assert [future.cancelled() for future in pending.made] == [True]
