@@ -388,22 +388,67 @@ def test_class_with_a_colliding_key_is_not_read(
 ) -> None:
     """Ask no namespace that holds a key of a ``str`` subclass.
 
-    The lookup of ``year`` in it would run the ``__eq__`` of such a key
-    with the hash of ``year`` (CVF-FINAL-01, PR85-R20-LABEL-CLASS-IDENTITY).
+    The lookup of ``__str__`` in it would run the ``__eq__`` of such a key
+    with the hash of ``__str__`` (CVF-FINAL-01,
+    PR85-R20-LABEL-CLASS-IDENTITY).
     """
     reads: list[str] = []
     calls: list[str] = []
     namespace: dict[str, object] = dict(
-        vars(_unrelated_class(datetime, 'date', 'year', reads))
+        vars(_unrelated_class(decimal, 'Decimal', '_sign', reads))
     )
     unrelated: type = colliding.make_class(
-        'date', (), namespace, 'year', calls
+        'Decimal', (), namespace, '__str__', calls
     )
-    monkeypatch.setattr(datetime, 'date', unrelated)
-    assert shown(unrelated()) == '<date object>'
+    monkeypatch.setattr(decimal, 'Decimal', unrelated)
+    assert shown(unrelated()) == '<Decimal object>'
     assert reads == []
     if colliding.has_colliding_key(unrelated):
         assert calls == []
+
+
+def _year(self: object) -> int:
+    """Exit, as the getter of a year that the caller wrote."""
+    raise SystemExit('a forged year ran')
+
+
+@pytest.mark.parametrize('forgery', ['module globals', 'own slots'])
+def test_datetime_class_made_at_run_time_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, forgery: str
+) -> None:
+    """Show a value of a ``date`` made at run time by its type.
+
+    A getter made with ``types.FunctionType`` from the globals of
+    ``datetime`` passes as a function of the module, and slots named
+    ``year``, ``month`` and ``day`` are native descriptors of the class
+    that holds them. Where the module written in C is loaded, its classes
+    are static types, so a class made at run time in their place is not
+    read at all. Without it, as on PyPy, the descriptors decide alone, and
+    a getter built on the globals of the module runs
+    (PR85-R20-LABEL-CLASS-IDENTITY).
+    """
+    namespace: dict[str, object] = {
+        '__module__': 'datetime',
+        '__slots__': ('year', 'month', 'day'),
+    }
+    if forgery == 'module globals':
+        getter: types.FunctionType = types.FunctionType(
+            _year.__code__, datetime.__dict__
+        )
+        namespace = {'__module__': 'datetime', '__slots__': ()}
+        namespace['year'] = property(getter)
+    unrelated: type = type('date', (), namespace)
+    value: typing.Any = unrelated()
+    if forgery == 'own slots':
+        value.year, value.month, value.day = 2000, 1, 2
+    monkeypatch.setattr(datetime, 'date', unrelated)
+    if type(sys.modules.get('_datetime')) is types.ModuleType:
+        assert shown(value) == '<date object>'
+    elif forgery == 'own slots':
+        assert shown(value) == 'datetime.date(2000, 1, 2)'
+    else:
+        with pytest.raises(SystemExit, match='a forged year ran'):
+            shown(value)
 
 
 def test_attribute_that_no_class_defines() -> None:

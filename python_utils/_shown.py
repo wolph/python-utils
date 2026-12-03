@@ -364,6 +364,37 @@ def _standard_attribute(
     raise TypeError(f'the {name} of a {_TYPE_NAME.__get__(base)} is unknown')
 
 
+#: The flag of ``type.__flags__`` for a class made at run time, which
+#: every class written in Python is, and a class of an extension module
+#: that is built in as a static type is not.
+_HEAP_TYPE: int = 1 << 9
+_TYPE_FLAGS: typing.Any = type.__dict__['__flags__']
+
+
+def _native_datetime(found: type) -> bool:
+    """Return whether ``found`` can be the ``datetime`` class it is named.
+
+    Where the module written in C is loaded, as on CPython, its classes
+    are static types from 3.10 to 3.15, which no class written in Python
+    can be. A class in their place that is made at run time is then not
+    the real one, whatever its descriptors are: one can copy the globals
+    of the module into a function of its own, or read its fields through
+    slots of its own (PR85-R20-LABEL-CLASS-IDENTITY). Without that module,
+    as on PyPy, the descriptors decide alone.
+
+    Args:
+        found: The class that ``_loaded_class`` returned for ``datetime``.
+
+    Returns:
+        Whether a label may read a value of the class.
+    """
+    native: object = sys.modules.get('_datetime')
+    if type(native) is not types.ModuleType:
+        return True
+
+    return not _TYPE_FLAGS.__get__(found) & _HEAP_TYPE
+
+
 def _cut(text: str, limit: int) -> str:
     """Return the start of ``text`` that a label has room for.
 
@@ -888,8 +919,10 @@ def _tzinfo_text(tzinfo: object, limit: int) -> str:
         other ``tzinfo``.
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
-    if type(tzinfo) is not timezone_class or not _genuine(
-        typing.cast(type, timezone_class), 'timezone'
+    if (
+        type(tzinfo) is not timezone_class
+        or not _genuine(typing.cast(type, timezone_class), 'timezone')
+        or not _native_datetime(typing.cast(type, timezone_class))
     ):
         return type_label(tzinfo, limit)
     if tzinfo is typing.cast(type, timezone_class).__dict__['utc']:
@@ -1005,7 +1038,9 @@ def _datetime_text(value: object, kind: type, limit: int) -> str | None:
     else:
         return None
 
-    if not _genuine(typing.cast(type, base), name):
+    if not _genuine(typing.cast(type, base), name) or not _native_datetime(
+        typing.cast(type, base)
+    ):
         return None
 
     base = typing.cast(type, base)

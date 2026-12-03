@@ -1217,8 +1217,12 @@
   is never read (PR85-R15-LABEL-CLASS-TRUST). A field or method of such a
   class is read only when it is a native descriptor of the class that
   holds it, or a function or property getter of the module itself, so an
-  unrelated class named `date`, `timedelta`, `timezone` or `Decimal` put
-  in place of the real one is shown by its type and its code never runs
+  unrelated class named `date`, `timedelta`, `timezone` or `Decimal` with
+  fields or methods of its own, put in place of the real one, is shown by
+  its type and its code does not run. Where the `datetime` module written
+  in C is loaded, as on CPython, a `datetime` class made at run time is
+  never read at all. Elsewhere, and for `Decimal`, a class that builds its
+  functions on the globals of the module itself is not told apart
   (PR85-R20-LABEL-CLASS-IDENTITY). A label reads the namespace
   of `datetime` or `decimal` only for a value with a class of that name,
   and of a class only when it is named `Fraction`, and asks a namespace
