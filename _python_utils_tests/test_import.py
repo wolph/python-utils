@@ -2729,13 +2729,14 @@ def test_import_global_dir_names_are_not_ordered(
     modules: list[str] | None,
     expected: dict[str, object],
 ) -> None:
-    """Take the names of a ``__dir__`` without sorting them.
+    """Take the names of a ``__dir__`` without running their ordering.
 
     ``dir()`` sorted what a ``__dir__`` of the module returned before
     ``import_global`` saw the names, so the ``__lt__`` of a ``str``
     subclass among them ran, and its error propagated, as in 4.2.2. Names
-    that are all strings go into a set unsorted now, so no ordering of
-    them runs (PR85-R11-IMPORT-DIR). This test replaces
+    that are all strings are copied to their stored text now, and the
+    copies are sorted, so no ordering of a subclass runs
+    (PR85-R11-IMPORT-DIR, PR85-R20-IMPORT-ORDER-DOCS). This test replaces
     ``test_import_global_dir_names_are_sorted_as_in_4_2_2``, which pinned
     the sort.
     """
@@ -3037,9 +3038,9 @@ def test_import_global_namespace_with_a_str_subclass_key(
 ) -> None:
     """List a ``str`` subclass key without ordering it (PR85-R11-IMPORT-DIR).
 
-    The namespace goes through the listing of ``dir()``, which no longer
-    sorts names that are all strings, so the ``__lt__`` of the key does
-    not run.
+    The namespace goes through the listing of ``dir()``, which sorts the
+    stored text of names that are all strings, so the ``__lt__`` of the
+    key does not run (PR85-R20-IMPORT-ORDER-DOCS).
     """
     module_name: str = _names_module(monkeypatch, {'eggs': 1})
     _DICT.__setitem__(

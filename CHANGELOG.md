@@ -1137,8 +1137,11 @@
   a name runs (PR85-R10-IMPORT-01). The names that `dir()` lists are
   sorted by their stored text when they are all strings, so the `__lt__`
   of a `str` subclass among what a `__dir__` of the module returns no
-  longer runs, where 4.2.2 passed its error on, and the names are
-  imported in the order of `dir()` (PR85-R11-IMPORT-DIR). The namespace
+  longer runs, where 4.2.2 passed its error on. The sorted names then go
+  into a set, as the sorted list of `dir()` did in 4.2.2, and are written
+  to the scope in the order in which that set iterates them, which is the
+  order of 4.2.2 and not the order of `dir()` itself
+  (PR85-R11-IMPORT-DIR, PR85-R20-IMPORT-ORDER-DOCS). The namespace
   of a plain module is read without
   `dir()` only when every key is a plain `str`, and a listing with an
   entry that is no string is sorted as `dir()` sorts it, so a namespace
