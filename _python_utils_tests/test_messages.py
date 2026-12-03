@@ -629,3 +629,95 @@ def test_label_with_the_pure_python_decimal(
     assert _messages.shown_number(value) == '<RecordingDecimal object>'
     assert calls == []
     assert _messages.shown(pure.Decimal('-2.5')) == "Decimal('-2.5')"
+
+
+def _recorded_scalars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[object]:
+    """Record every value that ``_messages`` writes as a scalar."""
+    written: list[object] = []
+    scalar: typing.Any = vars(_messages)['_scalar']
+
+    def recording(value: object, mro: tuple[type, ...]) -> str:
+        written.append(value)
+        return typing.cast(str, scalar(value, mro))
+
+    monkeypatch.setattr(_messages, '_scalar', recording)
+    return written
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        pytest.param(fractions.Fraction(10**300, 3), id='Fraction'),
+        pytest.param(decimal.Decimal('1' * 1000), id='Decimal'),
+        pytest.param(
+            decimal.Decimal('0.' + '1' * 1000), id='Decimal fraction'
+        ),
+        pytest.param(
+            decimal.Decimal('1' * 1000 + 'E+50'), id='Decimal exponent'
+        ),
+    ],
+)
+def test_label_skips_a_long_item_without_writing_it(
+    monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """Skip a container item that cannot fit before writing it (R9-ERROR-02).
+
+    A Fraction is measured by the bits of its parts and a Decimal by the
+    memory of its digits, so an item that is cut costs no work in
+    proportion to its size.
+    """
+    written: list[object] = _recorded_scalars(monkeypatch)
+    assert _messages.shown([value]) == '[...]'
+    assert _messages.shown({'spam': value}) == '{...}'
+    assert all(item is not value for item in written)
+
+
+def test_label_skips_a_dict_value_after_a_long_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the room left after a key before the value (R9-ERROR-02).
+
+    The key takes all but one character of the room, so the value is
+    measured against that one character and never written.
+    """
+    written: list[object] = _recorded_scalars(monkeypatch)
+    value: decimal.Decimal = decimal.Decimal('1' * 1000)
+    key: str = 'k' * 193
+    assert _messages.shown({key: value}) == '{...}'
+    assert key in written
+    assert all(item is not value for item in written)
+
+
+def test_label_keeps_short_numbers_in_a_container() -> None:
+    """Write numbers that fit as before (R9-ERROR-02)."""
+    assert _messages.shown(
+        [fractions.Fraction(1, 3), decimal.Decimal('1' * 60), 10**50]
+    ) == ("[Fraction(1, 3), Decimal('" + '1' * 60 + "'), " + str(10**50) + ']')
+
+
+def test_label_skips_a_long_pure_python_decimal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Measure an exact Decimal of the pure Python ``decimal`` by its digits.
+
+    A subclass is labelled by its type, which is short, so it is written.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    written: list[object] = _recorded_scalars(monkeypatch)
+    value: object = pure.Decimal('1' * 1000)
+    assert _messages.shown([value]) == '[...]'
+    assert all(item is not value for item in written)
+    assert _messages.shown([pure.Decimal('2.5')]) == "[Decimal('2.5')]"
+    subclass: typing.Any = type('PureDecimal', (pure.Decimal,), {})
+    assert _messages.shown([subclass('1' * 1000)]) == '[<PureDecimal object>]'
+
+
+def test_label_of_an_item_that_cannot_be_measured() -> None:
+    """Write an item whose parts are no ints, labelled by its type."""
+    value: fractions.Fraction = fractions.Fraction(1, 2)
+    slot: typing.Any = fractions.Fraction.__dict__['_numerator']
+    slot.__set__(value, 'spam')
+    assert _messages.shown([value]) == '[<Fraction object>]'
