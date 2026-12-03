@@ -576,11 +576,13 @@ def _scale_float(
     """
     number: typing.Any
     if issubclass(kind, decimal.Decimal):
-        # A subclass is copied into a plain Decimal, so the nan test and the
-        # conversion read the same number (review CVF-R9-2). ``float()``
+        # A subclass is copied into a plain Decimal from its stored parts,
+        # so the nan test and the conversion read the same number and no
+        # property of the subclass (review CVF-R9-2 and CVF-R10-01). An
+        # exact Decimal runs only the code of ``decimal``. ``float()``
         # refuses a signalling nan with an error of its own, so the Decimal
         # is asked first and every nan gets one message.
-        number = decimal.Decimal(x)
+        number = x if kind is decimal.Decimal else _decimal_snapshot(x)
         if number.is_nan():
             raise ValueError('cannot scale nan')
     elif not quick and _is_fraction(x):
@@ -1270,6 +1272,35 @@ def _plain_items(sequence: typing.Any) -> tuple[object, ...]:
         return tuple(_list_add(sequence, []))
 
 
+def _decimal_snapshot(number: typing.Any) -> decimal.Decimal:
+    """Return a plain ``Decimal`` with the value of a Decimal subclass.
+
+    The C ``decimal`` copies the stored value. The pure Python ``decimal``
+    of PyPy copies a Decimal by reading ``_exp``, ``_int``, ``_sign`` and
+    ``_is_special`` through attribute lookup, which a property of the
+    subclass answers (review CVF-R10-01). There the four parts are read
+    through the slots of ``Decimal`` instead, copied into builtin types,
+    and set on a new plain Decimal.
+    """
+    namespace: typing.Any = vars(decimal.Decimal)
+    if '_int' not in namespace:
+        return decimal.Decimal(number)
+
+    exponent: typing.Any = _builtin_scalar(namespace['_exp'].__get__(number))
+    snapshot: decimal.Decimal = object.__new__(decimal.Decimal)
+    namespace['_exp'].__set__(snapshot, exponent)
+    namespace['_int'].__set__(
+        snapshot, _builtin_scalar(namespace['_int'].__get__(number))
+    )
+    namespace['_sign'].__set__(
+        snapshot, _builtin_scalar(namespace['_sign'].__get__(number))
+    )
+    # Only the special values, infinity and the two nans, have a text
+    # exponent, so the flag follows from the copied exponent.
+    namespace['_is_special'].__set__(snapshot, issubclass(type(exponent), str))
+    return snapshot
+
+
 def _sequence_scalar(item: typing.Any) -> typing.Any:
     """Copy one item of a Decimal sequence, or replace it by ``None``.
 
@@ -1346,6 +1377,8 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
         return decimal.Decimal(argument)
     elif _is_fraction(argument):
         return _fraction_snapshot(argument)
+    elif issubclass(type(argument), decimal.Decimal):
+        return _decimal_snapshot(argument)
 
     # Every check below and ``Decimal()`` read the copy, so the hooks of an
     # int, float, str, tuple or list subclass are never called (review
