@@ -938,8 +938,9 @@ def converts_as_number(value: object) -> bool:
     ``memoryview``, as a number. A value is a number here when its type has
     one of the two methods. Text never is, even of a subclass with such a
     method. Every int, float, ``Decimal`` and ``Fraction`` is a number,
-    and an object that only orders itself is not. A complex number has
-    neither method, so it is not one either.
+    and an object that only orders itself is not. A complex number is no
+    real number, so it is not one either, also of a subclass that adds a
+    ``__float__`` (TIME-R10-04).
 
     >>> converts_as_number(decimal.Decimal('0.5'))
     True
@@ -950,7 +951,7 @@ def converts_as_number(value: object) -> bool:
     >>> converts_as_number(1j)
     False
     """
-    return not _is(value, (str, bytes, bytearray)) and any(
+    return not _is(value, (str, bytes, bytearray, complex)) and any(
         type_has(type(value), method) for method in _NUMBER_METHODS
     )
 

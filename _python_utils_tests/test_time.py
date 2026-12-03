@@ -3054,6 +3054,42 @@ async def test_timeout_generators_refuse_complex_multiplier_by_type(
     assert source.taken == []
 
 
+class _FloatingComplex(complex):
+    """A complex number that also converts itself to a float."""
+
+    def __float__(self) -> float:
+        """Give a float that has nothing to do with the stored value."""
+        return 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    [_FloatingComplex(float('nan'), 0), _FloatingComplex(2, 0)],
+    ids=['nan', 'finite'],
+)
+async def test_timeout_generators_refuse_complex_subclass_with_float(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: complex,
+) -> None:
+    """Raise ``TypeError`` for a complex subclass with ``__float__``.
+
+    A complex number is no real number, whatever its class adds, so its
+    type is refused before its nan is looked at (TIME-R10-04).
+    """
+    source: RecordingSource = RecordingSource()
+    message: str = 'interval_multiplier must be a number'
+    with pytest.raises(TypeError, match=message):
+        await request_first_item(
+            variant, fake_clock, monkeypatch, source, 1, 1, interval_multiplier
+        )
+
+    assert source.taken == []
+
+
 #: The names of every comparison and conversion that a lying number below
 #: answers wrongly.
 LYING_METHODS: types.Tuple[str, ...] = (

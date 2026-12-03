@@ -145,6 +145,31 @@ def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
         decorators.sample(sample_rate)
 
 
+class _FloatingComplex(complex):
+    """A complex number that also converts itself to a float."""
+
+    def __float__(self) -> float:
+        """Give a rate between 0 and 1 that is not the stored value."""
+        return 0.5
+
+
+@pytest.mark.parametrize(
+    'sample_rate',
+    [_FloatingComplex(float('nan'), 0), _FloatingComplex(0.5, 0)],
+    ids=['nan', 'finite'],
+)
+def test_sample_rejects_complex_subclass_with_float(
+    sample_rate: complex,
+) -> None:
+    """Raise ``TypeError`` for a complex subclass with ``__float__``.
+
+    A complex rate is refused by its type, before its nan is looked at
+    and with the name of the parameter (TIME-R10-04).
+    """
+    with pytest.raises(TypeError, match='sample_rate must be a number'):
+        decorators.sample(typing.cast(typing.Any, sample_rate))
+
+
 class _AlwaysInRange:
     """Not a number, but between 0 and 1 by its own ordering."""
 
