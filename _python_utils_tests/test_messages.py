@@ -1196,6 +1196,44 @@ def test_label_of_a_pure_decimal_beyond_the_digit_limit(
     assert _messages.shown([value]) == '[...]'
 
 
+@pytest.mark.parametrize('limit', ['off', 'absent'])
+def test_label_of_a_long_pure_decimal_without_a_digit_limit(
+    monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """Cut a long coefficient by its length in a container (CVF-R20-04).
+
+    Without an int string limit, or with the limit off, the digits of a
+    pure Python Decimal in a container were scanned in full before the
+    label was found too long for the budget. The length is compared with
+    the room that is left first now, so the digits are never read, and on
+    its own the value is written as before.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    if limit == 'off':
+        monkeypatch.setattr(
+            sys, 'get_int_max_str_digits', lambda: 0, raising=False
+        )
+    else:
+        monkeypatch.delattr(sys, 'get_int_max_str_digits', raising=False)
+    value: typing.Any = pure.Decimal(1)
+    # A valid coefficient of digits, which the real limit lets no
+    # constructor write.
+    pure.Decimal._int.__set__(value, '1' * 5000)
+    read: list[object] = []
+    fields: typing.Any = vars(_messages)['_decimal_fields']
+
+    def recorded(*arguments: object) -> object:
+        read.append(arguments[0])
+        return fields(*arguments)
+
+    monkeypatch.setattr(_messages, '_decimal_fields', recorded)
+    assert _messages.shown([value]) == '[...]'
+    assert read == []
+    assert _messages.shown(pure.Decimal('12.5')) == "Decimal('12.5')"
+    assert _messages.shown([pure.Decimal('12.5')]) == "[Decimal('12.5')]"
+
+
 def _recorded_property(name: str, calls: _Calls) -> object:
     """Return a property that records that it was read, and raises."""
 

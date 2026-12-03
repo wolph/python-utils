@@ -565,14 +565,15 @@ def _surely_longer(
     if _has(mro, int):
         return (int.bit_length(value) - 1) * 0.30102 >= room
 
-    return _least_length(value, mro) > room
+    return _least_length(value, mro, room) > room
 
 
-def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
+def _least_length(value: typing.Any, mro: tuple[type, ...], room: int) -> int:
     """Return how long the label of a Fraction or a Decimal is at least.
 
     Anything else, and a value whose parts cannot be measured, gives 0, and
-    its label is written and measured instead.
+    its label is written and measured instead. ``room`` is what is left of
+    the budget, which a Decimal longer than that is not read beyond.
     """
     try:
         fraction_class: type | None = fraction_class_of(mro)
@@ -587,7 +588,9 @@ def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
 
         decimal_class: type | None = _loaded('decimal', 'Decimal')
         if decimal_class is not None and _has(mro, decimal_class):
-            return len("Decimal('')") + _decimal_digits(value, decimal_class)
+            return len("Decimal('')") + _decimal_digits(
+                value, decimal_class, room
+            )
     except Exception:
         return 0
 
@@ -600,22 +603,27 @@ def _least_digits(number: int) -> int:
     return int((bits - 1) * 0.30102) + 1 if bits else 1
 
 
-def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
+def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
     """Return how many digits a Decimal has at least, without writing it.
 
     The C ``decimal`` allocates its digits in words, exactly once they need
     more than ``_LEAST_WORDS``, so the size of the value counts them. The
     pure Python ``decimal`` keeps them as text, read from its slot of an
-    exact ``Decimal``. A subclass there is labelled by its type.
+    exact ``Decimal``. A subclass there is labelled by its type. Text that
+    is longer than ``room`` or than the int string limit is measured by
+    its length alone, so it is never scanned (review CVF-FINAL-02 and
+    CVF-R20-04).
     """
     if not _c_decimal(decimal_class):
         if type(value) is not decimal_class:
             return 0
-        # Digits beyond the int string limit are never written, so their
-        # length alone tells that they do not fit, without reading them
-        # (review CVF-FINAL-02).
+        # Digits that are longer than the room, or beyond the int string
+        # limit and so never written, do not fit: their length alone tells,
+        # without reading them, also when the limit is off.
         digits: object = _field_reader(decimal_class, '_int').__get__(value)
-        if type(digits) is str and not _within_int_digits(digits):
+        if type(digits) is str and (
+            str.__len__(digits) > room or not _within_int_digits(digits)
+        ):
             return str.__len__(digits)
 
         fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
