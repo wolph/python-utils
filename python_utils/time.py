@@ -28,6 +28,12 @@ import typing
 
 from python_utils import _aliases, _durations, _special, exceptions
 
+if typing.TYPE_CHECKING:
+    # Imported at run time only where they are used, so that importing
+    # `python_utils.time` stays free of `asyncio`.
+    import asyncio
+    import contextvars
+
 #: Item type produced by the time/timeout generators.
 _T = typing.TypeVar('_T')
 #: Parameter specification for the timeout-detector decorator's target.
@@ -870,16 +876,60 @@ _DETECTOR_SOURCE_FAILED: str = (
 )
 
 
+def _read_task(
+    awaitable: collections.abc.Awaitable[_T],
+) -> 'asyncio.Future[_T]':
+    """Make the task that reads an element, in the context of the consumer.
+
+    Before Python 3.12 `asyncio.ensure_future` makes it, as
+    `asyncio.wait_for` did on those versions: it takes every awaitable,
+    asks the task factory of the loop and gives the task a copy of the
+    context. `asyncio.wait_for` awaited the element in the task of the
+    consumer on Python 3.12 and later, so a `contextvars.ContextVar` that
+    the generator set, or reset with its token, was set for the consumer as
+    well. The task runs in that same `contextvars.Context` object, not in a
+    copy, and an awaitable that is no coroutine is awaited in a coroutine
+    for it. Outside a task there is no such context and the task gets a
+    copy of the current one. A
+    task enters its context only for each of its steps, and the consumer is
+    suspended while the task runs, waiting for it, so the two never enter
+    the context at the same time. The task is not started eagerly, because
+    its first step would then run while the consumer still has the context
+    entered. The task factory of the loop is asked, with the context.
+    """
+    import asyncio
+
+    if sys.version_info >= (3, 12):
+        loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+        consumer: asyncio.Task[typing.Any] | None = asyncio.current_task()
+        context: contextvars.Context | None = (
+            None if consumer is None else consumer.get_context()
+        )
+        coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T] = (
+            awaitable
+            if asyncio.iscoroutine(awaitable)
+            else _awaited(awaitable)
+        )
+        return loop.create_task(coroutine, context=context)
+    return asyncio.ensure_future(awaitable)
+
+
+async def _awaited(awaitable: collections.abc.Awaitable[_T]) -> _T:
+    """Await an awaitable that is no coroutine, for a task to run it."""
+    return await awaitable
+
+
 async def _next_within(
     generator: collections.abc.AsyncGenerator[_T, None], timeout_s: float
 ) -> _T:
     """Return the next element, or raise ``TimeoutError`` after a timeout.
 
     The element is requested in a task of its own, which this function
-    owns. When ``timeout_s`` passes first, or is below zero, the task is
-    cancelled and waited for at most ``_tasks.CANCEL_TIMEOUT`` seconds. An
-    element or an error that the generator still hands over in that time is
-    returned or raised, as ``asyncio.wait_for`` does. A generator that
+    owns, made by ``_read_task``. When ``timeout_s`` passes first, or is
+    below zero, the task is cancelled and waited for at most
+    ``_tasks.CANCEL_TIMEOUT`` seconds. An element or an error that the
+    generator still hands over in that time is returned or raised, as
+    ``asyncio.wait_for`` does. A generator that
     delays or ignores its cancellation longer is left running, referenced
     until it ends, and an error it raises then is reported to the event
     loop. A cancellation of the consumer cancels the task the same way and
@@ -894,26 +944,7 @@ async def _next_within(
     from python_utils import _tasks
 
     awaitable: collections.abc.Awaitable[_T] = generator.__anext__()
-    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
-    task: asyncio.Future[_T]
-    if (
-        sys.version_info >= (3, 12)
-        and timeout_s > 0
-        and asyncio.iscoroutine(awaitable)
-        and loop.get_task_factory() is None
-    ):
-        # Started at once, in a context of its own: an element that is
-        # ready takes no turn of the event loop, as an `await` in the task
-        # of the consumer did not. A negative timeout fires before the
-        # first step, as for `asyncio.wait_for`.
-        task = asyncio.Task(awaitable, loop=loop, eager_start=True)
-    else:
-        # `ensure_future` takes every awaitable, where a task insists on a
-        # coroutine, and it asks the task factory of the loop, which a
-        # task made here directly would pass by.
-        task = asyncio.ensure_future(awaitable)
-    if task.done():
-        return task.result()
+    task: asyncio.Future[_T] = _read_task(awaitable)
     try:
         if timeout_s > 0:
             await _tasks.wait_at_most({task}, timeout_s)
@@ -973,14 +1004,18 @@ async def aio_generator_timeout_detector(
     cover that path.
 
     With a finite `timeout`, each element is requested in a task of its own
-    that the detector owns, on every Python version, so a
-    `contextvars.ContextVar` that the generator sets is not set for the
-    consumer. When the timeout fires, or the consumer is cancelled, that
-    task is cancelled and waited for at most five seconds. An element or an
-    error that the generator still hands over in that time is returned or
-    raised, as `asyncio.wait_for` does. A generator that delays or ignores
-    its cancellation longer is left running, referenced until it ends, and
-    an error it raises then is reported to the event loop.
+    that the detector owns, on every Python version. On Python 3.12 and
+    later that task runs in the `contextvars.Context` of the consumer, so a
+    `contextvars.ContextVar` that the generator sets, or resets with its
+    token, is set for the consumer as well, as with `asyncio.wait_for`. On
+    3.10 and 3.11 the task gets a copy of the context, as the task of
+    `asyncio.wait_for` did. When the timeout fires, or the consumer is
+    cancelled, that task is cancelled and waited for at most five seconds.
+    An element or an error that the generator still hands over in that
+    time is returned or raised, as `asyncio.wait_for` does. A generator
+    that delays or ignores its cancellation longer is left running,
+    referenced until it ends, and an error it raises then is reported to
+    the event loop.
 
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
