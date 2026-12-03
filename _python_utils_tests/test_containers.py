@@ -8281,3 +8281,32 @@ def test_unique_list_write_whose_lookup_writes(
     assert_membership_follows(values)
     values.append(3)
     assert_membership_follows(values)
+
+
+def test_unique_list_sort_restores_the_members_by_identity() -> None:
+    """Put back the member objects of before, not equal ones (R3)."""
+    # The key function empties the list and stores `new`, which equals
+    # `old` but is another object. CPython puts `[old]` back and raises.
+    # The membership compared equal to the copy of before and kept `new`
+    # as the member, so after a change of its label `old` was no member.
+    old: Labelled = Labelled('spam')
+    new: Labelled = Labelled('spam')
+    values: containers.UniqueList[Labelled] = containers.UniqueList(
+        old, on_duplicate='raise'
+    )
+
+    def refill(item: Labelled) -> int:
+        """Store an equal object of its own while the list is sorted."""
+        values.clear()
+        values.append(new)
+        return 0
+
+    with pytest.raises(ValueError, match='modified during sort'):
+        values.sort(key=refill)
+
+    assert list(values) == [old]
+    assert member_ids(values) == [id(old)]
+    new.label = 'eggs'
+    assert old in values
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.append(old)
