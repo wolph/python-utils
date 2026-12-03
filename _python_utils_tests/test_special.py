@@ -894,3 +894,16 @@ def test_describe_copies_a_class_name_without_its_hooks(
 
     assert _special.describe(value) == expected
     assert type(_special.describe(value)) is str
+
+
+def test_describe_class_reads_its_names_without_their_hooks() -> None:
+    """Write a class whose module and qualified name are ``str`` subclasses."""
+    cls: type = _named(object, 'Spam')
+    cls.__module__ = HookedText('eggs')
+    _Hooked.calls.clear()
+
+    text: str = _special.describe_class(cls())
+
+    assert text == "<class 'eggs.Spam'>"
+    assert type(text) is str
+    assert _Hooked.calls == []
