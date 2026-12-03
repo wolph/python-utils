@@ -236,9 +236,12 @@
   objects in the list. The membership then follows what left and entered the
   list, compared by identity, so only the items that entered are hashed. When
   one of them cannot be a member, `sort` puts back the list and the membership
-  of before the sort and raises the error. Such a base gets the arguments the
-  caller passed and no others, as in 4.2.2, so a `sort` of its own without
-  parameters still works when `l.sort()` leaves them out.
+  of before the sort and raises the error. Such a base gets the positional and
+  keyword arguments the caller passed and no others, as in 4.2.2, so a `sort`
+  of its own without parameters still works when `l.sort()` leaves them out,
+  and one with a parameter of its own gets `l.sort(True)` or
+  `l.sort(descending=True)`. Without such a base, `sort` refuses those with the
+  `TypeError` of `list.sort`.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
