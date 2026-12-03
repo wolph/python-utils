@@ -2462,7 +2462,10 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     Text that is no number, such as ``'abc'``, raises ``ValueError`` on
     every path. On the Decimal path that does not depend on the traps of the
     current decimal context. An argument of a type that is no number and no
-    text, such as ``None`` or a list, raises ``TypeError``, as in 4.2.2.
+    text, such as ``None``, raises ``TypeError``, as in 4.2.2. On the
+    Decimal path a ``(sign, digits, exponent)`` tuple or list that
+    ``Decimal`` accepts counts as a number, as in 4.2.2, and any other
+    tuple or list raises ``ValueError``.
 
     A real number that is not an integer selects float arithmetic, whatever
     its type, so a ``fractions.Fraction`` is not cut to an ``int``. A
