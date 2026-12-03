@@ -2462,3 +2462,13 @@ async def test_acount_fraction_of_any_load(make: types.Any) -> None:
         1.0,
         1.5,
     ]
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_the_arithmetic_past_the_metaclass() -> None:
+    """Read the arithmetic of a class from its namespaces (R13-C)."""
+    whole: types.Any = pretend.scanned(int)
+    ratio: types.Any = pretend.scanned(fractions.Fraction)
+
+    assert [i async for i in aio.acount(whole(0), 1, stop=3)] == [0, 1, 2]
+    assert [i async for i in aio.acount(ratio(0), 1, stop=2)] == [0, 1]

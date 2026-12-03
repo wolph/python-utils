@@ -110,3 +110,37 @@ def other_fractions() -> typing.Any:
     module: typing.Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+#: The methods a check reads from the namespaces of a class.
+_SCANNED: frozenset[str] = frozenset(
+    ('__add__', '__radd__', '__mul__', '__rmul__', '__sub__', '__rsub__')
+)
+
+
+def _scan(cls: type, name: str) -> typing.Any:
+    """Raise for a method that a check reads, find any other name."""
+    if name in _SCANNED:
+        raise ClassAskedError(f'{name} through the metaclass')
+    return type.__getattribute__(cls, name)
+
+
+def _check_subclass(cls: type, subclass: type) -> bool:
+    """Raise instead of telling whether a class is a subclass."""
+    raise ClassAskedError('__subclasscheck__ of the class')
+
+
+def scanned(base: type) -> type:
+    """Return a subclass of ``base`` whose methods its metaclass guards.
+
+    Reading an arithmetic method on the class, or asking ``issubclass``
+    against it, runs the metaclass and raises. The bases and the
+    namespaces, which the MRO walk reads, ask the metaclass nothing.
+    """
+    meta: type = type(
+        f'Scanning{type(base).__name__}',
+        (type(base),),
+        {'__getattribute__': _scan, '__subclasscheck__': _check_subclass},
+    )
+    cls: type = meta(f'Scanned{base.__name__}', (base,), {})
+    return cls
