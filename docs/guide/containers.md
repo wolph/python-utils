@@ -172,17 +172,21 @@ list and the `set` of before the write are put back and the error is raised.
 `extend`, `+=` and the values of `__init__` are one write through such a base:
 when the `set` cannot follow the write of one value, the list and the `set` of
 before the first value are put back, also when that write is part of an `extend`
-that the base runs from its own `append`. A removal through such a base, `pop`,
-`remove`, `del` and `clear`, keeps what the base did and returns its result, as
-without a base: the `set` follows what left and entered by identity, and when
-that raises, it is built from the items the list keeps, or stays as it was when
-that fails too. Items that the `__new__` of such a base stores are members of a
-new list from the start. `copy` and `pickle` give the copy the items of the
-original in their order, in place of what that `__new__` stores, and so they do
-for a subclass whose own `__new__` stores items, as long as the class keeps the
-`__reduce__`, `__reduce_ex__` and `__setstate__` of `UniqueList`. A class that
-replaces one of them gets the description of 4.2.2, so its copy starts with what
-its `__new__` stores and the items of the original follow, as in 4.2.2.
+that the base runs from its own `append`. Putting back covers a write of the
+base that does not run another compound write, `__setstate__` or `__init__` of
+the same list from inside it. A write that does keeps the check for duplicates,
+so the list and the `set` agree and hold no duplicate, but what it wrote before
+the error can stay. A removal through such a base, `pop`, `remove`, `del` and
+`clear`, keeps what the base did and returns its result, as without a base: the
+`set` follows what left and entered by identity, and when that raises, it is
+built from the items the list keeps, or stays as it was when that fails too.
+Items that the `__new__` of such a base stores are members of a new list from
+the start. `copy` and `pickle` give the copy the items of the original in their
+order, in place of what that `__new__` stores, and so they do for a subclass
+whose own `__new__` stores items, as long as the class keeps the `__reduce__`,
+`__reduce_ex__` and `__setstate__` of `UniqueList`. A class that replaces one of
+them gets the description of 4.2.2, so its copy starts with what its `__new__`
+stores and the items of the original follow, as in 4.2.2.
 
 ## `SliceableDeque` — a deque you can slice
 

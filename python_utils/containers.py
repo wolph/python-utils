@@ -2948,7 +2948,19 @@ class UniqueList(list[HT]):
     a base keeps what the base did, as a removal does without one. This
     holds for `__init__`, `append`, `insert`, `pop`, `remove`, `clear`,
     `reverse`, `sort`, item and slice assignment and deletion. A `pop` of
-    such a base decides which item leaves and what `pop` returns.
+    such a base decides which item leaves and what `pop` returns. `sort`
+    hands the base the positional and keyword arguments of the caller
+    unchanged. A write by index or slice hands it the index read once, as
+    an int, or a slice of ints, so that the `__index__` of the caller runs
+    once.
+
+    Putting back the list and the membership of before the write covers a
+    write of such a base that does not run another compound write,
+    `__setstate__` or `__init__` of the same list from inside it. A write
+    that does, such as an `append` of the base that calls `__setstate__`
+    during an `extend`, keeps the check for duplicates, so the list and
+    its membership agree and hold no duplicate, but what it wrote before
+    the error can stay.
 
     A `__hash__` or `__eq__` method of an item that
     changes the list while one of them writes it, or that answers

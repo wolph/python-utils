@@ -10230,6 +10230,43 @@ def test_label_shows_a_python_decimal_with_a_huge_exponent_by_type(
     assert text(edge) == str(edge)
 
 
+def append_restoring(self: typing.Any, value: object) -> None:
+    """Append, but call ``__setstate__`` for 4."""
+    if value == 4:
+        self.__setstate__({})
+    else:
+        LIST_BASE.append(self, value)
+
+
+def setstate_appending_one(self: list[typing.Any], state: object) -> None:
+    """Store a second 1, whatever the state."""
+    LIST_BASE.append(self, 1)
+
+
+def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
+    """Refuse a duplicate that a nested ``__setstate__`` of a base stores."""
+    # A write of a base that runs another compound write, `__setstate__`
+    # or `__init__` of the same list keeps the check for duplicates but
+    # not the putting back of the whole write (CONT-R13-01, R13-F). 4.2.2
+    # did not notice the duplicate.
+    base: type[list[typing.Any]] = type(
+        'RestoringBase',
+        (list,),
+        {'append': append_restoring, '__setstate__': setstate_appending_one},
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'RestoringList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(ValueError, match='Duplicate value: 1'):
+        values.extend([3, 4])
+
+    stored: list[int] = list(LIST_BASE.__iter__(values))
+    assert stored[:2] == [1, 2]
+    assert len(set(stored)) == len(stored)
+    assert_membership_follows(values)
+
+
 def init_clearing_then_appending(self: list[typing.Any]) -> None:
     """Empty the list with ``list.__init__``, then append 1."""
     LIST_BASE.__init__(self)

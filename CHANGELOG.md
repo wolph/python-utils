@@ -438,45 +438,54 @@
   base stored before it raised stayed out of the membership. When the stored
   items hold a duplicate or an item that cannot be hashed, the items and the
   membership of before the call are put back and the error is raised, where a
-  duplicate used to stay in the list with one member for both.
+  duplicate used to stay in the list with one member for both. Putting back the
+  list and the membership covers a write of such a base that does not run
+  another compound write, `__setstate__` or `__init__` of the same list from
+  inside it. A write that does keeps the check for duplicates but not the
+  putting back: with a base whose `append` calls `__setstate__` for 4 and whose
+  `__setstate__` appends a second 1, `l.extend([3, 4])` on `UniqueList(1, 2)`
+  raises `ValueError` for the 1, and the list and its membership hold no
+  duplicate, but the 3 can stay. 4.2.2 did not notice that duplicate. `sort`
+  hands such a base the positional and keyword arguments of the caller
+  unchanged. A write by index or slice hands it the index read once, as an int
+  or a slice of ints.
 - Write the value in an error message of `UniqueList`, `CastedDict` and
-  `LazyCastedDict` without calling a method of the value. The duplicate
-  messages called `str` on the value, or `repr` on the set of duplicates, and
-  the `on_duplicate` and cast messages called `repr`, so a `__str__` or
-  `__repr__` that raised replaced the `ValueError` or `TypeError` with its own
-  error. The value is now written per type from what it stores: builtin
-  scalars, `Decimal`, `Fraction`, the `datetime` classes and classes as their
-  `repr` writes them, containers item by item with at most 200 characters, and
-  any other value by its type, as `<QualifiedName object>`. The messages for a
-  `str`, a number, a `Decimal` and a `Fraction` are the ones of 4.2.2 up to a
-  length, so `Duplicate value: spam` keeps its text. A `str` or a number whose
-  text has more than 180 characters is cut after 180 and ends in `...`, and a
-  set of duplicates shows its first 8 items followed by `...`, where 4.2.2
-  wrote them whole. Only the start of a long text is written, and an int of
-  more digits than the default limit of `sys.set_int_max_str_digits`, 4300, is
-  written by its size, as `<int of 66439 bits>`, also when a program has turned
-  that limit off, because writing its digits takes more than linear time. A
-  `Decimal` of more than 4300 digits is written as
-  `<Decimal with too many digits to show>`, and a `Fraction` with a numerator
-  or denominator of more as `<Fraction with too many digits to show>`, the
-  wording of the converters of this package, so the work of an error message
-  does not grow with the value. A `Fraction` is told by the slots of the class
-  of that name in a `fractions` module, so one made before that module was
-  loaded again is written the same way. A class name, a module name, the name of a
-  `datetime` or `bytearray` subclass, however short the `bytearray`, and the
-  name of a `timezone` are cut to what is left of the 180 characters before the
-  message is written. The fields of a `datetime` value are read without calling
-  a method of an `int` subclass that the classes written in Python, which PyPy
-  uses, store for `fold`. On PyPy, whose `decimal` module is written in Python
-  and reads the instance and the default context, a `Decimal` is written from
-  its four stored fields, as its `__str__` writes them, without calling a method
-  or reading a context. A `Decimal` subclass is written by its type there, and
-  so is a `Decimal` of that module whose stored sign, digits or exponent is of
-  a subclass of `int` or `str`, as the constructor from a tuple keeps them, or
-  whose exponent has more than six digits. A
-  duplicate of another type that 4.2.2 wrote with `str`, such as a
-  `datetime.date`, is now written as its `repr`, as
-  `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
+  `LazyCastedDict` without calling a method of the value. The duplicate messages
+  called `str` on the value, or `repr` on the set of duplicates, and the
+  `on_duplicate` and cast messages called `repr`, so a `__str__` or `__repr__`
+  that raised replaced the `ValueError` or `TypeError` with its own error. The
+  value is now written per type from what it stores: builtin scalars, `Decimal`,
+  `Fraction`, the `datetime` classes and classes as their `repr` writes them,
+  containers item by item with at most 200 characters, and any other value by
+  its type, as `<QualifiedName object>`. The messages for a `str`, a number, a
+  `Decimal` and a `Fraction` are the ones of 4.2.2 up to a length, so
+  `Duplicate value: spam` keeps its text. A `str` or a number whose text has
+  more than 180 characters is cut after 180 and ends in `...`, and a set of
+  duplicates shows its first 8 items followed by `...`, where 4.2.2 wrote them
+  whole. Only the start of a long text is written, and an int of more digits
+  than the default limit of `sys.set_int_max_str_digits`, 4300, is written by
+  its size, as `<int of 66439 bits>`, also when a program has turned that limit
+  off, because writing its digits takes more than linear time. A `Decimal` of
+  more than 4300 digits is written as `<Decimal with too many digits to show>`,
+  and a `Fraction` with a numerator or denominator of more as
+  `<Fraction with too many digits to show>`, the wording of the converters of
+  this package, so the work of an error message does not grow with the value. A
+  `Fraction` is told by the slots of the class of that name in a `fractions`
+  module, so one made before that module was loaded again is written the same
+  way. A class name, a module name, the name of a `datetime` or `bytearray`
+  subclass, however short the `bytearray`, and the name of a `timezone` are cut
+  to what is left of the 180 characters before the message is written. The
+  fields of a `datetime` value are read without calling a method of an `int`
+  subclass that the classes written in Python, which PyPy uses, store for
+  `fold`. On PyPy, whose `decimal` module is written in Python and reads the
+  instance and the default context, a `Decimal` is written from its four stored
+  fields, as its `__str__` writes them, without calling a method or reading a
+  context. A `Decimal` subclass is written by its type there, and so is a
+  `Decimal` of that module whose stored sign, digits or exponent is of a
+  subclass of `int` or `str`, as the constructor from a tuple keeps them, or
+  whose exponent has more than six digits. A duplicate of another type that
+  4.2.2 wrote with `str`, such as a `datetime.date`, is now written as its
+  `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
   `Duplicate value: 2000-01-02`.
 
 ## 4.2.2 - 2026-11-13
