@@ -956,7 +956,12 @@
   `TypeError` where a missing one raises `AttributeError`, and a read
   takes the value of the instance dictionary first when the descriptor
   has no `__get__` (PR85-R22-LOGGER-DESCRIPTOR-BINDING,
-  PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE). A class for which that
+  PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE). One case differs from
+  4.2.2: on a class that mixes a logger into a class with a descriptor
+  of its own, `super().name` returns an instance attribute of that name
+  where 4.2.2 bound the method of the next class, because `super()` and
+  a direct read reach the copy in the same way
+  (PR85-R24-SUPER-INSTANCE-SHADOW). A class for which that
   hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping

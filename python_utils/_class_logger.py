@@ -449,6 +449,14 @@ class _CopiedData(_Copied):
     read (PR85-R21-LOGGER-DATA-DESCRIPTOR). A class that is resolved for
     that gets its own copy, so when that descriptor is none, as in 4.2.2
     the value is set in the instance dictionary or deleted from it.
+
+    This has a documented limit. On a class that mixes a logger into a
+    class with a descriptor of its own, ``super().name`` returns the
+    attribute of that name in the instance dictionary when the next class
+    holds no data descriptor, where 4.2.2 bound the method of the next
+    class. ``super()`` and a direct read call ``__get__`` with the same
+    instance and class, so the copy cannot tell them apart
+    (PR85-R24-SUPER-INSTANCE-SHADOW).
     """
 
     __slots__ = ()
