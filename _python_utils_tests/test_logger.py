@@ -2851,3 +2851,103 @@ def test_logurud_forwards_a_brace_template_as_it_is(
     with pytest.raises(RuntimeError, match='format of the subclass'):
         Child.info(_RefusingTemplate('value: {}'), 1)
     assert records == []
+
+
+def _prefixing(base: type, method: str) -> typing.Any:
+    """Return a subclass of ``base`` whose ``method`` prefixes the message.
+
+    The override takes positional arguments only, as an override in 4.2.2
+    could, and hands the call on through ``super()``.
+    """
+    holder: list[typing.Any] = []
+    position: int = 1 if method == 'log' else 0
+
+    def intermediate(cls: typing.Any, *args: typing.Any) -> None:
+        changed: list[typing.Any] = list(args)
+        changed[position] = 'prefix ' + changed[position]
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(holder[0], cls)
+        getattr(proxy, method)(*changed)
+
+    middle: type = type(
+        'Intermediate', (base,), {method: classmethod(intermediate)}
+    )
+    holder.append(middle)
+    return middle
+
+
+@pytest.mark.parametrize(
+    'method',
+    ['debug', 'info', 'warning', 'error', 'critical', 'exception', 'log'],
+)
+@pytest.mark.parametrize('when', ['class', 'instance'])
+def test_class_with_both_mixins_and_an_intervening_override(
+    records: list[typing.Any],
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    when: str,
+) -> None:
+    """Reach the next override after ``Logurud`` (PR85-R12-LOGGER-MRO).
+
+    ``class Both(Logurud, Intermediate)``, with ``Intermediate(Logged)``,
+    logs through `logging`. A ``super()`` call of an override of ``Both``
+    reaches the ``Logurud`` method, which bound ``LoggerBase`` directly and
+    skipped ``Intermediate``. In 4.2.2 ``Logurud`` had no such method and
+    the call reached ``Intermediate``. The ``Logurud`` method now hands
+    the call to the next class after it, with the arguments of the caller
+    as they are, and the record names ``Intermediate``, the caller of
+    ``LoggerBase``.
+    """
+    middle: typing.Any = _prefixing(logger_module.Logged, method)
+    both: typing.Any = _cooperative((loguru.Logurud, middle), method)
+    caplog.set_level(logging.DEBUG, logger=both.__module__)
+    target: typing.Any = both() if when == 'instance' else both
+    arguments: tuple[object, ...] = ('value: %s', 1)
+    if method == 'log':
+        arguments = (logging.INFO, *arguments)
+    getattr(target, method)(*arguments)
+
+    logging_records: list[logging.LogRecord] = [
+        record for record in caplog.records if record.name.endswith('Both')
+    ]
+    assert records == []
+    assert [record.getMessage() for record in logging_records] == [
+        'prefix value: 1'
+    ]
+    assert logging_records[0].funcName == 'intermediate'
+
+
+@pytest.mark.parametrize(
+    ('keywords', 'expected'),
+    [
+        ({}, {}),
+        ({'stacklevel': 1, 'stack_info': False}, {}),
+        ({'extra': {'tag': 2}}, {'extra': {'tag': 2}}),
+        ({'stacklevel': True}, {'stacklevel': True}),
+    ],
+    ids=['none', 'defaults', 'extra', 'bool level'],
+)
+def test_intervening_override_gets_the_keywords_of_the_caller(
+    keywords: dict[str, typing.Any], expected: dict[str, typing.Any]
+) -> None:
+    """Pass on a keyword that differs from its default (PR85-R12-LOGGER-MRO).
+
+    A default is left out, as the caller may not have passed it, and the
+    type decides, so ``True`` for a ``stacklevel`` of ``1`` is passed on.
+    """
+    received: list[dict[str, typing.Any]] = []
+
+    def intermediate(
+        cls: type[typing.Any], /, *args: object, **kwargs: object
+    ) -> None:
+        received.append(kwargs)
+
+    middle: type = type(
+        'Intermediate',
+        (logger_module.Logged,),
+        {'info': classmethod(intermediate)},
+    )
+    both: typing.Any = _cooperative((loguru.Logurud, middle), 'info')
+    info: typing.Any = vars(loguru.Logurud)['info']
+    info.__get__(None, both)('value', **keywords)
+    assert received == [expected]
