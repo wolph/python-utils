@@ -284,7 +284,9 @@
   is rejected like any other object of its class. A plain `ImportError`
   of a multi-dot `import_global` name is raised again as
   `ModuleNotFoundError` with the stored message of the error, never its
-  own `__str__`.
+  own `__str__`. Whether it is plain is decided by its type, so an
+  `ImportError` that claims `ModuleNotFoundError` as its `__class__` is
+  raised again as well (PR4-R9-9).
 - Measure the terminal on standard input or standard error in
   `get_terminal_size` when standard output is redirected (S5). For
   `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2
