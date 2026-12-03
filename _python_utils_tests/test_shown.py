@@ -461,3 +461,30 @@ def test_shown_imports_nothing(
         monkeypatch.undo()
 
     assert calls == []
+
+
+def test_shown_class_names_of_a_str_subclass() -> None:
+    """Copy the stored names of a class without its methods (PR4-R9-ERROR-04).
+
+    On PyPy ``str.__str__`` of a ``str`` subclass calls its ``__len__``,
+    so the label of a class whose ``__module__`` is such a string ran it.
+    """
+    calls: list[str] = []
+
+    def length(self: str) -> int:
+        calls.append('len')
+        return str.__len__(self)
+
+    def iterate(self: str) -> typing.Iterator[str]:
+        calls.append('iter')
+        return str.__iter__(self)
+
+    hooked: type = type(
+        'Hooked', (str,), {'__len__': length, '__iter__': iterate}
+    )
+    kind: type = type('Spam', (), {})
+    type.__setattr__(kind, '__module__', hooked('eggs'))
+    type.__setattr__(kind, '__qualname__', hooked('Ham.Spam'))
+    assert _shown.shown(kind) == "<class 'eggs.Ham.Spam'>"
+    assert _shown.shown(kind()) == '<Ham.Spam object>'
+    assert calls == []

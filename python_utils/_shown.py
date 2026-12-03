@@ -117,7 +117,9 @@ def _type_text(kind: type, descriptor: typing.Any) -> str:
     Returns:
         The name as a plain ``str``, also when it is a ``str`` subclass.
     """
-    return str.__str__(descriptor.__get__(kind))
+    # `str.__add__` copies the stored text, where `str.__str__` calls the
+    # `__len__` of a `str` subclass on PyPy (PR4-R9-ERROR-04).
+    return str.__add__(descriptor.__get__(kind), '')
 
 
 def type_label(value: object) -> str:
@@ -201,7 +203,7 @@ def _class_text(value: type) -> str:
     # The type decides, as `isinstance` would run a `__class__` property
     # of the stored object (PR85-R9-ERROR-HOOK).
     if issubclass(type(module), str):
-        text: str = str.__str__(typing.cast(str, module))
+        text: str = str.__add__(typing.cast(str, module), '')
         if text != 'builtins':
             qualname = f'{text}.{qualname}'
 
