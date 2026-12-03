@@ -11720,6 +11720,76 @@ def test_unique_list_reentrant_failure_that_the_base_catches() -> None:
     assert_membership_follows(values)
 
 
+def restoring_list() -> type[containers.UniqueList[int]]:
+    """Create a UniqueList whose base restores by writing 3 and then 7."""
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+        else:
+            LIST_BASE.append(self, value)
+
+    def setstate(self: typing.Any, state: object) -> None:
+        self.append(3)
+        self.extend([7])
+
+    base: type[list[typing.Any]] = type(
+        'RestoringBase', (list,), {'append': append, '__setstate__': setstate}
+    )
+    return type('RestoringList', (containers.UniqueList, base), {})
+
+
+def test_unique_list_restore_is_put_back_whole() -> None:
+    """Put a restore back whole when a write that it runs is put back."""
+    # The `__setstate__` of the base appends 3 and then extends with 7,
+    # which the base stores twice. The extend put itself back, to the list
+    # with the 3, and the restore built the membership for that list and
+    # kept it (CONT-R20-RESTORE-ROLLBACK). The restore is one write as
+    # well now, so the list of before it comes back.
+    values: containers.UniqueList[int] = restoring_list()(1, 2)
+    members: set[int] = vars(values)['_set']
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.__setstate__({})
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert_membership_follows(values)
+
+
+def test_unique_list_caught_failure_leaves_a_later_error_alone() -> None:
+    """Keep a write whose later error is not the one that was put back."""
+    # The base stores 4, runs an extend that is put back and catches its
+    # error, and then raises an error of its own. That error was taken
+    # for the one of the extend, so the whole append was put back
+    # (CONT-R20-RESTORE-ROLLBACK). Only the error of the write that was
+    # put back puts the write around it back now, so the 4, which the
+    # membership follows, stays, as for any write that raises.
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+            return
+
+        LIST_BASE.append(self, value)
+        if value == 4:
+            with contextlib.suppress(ValueError):
+                self.extend([7])
+            raise RuntimeError('later')
+
+    base: type[list[typing.Any]] = type(
+        'LaterErrorBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'LaterErrorList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(RuntimeError, match='later'):
+        values.append(4)
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 4]
+    assert_membership_follows(values)
+
+
 class ReducingListBase(list[typing.Any]):
     """A list base that describes itself with a two-part reduction."""
 

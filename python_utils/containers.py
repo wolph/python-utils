@@ -432,10 +432,13 @@ _SCALARS: tuple[tuple[type, typing.Any], ...] = (
     (bytearray, bytearray.__repr__),
 )
 #: The lists whose write was taken back inside a write of several steps,
-#: by `id`, see `UniqueList._as_one_write`. A context variable, so that
-#: threads and tasks that write at the same time do not share it.
-_UNDONE: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar(
-    'python_utils.containers._UNDONE', default=None
+#: by `id`, with the error that the write raised for it, see
+#: `UniqueList._as_one_write`. A write around it is put back only for that
+#: same error, so a failure that a list base caught leaves a later, other
+#: error alone. A context variable, so that threads and tasks that write at
+#: the same time do not share it.
+_UNDONE: contextvars.ContextVar[dict[int, BaseException] | None] = (
+    contextvars.ContextVar('python_utils.containers._UNDONE', default=None)
 )
 #: The scalars whose length grows with the value, see `_Labeller.scalar`.
 _SEQUENCE_SCALARS: tuple[type, ...] = (str, bytes, bytearray)
@@ -3447,9 +3450,12 @@ class UniqueList(list[HT]):
     This covers a write of such a base that runs another compound write,
     `__setstate__` or `__init__` of the same list from inside it as well:
     when the membership cannot follow that nested write, it is put back,
-    and so is the write around it, whole, see `_put_back`. A base that
-    catches the error of the nested write and returns keeps what it
-    wrote, as any write does whose membership follows the list.
+    and so is the write around it, whole, see `_put_back`. A
+    `__setstate__` of such a base is a write of its own: when a write
+    that it runs is put back, so is the whole restore. A base that
+    catches the error of the nested write keeps what it wrote, as any
+    write does whose membership follows the list, also when it raises
+    another error after that.
 
     A `__hash__` or `__eq__` method of an item that
     changes the list while one of them writes it, or that answers
@@ -3647,21 +3653,27 @@ class UniqueList(list[HT]):
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
-        undone: set[int] = set()
-        token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
+        undone: dict[int, BaseException] = {}
+        token: contextvars.Token[dict[int, BaseException] | None] = (
+            _UNDONE.set(undone)
+        )
         try:
             write(values)
-        except BaseException:
+        except BaseException as error:
             _UNDONE.reset(token)
-            if id(self) in undone:
-                self._put_back(before, members, saved)
+            if undone.get(id(self)) is error:
+                self._put_back(before, members, saved, error)
 
             raise
 
         _UNDONE.reset(token)
 
     def _put_back(
-        self, before: list[HT], members: set[HT], saved: set[HT]
+        self,
+        before: list[HT],
+        members: set[HT],
+        saved: set[HT],
+        error: BaseException,
     ) -> None:
         """
         Puts the list and the membership of before a write back.
@@ -3677,12 +3689,15 @@ class UniqueList(list[HT]):
             before (list[HT]): The stored items before the write.
             members (set[HT]): The membership set before the write.
             saved (set[HT]): A copy of its members before the write.
+            error (BaseException): The error that the write raises. The
+                write around it is put back only when that error reaches
+                it, not for another one after the base caught this one.
         """
         _LIST_SETITEM(self, slice(None), before)
         self._reinstate(members, saved)
-        undone: set[int] | None = _UNDONE.get()
+        undone: dict[int, BaseException] | None = _UNDONE.get()
         if undone is not None:
-            undone.add(id(self))
+            undone[id(self)] = error
 
     def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
         """
@@ -3797,6 +3812,13 @@ class UniqueList(list[HT]):
             members = set()
 
         saved: set[HT] = members.copy()
+        # A write of this list that a `__setstate__` of a list base runs,
+        # and that is put back, puts the whole restore back when its error
+        # reaches this one, as for `_as_one_write`.
+        undone: dict[int, BaseException] = {}
+        token: contextvars.Token[dict[int, BaseException] | None] = (
+            _UNDONE.set(undone)
+        )
         try:
             # A mixin after this class can have a `__setstate__` of its own,
             # and looking it up runs its code, as calling it does.
@@ -3805,9 +3827,15 @@ class UniqueList(list[HT]):
             if items is not None:
                 _LIST_SETITEM(self, slice(None), items)
         except BaseException as error:
+            _UNDONE.reset(token)
+            if undone.get(id(self)) is error:
+                self._put_back(before, members, saved, error)
+                raise
+
             self._restored(before, members, saved, error)
             raise
 
+        _UNDONE.reset(token)
         self._restored(before, members, saved, None)
 
     def _restored(
@@ -3836,7 +3864,9 @@ class UniqueList(list[HT]):
         try:
             self._set = _strict_members(_LIST_COPY(self))
         except BaseException as failure:
-            self._put_back(before, members, saved)
+            self._put_back(
+                before, members, saved, failure if error is None else error
+            )
             if error is None:
                 raise
 
@@ -4026,16 +4056,19 @@ class UniqueList(list[HT]):
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
-        undone: set[int] = set()
-        token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
+        undone: dict[int, BaseException] = {}
+        token: contextvars.Token[dict[int, BaseException] | None] = (
+            _UNDONE.set(undone)
+        )
         try:
             result: _T1 = call()
         except BaseException as error:
             _UNDONE.reset(token)
-            if not removal and id(self) in undone:
+            if not removal and undone.get(id(self)) is error:
                 # A write of this list that the base ran from inside this
-                # one was put back, so this one is put back whole as well.
-                self._put_back(before, members, saved)
+                # one was put back for this error, so this one is put back
+                # whole as well.
+                self._put_back(before, members, saved, error)
                 raise
 
             self._settle_base(before, members, saved, removal, error)
@@ -4095,7 +4128,9 @@ class UniqueList(list[HT]):
         except BaseException as failure:
             # The rest of a write around this one is taken back as well,
             # see `_put_back`.
-            self._put_back(before, members, saved)
+            self._put_back(
+                before, members, saved, failure if error is None else error
+            )
             if error is None:
                 raise
 

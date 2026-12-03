@@ -787,8 +787,10 @@
   and so is the write around it, whole. With a base whose `append` calls
   `__setstate__` for 4 and whose `__setstate__` appends a second 1,
   `l.extend([3, 4])` on `UniqueList(1, 2)` raises `ValueError` for the 1 with
-  `[1, 2]` left. 4.2.2 did not notice that duplicate. A base that catches the
-  error of the nested write and returns keeps what it wrote. `sort`
+  `[1, 2]` left. 4.2.2 did not notice that duplicate. A `__setstate__` of such a
+  base is a write of its own: when a write that it runs is put back, so is the
+  whole restore. A base that catches the error of the nested write keeps what it
+  wrote, also when it raises another error after that. `sort`
   hands such a base the positional and keyword arguments of the caller
   unchanged. A write by index or slice and `pop` hand it the index or slice as
   it was given, and `remove` hands it the value, as in 4.2.2.

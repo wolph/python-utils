@@ -176,9 +176,11 @@ before the first value are put back, also when that write is part of an `extend`
 that the base runs from its own `append`. The same holds when the base runs
 another compound write, `__setstate__` or `__init__` of the same list from
 inside a write: when the `set` cannot follow that nested write, the nested write
-is put back, and so is the write around it, whole. A base that catches the error
-of the nested write and returns keeps what it wrote, as any write does whose
-`set` follows the list. A removal through such a base, `pop`, `remove`, `del`
+is put back, and so is the write around it, whole. A `__setstate__` of such a
+base is a write of its own: when a write that it runs is put back, so is the
+whole restore. A base that catches the error of the nested write keeps what it
+wrote, as any write does whose `set` follows the list, also when it raises
+another error after that. A removal through such a base, `pop`, `remove`, `del`
 and `clear`, keeps what the base did and returns its result, as without a base:
 the `set` follows what left and entered by identity, and when that raises, it is
 built from the items the list keeps, or stays as it was when that fails too.
