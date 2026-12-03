@@ -2472,3 +2472,82 @@ def test_import_global_names_are_copied_before_they_are_hashed(
         module_name, modules, locals_={}, globals_=scope
     )
     assert (result, scope, calls) == (None, expected, [])
+
+
+#: `dict`, whose methods read a subclass from its storage.
+_DICT: typing.Any = dict
+
+
+class _FlakyKey:
+    """A key whose hash works when it is stored and raises once armed."""
+
+    def __init__(self, calls: list[str]) -> None:
+        """Start unarmed, recording into ``calls``."""
+        self.calls: list[str] = calls
+        self.armed: bool = False
+
+    def __hash__(self) -> int:
+        if self.armed:
+            self.calls.append('__hash__')
+            raise RuntimeError('hash of an unrelated key')
+        return 1
+
+
+class _RecordingKey(str):
+    """A key of a ``str`` subclass whose hash records once armed."""
+
+    calls: typing.ClassVar[list[str]] = []
+    armed: typing.ClassVar[bool] = False
+
+    def __hash__(self) -> int:
+        if _RecordingKey.armed:
+            self.calls.append('__hash__')
+        return str.__hash__(self)
+
+
+@pytest.mark.parametrize('kind', ['dict', 'subclass', 'hooked subclass'])
+def test_import_global_relative_scope_ignores_unrelated_keys(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Copy a scope without hashing its keys again (PR85-R10-IMPORT-02).
+
+    The scope of a relative import was copied with
+    ``dict(dict.items(scope))``, which hashes every key again, so an
+    unrelated key whose hash fails made a valid relative import fail, where
+    4.2.2 passed the scope itself to ``__import__``. A ``dict`` is copied
+    with its stored hashes. A subclass, whose own methods are never asked
+    (PR4-R9-12), is copied from its storage with every string key as the
+    text it stores, and without the keys that are no string.
+    """
+    calls: list[str] = []
+    monkeypatch.setattr(_RecordingKey, 'calls', calls)
+    flaky: _FlakyKey = _FlakyKey(calls)
+    values: dict[typing.Any, object] = {
+        '__name__': 'python_utils.spam',
+        '__package__': 'python_utils',
+        flaky: 'unrelated',
+        _RecordingKey('marker'): 'eggs',
+    }
+    scope: dict[typing.Any, object]
+    if kind == 'dict':
+        scope = values
+    elif kind == 'subclass':
+        scope = type('_Scope', (dict,), {})(values)
+    else:
+        scope = _hooked_scope(calls, __package__='python_utils')
+        _DICT.update(scope, values)
+    seen: list[HookCall] = watch_imports(monkeypatch)
+    flaky.armed = True
+    monkeypatch.setattr(_RecordingKey, 'armed', True)
+
+    result: object = import_.import_global(
+        '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+    )
+
+    flaky.armed = False
+    monkeypatch.setattr(_RecordingKey, 'armed', False)
+    assert (result, calls) == (None, [])
+    stored: dict[typing.Any, object] = dict(_DICT.items(scope))
+    assert stored['camel_to_underscore'] is formatters.camel_to_underscore
+    relative: list[HookCall] = [call for call in seen if call[1] == 1]
+    assert relative[0][2]['marker'] == 'eggs'

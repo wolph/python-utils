@@ -277,14 +277,44 @@ def _relative_scope(
     Returns:
         A new dict for the ``globals`` argument of ``__import__``.
     """
-    # The items view of `dict` reads a `dict` subclass from its storage,
-    # where `dict.copy` and `dict()` call its `keys` and `__getitem__` once
-    # it has an `__iter__` of its own (PR4-R9-12).
-    scope: dict[str, typing.Any] = dict(_DICT.items(globals_))
+    scope: dict[str, typing.Any] = _scope_copy(globals_)
     scope['__package__'] = package
     spec: object = scope.get('__spec__')
     if spec is not None:
         scope['__spec__'] = _SpecView(spec, parent)
+
+    return scope
+
+
+def _scope_copy(globals_: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    """Return a copy of a scope that hashes none of its keys again.
+
+    A key of the scope that has nothing to do with the import, and whose
+    hash fails once it is stored, cannot make the import fail, as it did
+    not in 4.2.2, which passed the scope itself to ``__import__``
+    (PR85-R10-IMPORT-02). A ``dict`` is copied by ``dict.copy``, which
+    takes the hashes that it stores. ``dict.copy`` and ``dict()`` call the
+    ``keys`` and ``__getitem__`` of a subclass with an ``__iter__`` of its
+    own, so a subclass is read from its storage by the items view of
+    ``dict`` instead (PR4-R9-12). Every string key of it goes in as the
+    text that it stores, which ``str`` hashes itself, and a key that is no
+    string, which no import hook looks up by name, is left out.
+
+    Args:
+        globals_: The global scope of the relative import.
+
+    Returns:
+        A new ``dict``.
+    """
+    if type(globals_) is dict:
+        return globals_.copy()
+
+    scope: dict[str, typing.Any] = {}
+    for key, value in _DICT.items(globals_):
+        if type(key) is str:
+            scope[key] = value
+        elif issubclass(type(key), str):
+            scope[str.__add__(key, '')] = value
 
     return scope
 
