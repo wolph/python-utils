@@ -205,14 +205,17 @@ def _apply_to_dict(
     sources: dict[str, typing.Any] = {}
     for key, value in data.items():
         name: str = function(key, **kwargs)
-        if name in output:
+        # One lookup finds a collision and the key that converted first, so
+        # the error is built without hashing the converted key again, which
+        # runs the ``__hash__`` of a str subclass (review CVF-R10-02).
+        source: typing.Any = sources.setdefault(name, key)
+        if source is not key:
             raise ValueError(
-                f'keys {_messages.shown(sources[name])} and '
+                f'keys {_messages.shown(source)} and '
                 f'{_messages.shown(key)} both convert to '
                 f'{_messages.shown(name)}'
             )
 
-        sources[name] = key
         # A dict value is walked from here and any other value that is no
         # list or tuple is kept, without a frame in between, so a chain of
         # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
