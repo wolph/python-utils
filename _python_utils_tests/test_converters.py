@@ -3856,3 +3856,40 @@ def test_text_of_an_object_posing_as_bytes(kind: type) -> None:
     value: typing.Any = _posing_as(kind)
     assert converters.to_unicode(value) == 'spam'
     assert converters.to_str(value) == b'spam'
+
+
+def test_remap_decimal_exact_with_a_subnormal_product() -> None:
+    """Keep an exact product below the normal range exact (CVF-R11-01).
+
+    With ``U = 10**G`` and ``G`` half of the smallest exponent, the
+    product of ``remap(1.2U, 0U, 7U, 0.2U, -0.8U)`` underflows in the
+    caller's context and is subnormal, but exact, in the widest one. The
+    exact pass trapped ``Subnormal`` and left it to the wide pass, which
+    rounded the quotient first and gave ``0.029U``. Rounded once, the
+    result is ``0.0286U``. 4.2.2 lost the product and gave ``0.2U``.
+    """
+    exponent: int = (decimal.MIN_EMIN - 1) // 2
+
+    def unit(text: str) -> decimal.Decimal:
+        return decimal.Decimal(f'{text}E{exponent}')
+
+    context: decimal.Context = decimal.Context(
+        prec=3, Emin=exponent - 3, rounding=decimal.ROUND_HALF_EVEN
+    )
+    with decimal.localcontext(context) as caller:
+        result: decimal.Decimal = _remap(
+            unit('1.2'), unit('0'), unit('7'), unit('0.2'), unit('-0.8')
+        )
+        raised: set[str] = {
+            signal.__name__
+            for signal in (
+                decimal.Inexact,
+                decimal.Rounded,
+                decimal.Subnormal,
+                decimal.Underflow,
+            )
+            if caller.flags[signal]
+        }
+
+    assert str(result) == f'2.86E{exponent - 2}'
+    assert raised == {'Inexact', 'Rounded'}
