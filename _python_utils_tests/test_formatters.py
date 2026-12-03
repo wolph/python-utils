@@ -1,5 +1,6 @@
 """Tests for the formatting helpers in ``python_utils.formatters``."""
 
+import contextlib
 import datetime
 import sys
 import types
@@ -714,33 +715,37 @@ def test_apply_recursive_equal_sequences_stay_separate() -> None:
     assert result['x'] is not result['y']
 
 
-@pytest.fixture
-def keep_tracer() -> typing.Iterator[None]:
-    """Put back a trace function that a ``RecursionError`` took away.
+@contextlib.contextmanager
+def _untraced() -> typing.Iterator[None]:
+    """Run a call that ends in ``RecursionError`` without a trace function.
 
     A ``RecursionError`` raised inside a trace function written in Python
-    makes the interpreter drop it. On PyPy that is the tracer of coverage,
-    which then stops measuring every later test of the run.
+    makes the interpreter drop it, and the tracer has already recorded
+    arcs from the frames it lost. On PyPy that is the tracer of coverage.
+    Tracing is paused for the call and put back afterwards, so the error
+    comes from the walk and not from the tracer. With ``sys.monitoring``
+    there is no trace function and nothing changes.
     """
     tracer: typing.Any = sys.gettrace()
-    yield
-    if sys.gettrace() is not tracer:
+    sys.settrace(None)
+    try:
+        yield
+    finally:
         sys.settrace(tracer)
 
 
-@pytest.mark.usefixtures('keep_tracer')
 def test_apply_recursive_cyclic_sequence_ends_in_recursion_error() -> None:
     """Keep the documented ``RecursionError`` for a cycle (C18b, R2)."""
     cycle: list[typing.Any] = [{'AbC': 1}]
     cycle.append(cycle)
-    with pytest.raises(RecursionError):
+    with pytest.raises(RecursionError), _untraced():
         formatters.apply_recursive(
             formatters.camel_to_underscore, {'A': cycle}
         )
 
     scope: dict[str, typing.Any] = {}
     scope['Self'] = (scope,)
-    with pytest.raises(RecursionError):
+    with pytest.raises(RecursionError), _untraced():
         formatters.apply_recursive(formatters.camel_to_underscore, scope)
 
 
@@ -793,12 +798,11 @@ def test_apply_recursive_dict_chain_uses_one_frame_per_level() -> None:
     assert result == {'leaf_key': 1}
 
 
-@pytest.mark.usefixtures('keep_tracer')
 def test_apply_recursive_dict_that_contains_itself() -> None:
     """Keep the documented ``RecursionError`` for a dict cycle (CVF-04)."""
     scope: dict[str, typing.Any] = {'AbC': 1}
     scope['Self'] = scope
-    with pytest.raises(RecursionError):
+    with pytest.raises(RecursionError), _untraced():
         formatters.apply_recursive(formatters.camel_to_underscore, scope)
 
 
