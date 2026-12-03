@@ -44,11 +44,13 @@ converters.to_float('12', regexp=r'(a)?\d+')            # 12.0
 A string in which the pattern finds nothing gives the `default`, even when the
 string as a whole is a number. That holds for `str` and `bytes`. Other input
 that a `bytes` pattern can search, such as a `bytearray`, is converted as a
-whole when the pattern is not in it, as in 4.2.2. Empty input that the
-pattern cannot search, such as `b''` with a pattern of text, is converted
-as it is by `to_int`, as in 4.2.2. The search itself decides that by
-raising `TypeError`, so a search object of your own that accepts `bytes`
-is asked, whatever its `pattern` attribute says. `to_float` has no such
+whole when the pattern is not in it, as in 4.2.2. An empty `str` or
+`bytes` that the pattern cannot search, such as `b''` with a pattern of
+text, is converted as it is by `to_int`, as in 4.2.2. The search itself
+decides that by raising `TypeError`: it is called once on an empty `str`
+or `bytes`, so a search object of your own that accepts `bytes` is asked,
+whatever its `pattern` attribute says. Other empty input, such as `None`
+or an empty `bytearray`, is converted without a search. `to_float` has no such
 fall-through: the `TypeError` of the search is handled by the `exception`
 tuple like any other error, also as in 4.2.2:
 

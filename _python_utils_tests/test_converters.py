@@ -538,6 +538,35 @@ def test_to_int_empty_input_that_is_not_text() -> None:
     assert to_int(0, default=9, exception=(), regexp=True) == 0
 
 
+@pytest.mark.parametrize(
+    ('input_', 'searched'),
+    [(None, 0), (bytearray(), 0), ('', 1), (b'', 1)],
+    ids=['None', 'bytearray', 'str', 'bytes'],
+)
+def test_to_int_searches_only_an_empty_str_or_bytes(
+    input_: object, searched: int
+) -> None:
+    """Call the search once for an empty ``str`` or ``bytes`` only.
+
+    The docstring, the changelog and the guide name exactly these two
+    (review CVF-R20-07). Other empty input is converted without a search.
+    """
+    calls: list[object] = []
+
+    class Recording:
+        def search(self, text: object) -> None:
+            calls.append(text)
+
+    to_int: typing.Any = converters.to_int
+    to_int(
+        input_,
+        default=9,
+        exception=(ValueError, TypeError),
+        regexp=Recording(),
+    )
+    assert len(calls) == searched
+
+
 class _NoMatch:
     """A search object without a ``pattern``, which finds nothing."""
 

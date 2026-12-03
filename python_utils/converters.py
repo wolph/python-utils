@@ -150,17 +150,19 @@ def to_int(
     ``bytes`` pattern, such as ``re.compile(rb'(\d+)')``, searches
     ``bytes``, and also ``bytearray`` and ``memoryview``. Other input cannot
     be searched: the search raises ``TypeError``, which the default
-    ``exception`` tuple turns into the default. Empty input that the regexp
-    cannot search, such as ``b''`` with ``regexp=True``, is converted as it
-    is, as in 4.2.2, so ``int()`` and the ``exception`` tuple decide.
-    Whether the regexp can search the empty input is decided by the search
-    itself, which is called once and raises ``TypeError`` when it cannot.
-    4.2.2 did not search empty input at all, so a search object of your own
-    is now called once for it. A ``str`` or
-    ``bytes`` in which the regexp finds nothing gives
-    the default, even when the string as a whole is a number. Other input
-    without a match, such as a ``bytearray``, is converted as a whole, as in
-    4.2.2:
+    ``exception`` tuple turns into the default. An empty ``str`` or
+    ``bytes`` that the regexp cannot search, such as ``b''`` with
+    ``regexp=True``, is converted as it is, as in 4.2.2, so ``int()`` and
+    the ``exception`` tuple decide. The search itself tells whether it can
+    search an empty ``str`` or ``bytes``: it is called once and raises
+    ``TypeError`` when it cannot. 4.2.2 did not search empty input at all,
+    so a search object of your own is now called once for an empty ``str``
+    or ``bytes``. Other empty input, such as ``None`` or an empty
+    ``bytearray``, and any input with a falsy ``regexp`` are converted
+    without a search. A ``str`` or ``bytes`` in which the regexp finds
+    nothing gives the default, even when the string as a whole is a number.
+    Other input without a match, such as a ``bytearray``, is converted as a
+    whole, as in 4.2.2:
 
     >>> to_int('42', regexp=r'id=(\d+)', default=-1)
     -1
