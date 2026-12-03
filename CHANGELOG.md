@@ -139,7 +139,11 @@
     run. The `%` or `str.format` of a `str` subclass formats that stored
     text as well, never its `__str__`, so a subclass that stores
     `'value: %s'` and whose `__str__` gives `'{} {}'` logs `'value: 1'`
-    for one argument (PR85-R10-LOGGER-02). What
+    for one argument (PR85-R10-LOGGER-02). A brace message of a `str`
+    subclass in a call with `extra` or `exc_info` reaches `loguru` as a
+    plain copy of its stored text, so its own `format` does not run, where
+    4.2.2 and the forwarded calls without those hand `loguru` the subclass
+    itself (PR85-R11-LOGGER-BRACE). What
     the log method formats itself is converted with `str()` once, and
     formatted, only when `loguru` emits the record: with
     every sink at `INFO`, `l.debug('%s', value)` does not call
