@@ -280,7 +280,8 @@
   name that `dir()` of the module lists but its lookup raises
   `AttributeError` for (PR4-R8-04), where 4.2.2 passed that
   `AttributeError` on. Any other error of such a lookup is still passed
-  on.
+  on, and so is every error of writing a name to the scope, such as the
+  `AttributeError` of a read-only scope, as in 4.2.2 (PR85-R9-IMPORT-WRITE).
 - Show the value in the error messages of `raise_exception`,
   `import_global` and `Logurud.log` without running code of the caller
   (R9-ERROR-01). The messages are new in 5.0. A `__repr__`, a

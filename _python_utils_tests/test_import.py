@@ -2180,3 +2180,55 @@ def test_import_global_reads_a_dict_subclass_scope_as_a_dict(
     assert calls == []
     imported: object = dict(scope.items())['DummyError']
     assert imported is import_.DummyError
+
+
+def _refusing_scope(error: BaseException) -> dict[str, object]:
+    """Return a ``dict`` subclass whose ``__setitem__`` raises ``error``."""
+
+    def refuse(self: dict[str, object], key: str, value: object) -> None:
+        raise error
+
+    scope_class: type = type(
+        '_RefusingScope', (dict,), {'__setitem__': refuse}
+    )
+    scope: dict[str, object] = scope_class()
+    return scope
+
+
+@pytest.mark.parametrize(
+    ('name', 'error'),
+    [
+        ('os', AttributeError('read-only scope')),
+        ('os', RuntimeError('read-only scope')),
+        ('python_utils_lazy_write_fixture', AttributeError('read-only scope')),
+        ('python_utils_lazy_write_fixture', RuntimeError('read-only scope')),
+    ],
+    ids=[
+        'listed attribute',
+        'listed runtime',
+        'lazy attribute',
+        'lazy runtime',
+    ],
+)
+def test_import_global_passes_on_a_failing_write(
+    monkeypatch: pytest.MonkeyPatch, name: str, error: BaseException
+) -> None:
+    """Propagate the error of the scope, as 4.2.2 did (PR85-R9-IMPORT-WRITE).
+
+    The lookup of a name and its write to the scope shared one ``try``, so
+    an ``AttributeError`` of the write, and any error of the write of a
+    lazy export, was taken for a missing name and the name skipped.
+    """
+    module = ModuleType('python_utils_lazy_write_fixture')
+    module.__dict__['__all__'] = ['sep']
+
+    def lazy(attribute: str) -> object:
+        if attribute == 'sep':
+            return '/'
+        raise AttributeError(attribute)
+
+    module.__dict__['__getattr__'] = lazy
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    scope: dict[str, object] = _refusing_scope(error)
+    with pytest.raises(type(error), match='read-only scope'):
+        import_.import_global(name, ['sep'], locals_={}, globals_=scope)
