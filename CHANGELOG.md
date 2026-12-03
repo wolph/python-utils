@@ -459,7 +459,13 @@
   did in 4.2.2. `__import__` gets a copy of the scope with `__package__`
   set to that answer, so a `builtins.__import__` hook still finds
   `__name__` and the other names of the importing module, as in 4.2.2.
-  In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
+  The copy hashes no key again: a `dict` is copied with the hashes that
+  it stores, so a key that has nothing to do with the import and whose
+  hash fails once it is stored no longer makes the import fail, as it did
+  not in 4.2.2. A `dict` subclass is copied from its storage with every
+  string key as the text that it stores and without the keys that are no
+  string, so a hook finds no such key in the copy of a subclass scope
+  (PR85-R10-IMPORT-02). In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
   passed the scope itself: its `parent` is the parent of the spec as it was
   read once, because with `__package__` set the import system reads
   `__spec__.parent` again to compare the two, and every other attribute,
