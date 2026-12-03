@@ -101,7 +101,9 @@
   where that constructor assigned its logger last: `loguru` for
   `class Both(Logged, Logurud)` and `logging` for
   `class Both(Logurud, Logged)`, now also before the first instance
-  (PR85-R10-LOGGER-01). A log method that such a class defines itself and
+  (PR85-R10-LOGGER-01). The methods taken that way are found by the type
+  of each attribute of the mixin, never by the `__class__` it reports
+  (R13-C). A log method that such a class defines itself and
   that calls `super()` reaches the `Logurud` method first, which hands the
   call on to `LoggerBase` when `Logged` comes last, so it logs through
   `logging` as in 4.2.2 (PR85-R11-LOGGER-SUPER). The call goes on to the

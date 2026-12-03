@@ -20,6 +20,7 @@ from python_utils import (
     logger as logger_module,
     loguru,
 )
+from python_utils._class_logger import DefaultLogger
 
 pytest.importorskip('loguru')
 
@@ -2957,3 +2958,33 @@ def test_intervening_override_gets_the_keywords_of_the_caller(
     info: typing.Any = vars(loguru.Logurud)['info']
     info.__get__(None, both)('value', **keywords)
     assert received == [expected]
+
+
+def _refuse_class(self: object) -> type:
+    """Refuse to tell the class, as a hostile ``__class__`` property."""
+    raise RuntimeError('__class__ of a class attribute')
+
+
+@pytest.mark.parametrize(
+    ('claim', 'copied'),
+    [
+        (property(lambda self: classmethod), False),
+        (property(_refuse_class), False),
+    ],
+    ids=['claims classmethod', 'raises'],
+)
+def test_scan_of_a_mixin_checks_the_type_of_its_attributes(
+    claim: property, copied: bool
+) -> None:
+    """Judge a class attribute by its type while scanning (R13-C).
+
+    The scan of a mixin with ``DefaultLogger`` among its bases asked
+    ``isinstance``, which reads the ``__class__`` of the attribute, so an
+    attribute that claims ``classmethod`` was copied as a method and one
+    whose ``__class__`` raises failed the class statement. The type and
+    its MRO decide now.
+    """
+    odd: typing.Any = type('_Odd', (), {'__class__': claim})()
+    mixin: type = type('Mixin', (DefaultLogger,), {'info': odd})
+    both: typing.Any = type('Both', (mixin, logger_module.Logged), {})
+    assert ('info' in vars(both)) is copied

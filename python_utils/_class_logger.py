@@ -158,8 +158,11 @@ class DefaultLogger:
             for name, value in vars(mixin).items():
                 # The methods only: no special names and no state, such
                 # as the `_abc_impl` that `abc.ABCMeta` sets after this.
-                if name.startswith('__') or not isinstance(
-                    value, (classmethod, staticmethod, types.FunctionType)
+                # The type decides, never the `__class__` that the value
+                # reports (R13-C).
+                if name.startswith('__') or not issubclass(
+                    type(value),
+                    (classmethod, staticmethod, types.FunctionType),
                 ):
                     continue
                 if _definer(order, name) is not mixin:
