@@ -189,7 +189,9 @@ whose own `__new__` stores items, as long as the class keeps the `__reduce__`,
 them gets the description of 4.2.2, so its copy starts with what its `__new__`
 stores and the items of the original follow, as in 4.2.2. So does a class with a
 list base after `UniqueList` that defines `__reduce__` or `__reduce_ex__`: the
-description of that base is used as it is.
+description of that base is used as it is. A list base after `UniqueList` with a
+`__setstate__` of its own gets the description of 4.2.2 as well, so an item that
+its `__setstate__` stores stays in the copy.
 
 ## `SliceableDeque` — a deque you can slice
 

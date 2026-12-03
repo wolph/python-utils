@@ -749,7 +749,10 @@
   `UniqueList`: one that replaces any of them gets the description of 4.2.2 and
   the order of 4.2.2, and so does a class with a list base after `UniqueList`
   that defines `__reduce__` or `__reduce_ex__`, whose description is returned
-  as it is. The same holds for a dict base after `CastedDict` or
+  as it is. A class with a list base after `UniqueList` that defines
+  `__setstate__` gets the description of 4.2.2 as well, so an item that this
+  `__setstate__` stores stays, behind the items for `pickle` and in front of
+  them for `copy`, as in 4.2.2. The same holds for a dict base after `CastedDict` or
   `LazyCastedDict` with a reducer of its own, whose two-part description
   raised `IndexError` in 4.2.2 as well. Every other list pickles as in 4.2.2,
   byte for byte.

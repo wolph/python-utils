@@ -1697,6 +1697,34 @@ def _defining_class(klass: type, name: str, after: type | None = None) -> type:
     return owner
 
 
+def _provided_after(klass: type, name: str, after: type) -> bool:
+    """
+    Tells whether a class after another one in the MRO defines a name.
+
+    For a name that neither the builtin nor `object` has to define, such
+    as `__setstate__`, which `_defining_class` cannot look up. The order
+    and the namespaces are read as there, through the descriptors of
+    `type`, and the classes are compared by identity.
+
+    Args:
+        klass (type): The class to look the name up on.
+        name (str): The name of the attribute.
+        after (type): The class in the method resolution order of `klass`
+            after which to look, as `super()` in a method of it does.
+
+    Returns:
+        bool: True when a class after `after` holds `name` in its own
+            namespace.
+    """
+    chain: tuple[type, ...] = _CLASS_MRO.__get__(klass, type)
+    start: int = 0
+    while chain[start] is not after:
+        start += 1
+
+    namespace: typing.Any = _CLASS_NAMESPACE.__get__
+    return any(name in namespace(base, type) for base in chain[start + 1 :])
+
+
 def _base_methods(
     klass: type, package: type, names: collections.abc.Iterable[str]
 ) -> frozenset[str]:
@@ -3409,6 +3437,7 @@ class UniqueList(list[HT]):
         The default description is returned unchanged everywhere else, so
         `UniqueList` and its ordinary subclasses pickle as in 4.2.2. That
         includes a class that replaces `__reduce__`, `__reduce_ex__` or
+        `__setstate__`, or has a list base after this class with a
         `__setstate__`, which expects that description: its copy starts
         with what its `__new__` stores and the items of the original follow
         it, in the order of 4.2.2. A list base after this class with a
@@ -3443,11 +3472,14 @@ class UniqueList(list[HT]):
             or klass.__reduce__ is not object.__reduce__
             or klass.__reduce_ex__ is not _LIST_REDUCE_EX
             or klass.__setstate__ is not _LIST_SETSTATE
+            or _provided_after(klass, '__setstate__', UniqueList)
         ):
             # Protocol 0 and 1 allocate through `list.__new__`, which stores
             # nothing. A subclass with its own `__reduce__` describes itself.
             # One with its own `__reduce_ex__` or `__setstate__` expects the
-            # default state and items.
+            # default state and items, and so does a list base after this
+            # class with a `__setstate__`, which `pickle` calls after the
+            # items and which can write the list.
             return reduced
 
         state: tuple[str, typing.Any, list[HT]] = (

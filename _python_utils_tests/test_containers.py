@@ -9587,6 +9587,58 @@ def test_unique_list_reduce_keeps_the_default_description() -> None:
     assert seeded.__reduce_ex__(4)[3] is None
 
 
+class MigratingListBase(list[typing.Any]):
+    """A list base whose ``__setstate__`` appends a migration marker."""
+
+    def __setstate__(self, state: typing.Any) -> None:
+        """Restore the attributes and store 99 behind the items."""
+        vars(self).update(state or {})
+        LIST_BASE.append(self, 99)
+
+
+class MigratingUniqueList(
+    containers.UniqueList[typing.Any], MigratingListBase
+):
+    """A UniqueList with a ``__new__`` and a restoring list base after it."""
+
+    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Allocate through the next class."""
+        return super().__new__(cls)
+
+
+@pytest.mark.parametrize(
+    ('how', 'expected'),
+    [
+        *((f'pickle-{protocol}', [1, 2, 99]) for protocol in range(6)),
+        ('copy', [99, 1, 2]),
+        ('deepcopy', [99, 1, 2]),
+    ],
+)
+def test_unique_list_keeps_what_a_base_setstate_writes(
+    how: str, expected: list[int]
+) -> None:
+    """Keep the item that a ``__setstate__`` of a list base stores."""
+    # A class with a `__new__` of its own moved the items into the state,
+    # and restoring them overwrote what the `__setstate__` of the base
+    # wrote. 4.2.2 kept it, after the items for `pickle` and before them
+    # for `copy`, which restores the state first (CONT-R15-01).
+    original: containers.UniqueList[typing.Any] = MigratingUniqueList(1, 2)
+    restored: containers.UniqueList[typing.Any]
+    if how == 'copy':
+        restored = copy.copy(original)
+    elif how == 'deepcopy':
+        restored = copy.deepcopy(original)
+    else:
+        protocol: int = int(how.rpartition('-')[2])
+        restored = pickle.loads(pickle.dumps(original, protocol=protocol))
+
+    assert type(restored) is MigratingUniqueList
+    assert list(LIST_BASE.__iter__(restored)) == expected
+    assert_membership_follows(restored)
+    restored.append(99)
+    assert list(LIST_BASE.__iter__(restored)) == expected
+
+
 def write_front(
     queue: collections.deque[typing.Any], index: object, value: object
 ) -> None:
