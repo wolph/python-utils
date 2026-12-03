@@ -211,7 +211,12 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
         module, '__dict__'
     )
     found: object = namespace.get(class_name)
-    return found if isinstance(found, type) else None
+    # By its type, as `isinstance` would read a `__class__` attribute of an
+    # object that a program put in the place of the class.
+    if _is_subclass(type(found), type):
+        return typing.cast(type, found)
+
+    return None
 
 
 #: Every position of a sequence, see `_plain_text`.
