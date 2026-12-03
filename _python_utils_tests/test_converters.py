@@ -570,6 +570,49 @@ def test_to_int_searches_only_an_empty_str_or_bytes(
     assert len(calls) == searched
 
 
+def test_to_int_does_not_search_with_a_falsy_search_object() -> None:
+    """Search only with a truthy search object, as 4.2.2 did (CVF-R21-07).
+
+    A search object of your own whose ``bool()`` is false is never called,
+    not even for an empty ``str``, and the input is converted as it is.
+    """
+    calls: list[object] = []
+
+    class Falsy:
+        def __bool__(self) -> bool:
+            return False
+
+        def search(self, text: object) -> None:
+            calls.append(text)
+
+    to_int: typing.Any = converters.to_int
+    results: list[object] = [
+        to_int(input_, default=9, exception=(ValueError,), regexp=Falsy())
+        for input_ in ('', b'', '42')
+    ]
+    assert results == [9, 9, 42]
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    'regexp', ['', re.compile('')], ids=['empty string', 'compiled empty']
+)
+def test_to_int_searches_with_an_empty_pattern(regexp: object) -> None:
+    """Compile an empty pattern string, which is truthy and searches.
+
+    ``regexp=''`` is compiled to a pattern, and a compiled pattern is
+    truthy, so the input is searched (review CVF-R21-07). The empty match
+    has no digits, so ``'42'`` gives the default where a conversion
+    without a search would give ``42``, and so does ``''``.
+    """
+    to_int: typing.Any = converters.to_int
+    results: list[object] = [
+        to_int(input_, default=9, exception=(ValueError,), regexp=regexp)
+        for input_ in ('42', '')
+    ]
+    assert results == [9, 9]
+
+
 class _NoMatch:
     """A search object without a ``pattern``, which finds nothing."""
 

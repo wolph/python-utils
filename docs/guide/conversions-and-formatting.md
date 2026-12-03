@@ -49,8 +49,11 @@ whole when the pattern is not in it, as in 4.2.2. An empty `str` or
 text, is converted as it is by `to_int`, as in 4.2.2. The search itself
 decides that by raising `TypeError`: it is called once on an empty `str`
 or `bytes`, so a search object of your own that accepts `bytes` is asked,
-whatever its `pattern` attribute says. Other empty input, such as `None`
-or an empty `bytearray`, is converted without a search. `to_float` has no such
+whatever its `pattern` attribute says. That holds whenever the search object
+is truthy. A pattern string, `''` included, is compiled first, and a compiled
+pattern always is, so `regexp=''` searches. Other empty input, such as `None`
+or an empty `bytearray`, and any input with a search object of your own whose
+`bool()` is false are converted without a search, as in 4.2.2. `to_float` has no such
 fall-through: the `TypeError` of the search is handled by the `exception`
 tuple like any other error, also as in 4.2.2:
 

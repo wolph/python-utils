@@ -76,10 +76,13 @@
   returns the default `0`. An empty `str` or `bytes` that the regexp cannot
   search, such as `b''` with `regexp=True`, is still converted by `to_int`
   as it is, so `to_int(b'', default=9, exception=(ValueError,),
-  regexp=True)` returns `9` as in 4.2.2. The search is called once on an
-  empty `str` or `bytes` to find that out, where 4.2.2 did not search
-  empty input, so a search object of your own now sees `''` or `b''`.
-  Other empty input, such as `None` or an empty `bytearray`, is converted
+  regexp=True)` returns `9` as in 4.2.2. When the search object is truthy,
+  the search is called once on an empty `str` or `bytes` to find that out,
+  where 4.2.2 did not search empty input, so a search object of your own
+  now sees `''` or `b''`. A pattern string, `''` included, is compiled
+  first, and a compiled pattern always is truthy, so `regexp=''` searches.
+  Other empty input, such as `None` or an empty `bytearray`, and any input
+  with a search object of your own whose `bool()` is false are converted
   without a search, as in 4.2.2. `to_float` has no such fall-through and
   handles the `TypeError` of the search with its `exception` tuple, so
   `to_float(b'', default=9, exception=(ValueError,), regexp=True)` raises

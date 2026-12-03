@@ -158,9 +158,12 @@ def to_int(
     search an empty ``str`` or ``bytes``: it is called once and raises
     ``TypeError`` when it cannot. 4.2.2 did not search empty input at all,
     so a search object of your own is now called once for an empty ``str``
-    or ``bytes``. Other empty input, such as ``None`` or an empty
-    ``bytearray``, and any input with a falsy ``regexp`` are converted
-    without a search. A ``str`` or ``bytes`` in which the regexp finds
+    or ``bytes``. This holds whenever the search object is truthy. A
+    pattern string, ``''`` included, is compiled first, and a compiled
+    pattern always is, so ``regexp=''`` searches. Other empty input, such
+    as ``None`` or an empty ``bytearray``, and any input with a search
+    object of your own whose ``bool()`` is false are converted without a
+    search, as in 4.2.2. A ``str`` or ``bytes`` in which the regexp finds
     nothing gives the default, even when the string as a whole is a number.
     Other input without a match, such as a ``bytearray``, is converted as a
     whole, as in 4.2.2:
