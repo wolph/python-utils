@@ -15,9 +15,10 @@ through ``isinstance``, which asks the value for its ``__class__``:
 - ``decimal.Decimal``: ``Decimal('<text>')`` with ``Decimal.__str__``. The
   pure Python ``decimal`` of PyPy reads the digits through attribute lookup,
   so there only an exact ``Decimal`` is written this way.
-- ``fractions.Fraction``: ``Fraction(n, d)`` from the slots that hold the
-  numerator and the denominator, or ``<Fraction with too many digits to
-  show>`` when CPython refuses to write a part, as 4.2.2 wrote it.
+- ``fractions.Fraction``, of any load of ``fractions``: ``Fraction(n, d)``
+  from the slots that hold the numerator and the denominator, or
+  ``<Fraction with too many digits to show>`` when CPython refuses to
+  write a part, as 4.2.2 wrote it.
 - ``datetime.date``, ``time``, ``datetime`` and ``timedelta``: their fields,
   written as their builtin ``repr`` writes them. Where the fields are Python
   properties, as in the pure Python ``datetime`` of PyPy, only the exact
@@ -35,6 +36,7 @@ through ``isinstance``, which asks the value for its ``__class__``:
 """
 
 import sys
+import types
 import typing
 
 #: The descriptors of ``type`` that read the qualified name, the name and
@@ -165,11 +167,11 @@ def shown_number(value: object) -> str:
     """
     mro: tuple[type, ...] = _MRO.__get__(type(value))
     decimal_class: type | None = _loaded('decimal', 'Decimal')
-    fraction_class: type | None = _loaded('fractions', 'Fraction')
     try:
         if decimal_class is not None and _has(mro, decimal_class):
             return _decimal_text(value, decimal_class)
-        if fraction_class is not None and _has(mro, fraction_class):
+        fraction_class: type | None = fraction_class_of(mro)
+        if fraction_class is not None:
             parts: tuple[str, str] | None = _fraction_parts(
                 value, fraction_class
             )
@@ -252,6 +254,35 @@ def _has(mro: tuple[type, ...], base: type) -> bool:
     define.
     """
     return any(entry is base for entry in mro)
+
+
+def fraction_class_of(mro: tuple[type, ...]) -> type | None:
+    """Return the ``fractions.Fraction`` among the classes of ``mro``.
+
+    That is the class named ``Fraction`` of the module ``fractions`` whose
+    namespace holds the two slots ``_numerator`` and ``_denominator``, of
+    any load of the module: a Fraction made before
+    ``importlib.reload(fractions)`` is an instance of the ``Fraction`` of
+    the earlier load (review CVF-R12-01). This is the one test of this
+    package that tells a Fraction (review CVF-R13-04). The classes and
+    their namespaces are read through ``type``, never through a metaclass,
+    and ``fractions`` is never looked up or imported.
+    """
+    base: type
+    for base in mro:
+        namespace: typing.Any = _NAMESPACE.__get__(base)
+        module: object = namespace.get('__module__')
+        if (
+            type(namespace.get('_numerator')) is types.MemberDescriptorType
+            and type(namespace.get('_denominator'))
+            is types.MemberDescriptorType
+            and str.__eq__(_NAME.__get__(base), 'Fraction')
+            and type(module) is str
+            and str.__eq__(module, 'fractions')
+        ):
+            return base
+
+    return None
 
 
 def _loaded(module: str, name: str) -> type | None:
@@ -437,8 +468,8 @@ def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
     its label is written and measured instead.
     """
     try:
-        fraction_class: type | None = _loaded('fractions', 'Fraction')
-        if fraction_class is not None and _has(mro, fraction_class):
+        fraction_class: type | None = fraction_class_of(mro)
+        if fraction_class is not None:
             slots: typing.Any = _NAMESPACE.__get__(fraction_class)
             return (
                 _name_length(value)
@@ -545,8 +576,8 @@ def _library(
     if decimal_class is not None and _has(mro, decimal_class):
         return f"Decimal('{_decimal_text(value, decimal_class)}')"
 
-    fraction_class: type | None = _loaded('fractions', 'Fraction')
-    if fraction_class is not None and _has(mro, fraction_class):
+    fraction_class: type | None = fraction_class_of(mro)
+    if fraction_class is not None:
         _fit(_name_length(value) + len('(, )'), room)
         parts: tuple[str, str] | None = _fraction_parts(value, fraction_class)
         if parts is None:

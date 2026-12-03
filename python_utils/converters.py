@@ -29,7 +29,6 @@ import numbers
 import operator
 import re
 import sys
-import types
 import typing
 
 from python_utils import _aliases, _messages
@@ -751,9 +750,10 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
     kind: type[object] = typing.cast('type[object]', type(x))
     # The exact number types of the standard library skip the walk over the
     # namespaces of their classes, which costs more than the scaling itself.
-    # ``Fraction`` is looked up as ``_is_fraction`` does, never imported.
-    fraction: type[object] | None = getattr(
-        sys.modules.get('fractions'), 'Fraction', None
+    # ``Fraction`` is the class of the cached parts, which a Fraction of
+    # another class misses, to be told by ``_is_fraction`` instead.
+    fraction: type[object] | None = (
+        _fraction_parts[0][0] if _fraction_parts else None
     )
     quick: bool = (
         kind is int
@@ -978,53 +978,20 @@ def _plain_metaclass(kind: type[object]) -> bool:
 
 
 def _is_fraction(number: object) -> bool:
-    """Tell whether a number is a ``fractions.Fraction``.
+    """Tell whether a number is a ``fractions.Fraction``, of any load.
 
-    The ``fractions`` module is only looked up, never imported: a Fraction
-    cannot exist before its module is loaded. Another thread may be importing
-    it right now, and Python lists a module in ``sys.modules`` before its
-    body has run, so a module without a ``Fraction`` yet has no instances
-    either.
+    The test is ``_messages.fraction_class_of``, the one that the labels
+    of the error messages use as well (review CVF-R13-04).
     """
-    # A Fraction is a ``numbers.Rational``, so anything else, such as a
-    # ``float`` or a ``Decimal``, needs no lookup.
-    if not _is_instance(number, numbers.Rational):
-        return False
-
-    fraction: type[object] | None = getattr(
-        sys.modules.get('fractions'), 'Fraction', None
-    )
-    if fraction is not None and _is_instance(number, fraction):
-        return True
-
-    # A Fraction made before ``fractions`` was loaded again is an instance
-    # of the ``Fraction`` of the earlier load (review CVF-R12-01).
     return _fraction_class(type(number)) is not None
 
 
 def _fraction_class(kind: type[object]) -> type[object] | None:
     """Return the ``fractions.Fraction`` of any load among the bases of kind.
 
-    That is the class named ``Fraction`` of the module ``fractions`` whose
-    namespace holds the two slots ``_numerator`` and ``_denominator``. The
-    classes and their namespaces are read through ``type``, never through
-    the caller's metaclass.
+    See ``_messages.fraction_class_of``.
     """
-    base: type[object]
-    for base in _type_mro(kind):
-        namespace: typing.Mapping[str, object] = _type_namespace(base)
-        module: object = namespace.get('__module__')
-        if (
-            type(namespace.get('_numerator')) is types.MemberDescriptorType
-            and type(namespace.get('_denominator'))
-            is types.MemberDescriptorType
-            and _type_name(base) == 'Fraction'
-            and type(module) is str
-            and module == 'fractions'
-        ):
-            return base
-
-    return None
+    return _messages.fraction_class_of(_type_mro(kind))
 
 
 #: ``Fraction`` and the getters and setters of the slots ``_numerator`` and
@@ -1050,17 +1017,24 @@ def _fraction_slots(number: object) -> _FractionParts:
     ``number`` is a Fraction. The parts are bound once, when the first
     Fraction is snapshotted, because the lookups cost more than the copy
     itself. A Fraction exists by then, so importing ``fractions`` here
-    loads nothing new. When ``number`` is no instance of the stored
-    ``Fraction``, because ``fractions`` was loaded again since, the parts
-    are bound again from the module. Two threads may both store them, with
-    the same parts, and the stored entry is replaced as a whole. A
-    Fraction of an earlier load gets the getters of its own class and the
-    setters of the current one.
+    loads nothing new. When the ``Fraction`` that ``_fraction_class``
+    finds for ``number`` is not the stored one, because ``fractions`` was
+    loaded again since, the parts are bound again from the module. Two
+    threads may both store them, with the same parts, and the stored entry
+    is replaced as a whole. A Fraction of an earlier load gets the getters
+    of its own class and the setters of the current one.
     """
-    if _fraction_parts:
-        parts: _FractionParts = _fraction_parts[0]
-        if type(number) is parts[0] or _is_instance(number, parts[0]):
-            return parts
+    stored: _FractionParts | None = (
+        _fraction_parts[0] if _fraction_parts else None
+    )
+    if stored is not None and type(number) is stored[0]:
+        return stored
+
+    own: type[object] = typing.cast(
+        'type[object]', _fraction_class(type(number))
+    )
+    if stored is not None and own is stored[0]:
+        return stored
 
     from fractions import Fraction
 
@@ -1073,19 +1047,17 @@ def _fraction_slots(number: object) -> _FractionParts:
         slots['_denominator'].__set__,
     )
     _fraction_parts[:] = [fresh]
-    if _is_instance(number, Fraction):
+    if own is Fraction:
         return fresh
 
-    # A Fraction of another load of ``fractions``, as ``_is_fraction`` found
-    # it, is read with the slots of its own class and copied into the
-    # current ``Fraction`` (review CVF-R12-01).
-    own: typing.Any = _type_namespace(
-        typing.cast('type[object]', _fraction_class(type(number)))
-    )
+    # A Fraction of another load of ``fractions`` is read with the slots of
+    # its own class and copied into the current ``Fraction`` (review
+    # CVF-R12-01).
+    namespace: typing.Any = _type_namespace(own)
     return (
         Fraction,
-        own['_numerator'].__get__,
-        own['_denominator'].__get__,
+        namespace['_numerator'].__get__,
+        namespace['_denominator'].__get__,
         fresh[3],
         fresh[4],
     )
