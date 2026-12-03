@@ -191,3 +191,26 @@ def test_raise_exception_message_runs_no_code_of_the_caller() -> None:
         'exception_class is not a BaseException subclass: <Odd object>'
     )
     assert calls.names == []
+
+
+def test_raise_exception_label_of_a_class_with_a_lying_module() -> None:
+    """Label a class by its stored ``__module__`` alone (PR85-R9-ERROR-HOOK).
+
+    The label asked ``isinstance`` whether the stored ``__module__`` is a
+    ``str``, which ran the ``__class__`` property of that object.
+    """
+    calls: list[str] = []
+
+    def refuse(self: object) -> type:
+        calls.append('__class__')
+        raise RuntimeError('class refused')
+
+    lying: object = type('Lying', (), {'__class__': property(refuse)})()
+    invalid: type = type('Invalid', (), {})
+    type.__setattr__(invalid, '__module__', lying)
+    with pytest.raises(TypeError) as caught:
+        exceptions.raise_exception(typing.cast(typing.Any, invalid))
+    assert str(caught.value) == (
+        "exception_class is not a BaseException subclass: <class 'Invalid'>"
+    )
+    assert calls == []

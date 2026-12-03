@@ -2232,3 +2232,37 @@ def test_import_global_passes_on_a_failing_write(
     scope: dict[str, object] = _refusing_scope(error)
     with pytest.raises(type(error), match='read-only scope'):
         import_.import_global(name, ['sep'], locals_={}, globals_=scope)
+
+
+def test_import_global_multi_dot_error_with_a_raising_class() -> None:
+    """Classify the error of a hook by its type (PR85-R9-ERROR-HOOK).
+
+    The ``__class__`` property of this plain ``ImportError`` raises, and
+    ``isinstance`` ran it before the stored message was read, so its
+    ``RuntimeError`` replaced the ``ModuleNotFoundError``.
+    """
+    calls: list[str] = []
+
+    def refuse(self: object) -> type:
+        calls.append('__class__')
+        raise RuntimeError('class refused')
+
+    error_class: type = type(
+        'RaisingClassError', (ImportError,), {'__class__': property(refuse)}
+    )
+
+    def fail(*args: object, **kwargs: object) -> typing.NoReturn:
+        raise error_class('beyond the top')
+
+    original: typing.Any = builtins.__import__
+    builtins.__import__ = fail
+    try:
+        with pytest.raises(ModuleNotFoundError) as caught:
+            import_.import_global(
+                '..spam', locals_={}, globals_={'__package__': 'spam.eggs'}
+            )
+    finally:
+        builtins.__import__ = original
+
+    assert caught.value.msg == 'beyond the top'
+    assert calls == []
