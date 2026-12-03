@@ -315,6 +315,508 @@
   `remap(decimal.Decimal('Infinity'), 0, 1, decimal.Decimal('-9E+999999'),
   decimal.Decimal('9E+999999'))` still raises `decimal.Overflow`.
 
+### Special values in containers
+
+- Read a stored `None` back as `None` from a `LazyCastedDict`. After
+  `d = LazyCastedDict(int, int)` and `d.setdefault('4')`, 4.2.2 raised
+  `TypeError` for `d[4]`, `d.get(4)`, `list(d.values())` and
+  `list(d.items())`, which made every other entry unreadable through
+  iteration as well. They now return `None`, because the lazy value cast
+  skips a stored `None`. This also changes `LazyCastedDict(None, str)`, which
+  returned `'None'` for a stored `None` and now returns `None`.
+- Cast in every read of a `LazyCastedDict`, as `d[key]` and `d.get(key)` already
+  did. With `d = LazyCastedDict(int, int)` holding `'1': '10'`, `d.pop(1)`,
+  `d.popitem()` and `d.setdefault('1', '99')` returned the raw `'10'` in 4.2.2
+  and now return `10`, or `(1, 10)` for `popitem`. The key of `in`, `del` and
+  `pop` is cast like the key of an indexed read: `'1' in d` was `False` and is
+  now `True`, and `del d['1']` and `d.pop('1')` raised `KeyError` and now remove
+  the item. A dict base after `LazyCastedDict` with a `__contains__` of its own
+  gets the cast key, as its `__setitem__` did in 4.2.2, where `in` handed it the
+  key as it was given, and a `__delitem__`, `pop` or `popitem` of such a base is
+  not called: the item is removed by `dict` itself. A key that the key cast
+  rejects with a `TypeError`, a `ValueError` or an `ArithmeticError` is missing,
+  so `'spam' in d` stays `False` and `del d['spam']` stays a `KeyError`. Such a
+  key is no longer looked up as it is, in `get` either. With
+  `d = LazyCastedDict(lambda key: int(key, 10), int)` holding `'1': '10'`, the
+  cast rejects the stored key `1` itself: `1 in d` was `True` and is now
+  `False`, `d.get(1)` returned the raw `'10'` and now returns `None`, and
+  `del d[1]` and `d.pop(1)` removed the item and now raise `KeyError`. A
+  rejected key that cannot be hashed is missing as well: `[1] in d` and
+  `d.get([1])` raised `TypeError` and are now `False` and `None`. `del` and
+  `pop` remove the item with a single `dict.pop`, which hashes the cast key
+  once, as the `del` and `pop` of 4.2.2 did. `popitem` removes the last item
+  with `dict.popitem`, as 4.2.2 did, so the key is not hashed and a key that can
+  no longer be hashed goes like any other. `pop` and `popitem` cast the value
+  after the item is removed, and what the cast stores in the dictionary stays. A
+  value cast that raises puts the item back with `dict.setdefault` and passes
+  its error on. The item is then the last one, after any entry that the cast
+  added, and `pop` puts it back under the key it was given after the key cast,
+  which can be another object than the stored key: with
+  `d = LazyCastedDict(None, int)` holding `1: 'bad'`, `d.pop(1.0)` raises
+  `ValueError` and leaves the key `1.0`. A value that the cast stored under the
+  same key itself stays. Putting the item back hashes the key, so a key whose
+  `__hash__` raises at that point is lost, because a `dict` cannot store an item
+  without hashing its key. The error of the cast is raised in that case as well,
+  with the error of the `__hash__` as its context.
+  `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and returned
+  it. It now raises the `ValueError` of the value cast and stores nothing. A
+  value that a cast stores under the missing key itself is kept and returned by
+  `setdefault`, for a `CastedDict` as well. A dict base after the class with a
+  `__contains__`, `__getitem__`, `__setitem__` or `setdefault` of its own gets
+  the calls of 4.2.2 with the cast key, and not its `setdefault`, so a base
+  whose `__setitem__` refuses a negative value still refuses
+  `setdefault('1', '-2')` on a `CastedDict(int, int)`.
+- Return a casted dict from `copy()` and `|` on a `CastedDict` and a
+  `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in 4.2.2,
+  which no longer cast what was stored in it afterwards. Both now return the
+  class of `d` with the same casts and instance attributes. The stored items are
+  taken over as they are, without a second cast and without calling `__init__`,
+  `__setstate__` or an overridden `__iter__`, `__getitem__` or `__setitem__`.
+  The items of `other` go through `update`, so they win and are cast once, where
+  4.2.2 kept them as they were: `CastedDict(int, int) | {'1': '2'}` was
+  `{'1': '2'}` and is now `{1: 2}`. An `other` of the same class with the
+  identical casts is taken over as it is stored. `d | other` still needs a
+  `dict` on the right. `d.copy()` does not hash the keys again, as in 4.2.2, so
+  a key whose `__hash__` raises by now is copied like any other. The exception
+  is a subclass with an `__iter__` of its own: its stored items are read and
+  stored one by one, which hashes every key again and raises for such a key.
+  Whether a class has its own `__iter__` is read from the class namespaces, so a
+  metaclass that reports the `__iter__` of `dict` for it does not make the copy
+  read the items through `__getitem__` and cast the stored keys again. A dict
+  base after the class with a `copy`, `__or__`, `__ror__`, `__eq__` or `__ne__`
+  of its own still gets that call, as in 4.2.2, and what it returns is returned
+  as it is. `!=` does not ask the `__eq__` of such a base, as 4.2.2 did not.
+- Add the cast items of a `LazyCastedDict` to a plain `dict` on the left of
+  a union. With the dict above, `{} | d` was `{1: '10'}` and is now
+  `{1: 10}`. The result is still a plain `dict`, for a `CastedDict` as well.
+- Compare a `LazyCastedDict` by the values a read returns. With the dict
+  above, `d == {1: 10}` was `False` and is now `True`, and `d == {1: '10'}`
+  was `True` and is now `False`. `!=` is the opposite of `==`. A comparison
+  between two casted dicts compares the cast items of both, in either order.
+  That holds wherever the comparison reaches the casted dict: with `d` on
+  the left, and on the right of a plain `dict` or a `collections.UserDict`.
+  A `dict` subclass on the left that is not a parent of the casted dict,
+  such as `collections.OrderedDict` or `collections.defaultdict`, runs its
+  own comparison first, which compares the stored values as in 4.2.2:
+  `OrderedDict({1: 10}) == d` stays `False` while `d == OrderedDict({1: 10})`
+  is `True`. Once the comparison reaches the casted dict, the cast items are
+  compared with a `dict` by the comparison of `dict` itself, so the
+  `__eq__` of a `dict` subclass on the right does not decide it.
+  A dict that is compared with itself is read once, so `d == d` stays `True`
+  for `d = LazyCastedDict(None, float)` holding `'x': 'nan'`, where two
+  reads give two NaN values that are not equal to each other.
+  For a `CastedDict` the stored values are the cast values, so the results
+  of a class that keeps the comparison it inherits do not change. `!=` is now
+  the opposite of `==`, also on a subclass that overrides `__eq__`: with an
+  `__eq__` that returns `False` and `1: 2` stored, `d != {1: 2}` is `True`,
+  where 4.2.2 compared the stored pairs with the `__ne__` of `dict` and gave
+  `False`. The inherited `==` and `!=` compare it through the comparison of
+  `dict` itself, as in 4.2.2, which reads the storage and not an `__iter__` or
+  `__getitem__` of a subclass. On CPython that comparison finds every
+  stored key by the hash it was stored with, so a key whose `__hash__`
+  raises by now compares like any other, as it does between two plain
+  dicts. A union with a plain `dict` on the left reads the items from
+  the storage as well, where 4.2.2 went through the `__getitem__` of a
+  subclass that overrides `__iter__`: with a `CastedDict` subclass whose
+  `__getitem__` returns ten times the stored value and that stores `1: 2`,
+  `{} | d` was `{1: 20}` and is now `{1: 2}`. Because the comparison of a
+  `LazyCastedDict` and the union with a plain `dict` on the left read every
+  value, a stored value that the value cast refuses raises there as it
+  does in `list(d.values())`: after `d['2'] = 'spam'`,
+  `d == {}` was `False` and `{} | d` returned the raw values, and both now
+  raise `ValueError`. `d.copy()` does not cast and does not raise. In
+  `d | other` the items of `d` are taken over as they are stored, and so
+  are those of an `other` of the same class with the identical casts. Any
+  other right operand goes through `update` and can raise from the casts:
+  `LazyCastedDict(int, int) | {'spam': '2'}` raises the `ValueError` of the
+  key cast, as `d.update({'spam': '2'})` does.
+- Refuse a `key_cast` or `value_cast` that is neither `None` nor callable
+  when a `CastedDict` or `LazyCastedDict` is created. `CastedDict({'a': 1})`
+  returned `{}` in 4.2.2, because the mapping was taken for the key cast, and
+  failed at the first store. `LazyCastedDict({'a': 1}).get('a', 'D')`
+  returned `'D'` without any error. Both constructors now raise `TypeError`.
+  The initial data still follows the two casts, as in
+  `CastedDict(None, None, {'a': 1})`.
+- Keep the bound of a `SliceableDeque` in its slices.
+  `SliceableDeque(range(10), maxlen=5)[1:4].maxlen` was `None` in 4.2.2, so a
+  slice of a bounded deque could grow without limit, and is now `5`. The
+  bound is read through the `maxlen` descriptor of `collections.deque`, so
+  a subclass with a `maxlen` property that reports another bound still gets
+  slices with the bound the deque has. A slice
+  is no longer created by calling the class with a generator. It is
+  allocated and filled by `collections.deque` and gets a shallow copy of the
+  instance attributes and slots, so a subclass with its own `__init__` or
+  `__new__` signature keeps its items and attributes where 4.2.2 returned an
+  empty deque or raised `TypeError`. Every slot that holds a value is
+  copied through its own descriptor, here and in the `copy()` of a casted
+  dict, which includes a slot that a subclass declares again under the same
+  name, slots that were declared with an iterator and slots of a class whose
+  `__slots__` entry was deleted later. The slots are found by the exact type
+  of their descriptors, so another object in a class namespace is passed over
+  without reading its `__class__`. The instance
+  dictionary is read through the descriptor that stores it, and the
+  method resolution order and the class namespaces through the descriptors
+  of `type`, so a `__getattribute__` or a `__dict__` property that shows
+  the instance dictionary as a read-only view, or a metaclass that hides
+  the namespace of a class with slots or leaves it out of `__mro__`, does
+  not change what is copied. A descriptor is used only in the namespace of
+  the class it belongs to, so a subclass that stores the slot or the
+  `__dict__` descriptor of an unrelated class under a name of its own
+  copies like any other, where the copy raised `TypeError`.
+- Slice a `SliceableDeque` in one pass. 4.2.2 looked every item of a slice up by
+  its position, and a deque walks to a position from one of its ends, so `d[:]`
+  took time quadratic in the length of the deque. A slice now reads the deque
+  once, forwards or in reverse for a negative step, and the time is linear. The
+  results are those of `list` slicing for every start, stop and step, as before.
+  A subclass that overrides `__getitem__` keeps the lookup per item, so its
+  slices hold what its own lookup returns, also when a metaclass reports the
+  `__getitem__` of `SliceableDeque` for it. That lookup is subscription, as for
+  an index, so a `__getitem__` stored on the instance is ignored by a slice as
+  it is by an index, where 4.2.2 called it for every item of a slice. So does a
+  deque base after `SliceableDeque` with a `__getitem__` of its own, which an
+  index reaches through `super()`: every item of a slice goes through it, as in
+  4.2.2. A subclass whose `__len__` reports another length than the deque stores
+  gets the positions of that length from the stored items, as in 4.2.2, in both
+  directions. A position past them is looked up by position as in 4.2.2, which
+  raises `IndexError` on CPython. The parts of the slice are read before the
+  length of the deque, so a part whose `__index__` method changes the deque
+  gives the slice of the deque as it is after that, where 4.2.2 looked up
+  positions of the old length and could raise `IndexError`.
+- Read the index of `SliceableDeque.pop` as an integer. `SliceableDeque([10,
+  20, 30]).pop(0.0)` returned `10` in 4.2.2 and `pop(None)` raised
+  `IndexError`. Both now raise `TypeError`, as `list.pop` does, and an object
+  with an `__index__` method is accepted. `pop(-3)` on that deque, the negative
+  index of the first item, raised `IndexError` and now returns `10`. Every
+  other integer still raises the documented `IndexError`. The first and the
+  last item are found by the number of items the deque stores, not by a length
+  that a `__len__` of a subclass reports: with a subclass that reports a length
+  of 2 and stores `[10, 20, 30, 40]`, `pop(1)` removed 40 in 4.2.2 and now
+  raises `IndexError`, `pop(-4)` and `pop(3)` raised `IndexError` and now
+  remove 10 and 40, and `pop(-2)` still raises `IndexError`. The item is
+  removed with the `pop` and `popleft` of `collections.deque` itself, so a
+  deque base after `SliceableDeque` whose `pop` takes the first item no longer
+  makes `pop(2)` on `[10, 20, 30]` return 10: it returns 30. Item assignment
+  and deletion, `insert` and `remove` write with the methods of
+  `collections.deque` itself as well: a deque base after `SliceableDeque` whose
+  `__setitem__` writes position 0 made `d[1] = 99` on `[10, 20]` give `[99,
+  20]` in 4.2.2, and it now gives `[10, 99]`. Their positions count the stored
+  items too: on a subclass whose `__len__` reports 2 of 4 items, `d[-1] = 99`
+  wrote the second item in 4.2.2 and now writes the fourth, and `d[3] = 99`
+  raised `IndexError` on PyPy and now writes the fourth. The results and errors
+  of a plain deque are those of 4.2.2. Only a subclass that needs it gets these
+  writes as methods: `SliceableDeque` itself, and a subclass without such a
+  base or `__len__`, keeps the slots of `collections.deque`, as in 4.2.2, so
+  its writes cost what they cost there. This is decided when the class is
+  created, so a `__len__` or a write given to a class later is not seen.
+- Raise `IndexError` for an index beyond the index size in a
+  `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
+  4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the
+  same message, so an `except IndexError` around a lookup missed it. Only
+  the size of the index is reported that way: an `OverflowError` that the
+  `__index__` method of an index raises itself still comes through as it
+  is, and so does one that a deque base after `SliceableDeque` with a
+  `__getitem__` of its own raises, for an index as for a slice. Such a base
+  gets an index other than a slice as the caller gave it, as in 4.2.2, so one
+  that maps an `IntEnum` member to a position of its own still finds it.
+- Compare a `SliceableDeque` with a set by its items and their number.
+  `SliceableDeque([1, 1, 2]) == {1, 2}` was `True` in 4.2.2 and is now
+  `False`, because a deque that repeats an item is not a set of two items.
+  A `frozenset` is compared like a `set`:
+  `SliceableDeque([1, 2]) == frozenset({1, 2})` was `False` and is now
+  `True`. A deque without duplicates still equals the set of its items in
+  any order.
+- Refuse an `on_duplicate` for `UniqueList` that is not `'ignore'` or
+  `'raise'`. `UniqueList(1, 2, on_duplicate='Raise')` was accepted in 4.2.2
+  and then ignored duplicates in `append`, `insert` and `extend` while it
+  allowed slice assignment, a mix of both modes. It now raises `ValueError`.
+  The policy has to be a string, and an object that only compares equal to
+  `'ignore'` or `'raise'` is refused as well.
+  A subclass that sets an unknown value on the class gets the same
+  `ValueError` when the list reads the policy.
+- Keep the membership of a `UniqueList` in sync when a sort key changes the
+  list. With `l = UniqueList(3, 1, 2)` and a key function that calls
+  `l.append(99)`, `l.sort(key=f)` raises `ValueError` and restores `[1, 2, 3]`,
+  as a `list` does. In 4.2.2 `99 in l` stayed `True` afterwards and
+  `l.append(99)` was ignored. A sort ends with the items it started with, so
+  `sort` now puts the membership of that moment back when it ends: `99 in l` is
+  `False` and the value can be appended. A key function that calls `l.clear()`
+  left a list of three items that reported none of them as a member, and they
+  now stay members. An empty set stands in for the membership while the list is
+  sorted, and the membership of that moment, which nothing changed, is put back
+  and not built again from the items, so a subclass with its own `__iter__` and
+  items that can no longer be hashed do not change it, and the sort takes no
+  time in the length of the membership. An equal object of its own that a key
+  function stored in place of a member does not stay the member, as it did in
+  4.2.2. A key function sees an empty membership while the list is sorted, as
+  the list is empty then: `v in l` is `False` where 4.2.2 answered from the
+  membership of before the sort, and an append of a member in a key function
+  goes to the empty list, so `sort` raises `ValueError` as for any other write,
+  where 4.2.2 ignored it. A list base after `UniqueList` whose own `sort`
+  changes the items, by appending after the sort for example, leaves other
+  objects in the list. The membership then follows what left and entered the
+  list, compared by identity, so only the items that entered are hashed. When
+  one of them cannot be a member, `sort` puts back the list and the membership
+  of before the sort and raises the error. Such a base gets the positional and
+  keyword arguments the caller passed, the keywords in their order, and no
+  others, as in 4.2.2, so a `sort` of its own without parameters still works
+  when `l.sort()` leaves them out, and one with a parameter of its own gets
+  `l.sort(True)` or `l.sort(descending=True)`. Without such a base, `sort` hands
+  those to `list.sort` as they are, which refuses them on CPython and takes
+  `key` and `reverse` by position on PyPy.
+- Rebuild the membership of a `UniqueList` from the items it stores. When
+  an item whose hash changed leaves the list, through `pop`, `remove`,
+  `del` or an assignment, the membership is built again from the items
+  that the list keeps, after the list is written, as in 4.2.2. A removal
+  succeeds whether that build works or not, as in 4.2.2, and an assignment
+  whose build fails puts the old item back and raises. A list that
+  `pickle` restores, or that `__setstate__` restores in any other way,
+  builds its membership from the items it stores as well. 4.2.2 read the
+  list through `__iter__` for both, so in a subclass whose `__iter__` skips
+  items the skipped ones were no longer members: they were still in the
+  list, `in` returned `False` for them and `append` added them a second
+  time. The stored items are read now, through the `__iter__` of
+  `list` itself, and all of them stay members. That holds for a list base
+  after `UniqueList` with an `__iter__` of its own as well.
+- Read the items that an item assignment, a slice assignment or a deletion
+  on a `UniqueList` replaces or removes from the list itself, through the
+  `__getitem__` of `list` and not through an overridden one, whether a
+  subclass or a list base after `UniqueList` in the bases defines it. With
+  `l` a subclass whose `__getitem__` returns the first
+  item for any index, holding `[1, 2, 3, 4]` with `on_duplicate='raise'`,
+  `l[1] = 9` left `[1, 9, 3, 4]` in 4.2.2 with 2 still a member and 1 no
+  longer one, so `l.append(1)` added a second 1, and it now leaves 1, 3, 4
+  and 9 as members. `l[1] = 1` stored `[1, 1, 3, 4]` and now raises
+  `ValueError`. `del l[1]` left 1 out of the membership and 2 in it, and now
+  leaves 1, 3 and 4. `l[1:3] = [8, 9]` raised `TypeError` and now stores
+  `[1, 8, 9, 4]`. `del l[1:3]` deleted the items, then raised `TypeError`
+  with 2 and 3 still members, and now leaves `[1, 4]` with those two as
+  members.
+- Check the slice before the values in a slice assignment to a
+  `UniqueList`. `UniqueList(1, 2, 3, on_duplicate='raise')[::0] = 5` raised
+  `TypeError` for the value in 4.2.2 and now raises the `ValueError` for the
+  zero step, as a `list` does. A part of the slice with an `__index__`
+  method is read once, where 4.2.2 read it for the lookup and again for the
+  assignment and could replace other items than it had looked up. The items
+  to replace are still read after the values have been produced, so values
+  from a generator that changes the list leave the membership in sync. The
+  values are no longer hashed after the list has changed: a `__hash__` that
+  raised at that point left the replaced items behind as members in 4.2.2,
+  so they could not be added again, and it now raises before anything
+  changes. The membership after the assignment is built before the list
+  is written as well, so no `__eq__` runs after it. With `a` and `b` two
+  items of the same hash and an `__eq__` of `a` that raises once position 1
+  holds `r`, `l[1:2] = [r]` on `UniqueList(a, b, on_duplicate='raise')`
+  stored `[a, r]` in 4.2.2, raised and left `b` a member. It now stores
+  `[a, r]` with `a` and `r` as the members.
+- Keep the list and the membership of a `UniqueList` in step when a write fails.
+  An addition, `insert` and `append`, and a removal, `pop`, `remove` and `del`,
+  write the list first and the membership after it, so a list base after
+  `UniqueList` that refuses a write leaves the membership as it was. `insert`
+  added the value to the membership before the list in 4.2.2 and took it out
+  again by hashing it, which could raise, replace the error of the write and
+  leave the value a member that `in` found and a retry refused. `append` added
+  the value to the membership before the list as well and did not take it out
+  when the list refused it, so a list base that refuses `l.append(v)`,
+  `l.extend([v])` or `l += [v]` left `v` a member that was not in the list. An
+  addition, `append`, `insert` and an item assignment through a list base, that
+  cannot enter the membership after the write, because its `__hash__` or an
+  `__eq__` that the set calls for two items of the same hash raises, takes the
+  write back by position, which hashes and compares nothing, and raises that
+  error. With `a` and `b` two items of the same hash and a list base whose
+  `insert` makes the `__eq__` of `a` raise, `l.insert(1, b)` on `UniqueList(a)`
+  stored `b` in 4.2.2 and now raises with `[a]` left. A removal, `pop`, `del`
+  with an index or a slice and `remove`, keeps what it removed and returns its
+  result whatever the membership does after the write, as in 4.2.2: when taking
+  the items out raises or does not find them, the membership is built again from
+  the items the list keeps, and when that raises as well it stays as it was.
+  Several items, as for `del l[1:3]`, leave the membership in one step, and when
+  that raises or misses and the rebuild raises as well, the removed items go
+  back in, so the membership of before stays whole, where some items used to
+  stay out of it. The items are hashed after the list is written, once each, as
+  in 4.2.2, so a removal takes time in the number of items it removes, and an
+  interruption such as `KeyboardInterrupt` from that `__hash__` comes after the
+  write, as in 4.2.2. No `Exception` while the membership follows a removal
+  reaches the caller, and an interruption that is not an `Exception`, such as
+  `KeyboardInterrupt`, is raised once the membership is built from the items the
+  list keeps, because swallowing it would be worse than losing the removed
+  value. An item assignment is one write that changes the membership before the
+  list: the new value enters it, then the old item leaves it, by the hash it had
+  before, and only then is the list written. When the new value cannot enter,
+  nothing has changed. When the old item cannot leave, the new value leaves
+  again, or the membership is built from the stored items when that raises too,
+  and the first error is raised with the later ones as its context. Each step is
+  one operation on the set, so an assignment takes constant time, as in 4.2.2.
+  When every way back raises, the new value stays a member that the list does
+  not store, which is an accepted limit. With `a`, `b`, `c` and `r` items of one
+  hash and an `__eq__` of `a` that raises once `r` is stored, `l[1] = r` on
+  `UniqueList(a, b, c)` raised in 4.2.2 with `[a, r, c]` stored and `b` and `r`
+  both members. It now succeeds with `[a, r, c]` stored and those three as
+  members, because nothing is compared after the write. When `r` has a hash of
+  its own, the assignment now succeeds with `b` no longer a member, where 4.2.2
+  left `b` behind. Slice assignment builds its new membership before the list is
+  written and installs it after, so a list base after `UniqueList` that reads
+  the membership while it writes sees the membership of before the assignment,
+  for a slice as for a single item. 4.2.2 counted the new values of a slice as
+  members before the list held them. A new value that equals the item it
+  replaces, but is another object, now becomes the member that stands for it,
+  for a single item and for a slice. 4.2.2 kept the old item as the member, so
+  after `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to `a` once it
+  had left the list made `b in l` false and let `l.append(b)` store `b` a second
+  time. Whether a value equals the item is asked as the membership asks it, by
+  hash and by `==` with the item on the left, never by `!=`: with an `__ne__`
+  that answers False, `l[0] = b` on `UniqueList(a, b)` stored `b` twice in 4.2.2
+  and now treats `b` as a duplicate. `remove` searches the stored items once, as
+  `list.remove` does, and deletes the item it finds by its position. A list base
+  after `UniqueList` with a `remove` of its own gets the value instead, as in
+  4.2.2, and one with only a `__delitem__` of its own is not called by `remove`,
+  as in 4.2.2. The error of a comparison is raised as it is, a `StopIteration`
+  included, and a value that is not in the list raises the error of
+  `list.remove`, as in 4.2.2. `remove` asks the membership first, which hashes
+  the value, and a value it holds is searched by `list.index` in C, without a
+  loop in Python. When that check raises, the value is searched item by item, in
+  list order, and the error of a comparison is raised only when that search
+  meets it, as `list.remove` raises it, with the list untouched: when the value
+  itself is stored before the item whose comparison raises, it is found by
+  identity and removed, as in 4.2.2. A comparison may run in both searches, so
+  an `__eq__` that answers otherwise for the same pair the second time is not
+  supported, as for writes. A value the membership does not hold, one that
+  cannot be hashed or equals an item of another hash, is searched item by item
+  as well. A list base after `UniqueList` with a `pop` of its own decides which
+  item `pop` removes: it gets the index object as it was given and the item it
+  returns leaves the membership, as in 4.2.2. That item is hashed after the
+  write, because it is not known before.
+- Read the index of an item assignment, a deletion and an `insert` on a
+  `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
+  `__index__` method returns 0 the first time and 1 after that, `l[index] = 9`
+  left `[1, 9, 3]` in 4.2.2, with 2 still a member and 1 no longer one, so
+  `l.append(1)` added a second 1. It now leaves `[9, 2, 3]` with those three as
+  members. `del l[index]` left `[1, 3]` with 2 and 3 as members and now leaves
+  `[2, 3]`. `del l[index:]` left `[1]` without any member and now leaves an
+  empty list. An index that was out of range the second time it was read made
+  the assignment and the deletion raise `IndexError` in 4.2.2, and both now use
+  the position of the one read. `l.insert(index, 9)` with an `__index__` method
+  that calls `l.clear()` left `[9]` without any member, and 9 is a member now.
+  `insert` reads the index before it looks at the value, as a `list` does, so an
+  `__index__` method runs for a duplicate value as well, where 4.2.2 ignored or
+  refused the duplicate first. The `__index__` method is looked up in the
+  namespaces of the class of the index and its bases, where the interpreter
+  finds it, so a metaclass that hides it from `hasattr` does not make an
+  assignment, a deletion, `pop` or a slice read it twice. A list base after
+  `UniqueList` with an `insert`, `__setitem__`, `__delitem__` or `pop` of its
+  own gets the index object as it was given, as in 4.2.2, so that it can read it
+  itself: on that path the index is read as in 4.2.2.
+- Keep the membership of a `UniqueList` in step with a list base after it in
+  the bases that does its own write. Such a base, a mixin between `UniqueList`
+  and `list` with an `insert` of its own, still gets the write through
+  `super()`. The membership now follows what really left and entered the list,
+  compared by identity, after the base returns and after it raises. For a write
+  that adds, replaces or reorders items, when that fails, because an item that
+  entered cannot be hashed or the list holds a duplicate, the list and the
+  membership of before the write are put back and the error is raised: the
+  error of the base when it raised one, with the failure as its context, or the
+  failure itself. With a base whose `insert` puts every value at the end, and a
+  value whose second hash raises, `l.insert(0, v)` on `UniqueList(1, 2)` took
+  back the item at position 0 and left `[2, v]` with 1 and 2 as members. It now
+  raises with `[1, 2]` left, as 4.2.2 did. A base that inserts and then raises
+  leaves the inserted item in the list and a member, where the error used to
+  leave it out of the membership. A removal through such a base keeps what the
+  base removed and returns its result, whatever the membership does: with a
+  base whose `pop` removes the last item and then stores an unhashable
+  placeholder, `l.pop()` returns the item, as in 4.2.2, and the membership of
+  before stays. The same holds for every write that reaches such a base:
+  `__init__`, `append` (and so `extend` and `+=`), `insert`, `pop`, `remove`,
+  `clear`, `reverse`, item and slice assignment and `del`. A base whose `clear`
+  keeps the first item left it in the list without being a member, and it stays
+  a member now. A base whose `pop` returns another object than the one it
+  removed left the removed one a member, and the membership now loses the
+  object that left the list while `pop` still returns what the base returned. A
+  base whose `__init__` stores an item of its own left it out of the
+  membership, and it is a member now. While such an `__init__` runs, the writes
+  it makes ask the items the list stores at that moment, so a base that empties
+  the list and appends 1 keeps `[1]` on a second `__init__`, as in 4.2.2, and a
+  base that keeps the items does not store 1 twice, as 4.2.2 did. The items
+  that the `__new__` of a base stores are members as well, for a new list,
+  `copy` and `pickle` alike. With a base whose `__new__` stores 1,
+  `l.append(1)` on a new list stored `[1, 1]` in 4.2.2, and so did a list
+  loaded by `pickle`. Both now keep `[1]`. `copy` and `pickle` with protocol 2
+  and up carry the items of a list with such a base in its state, and put them
+  in place of what that `__new__` stores, in their order: a copy of `[2, 1]`
+  came back as `[1, 2]`, a copy with the policy `'raise'` raised `ValueError`
+  for the 1, and a copy of a list that had removed the 1 got it back. The same
+  holds for a subclass whose own `__new__` appends 1: `pickle` with protocol 2
+  and up gave `[1, 1, 2, 3]` for `[1, 2, 3]` in 4.2.2. This holds for a class
+  that keeps the `__reduce__`, `__reduce_ex__` and `__setstate__` of
+  `UniqueList`: one that replaces any of them gets the description of 4.2.2 and
+  the order of 4.2.2, and so does a class with a list base after `UniqueList`
+  that defines `__reduce__` or `__reduce_ex__`, whose description is returned
+  as it is. The same holds for a dict base after `CastedDict` or
+  `LazyCastedDict` with a reducer of its own, whose two-part description
+  raised `IndexError` in 4.2.2 as well. Every other list pickles as in 4.2.2,
+  byte for byte.
+  `extend`, `+=` and the values of `__init__` are one write through such a
+  base: when the membership cannot follow the write of one value, the list and
+  the membership of before the first value are put back and the error is
+  raised, also when that write is part of an `extend` that the base itself runs
+  from its `append`. With a base whose `append` stores 4 twice,
+  `l.extend([3, 4])` on `UniqueList(1, 2)` now raises with `[1, 2]` left, where
+  the write of 4 alone was taken back and `[1, 2, 3]` stayed. 4.2.2 did not
+  notice the duplicate and stored `[1, 2, 3, 4, 4]`. `UniqueList` now defines
+  `reverse`, which calls `list.reverse` without such a base. `__setstate__`,
+  which `pickle` and `copy` call, builds the membership from the stored items
+  when the `__setstate__` of such a base raises as well, where an item that
+  base stored before it raised stayed out of the membership. When the stored
+  items hold a duplicate or an item that cannot be hashed, the items and the
+  membership of before the call are put back and the error is raised, where a
+  duplicate used to stay in the list with one member for both. Putting back the
+  list and the membership covers a write of such a base that does not run
+  another compound write, `__setstate__` or `__init__` of the same list from
+  inside it. A write that does keeps the check for duplicates but not the
+  putting back: with a base whose `append` calls `__setstate__` for 4 and whose
+  `__setstate__` appends a second 1, `l.extend([3, 4])` on `UniqueList(1, 2)`
+  raises `ValueError` for the 1, and the list and its membership hold no
+  duplicate, but the 3 can stay. 4.2.2 did not notice that duplicate. `sort`
+  hands such a base the positional and keyword arguments of the caller
+  unchanged. A write by index or slice and `pop` hand it the index or slice as
+  it was given, and `remove` hands it the value, as in 4.2.2.
+- Write the value in an error message of `UniqueList`, `CastedDict` and
+  `LazyCastedDict` without calling a method of the value. The duplicate messages
+  called `str` on the value, or `repr` on the set of duplicates, and the
+  `on_duplicate` and cast messages called `repr`, so a `__str__` or `__repr__`
+  that raised replaced the `ValueError` or `TypeError` with its own error. The
+  value is now written per type from what it stores: builtin scalars, `Decimal`,
+  `Fraction`, the `datetime` classes and classes as their `repr` writes them,
+  containers item by item with at most 200 characters, and any other value by
+  its type, as `<QualifiedName object>`. The messages for a `str`, a number, a
+  `Decimal` and a `Fraction` are the ones of 4.2.2 up to a length, so
+  `Duplicate value: spam` keeps its text. A `str` or a number whose text has
+  more than 180 characters is cut after 180 and ends in `...`, and a set of
+  duplicates shows its first 8 items followed by `...`, where 4.2.2 wrote them
+  whole. Only the start of a long text is written, and an int of more digits
+  than the default limit of `sys.set_int_max_str_digits`, 4300, is written by
+  its size, as `<int of 66439 bits>`, also when a program has turned that limit
+  off, because writing its digits takes more than linear time. A `Decimal` of
+  more than 4300 digits is written as `<Decimal with too many digits to show>`,
+  and a `Fraction` with a numerator or denominator of more as
+  `<Fraction with too many digits to show>`, the wording of the converters of
+  this package, so the work of an error message does not grow with the value. A
+  `Fraction` is told by the slots of the class of that name in a `fractions`
+  module, so one made before that module was loaded again is written the same
+  way. A class name, a module name, the name of a `datetime` or `bytearray`
+  subclass, however short the `bytearray`, and the name of a `timezone` are cut
+  to what is left of the 180 characters before the message is written. The
+  fields of a `datetime` value are read without calling a method of an `int`
+  subclass that the classes written in Python, which PyPy uses, store for
+  `fold`. On PyPy, whose `decimal` module is written in Python and reads the
+  instance and the default context, a `Decimal` is written from its four stored
+  fields, as its `__str__` writes them, without calling a method or reading a
+  context. A `Decimal` subclass is written by its type there, and so is a
+  `Decimal` of that module whose stored sign, digits or exponent is of a
+  subclass of `int` or `str`, as the constructor from a tuple keeps them, or
+  whose exponent has more than six digits. A duplicate of another type that
+  4.2.2 wrote with `str`, such as a `datetime.date`, is now written as its
+  `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
+  `Duplicate value: 2000-01-02`.
+
 ## 4.2.2 - 2026-11-13
 
 - Format naive datetimes outside the platform's timestamp range in
