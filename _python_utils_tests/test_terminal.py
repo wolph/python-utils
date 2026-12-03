@@ -3115,8 +3115,8 @@ def test_shared_reader_peeks_where_no_selector_waits(
     reader, writer = pipe_reader(64, True)
     # The release hands the read end over and tells the reader to stop, so
     # it runs outside an `assert`, which `python -O` strips, and once in
-    # any case, also when an earlier step fails (PR85-R20-PIPE-ASSERT-
-    # RELEASE).
+    # any case, also when an earlier step fails
+    # (PR85-R20-PIPE-ASSERT-RELEASE).
     released: list[bool] = []
     try:
         reader.start(lambda: None)

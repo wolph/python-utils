@@ -815,8 +815,8 @@ def _datetime_descriptor(base: type, name: str) -> typing.Any:
         defines it.
 
     Raises:
-        TypeError: When it is no code of the module (PR85-R20-LABEL-CLASS-
-            IDENTITY).
+        TypeError: When it is no code of the module
+            (PR85-R20-LABEL-CLASS-IDENTITY).
     """
     return _standard_attribute(base, name, _DATETIME_MODULES)
 
