@@ -1205,7 +1205,11 @@
   no stream is a terminal, the controlling terminal is measured, and its
   descriptor is closed again when its window size ioctl is interrupted,
   by a `KeyboardInterrupt` for one, where 4.2.2 left it open
-  (PR85-R14-CONTROLLING-FD). The
+  (PR85-R14-CONTROLLING-FD). These terminals are measured before the
+  optional `blessings` library is asked, so with standard output
+  redirected and a terminal of 132 by 50 on standard error the result is
+  `(131, 50)` even when `blessings` would report `(100, 40)`
+  (PR85-R14-TERMINAL-PROBE-ORDER). The
   size that the optional `blessings` library or `tput` reports is
   returned as it is, as in 4.2.2: `blessings` reporting `(100, 40)` gives
   `(100, 40)`, without a column taken off or `COLUMNS` and `LINES` put in

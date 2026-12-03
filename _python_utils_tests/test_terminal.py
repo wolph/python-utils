@@ -571,6 +571,26 @@ def test_controlling_terminal_is_closed_on_an_interrupt(
     assert CONTROLLING_FD not in fake.descriptors
 
 
+def test_native_terminal_comes_before_blessings(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measure standard error before ``blessings`` is asked (S5).
+
+    With standard output redirected, the size that ``blessings`` reports
+    was returned before the window size ioctl of standard error was
+    tried, against S5 and the docstring (PR85-R14-TERMINAL-PROBE-ORDER).
+    ``blessings`` is still asked when no terminal can be measured.
+    """
+    monkeypatch.setitem(sys.modules, 'blessings', fake_blessings(100, 40))
+    fake.descriptors[2] = (50, 132)
+    measured: tuple[int, int] = terminal.get_terminal_size()
+    assert measured == (131, 50)
+
+    del fake.descriptors[2]
+    reported: tuple[int, int] = terminal.get_terminal_size()
+    assert reported == (100, 40)
+
+
 def test_no_terminal_gives_the_default(fake: FakeTerminal) -> None:
     """Keep the default size without a terminal, and leave ``tput`` alone.
 

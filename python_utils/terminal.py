@@ -1039,14 +1039,6 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         if _is_usable((w, h)):
             return w, h
     with contextlib.suppress(Exception):
-        # Try the optional `blessings` library if it happens to be installed.
-        import blessings  # type: ignore[import-untyped]
-
-        terminal = blessings.Terminal()
-        size = _as_reported((terminal.width, terminal.height))
-        if size is not None:
-            return size
-    with contextlib.suppress(Exception):
         # The method can return None so we don't unpack it
         size = _measured(_get_terminal_size_linux(), requested)
         if size is not None:
@@ -1055,6 +1047,18 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     with contextlib.suppress(Exception):
         # Windows detection doesn't always work, let's try anyhow
         size = _measured(_get_terminal_size_windows(), requested)
+        if size is not None:
+            return size
+
+    with contextlib.suppress(Exception):
+        # Try the optional `blessings` library if it happens to be installed.
+        # It comes after the terminals that can be measured, so a redirected
+        # standard output gets the size of standard error (S5,
+        # PR85-R14-TERMINAL-PROBE-ORDER).
+        import blessings  # type: ignore[import-untyped]
+
+        terminal = blessings.Terminal()
+        size = _as_reported((terminal.width, terminal.height))
         if size is not None:
             return size
 
