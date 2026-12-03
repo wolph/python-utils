@@ -467,9 +467,9 @@ class _Shower:
     characters is checked before each item is written.
     """
 
-    def __init__(self) -> None:
-        """Start with the whole budget and no container shown."""
-        self.room: int = _MAX_LENGTH
+    def __init__(self, room: int = _MAX_LENGTH) -> None:
+        """Start with a budget of ``room`` and no container shown."""
+        self.room: int = room
         self.shown: set[int] = set()
 
     def show(self, value: typing.Any, depth: int) -> str:
@@ -513,8 +513,11 @@ class _Shower:
                 if kind is dict
                 else self._item(item, depth)
             )
-            if self.room <= 0:
-                # The budget ran out inside this item: it ends the list.
+            if self.room <= 0 or len(part) > room:
+                # The budget ran out inside this item, or its text is longer
+                # than the measure promised, as escaped text is: it ends the
+                # list unwritten (TIME-R20-08).
+                self.room = 0
                 parts.append('...')
                 break
             parts.append(part)
@@ -764,8 +767,17 @@ def describe(value: typing.Any) -> str:
     '<Unprintable object>'
     """
     text: str = _Shower().show(value, 0)
-    if _container_kind(value) is not None and len(text) > _MAX_LENGTH:
-        text = text[: _MAX_LENGTH - 3] + '...'
+    if _container_kind(value) is None:
+        return text
+    # The brackets and the `...` of the items left out are written past
+    # the budget of the items. A text that is too long for them is written
+    # again with less room for the items, so whole items are left out and
+    # no text is cut in its middle (TIME-R20-08). Each pass leaves out at
+    # least one more character of items, and no room leaves none.
+    room: int = _MAX_LENGTH
+    while len(text) > _MAX_LENGTH and room > 0:
+        room = max(room - (len(text) - _MAX_LENGTH), 0)
+        text = _Shower(room).show(value, 0)
     return text
 
 

@@ -1721,7 +1721,11 @@
   most, and a container that contains itself is written once. Each item
   is measured by its type before it is written, so an item too long for
   the rest of the 200 characters, a long int or `Decimal` included, is
-  never written: the items from there on are left out, as `[1, ...]`. Any
+  never written: the items from there on are left out, as `[1, ...]`. An
+  item whose text turns out longer than its room, as text with escaped
+  characters such as NUL can, is left out whole as well, and a label too
+  long for its brackets and its `...` is written again with less room for
+  its items, so no item is ever cut in its middle. Any
   other value is written by its class, `<Name object>`, so
   `listify(allow_empty=False)` on a function that returns `None` now says
   `<function object> returned None` where 4.2.2 wrote `<function name at

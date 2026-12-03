@@ -391,10 +391,10 @@ def test_describe_container_within_its_budget() -> None:
     assert _special.describe(('a' * 500,)) == '(...)'
     # An int of 301 digits is measured by its bits and never written.
     assert _special.describe([10**300, 1]) == '[...]'
-    # A float is written before it is measured, and the text is cut.
+    # A float is written before it is measured, and left out whole when its
+    # text does not fit, instead of being cut in its middle (TIME-R20-08).
     text: str = _special.describe(['a' * 190, 0.1 + 0.2])
-    assert len(text) == 200
-    assert text.endswith('...')
+    assert text == "['" + 'a' * 190 + "', ...]"
 
 
 def test_describe_shows_a_value_by_type_when_its_recipe_fails(
@@ -1254,6 +1254,44 @@ def test_new_fraction_stores_lowest_terms() -> None:
     ) == fractions.Fraction(1, 6)
     with pytest.raises(ZeroDivisionError):
         _special.new_fraction(1, 0)
+
+
+@pytest.mark.parametrize(
+    ('value', 'label'),
+    [
+        (['\x00' * 60, 1], '[...]'),
+        (['a', '\x00' * 60], "['a', ...]"),
+        (['\x00' * 49, 1], '[...]'),
+        (['\x00' * 49], repr(['\x00' * 49])),
+        ({'\x00' * 60: 1}, '{...}'),
+        ({'\x00' * 45: 1}, repr({'\x00' * 45: 1})),
+        ({'a': 1, 'b' * 3: '\x00' * 60}, "{'a': 1, ...}"),
+    ],
+    ids=[
+        'escaped',
+        'escaped_after',
+        'boundary',
+        'boundary_alone',
+        'key',
+        'key_fits',
+        'value',
+    ],
+)
+def test_describe_leaves_out_escaped_text_whole(
+    value: object, label: str
+) -> None:
+    """Leave out an item whose escaped text does not fit (TIME-R20-08).
+
+    The length of text is measured by its characters, and the text of a
+    character such as NUL takes four. An item whose written text turns out
+    longer than its room is left out whole, as ``...``, and a label that is
+    too long for its brackets is written again with less room, so no text
+    is cut in its middle.
+    """
+    text: str = _special.describe(value)
+
+    assert text == label
+    assert len(text) <= 200
 
 
 @pytest.mark.parametrize(
