@@ -3624,6 +3624,7 @@ def pure_decimal(monkeypatch: pytest.MonkeyPatch) -> typing.Any:
     """Run ``converters`` with the pure Python ``decimal``, as on PyPy."""
     pure: typing.Any = importlib.import_module('_pydecimal')
     monkeypatch.setattr(converters, 'decimal', pure)
+    monkeypatch.setattr(converters, '_PURE_DECIMAL', True)
     _DECIMAL_HOOKS.clear()
     return pure
 
@@ -3655,3 +3656,54 @@ def test_scale_1024_reads_a_pure_decimal_subclass_by_its_slots(
     value: object = _shadowed_decimal(pure_decimal, '2048')
     assert _scale_1024(value, 9) == (2.0, 1)
     assert _DECIMAL_HOOKS == []
+
+
+class _ChangingFraction(Fraction):
+    """A Fraction without stored parts that changes a Decimal when read.
+
+    Its ``numerator`` sets the stored digits of ``target`` to 9 where the
+    Decimal has writable slots, as the pure Python ``decimal`` of PyPy
+    does, and then answers 10.
+    """
+
+    target: object
+
+    def __new__(cls, target: object) -> '_ChangingFraction':
+        fraction: _ChangingFraction = object.__new__(cls)
+        fraction.target = target
+        return fraction
+
+    @property
+    def numerator(self) -> int:
+        slot: typing.Any = vars(decimal.Decimal).get('_int')
+        if slot is not None:
+            slot.__set__(self.target, '9')
+        return 10
+
+    @property
+    def denominator(self) -> int:
+        return 1
+
+
+def test_remap_snapshots_an_exact_decimal_before_later_operands() -> None:
+    """Copy an exact Decimal before a later argument is read (CVF-R11-04).
+
+    The pure Python ``decimal`` of PyPy keeps the parts of a Decimal in
+    writable slots, so a later argument could change an exact Decimal that
+    was used as it is: this gave 90 on PyPy. The C ``decimal`` cannot be
+    changed. 4.2.2 rejected a Fraction next to a Decimal.
+    """
+    value: decimal.Decimal = decimal.Decimal(5)
+    bound: typing.Any = _ChangingFraction(value)
+    assert _remap(value, 0, bound, 0, 100) == 50
+
+
+def test_decimal_operand_copies_an_exact_pure_decimal(
+    pure_decimal: typing.Any,
+) -> None:
+    """Copy an exact Decimal of the pure Python ``decimal`` (CVF-R11-04)."""
+    operand: typing.Any = vars(converters)['_decimal_operand']
+    value: object = pure_decimal.Decimal('5')
+    copy: object = operand('value', value)
+    assert copy is not value
+    assert copy == value
