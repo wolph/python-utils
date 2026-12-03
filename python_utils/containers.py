@@ -972,14 +972,12 @@ def _reconciled(
     """
     Derives the membership after a write from the change of the storage.
 
-    The objects that left are taken out of a copy of the membership of
-    before the write, and the objects that entered are added, each after
-    a check that it is not a duplicate. Nothing else is hashed.
-
-    When an object that left cannot be taken out, because its hash raises
-    or changed after it was added, the membership is built from the
-    stored items instead: for a removal, see `_survivor_members`, and
-    otherwise with a check for duplicates, see `_strict_members`.
+    See `_applied_delta` for how. A removal keeps what it removed whatever
+    happens to the membership, so when any step of the delta raises for
+    one, for an object that left or for one that a cooperative removal
+    put in, the membership is built from the stored items instead, see
+    `_survivor_members`. An error that is not an `Exception` is passed on
+    once that membership is in place.
 
     Args:
         saved (set[HT]): The members before the write.
@@ -995,39 +993,65 @@ def _reconciled(
             to pass on once the membership is in place.
 
     Raises:
-        ValueError: If an object that entered is a duplicate.
+        ValueError: If an object that entered a write other than a removal
+            is a duplicate.
     """
-    members: set[HT] = saved.copy()
-    item: HT
-    try:
-        for item in left:
-            members.discard(item)
-    except BaseException as error:
-        if not removal:
-            raise
+    if not removal:
+        return _applied_delta(saved, left, entered, after), None
 
+    try:
+        return _applied_delta(saved, left, entered, after), None
+    except BaseException as error:
         rebuilt: set[HT] | None
         interrupt: BaseException | None
         rebuilt, interrupt = _survivor_members(after)
         if not _is_subclass(type(error), Exception):
             interrupt = error
-
         return rebuilt, interrupt
+
+
+def _applied_delta(
+    saved: set[HT],
+    left: list[HT],
+    entered: list[HT],
+    after: list[HT],
+) -> set[HT]:
+    """
+    Applies the change of the storage to a copy of the membership.
+
+    The objects that left are taken out of a copy of the membership of
+    before the write, and the objects that entered are added, each after
+    a check that it is not a duplicate. Nothing else is hashed. When an
+    object that left was not found, because its hash changed after it was
+    added, the membership is built from the stored items with a check for
+    duplicates instead, see `_strict_members`.
+
+    Args:
+        saved (set[HT]): The members before the write.
+        left (list[HT]): The objects that left the storage.
+        entered (list[HT]): The objects that entered it.
+        after (list[HT]): The stored items after the write.
+
+    Returns:
+        set[HT]: The new membership.
+
+    Raises:
+        ValueError: If an object that entered is a duplicate.
+    """
+    members: set[HT] = saved.copy()
+    item: HT
+    for item in left:
+        members.discard(item)
 
     if len(members) != len(saved) - len(left):
         # An object that left was not found, because its hash changed.
-        if removal:
-            return _survivor_members(after)
-
-        return _strict_members(after), None
+        return _strict_members(after)
 
     for item in entered:
         if item in members:
             raise ValueError(f'Duplicate value: {_text(item)}')
-
         members.add(item)
-
-    return members, None
+    return members
 
 
 def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
