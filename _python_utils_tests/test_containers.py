@@ -8654,16 +8654,37 @@ def test_label_of_a_fraction_with_a_colliding_key(target: str) -> None:
     assert calls == []
 
 
-def test_fraction_classes_are_checked_once() -> None:
+def test_fraction_classes_are_checked_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Scan the namespace of a Fraction class once."""
     # The check for keys of another type than `str` reads every key, so the
-    # verdict is kept per class (CVF-FINAL-01).
-    recognised: dict[int, typing.Any] = vars(containers)['_FRACTION_CLASSES']
-    assert label(fractions.Fraction(1, 2)) == 'Fraction(1, 2)'
+    # verdict is kept per class (CVF-FINAL-01). The test starts from an
+    # empty cache and counts the scans, and each label is bound before the
+    # cache is looked at, because writing the label writes the cache
+    # (CONT-R20-CACHE-ASSERT).
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
+    scans: list[object] = []
+    exact_names: collections.abc.Callable[[object], bool] = vars(containers)[
+        '_exact_names'
+    ]
+
+    def counting(namespace: object) -> bool:
+        scans.append(namespace)
+        return exact_names(namespace)
+
+    monkeypatch.setattr(containers, '_exact_names', counting)
+    first: str = label(fractions.Fraction(1, 2))
+    assert first == 'Fraction(1, 2)'
+    assert len(scans) == 1
+    assert list(recognised) == [id(fractions.Fraction)]
     assert recognised[id(fractions.Fraction)]() is fractions.Fraction
-    count: int = len(recognised)
-    assert label(fractions.Fraction(1, 3)) == 'Fraction(1, 3)'
-    assert len(recognised) == count
+
+    again: str = label(fractions.Fraction(1, 3))
+    assert again == 'Fraction(1, 3)'
+    assert len(scans) == 1
+    assert list(recognised) == [id(fractions.Fraction)]
 
 
 def test_label_of_a_class_with_a_colliding_module_key() -> None:
@@ -9144,8 +9165,12 @@ def test_label_with_a_module_name_that_holds_no_trusted_class(
 
 def test_label_of_a_known_class_reads_it_once() -> None:
     """Keep the verdict for a class of the module that passed the check."""
-    assert label(datetime.date(2000, 1, 2)) == 'datetime.date(2000, 1, 2)'
-    assert label(datetime.date(2000, 1, 3)) == 'datetime.date(2000, 1, 3)'
+    # Each label is bound before it is compared, because writing it writes
+    # the cache (CONT-R20-CACHE-ASSERT).
+    first: str = label(datetime.date(2000, 1, 2))
+    again: str = label(datetime.date(2000, 1, 3))
+    assert first == 'datetime.date(2000, 1, 2)'
+    assert again == 'datetime.date(2000, 1, 3)'
     known: dict[int, tuple[type, tuple[type, ...]]] = vars(containers)[
         '_GENUINE'
     ]
