@@ -37,6 +37,9 @@ DummyException = DummyError
 #: ``__import__`` (PR4-R9-12). It is typed loosely, because the unbound
 #: methods of the generic ``dict`` have no type arguments.
 _DICT: typing.Any = dict
+#: What ``_package`` returns for a scope without a ``__spec__`` key, apart
+#: from one whose ``__spec__`` is ``None`` (PR85-R12-IMPORT-SPEC-NONE).
+_MISSING: typing.Final[object] = object()
 
 
 def _get_attribute(
@@ -158,8 +161,8 @@ def _package(
         The dotted name of the package, which is empty for a scope at the
         top level, which the import rejects. Next to it the parent of
         ``__spec__`` as it was read, and the package when the spec was not
-        read, and the ``__spec__`` that was read, ``None`` when the scope
-        has none.
+        read, and the ``__spec__`` that was read, which may be ``None``,
+        or ``_MISSING`` when the scope has no such key.
 
     Raises:
         TypeError: When the name that is found is not a string.
@@ -169,7 +172,8 @@ def _package(
     # The methods of `dict` read the scope, as `__import__` does, so none
     # of a `dict` subclass runs (PR4-R9-12).
     package: object = _DICT.get(globals_, '__package__')
-    spec: typing.Any = _DICT.get(globals_, '__spec__')
+    found: object = _DICT.get(globals_, '__spec__', _MISSING)
+    spec: typing.Any = None if found is _MISSING else found
     # The type decides, and a `str` subclass counts by its stored text, so
     # no method of it runs (PR4-R9-5).
     if package is not None:
@@ -179,7 +183,7 @@ def _package(
         text: str = str.__add__(typing.cast(str, package), '')
         # The import system compares the two and warns, with the category
         # and the message of the running interpreter.
-        return text, text if spec is None else spec.parent, spec
+        return text, text if spec is None else spec.parent, found
 
     if spec is not None:
         parent: object = spec.parent
@@ -187,7 +191,7 @@ def _package(
             raise TypeError('__spec__.parent must be a string')
 
         text = str.__add__(typing.cast(str, parent), '')
-        return text, text, spec
+        return text, text, found
 
     # The warning of the import system, from the frame of `import_global`,
     # which called `__import__` and got this warning from it in 4.2.2.
@@ -207,7 +211,7 @@ def _package(
         if _DICT.__contains__(globals_, '__path__')
         else text.rpartition('.')[0]
     )
-    return package, package, None
+    return package, package, found
 
 
 class _SpecView:
@@ -286,17 +290,18 @@ def _relative_scope(
     reads the package from there, and the lookup in ``sys.modules`` uses
     the same answer. A ``__spec__`` other than ``None`` is a ``_SpecView``
     in the copy, whose ``parent`` is the one that was read once and whose
-    other attributes are those of the spec. The spec is the one that the
-    resolution of the package read, and a ``__name__`` or ``__path__``
-    is the one that a lookup in the scope finds, never a key that only
-    becomes one of those names when it is copied to its stored text
-    (PR85-R11-IMPORT-SCOPE).
+    other attributes are those of the spec. A ``__spec__`` of ``None`` that
+    was found stays ``None`` (PR85-R12-IMPORT-SPEC-NONE). The spec is the
+    one that the resolution of the package read, and a ``__name__`` or
+    ``__path__`` is the one that a lookup in the scope finds, never a key
+    that only becomes one of those names when it is copied to its stored
+    text (PR85-R11-IMPORT-SCOPE).
 
     Args:
         globals_: The global scope of the relative import.
         package: The package that the import starts from.
         parent: The parent of ``__spec__`` as it was read once.
-        spec: The ``__spec__`` that was read, or ``None``.
+        spec: The ``__spec__`` that was read, or ``_MISSING``.
 
     Returns:
         A new dict for the ``globals`` argument of ``__import__``.
@@ -306,8 +311,8 @@ def _relative_scope(
         if key not in scope and _DICT.__contains__(globals_, key):
             scope[key] = _DICT.__getitem__(globals_, key)
     scope['__package__'] = package
-    if spec is not None:
-        scope['__spec__'] = _SpecView(spec, parent)
+    if spec is not _MISSING:
+        scope['__spec__'] = None if spec is None else _SpecView(spec, parent)
 
     return scope
 

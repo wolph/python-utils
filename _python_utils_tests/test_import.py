@@ -2726,3 +2726,35 @@ def test_import_global_spec_parent_is_compared_as_in_4_2_2() -> None:
         import_.import_global(
             '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
         )
+
+
+@pytest.mark.parametrize('kind', ['plain key', 'subclass key'])
+def test_import_global_relative_scope_keeps_a_spec_of_none(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Hand a hook a ``__spec__`` of ``None`` (PR85-R12-IMPORT-SPEC-NONE).
+
+    A ``str`` subclass key with the hash of its text is what a lookup of
+    ``'__spec__'`` finds, and in 4.2.2 a hook read ``None`` from it. The
+    copy left the key out and put a spec back only when it was not
+    ``None``, so the hook got a ``KeyError``. A spec that is missing stays
+    missing.
+    """
+    key: str = (
+        '__spec__'
+        if kind == 'plain key'
+        else type('_PlainKey', (str,), {})('__spec__')
+    )
+    scope: dict[typing.Any, object] = type('_Scope', (dict,), {})(
+        {'__name__': 'python_utils.spam', '__package__': 'python_utils'}
+    )
+    _DICT.__setitem__(scope, key, None)
+    seen: list[HookCall] = watch_imports(monkeypatch)
+    import_.import_global(
+        '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+    )
+
+    relative: list[HookCall] = [call for call in seen if call[1] == 1]
+    hook_scope: dict[str, typing.Any] = relative[0][2]
+    assert '__spec__' in hook_scope
+    assert hook_scope['__spec__'] is None

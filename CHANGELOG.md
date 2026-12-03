@@ -508,7 +508,9 @@
   copy from the reads of the resolution and from lookups in the scope,
   never from a `str` subclass key copied to its stored text, so a key
   that stores `'__spec__'` under another hash, which the import system
-  does not find, does not give a hook a spec (PR85-R11-IMPORT-SCOPE). In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
+  does not find, does not give a hook a spec (PR85-R11-IMPORT-SCOPE). A
+  `__spec__` of `None` that the lookup finds stays in the copy as `None`,
+  as a hook read it in 4.2.2 (PR85-R12-IMPORT-SPEC-NONE). In that copy `__spec__` is a view of the spec of the caller, where 4.2.2
   passed the scope itself: its `parent` is the parent of the spec as it was
   read once, because with `__package__` set the import system reads
   `__spec__.parent` again to compare the two, and every other attribute,
