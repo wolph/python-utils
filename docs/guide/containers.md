@@ -110,16 +110,20 @@ strict.append(2)        # ValueError: Duplicate value: 2
 ```
 
 A write of a single item changes the list first and the internal `set` after
-it. When `insert`, `append`, `extend` or the new value of an item assignment
-cannot enter the `set`, because its `__hash__` or an `__eq__` called for two
-items of the same hash raises, the write of the list is taken back by
-position and the error is raised. `pop`, `del` and `remove` succeed whatever
-the `set` does after the write, as in 4.2.2: when the items cannot be taken
-out of it, the `set` is built again from the items the list keeps, and when
-that fails as well it stays as it was. An item whose `__hash__` or `__eq__`
-method changes the list while one of them writes it, or answers otherwise
-during the write than before it, is not supported. The list and its internal
-`set` can then disagree, and `UniqueList` does not detect it.
+it. When `insert`, `append` or `extend` cannot add the value to the `set`,
+because its `__hash__` or an `__eq__` called for two items of the same hash
+raises, the write of the list is taken back by position and the error is
+raised. An item assignment is one write: the old item leaves the `set` before
+the list is written, and when the new value cannot enter after it, the old item
+goes back to its position and to the `set`, so the error leaves both as they
+were. `pop`, `del` and `remove` succeed whatever the `set` does after the
+write, as in 4.2.2: when the items cannot be taken out of it, the `set` is
+built again from the items the list keeps, and when that fails as well it stays
+as it was. No `Exception` of that step reaches the caller, and an interruption
+such as `KeyboardInterrupt` is raised once the `set` is settled. An item whose
+`__hash__` or `__eq__` method changes the list while one of them writes it, or
+answers otherwise during the write than before it, is not supported. The list
+and its internal `set` can then disagree, and `UniqueList` does not detect it.
 
 An item or slice assignment of a value that equals the item it replaces, but
 is another object, makes the new object the member of the `set`. The old item
@@ -128,17 +132,23 @@ can change once it has left the list, and `in` still finds the stored object.
 An error message writes the refused value without calling its `__str__` or
 `__repr__`, so a method that raises cannot replace the `ValueError`. A `str` or
 a number reads as in 4.2.2, as in `Duplicate value: 2` above, cut after 180
-characters, and the duplicates of an `extend` show their first 8 items. Any
+characters, and the duplicates of an `extend` show their first 8 items. An
+int of more than 4300 digits is written by its size, as `<int of 66439 bits>`,
+also when a program has turned the digit limit of Python off. Any
 other value that is not a builtin scalar, a `Decimal`, a `Fraction`, a
 `datetime` value, a class or a container of those is written by its type, as
 `<Spam object>`.
 
-A list base after `UniqueList` in the bases, a mixin between it and `list`
-with a write of its own, still gets that write through `super()`. The
-internal `set` then follows what really left and entered the list, compared
-by identity, whether the base returns or raises. When it cannot, because an
-item that entered cannot be hashed or the list holds a duplicate, the list
-and the `set` of before the write are put back and the error is raised.
+A list base after `UniqueList` in the bases, a mixin between it and `list` with
+a write of its own, still gets that write through `super()`. The internal `set`
+then follows what really left and entered the list, compared by identity,
+whether the base returns or raises. When it cannot, because an item that
+entered cannot be hashed or the list holds a duplicate, the list and the `set`
+of before the write are put back and the error is raised. `extend`, `+=` and
+the values of `__init__` are one write through such a base: when the `set`
+cannot follow the write of one value, the list and the `set` of before the
+first value are put back. Items that the `__new__` of such a base stores are
+members from the start, for a new list, `copy` and `pickle` alike.
 
 ## `SliceableDeque` — a deque you can slice
 
@@ -163,6 +173,7 @@ twice, so `SliceableDeque([1, 1, 2]) == {1, 2}` is `False`. A slice keeps the
 or the last item, and raises `IndexError` for an index in between. The first
 and the last item are found by the number of items the deque stores, so a
 subclass whose `__len__` reports another length does not change which item
-`pop` removes.
+`pop` removes. They are removed with `deque.pop` and `deque.popleft`
+themselves, so a deque base with a `pop` of its own does not change it either.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.
