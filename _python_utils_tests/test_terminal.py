@@ -2979,8 +2979,7 @@ def test_shared_reader_ends_by_the_deadline_without_its_signal(
     ``os.read`` for as long as the descendant ran. Where a selector can
     wait for a pipe, the reader now waits in steps and stops once the
     parent gives it up, closing the read end. Where it cannot, as on
-    Windows, the reader still waits for the end of the pipe, which the
-    docstring of ``_PipeReader`` names as a limit.
+    Windows, the reader peeks the pipe and stops in the same way.
     """
     import signal
 
@@ -3014,10 +3013,12 @@ def test_shared_reader_ends_by_the_deadline_without_its_signal(
 
         # The parent gives the reader up at once when `os.dup` fails, so
         # the reader stops within `_POLL_INTERVAL`, far below the deadline.
+        # On Windows it peeks the pipe instead of selecting it, and stops
+        # in the same way (PR85-R11-PIPE-ABANDON).
         (reader,) = readers
         reader.thread.join(2.0)
-        assert reader.thread.is_alive() is not SELECTABLE_PIPES
-        assert (reader.descriptor in closed) is SELECTABLE_PIPES
+        assert not reader.thread.is_alive()
+        assert reader.descriptor in closed
     finally:
         os.kill(int(pid_file.read_text()), signal.SIGTERM)
         readers[0].thread.join(REAL_TIMEOUT)
@@ -3051,6 +3052,195 @@ def test_shared_reader_without_a_selector_for_pipes(
     assert not reader.failed
     assert bytes(reader.data) == b'132\n'
     reader.close()
+
+
+def selected_peek(descriptor: int) -> typing.Callable[[], int | None]:
+    """Return a peek of a real pipe, as ``_pipe_peek`` gives on Windows.
+
+    ``select`` stands in for ``PeekNamedPipe``: the pipe holds a byte when
+    a read does not wait.
+    """
+    import select
+
+    def peek() -> int | None:
+        return 1 if select.select([descriptor], [], [], 0)[0] else 0
+
+    return peek
+
+
+def stand_in_peek(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the shared reader peek its pipe, as it does on Windows.
+
+    Where a selector can wait for a pipe, ``select`` stands in for
+    ``PeekNamedPipe`` and the selector is one that refuses pipes. On
+    Windows the selector refuses them already, and the real
+    ``PeekNamedPipe`` runs.
+    """
+    monkeypatch.setattr(selectors, 'DefaultSelector', _SocketsOnlySelector)
+    if SELECTABLE_PIPES:
+        monkeypatch.setattr(terminal, '_pipe_peek', selected_peek)
+
+
+def test_shared_reader_peeks_where_no_selector_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop a reader that peeks once it is given up (PR85-R11-PIPE-ABANDON).
+
+    Where no selector can wait for a pipe, as on Windows, every read
+    waited for data or the end of the pipe, so a descendant that kept the
+    write end open after ``os.dup`` failed kept the thread and the read
+    end alive. The reader asks how many bytes the pipe holds now, reads
+    only those, and stops within ``_POLL_INTERVAL`` once the parent gives
+    it up, with the bytes held back as a possible start of the token
+    kept as output.
+    """
+    stand_in_peek(monkeypatch)
+    closed: list[int] = []
+    real_close: typing.Callable[[int], None] = os.close
+
+    def close(descriptor: int) -> None:
+        closed.append(descriptor)
+        real_close(descriptor)
+
+    monkeypatch.setattr(os, 'close', close)
+    import time
+
+    reader, writer = pipe_reader(64, True)
+    try:
+        reader.start(lambda: None)
+        os.write(writer, b'132\n' + reader.token[:1])
+        deadline: float = time.monotonic() + REAL_TIMEOUT
+        while len(reader.data) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert reader.release()
+        reader.thread.join(2.0)
+        assert not reader.thread.is_alive()
+        assert reader.cut_short
+        assert bytes(reader.data) == b'132\n' + reader.token[:1]
+        assert reader.descriptor in closed
+    finally:
+        real_close(writer)
+
+
+def test_shared_reader_peeks_soon_after_output_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read output that arrives after a wait within a few milliseconds.
+
+    The reader that peeks an empty pipe pauses for at most the longest
+    time of ``_PEEK_PAUSES``, not ``_POLL_INTERVAL``, so a ``tput`` call
+    on Windows does not wait a tenth of a second for an answer that is
+    already there (PR85-R11-PIPE-ABANDON). The poll interval is made long
+    here, so a pause of that length fails the test.
+    """
+    import time
+
+    stand_in_peek(monkeypatch)
+    monkeypatch.setattr(terminal, '_POLL_INTERVAL', REAL_TIMEOUT)
+    reader, writer = pipe_reader(64, True)
+    try:
+        reader.start(lambda: None)
+        time.sleep(0.2)
+        written: float = time.monotonic()
+        os.write(writer, b'132\n')
+        deadline: float = written + REAL_TIMEOUT
+        while len(reader.data) < 4 and time.monotonic() < deadline:
+            time.sleep(0.001)
+
+        assert bytes(reader.data) == b'132\n'
+        assert time.monotonic() - written < 0.5
+    finally:
+        os.close(writer)
+        reader.thread.join(REAL_TIMEOUT)
+        reader.close()
+
+
+def test_shared_reader_reads_the_end_of_a_pipe_it_cannot_peek(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read on where the peek fails, as once the writers are gone.
+
+    ``PeekNamedPipe`` fails on a pipe whose writers are all gone, and the
+    read that follows finds the end (PR85-R11-PIPE-ABANDON).
+    """
+    monkeypatch.setattr(selectors, 'DefaultSelector', _SocketsOnlySelector)
+
+    def no_peek(descriptor: int) -> typing.Callable[[], int | None]:
+        return lambda: None
+
+    monkeypatch.setattr(terminal, '_pipe_peek', no_peek)
+    reader, writer = pipe_reader(64, True)
+    os.write(writer, b'132\n')
+    os.close(writer)
+    reader.start(lambda: None)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    assert not reader.failed
+    assert not reader.cut_short
+    assert bytes(reader.data) == b'132\n'
+    reader.close()
+
+
+def peek_named_pipe(
+    available: int | None, handles: list[object]
+) -> typing.Callable[..., int]:
+    """Return a ``PeekNamedPipe`` that reports ``available`` bytes.
+
+    It stores the count in the ``DWORD`` that the fifth argument points
+    to, and fails when ``available`` is ``None``.
+    """
+
+    def peek(handle: typing.Any, *args: typing.Any) -> int:
+        handles.append(handle.value)
+        if available is None:
+            return 0
+
+        args[3]._obj.value = available
+        return 1
+
+    return peek
+
+
+def wide_handle(descriptor: int) -> int:
+    """Return a handle wider than a C ``int``, as Windows may hand out."""
+    return descriptor + 2**40
+
+
+@pytest.mark.parametrize('available', [0, 7, None])
+def test_pipe_peek_asks_peek_named_pipe(
+    monkeypatch: pytest.MonkeyPatch, available: int | None
+) -> None:
+    """Peek a pipe through ``kernel32`` with the handle of the descriptor.
+
+    No Windows runs here, so ``msvcrt`` and ``ctypes.windll`` are stand-ins
+    that check what ``_pipe_peek`` passes and answer as Windows would
+    (PR85-R11-PIPE-ABANDON).
+    """
+    handles: list[object] = []
+    kernel32: types.SimpleNamespace = types.SimpleNamespace(
+        PeekNamedPipe=peek_named_pipe(available, handles)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        'msvcrt',
+        types.SimpleNamespace(get_osfhandle=wide_handle),
+    )
+    monkeypatch.setattr(
+        ctypes,
+        'windll',
+        types.SimpleNamespace(kernel32=kernel32),
+        raising=False,
+    )
+    peek: typing.Any = vars(terminal)['_pipe_peek'](5)
+    assert peek() == available
+    assert handles == [5 + 2**40]
+
+
+def test_pipe_peek_without_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Return no peek where ``msvcrt`` cannot be imported."""
+    monkeypatch.setitem(sys.modules, 'msvcrt', None)
+    assert vars(terminal)['_pipe_peek'](5) is None
 
 
 @pytest.mark.parametrize(**MODES)

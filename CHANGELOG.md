@@ -1259,8 +1259,9 @@
   parent gives the pipe up, which it does at once when `os.dup` fails,
   closing its end, also while a process that `tput` left behind holds the pipe open
   (PR85-R11-PIPE-ABANDON). On Windows, where no selector can wait for a
-  pipe, that thread and its end of the pipe stay until such a process
-  closes the pipe or ends. Elsewhere the parent signals the end of
+  pipe, the thread asks `PeekNamedPipe` how many bytes the pipe holds,
+  reads only those, and stops in the same steps, where it stayed until
+  such a process closed the pipe or ended. Elsewhere the parent signals the end of
   `tput` with a byte on a control pipe of the reader before it closes
   it, so a process that `tput` forked without `exec`, and that holds
   copies of both write ends, no longer costs the answer, and a reader
