@@ -3359,15 +3359,15 @@ class UniqueList(list[HT]):
 
         The list is empty while `list.sort` sorts it, and a sort ends with
         the items it started with: what a key function adds to the list or
-        removes from it is discarded. The membership set stays in place
-        while the list is sorted, as in 4.2.2, so a key function that asks
-        `v in l` gets the answer of before the sort. It does see the
-        changes of such a key function, so the members of the moment the
-        sort started are put back when the sort ends, in the same set
-        object, whether the sort succeeded or not. They come from a copy
-        taken before the sort and are not built again from the items,
-        which would hash them, and that can fail for an item that changed
-        after it was added.
+        removes from it is discarded. A copy of the membership stands in
+        for it while the list is sorted, so a key function that asks
+        `v in l` gets the answer of before the sort, as in 4.2.2, and sees
+        its own changes. The membership set of the moment the sort started
+        is put back when the sort ends, whether the sort succeeded or not,
+        the same object with the same member objects, because nothing
+        changed it. It is not built again from the items, which would hash
+        them, and that can fail for an item that changed after it was
+        added.
 
         When the list holds other objects after the sort than before it,
         which an interpreter that keeps what a key function adds, or a
@@ -3406,45 +3406,42 @@ class UniqueList(list[HT]):
 
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
-        saved: set[HT] = members.copy()
+        # What a key function writes goes to the stand-in, see `_sorted`.
+        self._set = members.copy()
         try:
             _LIST_SORT(self, key=key, reverse=descending)
         except BaseException as error:
-            self._sorted(before, members, saved, error)
+            self._sorted(before, members, error)
             raise
 
-        self._sorted(before, members, saved, None)
+        self._sorted(before, members, None)
 
     def _sorted(
         self,
         before: list[HT],
         members: set[HT],
-        saved: set[HT],
         error: BaseException | None,
     ) -> None:
         """
         Puts the membership back after `list.sort`, see `sort`.
 
-        When the membership set is still in place and the list holds as
-        many items as before, `list.sort` left the same objects in it, and
-        the set gets the member objects of before back if a key function
-        changed them. They are compared by identity, see `_reinstate`, so
-        an equal object that a key function stored in their place does
-        not stay the member, and no `__eq__` of an item is called.
-        Otherwise the membership follows the change of the storage, see
-        `_settle_base`.
+        A key function changed the copy that stood in for the membership,
+        and `members` holds the member objects of before. So an equal
+        object that a key function stored in their place does not stay the
+        member, and no `__eq__` of an item is called. When the list holds
+        as many items as before, `list.sort` left the same objects in it,
+        and `members` is put back as it is. Otherwise the membership
+        follows the change of the storage, see `_settle_base`.
 
         Args:
             before (list[HT]): The stored items before the sort.
-            members (set[HT]): The membership set before the sort.
-            saved (set[HT]): A copy of its members before the sort.
+            members (set[HT]): The membership set before the sort, which
+                nothing changed.
             error (BaseException | None): The error of the sort, if any.
         """
-        if self._set is members and _LIST_LEN(self) == len(before):
-            self._reinstate(members, saved)
-            return
-
-        self._settle_base(before, members, saved, False, error)
+        self._set = members
+        if _LIST_LEN(self) != len(before):
+            self._settle_base(before, members, members.copy(), False, error)
 
     def _find_duplicates(
         self,

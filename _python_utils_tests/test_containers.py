@@ -8441,3 +8441,38 @@ def test_unique_list_allocation_that_stores_a_duplicate() -> None:
     )
     with pytest.raises(ValueError, match='Duplicate value: 1'):
         twice()
+
+
+@pytest.mark.parametrize(
+    ('kept', 'stored'),
+    [(99, [1, 2, 3, 99]), (1, [3, 1, 2])],
+    ids=['new item', 'duplicate'],
+)
+def test_unique_list_sort_on_an_interpreter_that_keeps_additions(
+    monkeypatch: pytest.MonkeyPatch, kept: int, stored: list[int]
+) -> None:
+    """Follow the items when ``list.sort`` keeps what was added (R3)."""
+    # The language leaves a list that is written while it is sorted
+    # undefined. CPython and PyPy discard what was added, another
+    # interpreter can keep it, which this `list.sort` stands in for.
+
+    def keeping(
+        values: list[int],
+        *,
+        key: collections.abc.Callable[[int], typing.Any] | None = None,
+        reverse: bool = False,
+    ) -> None:
+        """Sort the list, then keep an item a key function added."""
+        LIST_BASE.sort(values, key=key, reverse=reverse)
+        LIST_BASE.append(values, kept)
+
+    monkeypatch.setattr(containers, '_LIST_SORT', keeping)
+    values: containers.UniqueList[int] = containers.UniqueList(3, 1, 2)
+    if kept == 1:
+        with pytest.raises(ValueError, match='Duplicate'):
+            values.sort()
+    else:
+        values.sort()
+
+    assert list(LIST_BASE.__iter__(values)) == stored
+    assert_membership_follows(values)
