@@ -18,7 +18,7 @@ import pytest
 
 from _python_utils_tests import int_digits
 from _python_utils_tests.int_copies import record_int_copies
-from python_utils import _shown
+from python_utils import _shown, exceptions
 
 shown = _shown.shown
 
@@ -277,6 +277,58 @@ def test_datetime_subclass_whose_hooks_raise(
     expected: str = native if native_fields else '<Stamp object>'
     assert shown(instance) == expected
     assert calls.names == []
+
+
+@pytest.mark.parametrize('name', ['Day', 'date'])
+def test_rebound_datetime_class_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Show a value of a class put in place of ``date`` by its type.
+
+    With ``datetime.date`` rebound to a subclass whose ``year`` is a
+    property that raises, the label took the subclass for the real class
+    and read that property (PR85-R15-LABEL-CLASS-TRUST). A class counts
+    only when no class after it in its order has its name, so the
+    subclass is shown by its type, under its own name or under ``date``.
+    """
+    years: list[object] = []
+
+    def year(self: object) -> int:
+        years.append(self)
+        raise RuntimeError('year of a rebound date')
+
+    rebound: type = type(name, (datetime.date,), {'year': property(year)})
+    monkeypatch.setattr(datetime, 'date', rebound)
+    value: object = rebound(2000, 1, 2)
+    assert shown(value) == f'<{name} object>'
+    with pytest.raises(TypeError, match=f'<{name} object>'):
+        exceptions.raise_exception(typing.cast(type[BaseException], value))
+    assert years == []
+
+
+@pytest.mark.parametrize('kind', ['no class', 'subclass name'])
+def test_datetime_name_that_holds_no_trusted_class(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Show a real ``date`` by its type when its module name holds another.
+
+    A name in the module that holds no class, or a class whose qualified
+    name is a ``str`` subclass, is not taken for the class, so the label
+    compares no name of a subclass (PR85-R15-LABEL-CLASS-TRUST).
+    """
+    real: type = datetime.date
+    replacement: object = 5
+    if kind == 'subclass name':
+        replacement = type('date', (real,), {})
+        type.__setattr__(
+            replacement, '__qualname__', type('Name', (str,), {})('date')
+        )
+    monkeypatch.setattr(datetime, 'date', replacement)
+    assert shown(real(2000, 1, 2)) == '<date object>'
+    if kind == 'subclass name':
+        assert shown(typing.cast(type, replacement)(2000, 1, 2)) == (
+            '<date object>'
+        )
 
 
 def test_tzinfo_whose_methods_raise(calls: Calls) -> None:

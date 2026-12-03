@@ -123,7 +123,9 @@ def _is_subclass(kind: type, base: type | None) -> bool:
 def _loaded_class(module_name: str, class_name: str) -> type | None:
     """Return a class of a standard module that is loaded already.
 
-    No module is imported, which could run an import hook.
+    No module is imported, which could run an import hook. The name in
+    the module can be rebound, so a caller that is about to read a value
+    through the class checks it with ``_genuine`` first.
 
     Args:
         module_name: The name of the module, such as ``decimal``.
@@ -141,6 +143,52 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     )
     found: object = namespace.get(class_name)
     return typing.cast(type, found) if issubclass(type(found), type) else None
+
+
+#: The classes that ``_genuine`` accepted, by ``id``, with their order.
+#: Only the few classes of the standard modules that labels read get in.
+_GENUINE: dict[int, tuple[type, tuple[type, ...]]] = {}
+
+
+def _genuine(found: type, class_name: str) -> bool:
+    """Return whether ``found`` is the class it was looked up as.
+
+    The name in the module can be rebound, such as ``datetime.date`` to a
+    subclass of ``date`` with a ``year`` property of its own, which a
+    label would then read as a field of the real class
+    (PR85-R15-LABEL-CLASS-TRUST). So the class counts only when its
+    qualified name is ``class_name`` and no class after it in its method
+    resolution order has that name too, which rules out a subclass in its
+    place under either name. The names are read through the descriptors
+    of ``type``, so no code of a metaclass runs, and only when a value of
+    the class is about to be read, so a label of any other value pays
+    nothing for the check.
+
+    Args:
+        found: The class that ``_loaded_class`` returned.
+        class_name: The name it was looked up by.
+
+    Returns:
+        Whether the class can be trusted as the class of the module.
+    """
+    order: tuple[type, ...] = _TYPE_MRO.__get__(found)
+    # A class that passed keeps its order, so the answer stands as long as
+    # the class and its order are the same objects. The key is the `id`,
+    # since the hash of a class can be a hook of its metaclass.
+    known: tuple[type, tuple[type, ...]] | None = _GENUINE.get(id(found))
+    if known is not None and known[0] is found and known[1] is order:
+        return True
+
+    names: list[object] = list(map(_TYPE_QUALNAME.__get__, order))
+    # Plain strings only, so the comparisons run no code of a subclass.
+    if any(type(name) is not str for name in names):
+        return False
+
+    if names[0] != class_name or class_name in names[1:]:
+        return False
+
+    _GENUINE[id(found)] = found, order
+    return True
 
 
 def _cut(text: str, limit: int) -> str:
@@ -640,7 +688,9 @@ def _tzinfo_text(tzinfo: object, limit: int) -> str:
         other ``tzinfo``.
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
-    if type(tzinfo) is not timezone_class:
+    if type(tzinfo) is not timezone_class or not _genuine(
+        typing.cast(type, timezone_class), 'timezone'
+    ):
         return type_label(tzinfo, limit)
     if tzinfo is typing.cast(type, timezone_class).__dict__['utc']:
         return 'datetime.timezone.utc'
@@ -744,6 +794,9 @@ def _datetime_text(value: object, kind: type, limit: int) -> str | None:
         if _is_subclass(kind, base):
             break
     else:
+        return None
+
+    if not _genuine(typing.cast(type, base), name):
         return None
 
     base = typing.cast(type, base)
@@ -863,7 +916,9 @@ class _Labeller:
             return _class_text(typing.cast(type, value), limit)
 
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
-        if _is_subclass(kind, decimal_class):
+        if _is_subclass(kind, decimal_class) and _genuine(
+            typing.cast(type, decimal_class), 'Decimal'
+        ):
             return _decimal_text(value, kind, typing.cast(type, decimal_class))
 
         slots: tuple[typing.Any, typing.Any] | None = _fraction_slots(kind)
