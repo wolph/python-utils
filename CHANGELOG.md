@@ -365,9 +365,12 @@
   `__class__` that raises is never asked. The classes are compared by
   identity, so the `__eq__` and `__hash__` of a metaclass are not asked
   either. A `Fraction` is recognised by the slots `_numerator` and
-  `_denominator` of a class defined in a `fractions` module, so its
-  metaclass is not asked, and a `Fraction` of a second load of
-  `fractions` counts as one as well. A check against another abstract
+  `_denominator` of a class defined in a `fractions` module, so these
+  checks do not ask its metaclass, and a `Fraction` of a second load of
+  `fractions` counts as one as well. An element that
+  `aio_generator_timeout_detector` reads with a timeout is told by its
+  class as well: one of a class defined in Python is awaited without
+  asking `asyncio.iscoroutine`. A check against another abstract
   class, such as `numbers.Rational` or `collections.abc.Awaitable`, may
   still call the `__hash__` of the metaclass of the caller's class for
   the cache of `ABCMeta`, as `isinstance` did in 4.2.2, so that a class
