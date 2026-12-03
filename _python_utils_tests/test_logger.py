@@ -2304,6 +2304,75 @@ def test_logurud_extra_with_a_positional_only_receiver_of_bind(
     assert len(records) == 1
 
 
+def _bind_with_tenant(self: object, tenant: object = None) -> None:
+    """A ``bind`` whose parameter ``tenant`` a keyword can reach."""
+
+
+class _ClaimsBoundBind:
+    """A ``bind`` that claims to be a bound method of ``_bind_with_tenant``.
+
+    Calling it binds every keyword on the `loguru` logger, so ``tenant``
+    is an ordinary key for it.
+    """
+
+    __class__: typing.Any = types.MethodType
+    __func__: typing.Any = _bind_with_tenant
+
+    def __call__(self, **values: object) -> typing.Any:
+        """Bind ``values`` on the `loguru` logger."""
+        return loguru_lib.logger.bind(**values)
+
+
+class _ClaimsBindLogger:
+    """A class-body logger whose ``bind`` is a ``_ClaimsBoundBind``."""
+
+    bind: typing.Any = _ClaimsBoundBind()
+
+
+def test_logurud_extra_reserves_by_the_type_of_bind(
+    records: list[typing.Any],
+) -> None:
+    """Read the parameters of ``bind`` only from a real function (PR4-R9-8).
+
+    The ``bind`` here claims ``types.MethodType`` as its ``__class__`` and
+    a ``__func__`` with the parameter ``tenant``, which ``isinstance``
+    believed, so ``extra={'tenant': 1}`` raised the reserved-key
+    ``TypeError`` although calling ``bind`` takes the key.
+    """
+
+    class Child(loguru.Logurud):
+        logger = typing.cast(typing.Any, _ClaimsBindLogger())
+
+    Child.info('x', extra={'tenant': 1})
+    assert [dict(record['extra']) for record in records] == [{'tenant': 1}]
+
+
+#: Each ``bind`` with the names that ``_bind_parameters`` reserves for it.
+BIND_CASES: list[tuple[object, frozenset[str]]] = [
+    (_bind_with_tenant, frozenset({'self', 'tenant'})),
+    (int.__new__, frozenset()),
+    (object.__init__, frozenset()),
+    (_ClaimsBoundBind(), frozenset()),
+]
+
+
+@pytest.mark.parametrize(
+    ('bind', 'expected'),
+    BIND_CASES,
+    ids=['function', 'native new', 'native init', 'claims method'],
+)
+def test_logurud_bind_parameters(
+    bind: object, expected: frozenset[str]
+) -> None:
+    """Read parameters only from a function written in Python (PR4-R9-8).
+
+    On PyPy the native methods are functions too, with a code object that
+    is not a ``types.CodeType``, so both checks are needed.
+    """
+    bind_parameters: typing.Any = vars(loguru)['_bind_parameters']
+    assert bind_parameters(bind) == expected
+
+
 class Pairs(list[tuple[object, object]]):
     """A list of pairs, which ``dict`` takes but which is no mapping."""
 
