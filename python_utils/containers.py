@@ -3017,6 +3017,7 @@ class UniqueList(list[HT]):
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
         undone: set[int] = set()
+        outer: set[int] | None = _UNDONE.get()
         token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
         try:
             write(values)
@@ -3024,6 +3025,10 @@ class UniqueList(list[HT]):
             if id(self) in undone:
                 _LIST_SETITEM(self, slice(None), before)
                 self._reinstate(members, saved)
+                if outer is not None:
+                    # A write of several steps around this one, reached
+                    # through a list base, takes its own write back too.
+                    outer.add(id(self))
 
             raise
         finally:

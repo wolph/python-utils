@@ -9940,3 +9940,35 @@ def test_unique_list_init_through_a_base_asks_the_stored_items(
 
     assert list(values) == kept
     assert_membership_follows(values)
+
+
+def append_extending(self: list[typing.Any], value: object) -> None:
+    """Extend with 5 and 6 for 4, store 6 twice, append anything else."""
+    if value == 4:
+        self.extend([5, 6])
+    elif value == 6:
+        LIST_BASE.append(self, 6)
+        LIST_BASE.append(self, 6)
+    else:
+        LIST_BASE.append(self, value)
+
+
+def test_unique_list_nested_write_takes_the_outer_write_back() -> None:
+    """Take back the whole outer ``extend`` when a nested one is taken back."""
+    # The `append` of the base runs an `extend` of its own for 4, whose
+    # second value the base stores twice. That `extend` was taken back to
+    # `[1, 2, 3]`, but the outer `extend` did not learn of it and raised
+    # with 3 still stored, where a compound write that cannot be followed
+    # puts back the list of before it (CONT-R12-03).
+    base: type[list[typing.Any]] = type(
+        'ExtendingAppend', (list,), {'append': append_extending}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'ExtendingList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(ValueError, match='Duplicate'):
+        values.extend([3, 4])
+
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)
