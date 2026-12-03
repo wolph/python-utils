@@ -296,8 +296,26 @@ _BUILTIN_REPRS: tuple[tuple[type, typing.Any], ...] = (
 
 def _field(cls: typing.Any, name: str, value: typing.Any) -> typing.Any:
     """Read a field of a value through the descriptor of a built-in class."""
-    descriptor: typing.Any = cls.__dict__[name]
+    descriptor: typing.Any = _field_descriptor(cls, name)
     return descriptor.__get__(value)
+
+
+def _field_descriptor(cls: typing.Any, name: str) -> typing.Any:
+    """Return the descriptor of a field of a built-in date or time class.
+
+    It is the one of the first class in the MRO whose namespace holds the
+    name, so a subclass that replaced the class in the ``datetime`` module,
+    as ``freezegun.freeze_time`` replaces ``datetime.date`` and
+    ``datetime.datetime``, is passed over to the class that defines the
+    field (TIME-R13-FG-02).
+
+    >>> import datetime
+    >>> class Fake(datetime.date):
+    ...     pass
+    >>> _field_descriptor(Fake, 'year') is vars(datetime.date)['year']
+    True
+    """
+    return class_attribute(cls, name)
 
 
 def _numbers(
@@ -377,7 +395,7 @@ def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
     if fold != '0':
         datetime: typing.Any = sys.modules['datetime']
         fold_first: bool = fields is datetime.datetime and _native(
-            datetime.date.__dict__['year']
+            _field_descriptor(datetime.date, 'year')
         )
         words.insert(0 if fold_first else len(words), f'fold={fold}')
     return arguments + ''.join(f', {word}' for word in words)
@@ -437,7 +455,7 @@ def _date_text(value: typing.Any) -> str | None:
     ):
         return None
     exact: bool = is_one_of(value, _date_classes(datetime))
-    if not exact and not _native(datetime.date.__dict__['year']):
+    if not exact and not _native(_field_descriptor(datetime.date, 'year')):
         return type_label(value)
     if _is(value, datetime.timedelta):
         return _timedelta_text(value)
@@ -668,7 +686,7 @@ def _date_length(value: typing.Any, datetime: typing.Any) -> int:
         length: int = 0
     else:
         length = _qualname_length(value)
-        if not _native(datetime.date.__dict__['year']):
+        if not _native(_field_descriptor(datetime.date, 'year')):
             # Shown by its type, as ``_date_text`` does.
             return length
     fields: typing.Any = None

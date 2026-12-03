@@ -1325,3 +1325,49 @@ def test_describe_leaves_out_a_key_that_has_no_room() -> None:
     """Leave out a dict item whose key alone takes the whole budget."""
     assert _special.describe({'a' * 300: 1}) == '{...}'
     assert _special.describe({'k': 1, 'a' * 300: 1}) == "{'k': 1, ...}"
+
+
+class _FrozenDate(datetime.date):
+    """A replacement of ``datetime.date``, as freezegun installs one."""
+
+
+# A replacement of `datetime.datetime`, as freezegun installs one, with
+# both bases. It is made by `type`, since a class statement makes the type
+# checkers compare `min` and `max` of the two bases.
+_FrozenDatetime: types.Any = type(
+    '_FrozenDatetime', (datetime.datetime, _FrozenDate), {}
+)
+
+
+def _freeze(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the date classes of ``datetime``, as ``freeze_time`` does."""
+    monkeypatch.setattr(datetime, 'datetime', _FrozenDatetime)
+    monkeypatch.setattr(datetime, 'date', _FrozenDate)
+
+
+def test_date_fields_are_read_while_datetime_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the fields past a replacement in the ``datetime`` module.
+
+    The namespace of a replacement holds no field, so each descriptor
+    comes from the class in the MRO that defines it (TIME-R13-FG-02).
+    """
+    real: datetime.datetime = datetime.datetime(
+        2000, 1, 2, 3, 4, 5, 6, tzinfo=datetime.timezone.utc
+    )
+    frozen: datetime.datetime = _FrozenDatetime(2000, 1, 2, 3, 4, fold=1)
+    _freeze(monkeypatch)
+
+    wall_clock: datetime.datetime = _special.stored_wall_clock(real)
+    text: str = _special.describe(frozen)
+    listed: str = _special.describe([frozen])
+
+    # Where the fields are properties, as on PyPy, a subclass is shown by
+    # its type instead.
+    label: str = _special.type_label(frozen)
+    assert wall_clock == real.replace(tzinfo=None)
+    assert text.endswith('(2000, 1, 2, 3, 4, fold=1)') or text == label
+    assert listed.endswith('(2000, 1, 2, 3, 4, fold=1)]') or (
+        listed == f'[{label}]'
+    )
