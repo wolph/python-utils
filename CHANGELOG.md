@@ -1746,11 +1746,18 @@
   `fractions` counts as one as well. An element that
   `aio_generator_timeout_detector` reads with a timeout is told by its
   class as well: one of a class defined in Python is awaited without
-  asking `asyncio.iscoroutine`. A check against another abstract
-  class, such as `numbers.Rational` or `collections.abc.Awaitable`, may
-  still call the `__hash__` of the metaclass of the caller's class for
-  the cache of `ABCMeta`, as `isinstance` did in 4.2.2, so that a class
-  registered with such an abstract class keeps counting as one.
+  asking `asyncio.iscoroutine`. The nan check of a `stop` of `acount`
+  and of the other numbers no longer asks `numbers.Rational`: an int and
+  a `Fraction` are told by their class, and a rational of another class,
+  one registered with `numbers.Rational` included, by the float it
+  converts to, which is never nan. A `Fraction` rate of `sample` is
+  checked and compared by its numerator and denominator, with the result
+  the `Fraction` gave, so the comparisons of `fractions.Fraction`, which
+  ask `numbers.Rational`, do not run. The check of what `on_timeout`
+  returns against `collections.abc.Awaitable` may still call the
+  `__hash__` of the metaclass of its class for the cache of `ABCMeta`,
+  as `isinstance` did in 4.2.2, so that a class registered with that
+  abstract class keeps counting as one.
 - Tell an item from an error by the state of the cancelled request when
   `abatcher` cleans up. A source that returns an exception object as its
   item while it is cancelled, such as `ValueError('an item')`, was reported

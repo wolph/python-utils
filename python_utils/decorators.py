@@ -19,6 +19,7 @@ import collections.abc
 import contextlib
 import functools
 import logging
+import math
 import random
 import typing
 
@@ -195,6 +196,47 @@ def _snapshot_rate(sample_rate: object) -> typing.Any:
     raise _rate_type_error(sample_rate)
 
 
+class _FractionRate:
+    """A ``Fraction`` rate, compared by its numerator and denominator.
+
+    The comparisons of ``fractions.Fraction`` ask ``numbers.Rational``
+    about the other operand, and on a miss of the cache of ``ABCMeta``
+    that walks every subclass of it, those of the caller included, as
+    PyPy does (TIME-R9-7). ``random.random() < rate`` reaches ``__gt__``
+    here instead, which compares exactly as the ``Fraction`` compared:
+    the float as the ratio of two ints.
+    """
+
+    __slots__ = ('denominator', 'numerator')
+
+    def __init__(self, numerator: int, denominator: int) -> None:
+        """Keep the two ints of the rate, the denominator above zero."""
+        self.numerator: int = numerator
+        self.denominator: int = denominator
+
+    def __gt__(self, other: object) -> bool:
+        """Tell whether the rate is above a float or an int, exactly."""
+        ratio: tuple[int, int]
+        if type(other) is int:
+            ratio = (other, 1)
+        elif type(other) is float and math.isfinite(other):
+            ratio = float.as_integer_ratio(other)
+        elif type(other) is float:
+            # Above nan never, above infinity never, above -inf always.
+            return other < 0
+        else:
+            return NotImplemented
+        return self.numerator * ratio[1] > ratio[0] * self.denominator
+
+
+def _fraction_rate(rate: typing.Any) -> _FractionRate | None:
+    """Return a plain ``Fraction`` rate as a ``_FractionRate``, or None."""
+    parts: tuple[typing.Any, typing.Any] | None = _special.fraction_parts(rate)
+    if parts is None:
+        return None
+    return _FractionRate(parts[0], parts[1])
+
+
 def sample(
     sample_rate: float,
 ) -> collections.abc.Callable[
@@ -240,9 +282,16 @@ def sample(
         in_range: bool = 0 <= rate <= 1
     else:
         rate = _snapshot_rate(sample_rate)
-        # A nan is asked for first: comparing a `Decimal` nan raises
-        # `decimal.InvalidOperation` in the default context.
-        in_range = not _special.is_nan(rate) and 0 <= rate <= 1
+        fraction: _FractionRate | None = _fraction_rate(rate)
+        if fraction is not None:
+            # Checked by its ints: a `Fraction` asks `numbers.Rational`
+            # when it is compared (TIME-R9-7).
+            rate = fraction
+            in_range = 0 <= fraction.numerator <= fraction.denominator
+        else:
+            # A nan is asked for first: comparing a `Decimal` nan raises
+            # `decimal.InvalidOperation` in the default context.
+            in_range = not _special.is_nan(rate) and 0 <= rate <= 1
     if not in_range:
         raise ValueError(
             'sample_rate must be a fraction between 0 and 1: '

@@ -8,7 +8,6 @@ whether a value is nan, because a ``Decimal`` nan cannot be compared.
 
 import decimal
 import math
-import numbers
 import operator
 import sys
 import types
@@ -1101,15 +1100,21 @@ def is_nan(value: typing.Any) -> bool:
         return math.isnan(_field(complex, 'real', value)) or math.isnan(
             _field(complex, 'imag', value)
         )
+    # An int and a `Fraction` are told by their class, without asking an
+    # abstract class such as `numbers.Rational`, whose cache would hash the
+    # class of the value and so run the `__hash__` of its metaclass
+    # (TIME-R9-7). A rational of another class, one registered with
+    # `numbers.Rational` included, converts to a float that is never nan.
     if (
-        fraction_class(value) is not None
-        or _is(value, numbers.Rational)
+        _is(value, int)
+        or fraction_class(value) is not None
         or not converts_as_number(value)
     ):
         return False
     try:
         number: typing.Any = snapshot(value)
-    except (TypeError, ValueError):
-        # No number after all. The check that converts it raises.
+    except (TypeError, ValueError, OverflowError):
+        # No number after all, or one beyond the float range, which no nan
+        # is. The check that converts it raises.
         return False
     return is_nan(number)

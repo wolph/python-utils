@@ -2701,3 +2701,49 @@ async def test_acount_orders_a_stop_too_large_for_a_float() -> None:
             break
 
     assert values == [0, 1, 2]
+
+
+#: The classes that ``_HashRecordingMeta`` hashed so far.
+_HASHED: types.List[type] = []
+
+
+class _HashRecordingMeta(type):
+    """A metaclass that records every hash of its classes."""
+
+    def __hash__(cls) -> int:
+        """Record the class and hash it as ``type`` does."""
+        _HASHED.append(cls)
+        return type.__hash__(cls)
+
+
+class _ConvertingStop(metaclass=_HashRecordingMeta):
+    """A stop of 3 by its float, ordered by the same number."""
+
+    def __float__(self) -> float:
+        """Give the bound."""
+        return 3.0
+
+    def __le__(self, other: int) -> bool:
+        """Order as 3."""
+        return other >= 3
+
+    def __ge__(self, other: int) -> bool:
+        """Order as 3."""
+        return other <= 3
+
+
+@pytest.mark.asyncio
+async def test_acount_checks_a_stop_without_its_metaclass() -> None:
+    """Check a stop for nan without hashing its class (TIME-R9-7).
+
+    No abstract class is asked whether the stop is a rational: its type
+    is told by the slots and the methods its class defines, so the cache
+    of ``ABCMeta`` never hashes the class of the stop.
+    """
+    stop: types.Any = _ConvertingStop()
+    _HASHED.clear()
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1, 2]
+    assert _HASHED == []
