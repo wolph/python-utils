@@ -191,8 +191,10 @@ and the last item are found by the number of items the deque stores, so a
 subclass whose `__len__` reports another length does not change which item
 `pop` removes. They are removed with `deque.pop` and `deque.popleft`
 themselves, so a deque base with a `pop` of its own does not change it either.
-Item assignment and deletion, `insert` and `remove` are the ones of
-`collections.deque` itself as well, so a deque base after `SliceableDeque`
-cannot make them write another position than the index names.
+Item assignment and deletion, `insert` and `remove` write with the methods of
+`collections.deque` itself as well, and count positions in the items the deque
+stores, so neither a deque base after `SliceableDeque` nor a `__len__` that
+reports another length can make them write another position than the index
+names.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.

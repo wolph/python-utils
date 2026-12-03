@@ -9017,3 +9017,144 @@ def test_label_shows_a_huge_fraction_as_4_2_2_did(value: object) -> None:
     # writes it: the wording that 4.2.2 gave when `repr` refused.
     assert label(value) == '<Fraction with too many digits to show>'
     assert text(value) == '<Fraction with too many digits to show>'
+
+
+class CountingLengthDeque(containers.SliceableDeque[int]):
+    """A deque whose ``__len__`` reports 2 and records every call."""
+
+    def __init__(
+        self, values: collections.abc.Iterable[int], maxlen: int | None = None
+    ) -> None:
+        """Store the values and start without calls."""
+        super().__init__(values, maxlen)
+        self.lengths: int = 0
+
+    def __len__(self) -> int:
+        """Record the call and report 2."""
+        self.lengths += 1
+        return 2
+
+
+@pytest.mark.parametrize(
+    ('name', 'args', 'kept'),
+    [
+        ('__setitem__', (-1, 99), [10, 20, 30, 99]),
+        ('__setitem__', (3, 99), [10, 20, 30, 99]),
+        ('__setitem__', (-4, 99), [99, 20, 30, 40]),
+        ('__delitem__', (-1,), [10, 20, 30]),
+        ('__delitem__', (3,), [10, 20, 30]),
+        ('__delitem__', (-4,), [20, 30, 40]),
+        ('insert', (-1, 99), [10, 20, 30, 99, 40]),
+        ('insert', (3, 99), [10, 20, 30, 99, 40]),
+        ('insert', (10, 99), [10, 20, 30, 40, 99]),
+        ('insert', (-10, 99), [99, 10, 20, 30, 40]),
+        ('remove', (40,), [10, 20, 30]),
+    ],
+)
+def test_sliceable_deque_writes_count_the_stored_items(
+    name: str, args: tuple[int, ...], kept: list[int]
+) -> None:
+    """Count every write position in the stored items (CONT-R10-05)."""
+    # The class reports 2 of its 4 items. A negative index counts from 4
+    # and the positions 2 and 3 exist, on CPython and PyPy alike, and the
+    # reported length is never read.
+    queue: CountingLengthDeque = CountingLengthDeque([10, 20, 30, 40])
+
+    getattr(queue, name)(*args)
+
+    assert list(DEQUE_BASE.__iter__(queue)) == kept
+    assert queue.lengths == 0
+
+
+def test_sliceable_deque_subscription_counts_the_stored_items() -> None:
+    """Write through subscription syntax as through the methods."""
+    queue: CountingLengthDeque = CountingLengthDeque([10, 20, 30, 40])
+
+    queue[-1] = 99
+    del queue[-2]
+
+    assert list(DEQUE_BASE.__iter__(queue)) == [10, 20, 99]
+    assert queue.lengths == 0
+
+
+@pytest.mark.parametrize('reported', [False, True])
+@pytest.mark.parametrize(
+    ('write', 'index'),
+    [
+        ('set', 4),
+        ('set', -5),
+        ('set', 2**100),
+        ('set', -(2**100)),
+        ('set', 'x'),
+        ('set', 1.0),
+        ('delete', 4),
+        ('delete', -5),
+        ('delete', 2**100),
+        ('delete', 'x'),
+        ('set', slice(1, 2)),
+        ('delete', slice(1, 2)),
+    ],
+)
+def test_sliceable_deque_refuses_an_index_as_a_deque_does(
+    write: str, index: typing.Any, reported: bool
+) -> None:
+    """Refuse an index that names no item with the error of a deque."""
+    plain: collections.deque[int] = collections.deque([1, 2, 3, 4])
+    queue: containers.SliceableDeque[int] = (
+        CountingLengthDeque([1, 2, 3, 4])
+        if reported
+        else containers.SliceableDeque([1, 2, 3, 4])
+    )
+    with pytest.raises(Exception) as expected:
+        if write == 'set':
+            plain[index] = 9
+        else:
+            del plain[index]
+    with pytest.raises(Exception) as refused:
+        if write == 'set':
+            queue[index] = 9
+        else:
+            del queue[index]
+
+    assert type(refused.value) is type(expected.value)
+    assert str(refused.value) == str(expected.value)
+    assert list(DEQUE_BASE.__iter__(queue)) == [1, 2, 3, 4]
+
+
+def test_sliceable_deque_reads_a_write_index_once() -> None:
+    """Read the ``__index__`` of an index once per write."""
+    reads: list[int] = []
+
+    class Index:
+        """An index that records how often it is read."""
+
+        def __index__(self) -> int:
+            reads.append(1)
+            return 1
+
+    for queue in (
+        containers.SliceableDeque([1, 2, 3]),
+        CountingLengthDeque([1, 2, 3]),
+    ):
+        reads.clear()
+        queue[typing.cast(int, Index())] = 9
+        del queue[typing.cast(int, Index())]
+        queue.insert(typing.cast(int, Index()), 7)
+        assert list(DEQUE_BASE.__iter__(queue)) == [1, 7, 3]
+        assert len(reads) == 3
+
+
+@pytest.mark.parametrize('reported', [False, True])
+def test_sliceable_deque_insert_into_a_full_deque(reported: bool) -> None:
+    """Refuse an insert into a full bounded deque as a deque does."""
+    queue: containers.SliceableDeque[int] = (
+        CountingLengthDeque([1, 2], 2)
+        if reported
+        else containers.SliceableDeque([1, 2], 2)
+    )
+    with pytest.raises(IndexError, match='deque already at its maximum size'):
+        queue.insert(0, 9)
+    with pytest.raises(TypeError):
+        queue.insert(typing.cast(int, 'x'), 9)
+
+    assert list(DEQUE_BASE.__iter__(queue)) == [1, 2]

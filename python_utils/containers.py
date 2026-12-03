@@ -1394,6 +1394,8 @@ _CLASS_NAMESPACE: types.GetSetDescriptorType = vars(type)['__dict__']
 #: The descriptor that gives the method resolution order of a class, for
 #: the same reason.
 _CLASS_MRO: types.GetSetDescriptorType = vars(type)['__mro__']
+#: The attribute lookup of `type` itself, which a metaclass cannot replace.
+_CLASS_ATTRIBUTE: typing.Any = vars(type)['__getattribute__']
 #: The methods of `list` itself, for the writes and reads of the storage of
 #: a `UniqueList` that no subclass or list base after it may answer.
 _LIST_COPY: typing.Any = vars(list)['copy']
@@ -1415,6 +1417,12 @@ _DEQUE_LEN: typing.Any = vars(collections.deque)['__len__']
 _DEQUE_GETITEM: typing.Any = vars(collections.deque)['__getitem__']
 _DEQUE_POP: typing.Any = vars(collections.deque)['pop']
 _DEQUE_POPLEFT: typing.Any = vars(collections.deque)['popleft']
+_DEQUE_APPENDLEFT: typing.Any = vars(collections.deque)['appendleft']
+_DEQUE_ROTATE: typing.Any = vars(collections.deque)['rotate']
+_DEQUE_SETITEM: typing.Any = vars(collections.deque)['__setitem__']
+_DEQUE_DELITEM: typing.Any = vars(collections.deque)['__delitem__']
+_DEQUE_INSERT: typing.Any = vars(collections.deque)['insert']
+_DEQUE_MAXLEN: typing.Any = vars(collections.deque)['maxlen']
 
 
 def _class_chain(klass: type) -> tuple[type, ...]:
@@ -4047,7 +4055,8 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
 
     Item assignment and deletion, `insert`, `remove` and `pop` write the
     storage with the methods of `collections.deque` itself, whatever a
-    deque base after this class defines.
+    deque base after this class defines, and count positions in the items
+    the deque stores, whatever a `__len__` of a subclass reports.
     """
 
     @typing.overload
@@ -4299,16 +4308,186 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
 
         return not equal
 
-    # The writes by position and `remove` are those of `collections.deque`
-    # itself, the descriptors of its class, so a deque base after this
-    # class cannot write another position than the index names. The
-    # deque counts a negative index from the length it stores, whatever a
-    # `__len__` of a subclass reports, and the slots of a subclass call the
-    # same C functions as for a plain deque, so nothing is slower.
-    __setitem__ = collections.deque[T].__setitem__
-    __delitem__ = collections.deque[T].__delitem__
-    insert = collections.deque[T].insert
+    # `remove` is the one of `collections.deque` itself, so a deque base
+    # after this class cannot remove another item. It compares the stored
+    # items and reads no length, on CPython and PyPy alike.
     remove = collections.deque[T].remove
+
+    @typing.overload
+    def __setitem__(self, index: typing.SupportsIndex, value: T) -> None:
+        pass
+
+    @typing.overload
+    def __setitem__(
+        self, index: slice, value: collections.abc.Iterable[T]
+    ) -> None:
+        pass
+
+    def __setitem__(
+        self,
+        index: typing.SupportsIndex | slice,
+        value: T | collections.abc.Iterable[T],
+    ) -> None:
+        """
+        Stores a value at the position the index names.
+
+        The index is read once and a negative one counts from the number of
+        items the deque stores, whatever a `__len__` of a subclass reports.
+        The value is stored with the methods of `collections.deque` itself,
+        whatever a deque base after this class defines, see
+        `_writes_by_position`. An index that names no stored item, or a
+        slice, which a deque cannot write, is refused by a plain empty
+        deque, with the error the interpreter gives for a deque.
+
+        Args:
+            index (typing.SupportsIndex | slice): The position to store at.
+            value (T | collections.abc.Iterable[T]): The value to store.
+
+        Raises:
+            IndexError: If no stored item has the position.
+            TypeError: If the index is not an integer.
+        """
+        key: object = (
+            index
+            if type(index) is int or type(index) is slice
+            else _resolved_index(index)
+        )
+        if type(key) is int and self._writes_by_position():
+            # An int beyond the index size goes on below, so that it gets
+            # the error of subscription instead of that of the method.
+            try:
+                _DEQUE_SETITEM(self, key, value)
+            except OverflowError:
+                pass
+            else:
+                return
+
+        position: int | None = self._stored_position(key)
+        if position is None:
+            empty: typing.Any = collections.deque[typing.Any]()
+            empty[key] = value
+        else:
+            _DEQUE_ROTATE(self, -position)
+            _DEQUE_POPLEFT(self)
+            _DEQUE_APPENDLEFT(self, value)
+            _DEQUE_ROTATE(self, position)
+
+    @typing.overload
+    def __delitem__(self, index: typing.SupportsIndex) -> None:
+        pass
+
+    @typing.overload
+    def __delitem__(self, index: slice) -> None:
+        pass
+
+    def __delitem__(self, index: typing.SupportsIndex | slice) -> None:
+        """
+        Deletes the item at the position the index names.
+
+        The position is found, and a slice refused, as for `__setitem__`.
+
+        Args:
+            index (typing.SupportsIndex | slice): The position to delete.
+
+        Raises:
+            IndexError: If no stored item has the position.
+            TypeError: If the index is not an integer.
+        """
+        key: object = (
+            index
+            if type(index) is int or type(index) is slice
+            else _resolved_index(index)
+        )
+        if type(key) is int and self._writes_by_position():
+            # As in `__setitem__`.
+            try:
+                _DEQUE_DELITEM(self, key)
+            except OverflowError:
+                pass
+            else:
+                return
+
+        position: int | None = self._stored_position(key)
+        if position is None:
+            empty: typing.Any = collections.deque[typing.Any]()
+            del empty[key]
+        else:
+            _DEQUE_ROTATE(self, -position)
+            _DEQUE_POPLEFT(self)
+            _DEQUE_ROTATE(self, position)
+
+    def insert(self, index: int, value: T) -> None:
+        """
+        Inserts a value before the position the index names.
+
+        As `collections.deque.insert`: a negative index counts from the end,
+        and an index past either end inserts at that end. The ends are
+        those of the items the deque stores, whatever a `__len__` of a
+        subclass reports.
+
+        Args:
+            index (int): The position to insert before.
+            value (T): The value to insert.
+
+        Raises:
+            IndexError: If the deque is bounded and full.
+            TypeError: If the index is not an integer.
+        """
+        if self._writes_by_position():
+            _DEQUE_INSERT(self, index, value)
+            return
+
+        position: int = operator.index(index)
+        # An empty deque takes any position that fits the index size, so
+        # this refuses a larger one as `collections.deque.insert` does.
+        _DEQUE_INSERT(collections.deque(), position, value)
+        stored: int = _DEQUE_LEN(self)
+        bound: int | None = _DEQUE_MAXLEN.__get__(self)
+        if bound is not None and stored >= bound:
+            raise IndexError('deque already at its maximum size')
+
+        if position < 0:
+            position += stored
+        position = min(max(position, 0), stored)
+        _DEQUE_ROTATE(self, -position)
+        _DEQUE_APPENDLEFT(self, value)
+        _DEQUE_ROTATE(self, position)
+
+    def _stored_position(self, key: object) -> int | None:
+        """
+        Returns the position that an index names in the stored items.
+
+        Args:
+            key (object): The index, read once, or an object that is no
+                index.
+
+        Returns:
+            int | None: The position from the start, or None when no
+                stored item has it or the key is no integer.
+        """
+        if type(key) is not int:
+            return None
+
+        stored: int = _DEQUE_LEN(self)
+        position: int = key + stored if key < 0 else key
+        return position if 0 <= position < stored else None
+
+    def _writes_by_position(self) -> bool:
+        """
+        Tells whether the writes by position of `collections.deque` fit.
+
+        They count a negative index from the length the class reports, and
+        PyPy checks every position against it. That is the length the
+        deque stores as long as the class takes `__len__` from
+        `collections.deque`, which the lookup of `type` tells in one step,
+        whatever a metaclass reports. A class with a `__len__` of its own
+        writes by rotating the stored items instead, with methods of
+        `collections.deque` that read no length.
+
+        Returns:
+            bool: True when the class reports the length it stores.
+        """
+        return _CLASS_ATTRIBUTE(type(self), '__len__') is _DEQUE_LEN
 
     def pop(self, index: int = -1) -> T:
         """
