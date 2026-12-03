@@ -1075,6 +1075,27 @@ def test_describe_pure_decimal_over_the_digit_budget(
         )
 
 
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+@pytest.mark.parametrize('kind', ['NaN', 'sNaN'])
+def test_describe_pure_decimal_nan_over_the_digit_budget(
+    pure_decimal: types.Any, limit: int, kind: str
+) -> None:
+    """Show a pure ``Decimal`` nan with a long payload by its type.
+
+    The digit budget holds for the payload of a quiet and a signalling nan
+    as it does for a finite coefficient: past the limit the value is shown
+    by its type and its payload is never written (TIME-FINAL-06).
+    """
+    digits: str = '9' * TOO_MANY_DIGITS
+    value: types.Any = pure_decimal.Decimal(kind)
+    object.__setattr__(value, '_int', digits)
+
+    with int_digits.int_digit_limit(limit) as limited:
+        assert _special.describe(value) == (
+            '<Decimal object>' if limited else f"Decimal('{kind}{digits}')"
+        )
+
+
 def test_describe_pure_decimal_without_the_setting(
     pure_decimal: types.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

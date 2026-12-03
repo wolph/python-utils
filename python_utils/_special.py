@@ -216,15 +216,17 @@ def _pure_decimal_text(value: typing.Any) -> str | None:
         return None
     sign: str = '-' if fields[0] else ''
     digits: str = fields[1]
+    # The budget holds for the payload of a nan as for a coefficient, and
+    # it is checked before anything is written (TIME-FINAL-06).
+    if not _within_int_digits(digits):
+        return None
     if fields[3]:
         payload: str = '' if fields[2] == 'F' else digits
         return f"Decimal('{sign}{_SPECIAL_DECIMALS[fields[2]]}{payload}')"
     exponent: int = fields[2]
     # The exponent is compared, not written: an int past the int string
     # limit cannot be written as text.
-    if not _within_int_digits(digits) or not (
-        -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND
-    ):
+    if not -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND:
         return None
     return f"Decimal('{sign}{_decimal_digits_text(digits, exponent)}')"
 
