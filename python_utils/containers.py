@@ -748,10 +748,9 @@ def _datetime_text(value: object, kind: type, room: int) -> str | None:
     base = typing.cast(type, base)
     # Native descriptors read the stored field. A property written in
     # Python reads it through the instance, which a subclass can intercept.
-    native: bool = isinstance(
-        _datetime_descriptor(base, _DATETIME_CLASSES[name]),
-        (types.GetSetDescriptorType, types.MemberDescriptorType),
-    )
+    native: bool = type(
+        _datetime_descriptor(base, _DATETIME_CLASSES[name])
+    ) in (types.GetSetDescriptorType, types.MemberDescriptorType)
     if not native and kind is not base:
         raise TypeError('a datetime subclass can intercept its fields')
 
@@ -1081,7 +1080,9 @@ def _restore_attributes(
         return
 
     slots: dict[str, typing.Any] | None = None
-    if isinstance(state, tuple):
+    # By its type, as `isinstance` would read a `__class__` attribute.
+    given: object = state
+    if _is_subclass(type(given), tuple):
         state, slots = typing.cast(
             'tuple[dict[str, typing.Any] | None, dict[str, typing.Any]]',
             state,
@@ -1732,7 +1733,9 @@ def _is_dictionary_storage(
     Returns:
         bool: True for a descriptor of a class in `chain`.
     """
-    return isinstance(member, types.GetSetDescriptorType) and any(
+    # By its exact type, as `isinstance` would read a `__class__` attribute
+    # of an object that a class stores under the name.
+    return type(member) is types.GetSetDescriptorType and any(
         base is member.__objclass__ for base in chain
     )
 
@@ -1779,13 +1782,16 @@ def _copy_attributes(source: object, target: object) -> None:
     order and the class namespaces through the descriptors of `type`.
 
     The slots are taken from the descriptors that a class with `__slots__`
-    gets for them, and each one is read and written through its own
-    descriptor. The declaration itself can be an iterator that is used up
-    when the class exists, and a subclass can declare a name again, which
-    hides the slot of its parent from `getattr` while both hold a value. A
-    descriptor counts only in the namespace of the class it names as its
-    `__objclass__`: one that a class stores of another, unrelated class
-    does not apply to its instances.
+    gets for them, found by their exact type in the namespace of each class,
+    and each one is read and written through its own descriptor. The
+    declaration itself is not read: it can be an iterator that is used up
+    when the class exists, or be deleted from the class, which keeps its
+    slots. A subclass can declare a name again, which hides the slot of its
+    parent from `getattr` while both hold a value. A descriptor counts only
+    in the namespace of the class it names as its `__objclass__`: one that
+    a class stores of another, unrelated class does not apply to its
+    instances. Any other object in a namespace is passed over by its type,
+    without reading an attribute of it.
 
     Args:
         source (object): The instance to read the attributes from.
@@ -1797,9 +1803,6 @@ def _copy_attributes(source: object, target: object) -> None:
         namespace: types.MappingProxyType[str, object] = _class_namespace(
             klass
         )
-        if '__slots__' not in namespace:
-            continue
-
         member: object
         for member in namespace.values():
             # `__dict__` and `__weakref__` can be named as slots too. They
@@ -1807,7 +1810,7 @@ def _copy_attributes(source: object, target: object) -> None:
             # dictionary is copied above and weak references stay with
             # their object. So is the slot of another class.
             if (
-                not isinstance(member, types.MemberDescriptorType)
+                type(member) is not types.MemberDescriptorType
                 or member.__objclass__ is not klass
             ):
                 continue
@@ -2355,7 +2358,8 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
                 state for a pickle that already restored its items.
         """
         parts: tuple[object, ...] = ()
-        if isinstance(state, tuple):
+        # By its type, as `isinstance` would read a `__class__` attribute.
+        if _is_subclass(type(state), tuple):
             parts = typing.cast('tuple[object, ...]', state)
 
         # A mixin after this class can have a `__setstate__` of its own.
