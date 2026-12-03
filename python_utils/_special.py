@@ -874,40 +874,70 @@ def label_kinds(classes: _DateClasses) -> tuple[str | None, ...]:
     that C code made for that class itself, as ``__objclass__`` tells.
     Such a descriptor reads the stored value in C. A class of the pure
     Python module, as on PyPy, derives from none of the C classes and
-    holds each field as a ``property`` in its own namespace. So a class
+    holds each field as a ``property`` in its own namespace, and is defined
+    by the stdlib module, as ``_pure_stdlib_class`` checks. So a class
     that took the place of one in the ``datetime`` module and inherits or
-    replaces part of the fields is neither. Each class is verified on its
-    own (TIME-R26-03).
+    replaces part of the fields, or defines them all, is neither. Each
+    class is verified on its own (TIME-R26-03).
     """
     # Read from the namespace of the C module, and none where it is not
     # loaded or misses one (TIME-R26-04).
     c_classes: tuple[type, ...] = date_classes('_datetime') or ()
     return tuple(
         _class_kind(
-            cls, names, c_classes[index] if c_classes else None, c_classes
+            cls, index, c_classes[index] if c_classes else None, c_classes
         )
-        for index, (cls, names) in enumerate(
-            zip(classes, _OWN_FIELDS, strict=True)
-        )
+        for index, cls in enumerate(classes)
     )
 
 
 def _class_kind(
     cls: type,
-    names: tuple[str, ...],
+    index: int,
     c_cls: type | None,
     c_classes: tuple[type, ...],
 ) -> str | None:
-    """Return what one date class is verified as, as ``label_kinds`` tells."""
+    """Return what one date class is verified as, as ``label_kinds`` tells.
+
+    ``index`` is the place of the class in ``date``, ``time``,
+    ``datetime`` and ``timedelta``.
+    """
     namespace: typing.Any = _read_namespace(cls)
-    descriptors: list[object] = [namespace.get(name) for name in names]
+    descriptors: list[object] = [
+        namespace.get(name) for name in _OWN_FIELDS[index]
+    ]
     if cls is c_cls:
         native: bool = all(_c_field_of(field, cls) for field in descriptors)
         return 'c' if native else None
     if any(has_base(cls, known) for known in c_classes):
         return None
     pure: bool = all(type(field) is property for field in descriptors)
-    return 'pure' if pure else None
+    return 'pure' if pure and _pure_stdlib_class(cls, index) else None
+
+
+#: The modules that define the pure Python date classes: ``datetime``
+#: itself, as on PyPy and before Python 3.12, and ``_pydatetime`` after.
+_PURE_MODULES: tuple[str, ...] = ('datetime', '_pydatetime')
+
+
+def _pure_stdlib_class(cls: type, index: int) -> bool:
+    """Tell whether a class is the pure Python date class of the stdlib.
+
+    The shape of its fields alone does not tell, because any class can
+    hold properties by those names (TIME-R27-01). The ``__module__`` in
+    its own namespace is an exact ``str`` naming ``datetime`` or
+    ``_pydatetime``, and that module, read by its namespace as
+    ``field_class`` reads it, defines the class by that name itself, also
+    past a subclass that replaced it there, as ``freezegun`` does. A class
+    defined anywhere else is not, so its properties never run for a label.
+    """
+    module_name: object = _read_namespace(cls).get('__module__')
+    name, field = _CLASS_FIELDS[index]
+    return (
+        type(module_name) is str
+        and any(module_name == known for known in _PURE_MODULES)
+        and field_class(module_name, name, field) is cls
+    )
 
 
 def _c_field_of(descriptor: object, cls: type) -> bool:

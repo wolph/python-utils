@@ -1501,3 +1501,44 @@ def test_stored_wall_clock_needs_the_date_classes(
 
     with pytest.raises(TypeError, match='no date classes'):
         _special.stored_wall_clock(real)
+
+
+def test_date_labels_verify_a_pure_class_by_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read properties only of the pure Python date class of the stdlib.
+
+    An unrelated class that took the place of ``datetime.date`` and holds
+    ``year``, ``month`` and ``day`` as properties of its own has the shape
+    of a pure Python date class, but no stdlib module defines it, so its
+    getters do not run while an error message is built (TIME-R27-01).
+    """
+    reads: list[str] = []
+
+    def reader(name: str) -> object:
+        """Return a property that records a read of the field."""
+
+        def read(self: object) -> int:
+            """Record the read."""
+            reads.append(name)
+            return 1
+
+        return property(read)
+
+    namespace: dict[str, object] = {
+        name: reader(name) for name in ('year', 'month', 'day')
+    }
+    unrelated: types.Any = type('Unrelated', (), namespace)
+    value: types.Any = unrelated()
+    monkeypatch.setattr(datetime, 'date', unrelated)
+
+    text: str = _special.describe(value)
+    listed: str = _special.describe([value, 'a' * 300])
+    with pytest.raises(TypeError) as raised:
+        python_utils.delta_to_seconds(value)
+
+    label: str = _special.type_label(value)
+    assert reads == []
+    assert text == label
+    assert listed.startswith(f'[{label}, ')
+    assert label in str(raised.value)
