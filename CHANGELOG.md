@@ -348,12 +348,14 @@
   comparison is raised as it is, a `StopIteration` included, and a value that
   is not in the list raises the error of `list.remove`, as in 4.2.2. `remove`
   asks the membership first, which hashes the value, and a value it holds is
-  searched by `list.index` in C, without a loop in Python. A value it does not
-  hold, one that cannot be hashed or equals an item of another hash, is
-  searched item by item. A list base after `UniqueList` with a `pop` of its own
-  decides which item `pop` removes: it gets the index as it was given, read
-  once, and the item it returns leaves the membership, as in 4.2.2. That item
-  is hashed after the write, because it is not known before.
+  searched by `list.index` in C, without a loop in Python. The error of a
+  comparison in that check is raised as `list.remove` raises it, with the list
+  untouched. A value it does not hold, one that cannot be hashed or equals an
+  item of another hash, is searched item by item. A list base after
+  `UniqueList` with a `pop` of its own decides which item `pop` removes: it
+  gets the index as it was given, read once, and the item it returns leaves the
+  membership, as in 4.2.2. That item is hashed after the write, because it is
+  not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,

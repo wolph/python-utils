@@ -1095,6 +1095,24 @@ def _identity_delta(
     return left, entered
 
 
+def _is_hashable(value: object) -> bool:
+    """
+    Tells whether a value can be hashed now.
+
+    Args:
+        value (object): The value.
+
+    Returns:
+        bool: False when its `__hash__` raises an `Exception`.
+    """
+    try:
+        hash(value)
+    except Exception:
+        return False
+
+    return True
+
+
 def _strict_members(items: list[HT]) -> set[HT]:
     """
     Builds the membership of the given items, which have to be unique.
@@ -3599,8 +3617,9 @@ class UniqueList(list[HT]):
         comparison, and otherwise `item == value` decides, with the item on
         the left. When the membership holds the value, `list.index` does
         the search, and otherwise `_position_of`. The membership is asked
-        first, which hashes the value. The error of a comparison is passed
-        on as it is. The item
+        first, which hashes the value and compares it with a stored item
+        of the same hash. The error of a comparison is passed on as it is,
+        with the list untouched, also when the membership raises it. The item
         that matches leaves the list first and the membership after that,
         see `_released`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
@@ -3622,6 +3641,12 @@ class UniqueList(list[HT]):
         try:
             known = value in self._set
         except Exception:
+            # A value that cannot be hashed is searched item by item, as
+            # `list.remove` does. Otherwise the error came from a
+            # comparison, the first one, and is raised as `list.remove`
+            # raises it, with the list untouched.
+            if _is_hashable(value):
+                raise
             known = False
 
         if known:

@@ -9815,3 +9815,54 @@ def test_lazy_casted_dict_in_casts_a_key_of_another_type() -> None:
 
     assert '5' in texts
     assert 5 in texts
+
+
+class FirstComparisonRaises:
+    """Items of one hash whose first armed comparison raises."""
+
+    armed: typing.ClassVar[bool] = False
+    error: typing.ClassVar[ValueError] = ValueError('first comparison')
+    raised: typing.ClassVar[bool] = False
+    target: typing.ClassVar[object] = None
+
+    def __hash__(self) -> int:
+        """Share one hash."""
+        return 7
+
+    def __eq__(self, other: object) -> bool:
+        """Raise once when armed and compared with the target."""
+        if other is self:
+            return True
+        cls: type[FirstComparisonRaises] = FirstComparisonRaises
+        if cls.armed and not cls.raised and other is cls.target:
+            cls.raised = True
+            raise cls.error
+        return False
+
+
+def test_unique_list_remove_raises_the_error_of_the_membership_check() -> None:
+    """Raise the comparison error of the membership check, list untouched."""
+    # The check of the membership swallowed the error of the first
+    # comparison, and the search after it found the value and removed it.
+    # `list.remove` of 4.2.2 raised that error with both items stored
+    # (CONT-R12-04).
+    first: FirstComparisonRaises = FirstComparisonRaises()
+    second: FirstComparisonRaises = FirstComparisonRaises()
+    values: containers.UniqueList[FirstComparisonRaises] = (
+        containers.UniqueList(first, second)
+    )
+    FirstComparisonRaises.target = second
+    FirstComparisonRaises.raised = False
+    FirstComparisonRaises.armed = True
+    try:
+        with pytest.raises(ValueError) as raised:
+            values.remove(second)
+    finally:
+        FirstComparisonRaises.armed = False
+
+    assert raised.value is FirstComparisonRaises.error
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(first),
+        id(second),
+    ]
+    assert member_ids(values) == sorted((id(first), id(second)))
