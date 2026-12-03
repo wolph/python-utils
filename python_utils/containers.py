@@ -61,6 +61,7 @@ Examples:
 import abc
 import collections
 import collections.abc
+import contextlib
 import contextvars
 import itertools
 import operator
@@ -3015,126 +3016,78 @@ class UniqueList(list[HT]):
 
         return _checked_on_duplicate(policy)
 
-    def _leaving(self, items: list[HT]) -> set[HT] | None:
-        """
-        Hashes the items that a removal takes out, before the list is written.
-
-        The items are put in a set of their own, which hashes each of them
-        once and stores the hash, so taking them out of the membership after
-        the write calls no `__hash__`. An error that is not an `Exception`,
-        such as `KeyboardInterrupt`, is passed on before anything is
-        written.
-
-        Args:
-            items (list[HT]): The items that the removal takes out.
-
-        Returns:
-            set[HT] | None: The items, or None when one of them cannot be
-                hashed, see `_released`.
-        """
-        try:
-            return set(items)
-        except Exception:
-            return None
-
-    def _released(self, leaving: set[HT] | None) -> None:
+    def _released(self, removed: list[HT]) -> None:
         """
         Takes the items that a removal took out of the list out of the set.
 
         This runs after the list is written, and a removal succeeds whatever
-        happens here, as in 4.2.2. The items leave with the hashes stored
-        before the write, see `_leaving`. When they cannot be hashed, when
-        one of them is not found because its hash changed after it was
-        added, or when taking them out raises, the membership is built
-        again from the items that the list stores, see `_rebuild`. An error
-        that is not an `Exception` is passed on after that.
-
-        Several items leave a copy of the set, which is installed only when
-        all of them left it, because taking them out of the set itself can
-        take some of them and raise for the next. When the build fails as
-        well, the membership of before stays whole. A single item leaves
-        the set itself, which it does or does not, so the copy, which
-        costs the length of the set, is not taken for it.
+        happens here, as in 4.2.2. Each item leaves the set itself in one
+        `discard`, by the hash it has now, as 4.2.2 did, so a removal hashes
+        each item once and takes time in the number of items it removes,
+        not in the length of the list. When a `discard` raises, or finds
+        nothing because the hash of the item changed after it was added,
+        the membership is settled by `_release_failed`.
 
         Args:
-            leaving (set[HT] | None): The items, hashed before the write.
+            removed (list[HT]): The items the list no longer stores.
         """
-        if leaving is not None:
-            members: set[HT] = self._set
-            staged: set[HT] = members if len(leaving) <= 1 else members.copy()
-            remaining: int = len(staged) - len(leaving)
-            try:
-                staged.difference_update(leaving)
-            except BaseException as error:
-                self._release_failed(error)
+        members: set[HT] = self._set
+        left: list[HT] = []
+        item: HT
+        try:
+            for item in removed:
+                count: int = len(members)
+                members.discard(item)
+                if len(members) == count:
+                    break
+                left.append(item)
+            else:
                 return
+        except BaseException as error:
+            self._release_failed(error, left)
+            return
 
-            if len(staged) == remaining:
-                self._set = staged
-                return
+        self._release_failed(None, left)
 
-        self._rebuild()
-
-    def _release_failed(self, error: BaseException) -> None:
+    def _release_failed(
+        self,
+        error: BaseException | None,
+        left: collections.abc.Collection[HT],
+    ) -> None:
         """
-        Rebuilds the membership after a release that raised, see `_released`.
+        Settles the membership after a release that raised or missed.
+
+        The membership is built again from the items the list stores. When
+        that fails, because an item cannot be hashed or compared, the items
+        that left the set already go back in, so that the set of before
+        stays whole, as in 4.2.2: leaving out an item that cannot be hashed
+        now would make a lookup of it answer False once its hash works
+        again, while the list still holds it. When putting them back raises
+        as well, the set stays as it is, the accepted limit of a removal.
+        No `Exception` of this reaches the caller, see `_survivor_members`.
 
         Args:
-            error (BaseException): The error of the release.
+            error (BaseException | None): The error of the release, if any.
+            left (Collection[HT]): The items that left the set already.
 
         Raises:
-            BaseException: The error itself, when it is an interrupt rather
-                than an `Exception`.
-        """
-        self._rebuild()
-        if not _is_subclass(type(error), Exception):
-            raise error
-
-    def _rebuild(self) -> None:
-        """
-        Builds the membership again from the items the list stores.
-
-        The items are read through the `__iter__` of `list` itself, so an
-        `__iter__` of a subclass or of a list base after this class does
-        not change them. When the build fails the membership stays as it
-        is, as in 4.2.2: a removal does not raise for it, see
-        `_survivor_members`. An interruption that is not an `Exception` is
-        passed on.
+            BaseException: An interruption that is not an `Exception`, of the
+                release or of the build, once the membership is settled.
         """
         members: set[HT] | None
         interrupt: BaseException | None
         members, interrupt = _survivor_members(_LIST_COPY(self))
         if members is not None:
             self._set = members
+        elif left:
+            with contextlib.suppress(Exception):
+                self._set.update(left)
 
         if interrupt is not None:
             raise interrupt
 
-    def _remove_at(
-        self,
-        position: int,
-        item: HT,
-        delete: collections.abc.Callable[[], _T1],
-    ) -> _T1:
-        """
-        Removes a single item from the list and then from the membership.
-
-        The item is hashed before the list is written, see `_leaving`.
-        `delete` writes the list and the membership follows, see
-        `_released`.
-
-        Args:
-            position (int): The position of the item, not negative.
-            item (HT): The item the list stores at that position.
-            delete (Callable[[], _T1]): Removes the item from the list.
-
-        Returns:
-            _T1: What `delete` returns.
-        """
-        leaving: set[HT] | None = self._leaving([item])
-        removed: _T1 = delete()
-        self._released(leaving)
-        return removed
+        if error is not None and not _is_subclass(type(error), Exception):
+            raise error
 
     def _base_defines(self, name: str) -> bool:
         """
@@ -3494,7 +3447,7 @@ class UniqueList(list[HT]):
         Removes and returns the item at the given index.
 
         The item leaves the list first and the membership after that, see
-        `_remove_at`. An index that the list refuses is passed on to the
+        `_released`. An index that the list refuses is passed on to the
         list, which raises its own error. A base between this class and
         `list` with a `pop` of its own gets the index as it was given,
         read once, and decides which item leaves and what is returned,
@@ -3520,37 +3473,20 @@ class UniqueList(list[HT]):
             popped: HT = self._base_call('pop', index, removal=True)
             return popped
 
-        length: int = _LIST_LEN(self)
-        if not (type(index) is int or _is_integer(index)) or not (
-            -length <= index < length
-        ):
-            # The list raises its own error for such an index.
-            return typing.cast(HT, _LIST_POP(self, index))
-
-        # As `_remove_at` and `_released`, written out because `pop` is a
-        # frequent write. The item is hashed before the list is written,
-        # see `_leaving`, and leaves the membership after it.
-        position: int = index % length
-        leaving: set[HT] | None
-        try:
-            leaving = {_LIST_GETITEM(self, position)}
-        except Exception:
-            leaving = None
-
-        value: HT = _LIST_POP(self, position)
+        # As `_released` for one item, written out because `pop` is a
+        # frequent write: one write of the list, which raises its own error
+        # for an index it refuses, and one `discard`.
+        value: HT = _LIST_POP(self, index)
         members: set[HT] = self._set
-        if leaving is not None:
-            remaining: int = len(members) - 1
-            try:
-                members.difference_update(leaving)
-            except BaseException as error:
-                self._release_failed(error)
-                return value
+        remaining: int = len(members) - 1
+        try:
+            members.discard(value)
+        except BaseException as error:
+            self._release_failed(error, ())
+            return value
 
-            if len(members) == remaining:
-                return value
-
-        self._rebuild()
+        if len(members) != remaining:
+            self._release_failed(None, ())
         return value
 
     def remove(self, value: HT) -> None:
@@ -3562,7 +3498,7 @@ class UniqueList(list[HT]):
         comparison, and otherwise `item == value` decides, with the item on
         the left. The error of a comparison is passed on as it is. The item
         that matches leaves the list first and the membership after that,
-        see `_remove_at`. A value that is not in the list raises the error
+        see `_released`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
 
         A removal that the list made is kept and its result returned: no
@@ -3601,7 +3537,8 @@ class UniqueList(list[HT]):
             self._base_call('__delitem__', position, removal=True)
             return
 
-        self._remove_at(position, item, lambda: _LIST_DELITEM(self, position))
+        _LIST_DELITEM(self, position)
+        self._released([item])
 
     def clear(self) -> None:
         """
@@ -3898,8 +3835,8 @@ class UniqueList(list[HT]):
             self._assign_known(index, old_value, value)
             return
 
-        # As `_leaving`, written out because this is the path of every
-        # assignment of a new value.
+        # The old item is hashed before anything is written, so that it
+        # leaves the membership by the hash it had then.
         leaving: set[HT] | None
         try:
             leaving = {old_value}
@@ -4088,9 +4025,8 @@ class UniqueList(list[HT]):
             self._base_call('__delitem__', index, removal=True)
             return
 
-        leaving: set[HT] | None = self._leaving(removed)
         _LIST_DELITEM(self, index)
-        self._released(leaving)
+        self._released(removed)
 
 
 #: The `__setstate__` that understands the state of `UniqueList.__reduce_ex__`.
