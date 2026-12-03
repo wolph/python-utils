@@ -243,12 +243,31 @@ def _plain_text(value: str) -> str:
     return plain
 
 
-def _type_text(kind: type, descriptor: typing.Any) -> str:
-    """Returns a name of `kind` through a descriptor of `type`, as a str."""
-    return _plain_text(descriptor.__get__(kind))
+def _cut_text(value: str, room: int) -> str:
+    """
+    Returns the start of a text that a label with `room` characters left
+    can show, as a plain `str`.
+
+    One character more than the room is kept, so that `_Labeller.take`
+    still sees that the text is longer and marks the cut. Only that start
+    is copied, by `str.__getitem__`, whatever the length of the text.
+    """
+    start: str = str.__getitem__(value, slice(0, room + 1))
+    return start
 
 
-def _type_label(value: object) -> str:
+def _type_text(
+    kind: type, descriptor: typing.Any, room: int = _LABEL_LENGTH
+) -> str:
+    """
+    Returns a name of `kind` through a descriptor of `type`, as a str.
+
+    No more of the name than `room` characters is copied, see `_cut_text`.
+    """
+    return _cut_text(descriptor.__get__(kind), room)
+
+
+def _type_label(value: object, room: int = _LABEL_LENGTH) -> str:
     """
     Returns the label of a value by its type alone.
 
@@ -256,9 +275,20 @@ def _type_label(value: object) -> str:
     '<int object>'
     """
     try:
-        return f'<{_type_text(type(value), _TYPE_QUALNAME)} object>'
+        return f'<{_type_text(type(value), _TYPE_QUALNAME, room)} object>'
     except Exception:
         return '<object>'
+
+
+def _too_many_digits(kind: type, room: int = _LABEL_LENGTH) -> str:
+    """
+    Returns the label of a number with more digits than a label writes.
+
+    The wording is the one 4.2.2 gave a `Fraction` whose `repr` raised,
+    with the name of the type, see `_NUMBER_DIGITS`.
+    """
+    name: str = _type_text(kind, _TYPE_NAME, room)
+    return f'<{name} with too many digits to show>'
 
 
 #: The most bits of an int whose digits a label writes. Every int with more
@@ -267,18 +297,36 @@ def _type_label(value: object) -> str:
 #: limit when a program has turned it off. Writing the digits takes more
 #: than linear time, and a message shows 180 of them at most.
 _INT_TEXT_BITS: int = 14285
+#: The most digits of a `Decimal` that a label writes, the default limit
+#: of `sys.set_int_max_str_digits` again. A `Decimal` with more is shown as
+#: having too many digits, see `_decimal_digits`.
+_NUMBER_DIGITS: int = 4300
+#: The bytes and the decimal digits of one word of the C `decimal`. Its
+#: `Decimal.__sizeof__` adds the words it allocated for the digits.
+_DECIMAL_WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
+#: The words that the C `decimal` keeps in the object itself, which can
+#: hold fewer digits. Above it the allocation fits the digits.
+_DECIMAL_LEAST_WORDS: int = 4
 
 
-def _int_text(value: int) -> str:
-    """Returns the digits of an int, or its size when it has too many."""
-    bits: int = int.bit_length(value)
-    if bits <= _INT_TEXT_BITS:
+def _int_digits(value: int) -> str | None:
+    """Returns the digits of an int, or None when it has too many."""
+    if int.bit_length(value) <= _INT_TEXT_BITS:
         try:
             return int.__repr__(value)
         except ValueError:
             pass
 
-    return f'<int of {bits} bits>'
+    return None
+
+
+def _int_text(value: int) -> str:
+    """Returns the digits of an int, or its size when it has too many."""
+    digits: str | None = _int_digits(value)
+    if digits is None:
+        return f'<int of {int.bit_length(value)} bits>'
+
+    return digits
 
 
 #: The builtin scalar types and how each writes a value it stores, in the
@@ -302,19 +350,44 @@ _UNDONE: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar(
 _SEQUENCE_SCALARS: tuple[type, ...] = (str, bytes, bytearray)
 
 
-def _class_text(value: type) -> str:
-    """Returns `<class 'module.name'>` from the stored names of a class."""
-    qualname: str = _type_text(value, _TYPE_QUALNAME)
+def _class_text(value: type, room: int = _LABEL_LENGTH) -> str:
+    """
+    Returns `<class 'module.name'>` from the stored names of a class.
+
+    No more of either name than `room` characters is copied.
+    """
+    qualname: str = _type_text(value, _TYPE_QUALNAME, room)
     module: object = _TYPE_MODULE.__get__(value)
-    if _is_text(module) and _plain_text(module) != 'builtins':
-        qualname = f'{_plain_text(module)}.{qualname}'
+    if _is_text(module) and not str.__eq__(module, 'builtins'):
+        qualname = f'{_cut_text(module, room)}.{qualname}'
 
     return f"<class '{qualname}'>"
 
 
-def _decimal_digits(value: object, kind: type, decimal_class: type) -> str:
+def _least_decimal_digits(value: object, decimal_class: type) -> int:
+    """
+    Returns how many digits a C `Decimal` has at least, without writing it.
+
+    The C `decimal` allocates its digits in words, exactly once they need
+    more than `_DECIMAL_LEAST_WORDS`, so the size of the value counts them.
+    """
+    size: int = decimal_class.__dict__['__sizeof__'](value)
+    # `object.__sizeof__` gives the size without the allocated words.
+    words: int = (size - object.__sizeof__(value)) // _DECIMAL_WORD[0]
+    if words <= _DECIMAL_LEAST_WORDS:
+        return 0
+
+    return _DECIMAL_WORD[1] * (words - 1) + 1
+
+
+def _decimal_digits(
+    value: object, kind: type, decimal_class: type
+) -> str | None:
     """
     Returns the text of `Decimal.__str__` for a `Decimal`.
+
+    None when the value has more digits than `_NUMBER_DIGITS`, which are
+    not written: the work of writing them grows with the value.
 
     Raises:
         TypeError: When `Decimal.__str__` is written in Python and `value`
@@ -322,6 +395,9 @@ def _decimal_digits(value: object, kind: type, decimal_class: type) -> str:
     """
     write: typing.Any = decimal_class.__dict__['__str__']
     if not isinstance(write, types.FunctionType):
+        if _least_decimal_digits(value, decimal_class) > _NUMBER_DIGITS:
+            return None
+
         return _plain_text(write(value))
 
     # The Python implementation reads the context for its letter case. A
@@ -329,17 +405,33 @@ def _decimal_digits(value: object, kind: type, decimal_class: type) -> str:
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
+    # It keeps the digits as text, in a slot of the exact class.
+    stored: str = decimal_class.__dict__['_int'].__get__(value)
+    if str.__len__(stored) > _NUMBER_DIGITS:
+        return None
+
     context_class: type = typing.cast(
         type, _loaded_class('decimal', 'Context')
     )
     return _plain_text(write(value, False, context_class()))
 
 
-def _fraction_parts(value: object, fraction_class: type) -> tuple[str, str]:
-    """Returns the stored numerator and denominator of a `Fraction`."""
+def _fraction_parts(
+    value: object, fraction_class: type
+) -> tuple[str, str] | None:
+    """
+    Returns the stored numerator and denominator of a `Fraction`.
+
+    None when one of them has too many digits, see `_int_digits`.
+    """
     numerator: int = fraction_class.__dict__['_numerator'].__get__(value)
     denominator: int = fraction_class.__dict__['_denominator'].__get__(value)
-    return _int_text(numerator), _int_text(denominator)
+    top: str | None = _int_digits(numerator)
+    bottom: str | None = _int_digits(denominator)
+    if top is None or bottom is None:
+        return None
+
+    return top, bottom
 
 
 #: The `datetime` classes that are written from their fields, a subclass
@@ -384,22 +476,53 @@ def _nonzero(value: object) -> bool:
     raise TypeError('a datetime field that is not an int')
 
 
+def _number_text(value: object, kind: type, room: int) -> str | None:
+    """
+    Returns the label of a `Decimal` or a `Fraction` as its `repr` has it.
+
+    None when the value is neither. A number with more digits than a label
+    writes is shown as having too many, see `_too_many_digits`.
+    """
+    decimal_class: type | None = _loaded_class('decimal', 'Decimal')
+    if _is_subclass(kind, decimal_class):
+        digits: str | None = _decimal_digits(
+            value, kind, typing.cast(type, decimal_class)
+        )
+        if digits is None:
+            return _too_many_digits(kind, room)
+
+        return f"Decimal('{digits}')"
+
+    fraction_class: type | None = _loaded_class('fractions', 'Fraction')
+    if _is_subclass(kind, fraction_class):
+        parts: tuple[str, str] | None = _fraction_parts(
+            value, typing.cast(type, fraction_class)
+        )
+        if parts is None:
+            return _too_many_digits(kind, room)
+
+        return f'Fraction({parts[0]}, {parts[1]})'
+
+    return None
+
+
 def _numbers(values: list[object]) -> str:
     """Returns ints as `int.__repr__` writes them, separated by commas."""
     return ', '.join(_int_text(typing.cast(int, item)) for item in values)
 
 
-def _tzinfo_text(tzinfo: object) -> str:
+def _tzinfo_text(tzinfo: object, room: int) -> str:
     """
     Returns the text of an attached `tzinfo`, without asking it anything.
 
     `datetime.timezone.utc` and the other exact `datetime.timezone`
     instances are written from their stored offset and name, any other
-    `tzinfo` by its type.
+    `tzinfo` by its type. No more of a name than `room` characters is
+    copied.
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
     if type(tzinfo) is not timezone_class:
-        return _type_label(tzinfo)
+        return _type_label(tzinfo, room)
     exact: type = typing.cast(type, timezone_class)
     if tzinfo is exact.__dict__['utc']:
         return 'datetime.timezone.utc'
@@ -408,16 +531,19 @@ def _tzinfo_text(tzinfo: object) -> str:
     # out when there was none. The exact class asks no subclass.
     stored: tuple[object, ...] = exact.__dict__['__getinitargs__'](tzinfo)
     offset: object = stored[0]
-    texts: list[str] = [_type_label(offset)]
+    texts: list[str] = [_type_label(offset, room)]
     if type(offset) is _loaded_class('datetime', 'timedelta'):
-        texts[0] = typing.cast(str, _datetime_text(offset, type(offset)))
+        texts[0] = typing.cast(str, _datetime_text(offset, type(offset), room))
 
-    texts += [str.__repr__(typing.cast(str, name)) for name in stored[1:]]
+    texts += [
+        str.__repr__(_cut_text(typing.cast(str, name), room))
+        for name in stored[1:]
+    ]
     return f'datetime.timezone({", ".join(texts)})'
 
 
 def _time_fields(
-    base: type, value: object, fold_first: bool
+    base: type, value: object, fold_first: bool, room: int
 ) -> tuple[list[object], str]:
     """
     Returns the shown time fields and the keywords of a time or datetime.
@@ -441,7 +567,7 @@ def _time_fields(
     keywords: list[str] = []
     tzinfo: object = _datetime_field(base, value, 'tzinfo')
     if tzinfo is not None:
-        keywords.append(f', tzinfo={_tzinfo_text(tzinfo)}')
+        keywords.append(f', tzinfo={_tzinfo_text(tzinfo, room)}')
     if _nonzero(_datetime_field(base, value, 'fold')):
         keywords.insert(0 if fold_first else len(keywords), ', fold=1')
 
@@ -459,11 +585,12 @@ def _timedelta_arguments(base: type, value: object) -> str:
     return ', '.join(arguments) or '0'
 
 
-def _datetime_text(value: object, kind: type) -> str | None:
+def _datetime_text(value: object, kind: type, room: int) -> str | None:
     """
     Returns the text of a `datetime` value as the builtin `repr` has it.
 
     None when the value is not a `date`, `time`, `datetime` or `timedelta`.
+    No more of a name than `room` characters is copied.
 
     Raises:
         TypeError: When the fields are properties written in Python and
@@ -489,7 +616,9 @@ def _datetime_text(value: object, kind: type) -> str | None:
         raise TypeError('a datetime subclass can intercept its fields')
 
     prefix: str = (
-        f'datetime.{name}' if kind is base else _type_text(kind, _TYPE_NAME)
+        f'datetime.{name}'
+        if kind is base
+        else _type_text(kind, _TYPE_NAME, room)
     )
     if name == 'timedelta':
         return f'{prefix}({_timedelta_arguments(base, value)})'
@@ -504,7 +633,7 @@ def _datetime_text(value: object, kind: type) -> str | None:
     if name != 'date':
         time_fields: list[object]
         time_fields, keywords = _time_fields(
-            base, value, native and name == 'datetime'
+            base, value, native and name == 'datetime', room
         )
         fields += time_fields
 
@@ -525,9 +654,13 @@ class _Labeller:
         self.used: int = 0
         self.seen: set[int] = set()
 
+    def left(self) -> int:
+        """Returns the characters that are left of the budget."""
+        return max(_LABEL_LENGTH - _LABEL_RESERVE - self.used, 0)
+
     def take(self, text: str) -> str:
         """Counts a text against the budget, cut to what is left of it."""
-        left: int = max(_LABEL_LENGTH - _LABEL_RESERVE - self.used, 0)
+        left: int = self.left()
         if len(text) > left:
             text = text[:left] + _LABEL_MORE
 
@@ -541,12 +674,20 @@ class _Labeller:
             if text is not None:
                 return text
 
-            return self.take(self.scalar(value))
+            return self.take(self.scalar(value, self.left()))
         except Exception:
-            return self.take(_type_label(value))
+            return self.take(_type_label(value, self.left()))
 
-    def scalar(self, value: object) -> str:
-        """Returns the label of a value that is not a container."""
+    def scalar(self, value: object, room: int) -> str:
+        """
+        Returns the label of a value that is not a container.
+
+        `room` is what is left of the budget. No name in the label and no
+        number is written longer than that would show, see `_cut_text`,
+        apart from the digits of an int, which are written up to the
+        limit of `_INT_TEXT_BITS`, and of a `Decimal` up to
+        `_NUMBER_DIGITS`.
+        """
         kind: type = type(value)
         if value is None:
             return 'None'
@@ -564,29 +705,15 @@ class _Labeller:
                 return written
 
         if _is_subclass(kind, type):
-            return _class_text(typing.cast(type, value))
+            return _class_text(typing.cast(type, value), room)
 
-        decimal_class: type | None = _loaded_class('decimal', 'Decimal')
-        if _is_subclass(kind, decimal_class):
-            digits: str = _decimal_digits(
-                value, kind, typing.cast(type, decimal_class)
-            )
-            return f"Decimal('{digits}')"
-
-        fraction_class: type | None = _loaded_class('fractions', 'Fraction')
-        if _is_subclass(kind, fraction_class):
-            numerator: str
-            denominator: str
-            numerator, denominator = _fraction_parts(
-                value, typing.cast(type, fraction_class)
-            )
-            return f'Fraction({numerator}, {denominator})'
-
-        text: str | None = _datetime_text(value, kind)
+        text: str | None = _number_text(value, kind, room)
+        if text is None:
+            text = _datetime_text(value, kind, room)
         if text is not None:
             return text
 
-        return _type_label(value)
+        return _type_label(value, room)
 
     def prefix(
         self, value: object, kind: type, base: typing.Any, write: typing.Any
@@ -601,7 +728,7 @@ class _Labeller:
         start: object = base.__getitem__(value, _LABEL_PREFIX)
         written: str = write(start)
         if base is bytearray and kind is not bytearray:
-            name: str = _type_text(kind, _TYPE_NAME)
+            name: str = _type_text(kind, _TYPE_NAME, self.left())
             written = name + written[len('bytearray') :]
 
         return written
@@ -756,21 +883,23 @@ def _text(value: object) -> str:
         # A number is cut like a str, so that no message grows with it.
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
         if _is_subclass(kind, decimal_class):
+            digits: str | None = _decimal_digits(
+                value, kind, typing.cast(type, decimal_class)
+            )
             return _Labeller().take(
-                _decimal_digits(value, kind, typing.cast(type, decimal_class))
+                _too_many_digits(kind) if digits is None else digits
             )
 
         fraction_class: type | None = _loaded_class('fractions', 'Fraction')
         if _is_subclass(kind, fraction_class):
-            numerator: str
-            denominator: str
-            numerator, denominator = _fraction_parts(
+            parts: tuple[str, str] | None = _fraction_parts(
                 value, typing.cast(type, fraction_class)
             )
+            if parts is None:
+                return _Labeller().take(_too_many_digits(kind))
+
             return _Labeller().take(
-                numerator
-                if denominator == '1'
-                else (f'{numerator}/{denominator}')
+                parts[0] if parts[1] == '1' else f'{parts[0]}/{parts[1]}'
             )
     except Exception:
         return _Labeller().take(_type_label(value))
