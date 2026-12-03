@@ -878,42 +878,57 @@ _DETECTOR_SOURCE_FAILED: str = (
 )
 
 
+#: The flag of a class defined in Python, by a class statement or
+#: ``type()``, and of the classes of C extensions made from a spec. The
+#: built-in classes of the interpreter do not have it.
+_HEAP_TYPE: int = 1 << 9
+#: The flags of a class, read past a metaclass.
+_read_flags: typing.Any = type.__dict__['__flags__'].__get__
+
+
 def _read_task(
     awaitable: collections.abc.Awaitable[_T],
 ) -> 'asyncio.Future[_T]':
     """Make the task that reads an element, in the context of the consumer.
 
-    Before Python 3.12 `asyncio.ensure_future` makes it, as
-    `asyncio.wait_for` did on those versions: it takes every awaitable,
-    asks the task factory of the loop and gives the task a copy of the
-    context. `asyncio.wait_for` awaited the element in the task of the
-    consumer on Python 3.12 and later, so a `contextvars.ContextVar` that
-    the generator set, or reset with its token, was set for the consumer as
-    well. The task runs in that same `contextvars.Context` object, not in a
-    copy, and an awaitable that is no coroutine is awaited in a coroutine
-    for it. Outside a task there is no such context and the task gets a
-    copy of the current one. A
-    task enters its context only for each of its steps, and the consumer is
-    suspended while the task runs, waiting for it, so the two never enter
-    the context at the same time. The task is not started eagerly, because
-    its first step would then run while the consumer still has the context
-    entered. The task factory of the loop is asked, with the context.
+    An element of a class defined in Python is awaited in a coroutine for
+    the task, without asking what it is: `asyncio.iscoroutine` would hash
+    its class and ask `collections.abc.Coroutine`, which can run a
+    metaclass or a `__class__` of the caller. An element of a built-in
+    class, such as the one `__anext__` of an async generator gives, runs
+    no code of the caller there, so a coroutine of a built-in class goes
+    to the task as it is, which closes it when the task is cancelled
+    before its first step. Before Python 3.12 `asyncio.ensure_future`
+    makes the task, as `asyncio.wait_for` did on those versions: it asks
+    the task factory of the loop and gives the task a copy of the context.
+    `asyncio.wait_for` awaited the element in the task of the consumer on
+    Python 3.12 and later, so a `contextvars.ContextVar` that the generator
+    set, or reset with its token, was set for the consumer as well. The
+    task runs in that same `contextvars.Context` object there, not in a
+    copy. Outside a task there is no such context and the task gets a copy
+    of the current one. A task enters its context only for each of its
+    steps, and the consumer is suspended while the task runs, waiting for
+    it, so the two never enter the context at the same time. The task is
+    not started eagerly, because its first step would then run while the
+    consumer still has the context entered. The task factory of the loop is
+    asked, with the context.
     """
     import asyncio
 
+    built_in: bool = not _read_flags(type(awaitable)) & _HEAP_TYPE
+    coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T] = (
+        awaitable
+        if built_in and asyncio.iscoroutine(awaitable)
+        else _awaited(awaitable)
+    )
     if sys.version_info >= (3, 12):
         loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
         consumer: asyncio.Task[typing.Any] | None = asyncio.current_task()
         context: contextvars.Context | None = (
             None if consumer is None else consumer.get_context()
         )
-        coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T] = (
-            awaitable
-            if asyncio.iscoroutine(awaitable)
-            else _awaited(awaitable)
-        )
         return loop.create_task(coroutine, context=context)
-    return asyncio.ensure_future(awaitable)
+    return asyncio.ensure_future(coroutine)
 
 
 async def _awaited(awaitable: collections.abc.Awaitable[_T]) -> _T:
