@@ -12,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from _python_utils_tests.int_copies import record_int_copies
 from python_utils import formatters, import_, types
 
 #: Top-level name of the package that the ``nested_module`` fixture creates.
@@ -2335,3 +2336,37 @@ def test_import_global_package_of_a_str_subclass_with_a_lying_split(
                 '.nested', ['spam'], locals_={}, globals_=scope
             )
         assert scope['spam'] == 'spam'
+
+
+class _WideLevel(int):
+    """An int subclass for a level far beyond the limit."""
+
+
+def test_import_global_sizes_a_level_before_it_is_copied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject a huge level without a copy of it (PR4-R9-ERROR-06).
+
+    The level of an int subclass was copied with ``int.__add__`` before
+    the limit was checked, a megabyte for a level that is refused at once.
+    The limit is checked on the stored number first, through ``int``
+    itself, so no method of the subclass runs.
+    """
+    copies: list[int] = record_int_copies(monkeypatch, import_)
+    scope: dict[str, types.Any] = {'__package__': 'python_utils'}
+    with pytest.raises(ValueError, match='level must be at most 2147483647'):
+        import_.import_global(
+            'formatters',
+            level=_WideLevel(2**8_000_000),
+            locals_={},
+            globals_=scope,
+        )
+    assert copies == []
+    import_.import_global(
+        'formatters',
+        ['camel_to_underscore'],
+        locals_={},
+        globals_=scope,
+        level=_WideLevel(1),
+    )
+    assert copies == [1]
