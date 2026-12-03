@@ -164,7 +164,10 @@
     (PR4-R9-8). An `extra` that is not a mapping, or a key of it that is
     not a `str`, raises `TypeError` naming it before anything is logged
     (PR4-R9-1): `extra=[('a', 1)]` and `extra={1: 2}` gave the record the
-    extra `{'extra': [('a', 1)]}` and `{'extra': {1: 2}}` in 4.2.2.
+    extra `{'extra': [('a', 1)]}` and `{'extra': {1: 2}}` in 4.2.2. That
+    holds for a false `extra` such as `[]` too, and a mapping counts by its
+    entries, which are read once, so one whose `__bool__` is false keeps
+    its fields and an empty one is no `extra` (PR85-R9-EXTRA).
   - `l.info('x', exc_info=True)` logged no traceback in 4.2.2 and attaches
     the active exception now, through `opt(exception=...)`.
     `l.exception('x', exc_info=False)` and `l.exception('x', exc_info=None)`

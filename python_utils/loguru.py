@@ -136,28 +136,25 @@ def _bind_parameters(bind: object) -> frozenset[str]:
     return frozenset(code.co_varnames[code.co_posonlyargcount : count])
 
 
-def _bind_extra(target: loguru.Logger, extra: object) -> loguru.Logger:
-    """Return ``target`` with the keys of ``extra`` bound to its records.
+def _extra_pairs(extra: object) -> list[tuple[str, object]]:
+    """Return the entries of ``extra`` once, with keys of plain ``str``.
 
-    ``bind`` puts the values into the record before any patcher runs, so a
-    patcher of the core or of ``target`` sees every one of them and can
-    redact it. A key with the name of a parameter of ``bind`` itself
-    cannot be passed that way, and no public `loguru` API adds a value
-    before those patchers run, so such a key is rejected. A key of a
-    ``str`` subclass is bound by the text it stores (PR4-R9-4).
+    The entries decide, not the truth value of the mapping, so a mapping
+    with entries whose ``__bool__`` is false keeps them, and an empty
+    mapping has none (PR85-R9-EXTRA). A key of a ``str`` subclass is
+    copied to the text it stores (PR4-R9-4).
 
     Args:
-        target: The `loguru` logger.
-        extra: The values for the ``extra`` of the record. Any object, as
-            the caller may pass one that the annotation does not allow.
+        extra: The ``extra`` of a log call that is not ``None``. Any
+            object, as the caller may pass one that the annotation does not
+            allow.
 
     Returns:
-        A logger for this one call.
+        The pairs of ``extra`` in its order.
 
     Raises:
-        TypeError: When ``extra`` is not a mapping, when one of its keys is
-            not a ``str``, or when a key is the name of a parameter of
-            ``bind``, before anything is logged (PR4-R9-1).
+        TypeError: When ``extra`` is not a mapping or when one of its keys
+            is not a ``str``, before anything is logged (PR4-R9-1).
     """
     # The real class decides, as `isinstance` would ask for `__class__`.
     if not issubclass(type(extra), collections.abc.Mapping):
@@ -168,20 +165,49 @@ def _bind_extra(target: loguru.Logger, extra: object) -> loguru.Logger:
     mapping: collections.abc.Mapping[object, object] = typing.cast(
         collections.abc.Mapping[object, object], extra
     )
-    # A list, so no key is hashed before it is a plain `str`.
-    pairs: list[tuple[object, object]] = list(mapping.items())
+    pairs: list[tuple[str, object]] = []
+    # A list first, so no key is hashed before it is a plain `str`, and the
+    # entries are read once.
+    for key, value in list(mapping.items()):
+        if not issubclass(type(key), str):
+            raise TypeError(f'extra key {shown(key)} is not a str')
+        # The stored text, so the check of `_bind_extra` and `bind` see the
+        # same name and no `__hash__` or `__eq__` of a `str` subclass runs.
+        # A plain `str` is that text already.
+        text: typing.Any = key
+        name: str = text if type(text) is str else str.__add__(text, '')
+        pairs.append((name, value))
+
+    return pairs
+
+
+def _bind_extra(
+    target: loguru.Logger, pairs: list[tuple[str, object]]
+) -> loguru.Logger:
+    """Return ``target`` with ``pairs`` bound to its records.
+
+    ``bind`` puts the values into the record before any patcher runs, so a
+    patcher of the core or of ``target`` sees every one of them and can
+    redact it. A key with the name of a parameter of ``bind`` itself
+    cannot be passed that way, and no public `loguru` API adds a value
+    before those patchers run, so such a key is rejected.
+
+    Args:
+        target: The `loguru` logger.
+        pairs: The entries of ``extra`` from ``_extra_pairs``.
+
+    Returns:
+        A logger for this one call.
+
+    Raises:
+        TypeError: When a key is the name of a parameter of ``bind``,
+            before anything is logged.
+    """
     # One lookup, so the names are those of the method that is called.
     bind: collections.abc.Callable[..., loguru.Logger] = target.bind
     reserved: frozenset[str] = _bind_parameters(bind)
     values: dict[str, object] = {}
-    for key, value in pairs:
-        if not issubclass(type(key), str):
-            raise TypeError(f'extra key {shown(key)} is not a str')
-        # The stored text, so the check and `bind` see the same name and
-        # no `__hash__` or `__eq__` of a `str` subclass runs. A plain `str`
-        # is that text already.
-        text: typing.Any = key
-        name: str = text if type(text) is str else str.__add__(text, '')
+    for name, value in pairs:
         if name in reserved:
             raise TypeError(
                 f'extra key {shown(name)} is the name of a parameter of '
@@ -196,7 +222,7 @@ def _is_forwarded(
     msg: object,
     args: tuple[object, ...],
     exc_info: _ExcInfoType,
-    extra: collections.abc.Mapping[str, object] | None,
+    pairs: list[tuple[str, object]] | None,
 ) -> bool:
     """Return whether a log call can go to `loguru` exactly as it came.
 
@@ -213,7 +239,9 @@ def _is_forwarded(
         msg: The message of the log call.
         args: The positional arguments for the message.
         exc_info: The ``exc_info`` of the log call.
-        extra: The ``extra`` of the log call.
+        pairs: The entries of the ``extra`` of the log call from
+            ``_extra_pairs``, or ``None`` without ``extra``. An empty
+            mapping has no entries and is forwarded (PR85-R9-EXTRA).
 
     Returns:
         ``True`` when the call needs no translation.
@@ -222,7 +250,7 @@ def _is_forwarded(
     # every log call and a call costs as much as the test.
     # The type and the stored text decide, not the `__class__` that
     # `isinstance` asks for or the `__contains__` of a subclass (PR4-R9-6).
-    if exc_info is not None or extra:
+    if exc_info is not None or pairs:
         return False
 
     if not args:
@@ -310,8 +338,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
       value. A key with the name of a parameter of ``bind`` itself that a
       keyword can reach, which is ``_Logger__self``, cannot be passed that
       way and raises ``TypeError`` before anything is logged. So does an
-      ``extra`` that is not a mapping, or a key of it that is not a
-      ``str``.
+      ``extra`` that is not a mapping, also a false one such as ``[]``, or
+      a key of it that is not a ``str``. The entries of the mapping,
+      read once, decide, not its truth value, and an empty mapping counts
+      as no ``extra``.
     - ``exc_info`` is passed on as ``opt(exception=exc_info)``.
     - ``log()`` logs the five standard `logging` levels under the `loguru`
       level of the same name, so ``log(logging.INFO, ...)`` is an ``INFO``
@@ -404,7 +434,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         msg: object,
         args: tuple[object, ...],
         exc_info: _ExcInfoType,
-        extra: collections.abc.Mapping[str, object] | None,
+        pairs: list[tuple[str, object]] | None,
         keywords: dict[str, typing.Any],
     ) -> None:
         """Log one message on the `loguru` logger of the class.
@@ -442,7 +472,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             args: The positional arguments for the message.
             exc_info: The exception to attach, in any form that `logging`
                 takes. Nothing is attached for a false value.
-            extra: Values to bind to the record.
+            pairs: The entries of ``extra`` to bind to the record, from
+                ``_extra_pairs``.
             keywords: The keyword arguments from ``_log_kwargs`` for
                 `loguru`.
 
@@ -451,8 +482,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 record is emitted, or when a key of ``extra`` is the name
                 of a parameter of ``bind``.
         """
-        if extra:
-            target = _bind_extra(target, extra)
+        if pairs:
+            target = _bind_extra(target, pairs)
 
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):
@@ -490,11 +521,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
-        if _is_forwarded(msg, args, exc_info, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if _is_forwarded(msg, args, exc_info, pairs):
             target.debug(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'debug', (), msg, args, exc_info, extra, keywords
+                target, 'debug', (), msg, args, exc_info, pairs, keywords
             )
 
     @decorators.wraps_classmethod(logging.Logger.info)
@@ -513,10 +547,13 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
-        if _is_forwarded(msg, args, exc_info, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if _is_forwarded(msg, args, exc_info, pairs):
             target.info(msg, *args, **keywords)
         else:
-            cls._emit(target, 'info', (), msg, args, exc_info, extra, keywords)
+            cls._emit(target, 'info', (), msg, args, exc_info, pairs, keywords)
 
     @decorators.wraps_classmethod(logging.Logger.warning)
     @classmethod
@@ -534,11 +571,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
-        if _is_forwarded(msg, args, exc_info, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if _is_forwarded(msg, args, exc_info, pairs):
             target.warning(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'warning', (), msg, args, exc_info, extra, keywords
+                target, 'warning', (), msg, args, exc_info, pairs, keywords
             )
 
     @decorators.wraps_classmethod(logging.Logger.error)
@@ -557,11 +597,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
-        if _is_forwarded(msg, args, exc_info, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if _is_forwarded(msg, args, exc_info, pairs):
             target.error(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'error', (), msg, args, exc_info, extra, keywords
+                target, 'error', (), msg, args, exc_info, pairs, keywords
             )
 
     @decorators.wraps_classmethod(logging.Logger.critical)
@@ -580,11 +623,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
-        if _is_forwarded(msg, args, exc_info, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if _is_forwarded(msg, args, exc_info, pairs):
             target.critical(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'critical', (), msg, args, exc_info, extra, keywords
+                target, 'critical', (), msg, args, exc_info, pairs, keywords
             )
 
     @decorators.wraps_classmethod(logging.Logger.exception)
@@ -608,11 +654,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             extra,
         )
         # With its default `exc_info` this is the `exception` of `loguru`.
-        if exc_info is True and _is_forwarded(msg, args, None, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if exc_info is True and _is_forwarded(msg, args, None, pairs):
             target.exception(msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'error', (), msg, args, exc_info, extra, keywords
+                target, 'error', (), msg, args, exc_info, pairs, keywords
             )
 
     @decorators.wraps_classmethod(logging.Logger.log)
@@ -675,11 +724,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
         )
-        if _is_forwarded(msg, args, exc_info, extra):
+        pairs: list[tuple[str, object]] | None = (
+            None if extra is None else _extra_pairs(extra)
+        )
+        if _is_forwarded(msg, args, exc_info, pairs):
             target.log(name, msg, *args, **keywords)
         else:
             cls._emit(
-                target, 'log', (name,), msg, args, exc_info, extra, keywords
+                target, 'log', (name,), msg, args, exc_info, pairs, keywords
             )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
