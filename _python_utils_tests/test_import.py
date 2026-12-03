@@ -2854,6 +2854,62 @@ def test_import_global_dir_object_without_get(
     assert scope == {'eggs': 1}
 
 
+def _listing(*args: object) -> collections.abc.Callable[[], list[str]]:
+    """Return a ``__dir__`` that lists ``spam`` and ``eggs``."""
+    return lambda: ['spam', 'eggs']
+
+
+def _class_listing(
+    cls: type[typing.Any], *args: object
+) -> collections.abc.Callable[[], list[str]]:
+    """Return a ``__dir__`` that lists ``spam`` and ``eggs``."""
+    return lambda: ['spam', 'eggs']
+
+
+@pytest.mark.parametrize('modules', [None, ['spam']], ids=['all', 'named'])
+@pytest.mark.parametrize('binder', ['staticmethod', 'classmethod'])
+def test_import_global_dir_descriptor_with_a_wrapped_get(
+    monkeypatch: pytest.MonkeyPatch,
+    binder: str,
+    modules: list[str] | None,
+) -> None:
+    """Treat a ``__dir__`` whose ``__get__`` is wrapped as ``dir()`` does.
+
+    ``dir()`` calls the ``__get__`` that the type of the descriptor holds
+    as it is, with the descriptor, the object and its type, and does not
+    bind it first. A ``staticmethod`` is called that way, and a
+    ``classmethod``, which is not callable, raises ``TypeError``, as it
+    did in 4.2.2, for the names that are given as well as for the
+    discovery of all of them (PR85-R20-IMPORT-DIRECTORY-BINDING).
+    """
+    getter: object = staticmethod(_listing)
+    if binder == 'classmethod':
+        getter = classmethod(_class_listing)
+    descriptor: type = type('Descriptor', (), {'__get__': getter})
+    module_class: type = type(
+        'Listed', (ModuleType,), {'__dir__': descriptor()}
+    )
+    module: ModuleType = module_class('python_utils_wrapped_get')
+    vars(module).update(spam=1, eggs=2)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    scope: dict[str, typing.Any] = {}
+    if binder == 'classmethod':
+        with pytest.raises(TypeError, match="'classmethod' object"):
+            dir(module)
+        with pytest.raises(TypeError, match="'classmethod' object"):
+            import_.import_global(
+                module.__name__, modules, locals_={}, globals_=scope
+            )
+        assert scope == {}
+        return
+
+    assert dir(module) == ['eggs', 'spam']
+    import_.import_global(module.__name__, modules, locals_={}, globals_=scope)
+    assert scope == (
+        {'spam': 1, 'eggs': 2} if modules is None else {'spam': 1}
+    )
+
+
 class _IncomparableParent(str):
     """A spec parent whose comparisons raise."""
 
