@@ -9,6 +9,7 @@ import copy
 import dataclasses
 import datetime
 import decimal
+import enum
 import fractions
 import functools
 import gc
@@ -10368,6 +10369,45 @@ def test_reduction_of_a_base_after_the_class_is_kept(
 
     assert type(restored) is type(original)
     assert restored == expected
+
+
+class Position(enum.IntEnum):
+    """Named positions, one of which a deque base maps by identity."""
+
+    FIRST = 5
+
+
+class PositionDeque(collections.deque[typing.Any]):
+    """A deque base that maps ``Position.FIRST`` to the first item."""
+
+    def __getitem__(self, index: typing.Any) -> typing.Any:
+        """Look ``Position.FIRST`` up as 0 and anything else as given."""
+        lookup: typing.Any = vars(collections.deque)['__getitem__']
+        if index is Position.FIRST:
+            return lookup(self, 0)
+        return lookup(self, index)
+
+
+class PositionSliceableDeque(
+    containers.SliceableDeque[typing.Any], PositionDeque
+):
+    """A SliceableDeque with a deque base that reads its own indexes."""
+
+
+def test_sliceable_deque_hands_a_base_the_index_as_given() -> None:
+    """Hand a deque base ``__getitem__`` the index object itself."""
+    # `operator.index` turned `Position.FIRST` into 5 before the base got
+    # it, which raised `IndexError` where 4.2.2 returned the first item
+    # (CONT-R14-03, R13-G). A slice is still taken by the class.
+    values: PositionSliceableDeque = PositionSliceableDeque([10, 20])
+    first: object = values[Position.FIRST]
+    last: object = values[-1]
+    part: containers.SliceableDeque[typing.Any] = values[0:1]
+
+    assert first == 10
+    assert last == 20
+    assert type(part) is PositionSliceableDeque
+    assert list(part) == [10]
 
 
 def init_clearing_then_appending(self: list[typing.Any]) -> None:

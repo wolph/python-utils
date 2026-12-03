@@ -4578,6 +4578,11 @@ _LIST_REDUCE_EX: collections.abc.Callable[..., typing.Any] = vars(UniqueList)[
 
 # Type hinting `collections.deque` does not work consistently between Python
 # runtime, mypy and pyright currently so we have to ignore the errors
+#: The methods of a `SliceableDeque` that a deque base after it can take
+#: over, see `SliceableDeque.__init_subclass__`.
+_COOPERATIVE_DEQUE_METHODS: frozenset[str] = frozenset(('__getitem__',))
+
+
 class SliceableDeque(typing.Generic[T], collections.deque[T]):
     """
     A deque that supports slicing and enhanced equality checks.
@@ -4602,8 +4607,14 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
     storage with the methods of `collections.deque` itself, whatever a
     deque base after this class defines, and count positions in the items
     the deque stores, whatever a `__len__` of a subclass reports, see
-    `__init_subclass__`.
+    `__init_subclass__`. A deque base after this class with a
+    `__getitem__` of its own gets an index other than a slice as the
+    caller gave it.
     """
+
+    #: The methods that a deque base after this class provides, see
+    #: `__init_subclass__`.
+    _cooperative: typing.ClassVar[frozenset[str]] = frozenset()
 
     @typing.overload
     def __getitem__(self, index: typing.SupportsIndex) -> T:
@@ -4646,6 +4657,17 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             >>> d[1:4]
             SliceableDeque([6, 7, 8], maxlen=5)
         """
+        kind: type[SliceableDeque[T]] = type(self)
+        if (
+            kind is not SliceableDeque
+            and type(index) is not slice
+            and '__getitem__' in kind._cooperative
+        ):
+            # A deque base after this class looks the item up with the
+            # index as the caller gave it, as in 4.2.2, and its errors are
+            # its own, as they are for a slice.
+            return super().__getitem__(index)
+
         position: int
         if type(index) is int:
             # Its own index, and reading it runs no code.
@@ -4662,14 +4684,6 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             # `__index__` of the index raises is not about the size of the
             # result and is passed on as it is.
             position = operator.index(index)
-
-        if type(self) is not SliceableDeque and (
-            _defining_class(type(self), '__getitem__', SliceableDeque)
-            is not collections.deque
-        ):
-            # A base after this class looks the item up, and its errors
-            # are its own, as they are for a slice.
-            return super().__getitem__(position)
 
         try:
             found: T = _DEQUE_GETITEM(self, position)
@@ -4877,6 +4891,9 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             **kwargs (typing.Any): Passed on to the next class.
         """
         super().__init_subclass__(**kwargs)
+        cls._cooperative = _base_methods(
+            cls, SliceableDeque, _COOPERATIVE_DEQUE_METHODS
+        )
         if not _needs_guarded_writes(cls):
             return
 
