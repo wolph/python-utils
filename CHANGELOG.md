@@ -133,7 +133,10 @@
     type of the message decides and a string is looked at by its stored
     text, so an object that only claims `str` as its `__class__` is such a
     message object, and the `__contains__` of a `str` subclass does not
-    run. What
+    run. The `%` or `str.format` of a `str` subclass formats that stored
+    text as well, never its `__str__`, so a subclass that stores
+    `'value: %s'` and whose `__str__` gives `'{} {}'` logs `'value: 1'`
+    for one argument (PR85-R10-LOGGER-02). What
     the log method formats itself is converted with `str()` once, and
     formatted, only when `loguru` emits the record: with
     every sink at `INFO`, `l.debug('%s', value)` does not call
