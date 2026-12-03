@@ -6958,6 +6958,84 @@ def test_unique_list_interrupted_removal_rebuilds_the_membership() -> None:
     assert list(values) == [first, second]
 
 
+class HaltingHash:
+    """A value whose hash interrupts while it is armed."""
+
+    def __init__(self, number: int) -> None:
+        """Store the hash and start unarmed."""
+        self.number: int = number
+        self.armed: bool = False
+
+    def __hash__(self) -> int:
+        """Interrupt while armed, else return the stored hash."""
+        if self.armed:
+            raise Halt
+
+        return self.number
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity."""
+        return self is other
+
+
+def remove_the_value(
+    values: containers.UniqueList[HaltingHash], value: HaltingHash
+) -> None:
+    """Remove the value by itself."""
+    values.remove(value)
+
+
+def pop_the_value(
+    values: containers.UniqueList[HaltingHash], value: HaltingHash
+) -> None:
+    """Pop the value by its index."""
+    values.pop(1)
+
+
+def delete_the_value(
+    values: containers.UniqueList[HaltingHash], value: HaltingHash
+) -> None:
+    """Delete the value by its index."""
+    del values[1]
+
+
+@pytest.mark.parametrize(
+    'removal',
+    [remove_the_value, pop_the_value, delete_the_value],
+    ids=['remove', 'pop', 'del'],
+)
+def test_unique_list_removal_interrupted_by_a_hash_follows_4_2_2(
+    removal: collections.abc.Callable[
+        [containers.UniqueList[HaltingHash], HaltingHash], None
+    ],
+) -> None:
+    """Remove the item before its hash interrupts, as 4.2.2 does."""
+    # `list.remove`, `list.pop` and `del` of 4.2.2 wrote the list before
+    # the removed item was hashed, so an interruption from its `__hash__`
+    # came after the write and the item stayed removed (e242d1b). `remove`
+    # asked the membership first, which hashed the value before the write
+    # and left it stored. It searches the list without the membership now,
+    # so all three remove the item first.
+    first: HaltingHash = HaltingHash(1)
+    second: HaltingHash = HaltingHash(2)
+    third: HaltingHash = HaltingHash(3)
+    values: containers.UniqueList[HaltingHash] = containers.UniqueList(
+        first, second, third
+    )
+    second.armed = True
+    try:
+        with pytest.raises(Halt):
+            removal(values, second)
+    finally:
+        second.armed = False
+
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(first),
+        id(third),
+    ]
+    assert member_ids(values) == sorted((id(first), id(third)))
+
+
 class RefusingOnce:
     """A value whose first comparison raises `ValueError`."""
 
