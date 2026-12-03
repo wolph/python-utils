@@ -3596,7 +3596,9 @@ async def test_aio_generator_timeout_detector_decorator_bounded_cancel(
         reading: asyncio.Task[object] = asyncio.ensure_future(
             detector.__anext__()
         )
-        await source.holding.wait()
+        # Bounded: a consumer that fails before the source holds fails
+        # the test within a second instead of hanging (TIME-FINAL-09).
+        await tasks.wait_until_started(source.holding, reading)
         reading.cancel()
         if sys.version_info >= (3, 12):
             await _detector_waits_for_the_source(reading, source, reported)
