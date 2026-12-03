@@ -505,10 +505,14 @@ def _decimal_digits(value: typing.Any) -> int:
 def _least_length(value: typing.Any) -> int:
     """Return at most the length of the text of a value, without writing it.
 
-    A string, an int, a ``Decimal`` and a ``Fraction`` are measured by
-    their built-in type, so the ``__len__`` of a subclass is not asked.
-    Every other value counts as zero, which only means that it is written
-    before it is measured.
+    A string, a bytes, a bytearray, an int, a ``Decimal`` and a
+    ``Fraction`` are measured by their built-in type, so the ``__len__`` of
+    a subclass is not asked. A date, time, datetime or timedelta counts the
+    name of its subclass and of its zone, and a value shown by its type the
+    qualified name of the type. A bool, a float and a complex number count
+    as zero, because their text is always short, and so does a value whose
+    measurement fails, which only means that it is written before it is
+    measured.
     """
     try:
         return _measure(value)
@@ -636,12 +640,16 @@ def describe(value: typing.Any) -> str:
     ``complex``, ``str``, ``bytes`` and ``bytearray`` that way, an int too
     long to write as ``<int of 14000 bits>``, a ``Decimal`` as
     ``Decimal('1.5')``, a ``Fraction`` as ``Fraction(1, 2)`` from the
-    numerator and denominator it stores. A date, time, datetime or
-    timedelta is written as its ``repr`` would, from its stored fields, with
-    its ``tzinfo`` written without asking it anything. A list, a tuple or a
-    dict is written item by item, within a budget. Every other value is
-    shown by its type, as ``<Name object>``, and so is a value whose own
-    recipe fails.
+    numerator and denominator it stores, or as ``<Fraction with too many
+    digits to show>`` when a part is too long to write. A date, time,
+    datetime or timedelta is written as its ``repr`` would, from its stored
+    fields, with its ``tzinfo`` written without asking it anything and a
+    ``timezone`` written as it was made. A list, a tuple or a dict is
+    written item by item, within a budget. Each item is measured before it
+    is written, and the items from the first one that does not fit are
+    left out unwritten, as ``[1, ...]``.
+    Every other value is shown by its type, as ``<Name object>``, and so is
+    a value whose own recipe fails.
 
     Args:
         value: The value an error message is about.
