@@ -2050,3 +2050,51 @@ def test_import_global_lists_names_by_the_dir_of_a_module(
     scope: dict[str, types.Any] = {}
     import_.import_global(module_name, names, locals_={}, globals_=scope)
     assert scope == {'eggs': 2}
+
+
+class _MappingScope(collections.abc.MutableMapping[str, object]):
+    """A global scope that is a mapping but no ``dict``."""
+
+    def __init__(self, **values: object) -> None:
+        self.data: dict[str, object] = dict(values)
+
+    def __getitem__(self, key: str) -> object:
+        return self.data[key]
+
+    def __setitem__(self, key: str, value: object) -> None:
+        self.data[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self.data[key]
+
+    def __iter__(self) -> typing.Iterator[str]:
+        return iter(self.data)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+
+@pytest.mark.parametrize(
+    ('name', 'level', 'values'),
+    [
+        ('.import_', -1, {'__package__': 'python_utils'}),
+        ('.import_', -1, {'__name__': 'python_utils.spam'}),
+        ('.import_', -1, {}),
+        ('os', 1, {'__package__': 'python_utils'}),
+    ],
+    ids=['package', 'name', 'empty', 'level'],
+)
+def test_import_global_relative_needs_a_dict_scope(
+    name: str, level: int, values: dict[str, object]
+) -> None:
+    """Reject a relative import from a scope that is no dict (PR4-R9-10).
+
+    ``__import__`` raises ``TypeError: globals must be a dict`` for a
+    relative import, as 4.2.2 did. The branch read the scope as a mapping
+    and imported from a copy of it, so the import succeeded.
+    """
+    scope: typing.Any = _MappingScope(**values)
+    with pytest.raises(TypeError) as caught:
+        import_.import_global(name, locals_={}, globals_=scope, level=level)
+    assert str(caught.value) == 'globals must be a dict'
+    assert scope.data == values

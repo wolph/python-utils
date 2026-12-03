@@ -331,7 +331,7 @@ def _check_level_limit(level: int) -> None:
         )
 
 
-def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
+def _check_level(level: int, globals_: object) -> None:
     """Reject a ``level`` that ``__import__`` answers with an unrelated error.
 
     Args:
@@ -342,16 +342,30 @@ def _check_level(level: int, globals_: dict[str, typing.Any]) -> None:
     Raises:
         ValueError: When ``level`` does not fit a C int, for which Python
             raises ``OverflowError``.
+        TypeError: When ``level`` asks for a relative import and
+            ``globals_`` is no ``dict``, with the message of ``__import__``
+            (PR4-R9-10).
         ImportError: When ``level`` asks for a relative import and
             ``globals_`` names no package, spec or module to start from, for
             which Python raises ``KeyError``.
     """
     _check_level_limit(level)
+    # `__import__` takes the scope of a relative import only as a dict,
+    # and its type decides, as for the other values (PR4-R9-10).
+    if level <= 0:
+        return
+    if not issubclass(type(globals_), dict):
+        raise TypeError('globals must be a dict')
+
+    # A string, because subscripting `dict` at run time imports a helper on
+    # PyPy, which an import hook would see as a call.
+    scope: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', globals_
+    )
     if (
-        level > 0
-        and globals_.get('__package__') is None
-        and globals_.get('__spec__') is None
-        and '__name__' not in globals_
+        scope.get('__package__') is None
+        and scope.get('__spec__') is None
+        and '__name__' not in scope
     ):
         raise ImportError(
             'attempted relative import with no known parent package'
