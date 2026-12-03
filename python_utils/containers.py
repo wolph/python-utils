@@ -298,14 +298,24 @@ def _class_entry(klass: type, name: str) -> object:
 
 def _reads_stored(entry: object) -> bool:
     """
-    Tells whether a namespace entry is a getter of C or a slot.
+    Tells whether a namespace entry reads a stored field without code.
 
-    Both read the stored field without running code of Python. The type is
-    compared by identity, so nothing of the entry is asked.
+    A slot reads the object it stores and nothing else. A getter of C runs
+    whatever its type does, as the getter `__isabstractmethod__` of
+    `property` asks the getter function of the value for an attribute
+    (CONT-R21-LABEL-PROVENANCE), so a getter counts only when the class it
+    belongs to is a class of the C module `_datetime`, told by identity.
+    The types are compared by identity, so nothing of the entry is asked
+    but the class of a getter, which its exact type stores.
     """
-    return (
-        type(entry) is types.GetSetDescriptorType
-        or type(entry) is types.MemberDescriptorType
+    if type(entry) is types.MemberDescriptorType:
+        return True
+    if type(entry) is not types.GetSetDescriptorType:
+        return False
+
+    owner: object = typing.cast(typing.Any, entry).__objclass__
+    return any(
+        owner is _loaded_class('_datetime', name) for name in _DATETIME_CLASSES
     )
 
 

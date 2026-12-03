@@ -9344,8 +9344,10 @@ def test_label_with_a_foreign_getter_in_a_class_of_the_module(
     """Label a value by its type when its field is a getter of another type."""
     # The type of a descriptor is no proof that it reads a field of the
     # value: `int.real` is a getter of C as well. It refuses a value that
-    # is no `int`, so the read fails closed and the value is labelled by
-    # its type (CONT-R20-LABEL-CLASS-TRUST).
+    # is no `int`, so the read failed closed and the value was labelled by
+    # its type (CONT-R20-LABEL-CLASS-TRUST). It is not read at all now,
+    # because it belongs to no class of `_datetime`
+    # (CONT-R21-LABEL-PROVENANCE).
     real: object = vars(int)['real']
     day: typing.Any = type(
         'date', (), {'year': real, 'month': real, 'day': real}
@@ -9360,6 +9362,38 @@ def test_label_with_a_foreign_getter_in_a_class_of_the_module(
     )
     with pytest.raises(ValueError, match='Duplicate value: <date object>'):
         values.append(value)
+
+
+class AbstractRecorder:
+    """A getter function whose ``__isabstractmethod__`` records the read."""
+
+    @property
+    def __isabstractmethod__(self) -> bool:
+        """Record that the attribute was asked, and answer False."""
+        LOADED_CLASS_CALLS.append('__isabstractmethod__')
+        return False
+
+
+def test_label_with_a_foreign_getter_that_accepts_the_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label a value by its type when a foreign getter would run code."""
+    # The getter `__isabstractmethod__` of `property` accepts a value of a
+    # `property` subclass and asks its getter function for an attribute,
+    # which runs code of the program. Any getter of C was taken to read a
+    # stored field (CONT-R21-LABEL-PROVENANCE). Only a getter of a class of
+    # the C module `_datetime` counts now.
+    getter: object = vars(property)['__isabstractmethod__']
+    day: typing.Any = type(
+        'date', (property,), {'year': getter, 'month': getter, 'day': getter}
+    )
+    monkeypatch.setattr(datetime, 'date', day)
+    value: object = day(AbstractRecorder())
+    LOADED_CLASS_CALLS.clear()
+
+    written: str = label(value)
+    assert written == '<date object>'
+    assert LOADED_CLASS_CALLS == []
 
 
 def test_label_reads_a_class_of_the_module_again_after_a_change(

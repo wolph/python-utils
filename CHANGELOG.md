@@ -840,15 +840,17 @@
   `Duplicate value: 2000-01-02`. A program can put any class in place of
   `datetime.date`, `datetime.timezone` or `decimal.Decimal`, under any name, so
   no class of those modules is trusted for what it is called. A field is read
-  only through a getter of C or a slot of the class of the module, and a method
-  is called only on the `Decimal` of `_decimal` and the `timezone` of
-  `_datetime`, told by identity. Anything else, such as a `date` with a `year`
-  property, a `Decimal` with the `__str__` of `object` or a `timezone` with a
-  `__getinitargs__` of its own, is written by its type, as `<Day object>`, and
-  its property or method is not run. The namespace of such a class is asked only
-  when all its keys are exact `str`, and the module only through its namespace,
-  compared key by key. The values of `datetime` and `timezone` written in
-  Python, of PyPy, are written from the slots that their properties read.
+  only through a slot of the class of the module, or a getter of C that belongs
+  to a class of `_datetime`, told by identity, as a getter of another type, such
+  as `__isabstractmethod__` of `property`, can run code, and a method is called
+  only on the `Decimal` of `_decimal` and the `timezone` of `_datetime`, told by
+  identity. Anything else, such as a `date` with a `year` property, a `Decimal`
+  with the `__str__` of `object` or a `timezone` with a `__getinitargs__` of its
+  own, is written by its type, as `<Day object>`, and its property or method is
+  not run. The namespace of such a class is asked only when all its keys are
+  exact `str`, and the module only through its namespace, compared key by key.
+  The values of `datetime` and `timezone` written in Python, of PyPy, are
+  written from the slots that their properties read.
 
 ### Special values in logger, terminal, import and exceptions
 
