@@ -9325,6 +9325,30 @@ def test_label_with_an_unrelated_class_in_the_module_runs_no_hook(
     assert LOADED_CLASS_CALLS == []
 
 
+def test_label_with_a_foreign_getter_in_a_class_of_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label a value by its type when its field is a getter of another type."""
+    # The type of a descriptor is no proof that it reads a field of the
+    # value: `int.real` is a getter of C as well. It refuses a value that
+    # is no `int`, so the read fails closed and the value is labelled by
+    # its type (CONT-R20-LABEL-CLASS-TRUST).
+    real: object = vars(int)['real']
+    day: typing.Any = type(
+        'date', (), {'year': real, 'month': real, 'day': real}
+    )
+    monkeypatch.setattr(datetime, 'date', day)
+    value: object = day()
+
+    written: str = label(value)
+    assert written == '<date object>'
+    values: containers.UniqueList[object] = containers.UniqueList(
+        value, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match='Duplicate value: <date object>'):
+        values.append(value)
+
+
 def test_label_reads_a_class_of_the_module_again_after_a_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
