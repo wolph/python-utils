@@ -994,7 +994,9 @@ async def aio_generator_timeout_detector(
     timeout, and nan raises `ValueError` when the first element is
     requested. A negative timeout fires at once. An int that is too large
     for a float, such as `10**400`, is read as infinity, and an infinite
-    timeout never fires.
+    timeout never fires. A `timeout` shorter than one turn of the event
+    loop races with an element that arrives in the same turn, as it did in
+    4.2.2, so which of the two comes first depends on the loop.
 
     Without a `timeout`, and with an infinite one, the generator is awaited
     in the task of the consumer. A `contextvars.ContextVar` that the
