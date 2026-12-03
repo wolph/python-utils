@@ -84,6 +84,9 @@ _T2 = typing.TypeVar('_T2')
 #: Marks a key that a ``LazyCastedDict`` did not find, or that its key cast
 #: rejected.
 _MISSING: typing.Final[object] = object()
+#: The `__contains__` of `dict` itself, for a `LazyCastedDict` without a
+#: subclass.
+_DICT_CONTAINS: typing.Any = vars(dict)['__contains__']
 
 
 class _Default:
@@ -2464,6 +2467,18 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             bool: True if the cast key is in the dictionary. False as well
                 for a key that the key cast rejects.
         """
+        kind: type = type(key)
+        if (
+            (kind is int or kind is str)
+            and kind is self._key_cast
+            and type(self) is LazyCastedDict
+        ):
+            # `int` and `str` return an equal key of the same hash for a
+            # key of their own exact type, so the cast is not called, and
+            # `super()` would reach the method of `dict` itself.
+            found: bool = _DICT_CONTAINS(self, key)
+            return found
+
         lookup: typing.Any = self._cast_lookup_key(key)
         return lookup is not _MISSING and super().__contains__(lookup)
 

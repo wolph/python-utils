@@ -9757,3 +9757,61 @@ def test_unique_list_remove_finds_a_value_the_membership_misses(
 
     assert list(values) == [1, 3]
     assert_membership_follows(values)
+
+
+#: The keys that ``RecordingContains`` was asked for.
+CONTAINS_CALLS: list[object] = []
+
+
+def contains_recording(
+    self: dict[typing.Any, typing.Any], key: object
+) -> bool:
+    """Record the key and look it up in the dict itself."""
+    CONTAINS_CALLS.append(key)
+    base: type[dict[typing.Any, typing.Any]] = dict
+    return base.__contains__(self, key)
+
+
+#: A dict base that records the keys of ``in``.
+RecordingContains: type[dict[typing.Any, typing.Any]] = type(
+    'RecordingContains', (dict,), {'__contains__': contains_recording}
+)
+
+
+def test_lazy_casted_dict_in_reaches_a_dict_base_with_the_cast_key() -> None:
+    """Ask a dict base after the class with the cast key, as 4.2.2 did."""
+    # A `LazyCastedDict` itself looks the key up in `dict` directly, and
+    # an `int` key with an `int` cast is not cast again (host perf
+    # ruling, round 11). A subclass still reaches its dict base.
+    recording: type[containers.LazyCastedDict[typing.Any, int]] = type(
+        'RecordingLazy', (containers.LazyCastedDict, RecordingContains), {}
+    )
+    values: containers.LazyCastedDict[typing.Any, int] = recording(int, int)
+    values['1'] = 2
+    CONTAINS_CALLS.clear()
+    found: list[bool] = ['1' in values, 5 in values, True in values]
+    calls: list[object] = CONTAINS_CALLS
+
+    assert found == [True, False, True]
+    assert calls == [1, 5, 1]
+    assert [type(call) for call in calls] == [int, int, int]
+
+
+def test_lazy_casted_dict_in_casts_a_key_of_another_type() -> None:
+    """Cast a key that is not of the exact type of the cast."""
+    values: containers.LazyCastedDict[typing.Any, int] = (
+        containers.LazyCastedDict(int, int)
+    )
+    values['7'] = 1
+
+    assert 7 in values
+    assert '7' in values
+    assert True not in values
+    assert 'x' not in values
+    texts: containers.LazyCastedDict[typing.Any, int] = (
+        containers.LazyCastedDict(str, int)
+    )
+    texts[5] = 1
+
+    assert '5' in texts
+    assert 5 in texts
