@@ -171,14 +171,15 @@ hashed or the list holds a duplicate, the list and the `set` of before the write
 are put back and the error is raised. `extend`, `+=` and the values of
 `__init__` are one write through such a base: when the `set` cannot follow the
 write of one value, the list and the `set` of before the first value are put
-back. A removal through such a base, `pop`, `remove`, `del` and `clear`, keeps
-what the base did and returns its result, as without a base: the `set` follows
-what left and entered by identity, and when that raises, it is built from the
-items the list keeps, or stays as it was when that fails too. Items that the
-`__new__` of such a base stores are members of a new list from the start. `copy`
-and `pickle` give the copy the items of the original in their order, in place of
-what that `__new__` stores, and so they do for a subclass whose own `__new__`
-stores items.
+back, also when that write is part of an `extend` that the base runs from its
+own `append`. A removal through such a base, `pop`, `remove`, `del` and `clear`,
+keeps what the base did and returns its result, as without a base: the `set`
+follows what left and entered by identity, and when that raises, it is built
+from the items the list keeps, or stays as it was when that fails too. Items
+that the `__new__` of such a base stores are members of a new list from the
+start. `copy` and `pickle` give the copy the items of the original in their
+order, in place of what that `__new__` stores, and so they do for a subclass
+whose own `__new__` stores items.
 
 ## `SliceableDeque` — a deque you can slice
 
