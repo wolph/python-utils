@@ -141,7 +141,7 @@ def _reached(value: typing.Any, descending: bool, stop: typing.Any) -> bool:
         descending: Whether the count goes down, from ``_descending``.
         stop: The bound as ``_count`` read it once, or None.
     """
-    if type(value) not in _special.PLAIN_TYPES:
+    if not _special.is_plain(value):
         value = _special.plain_number(value)
     return _beyond(value, descending, stop)
 
@@ -280,7 +280,9 @@ def _float_count(
     # compared with it as a `Fraction` instead, and so is a subclass of
     # `Fraction`, whose own arithmetic is not asked.
     by_fraction: bool = not (
-        exact_stop is None or type(exact_stop) in (fractions.Fraction, float)
+        exact_stop is None
+        or type(exact_stop) is fractions.Fraction
+        or type(exact_stop) is float
     )
     bound: typing.Any = (
         exact_stop
@@ -573,7 +575,7 @@ def _has_builtin_arithmetic(value: object) -> bool:
     that defines its own, and a number of any other class, can rely on its
     own ``__add__`` in a way that the formula does not respect.
     """
-    if type(value) in _BUILTIN_NUMBERS:
+    if _special.is_one_of(value, _BUILTIN_NUMBERS):
         return True
     # A float converts exactly whatever arithmetic its class defines, so a
     # float subclass such as `numpy.float64` keeps the exact float count,

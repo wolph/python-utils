@@ -2424,3 +2424,15 @@ async def test_acount_judges_numbers_by_their_type(
     """Refuse a value of another type without asking its ``__class__``."""
     with pytest.raises(TypeError):
         await aio.acount(**arguments).__anext__()
+
+
+@pytest.mark.asyncio
+async def test_acount_compares_classes_by_identity() -> None:
+    """Never ask the metaclass of an argument to compare or hash a class."""
+    whole: types.Any = pretend.compared(int)
+    real: types.Any = pretend.compared(float)
+
+    assert [i async for i in aio.acount(whole(0), 1, stop=3)] == [0, 1, 2]
+    assert [i async for i in aio.acount(0, whole(1), stop=3)] == [0, 1, 2]
+    assert [i async for i in aio.acount(real(0.5), 1, stop=2)] == [0.5, 1.5]
+    assert [i async for i in aio.acount(0, real(1.0), stop=2)] == [0, 1.0]

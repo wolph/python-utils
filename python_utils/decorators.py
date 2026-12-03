@@ -230,7 +230,7 @@ def sample(
     # every call compare that number: the ordering of the rate itself is
     # never asked.
     rate: typing.Any
-    if type(sample_rate) in (float, int):
+    if type(sample_rate) is float or type(sample_rate) is int:
         # A plain number is its own snapshot, and nan fails the range check
         # by itself.
         rate = sample_rate

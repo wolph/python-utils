@@ -299,7 +299,7 @@ def _class_name(value: object) -> str:
     """
     datetime: typing.Any = sys.modules['datetime']
     cls: type = type(value)
-    if _is_one_of(value, _date_classes(datetime)):
+    if is_one_of(value, _date_classes(datetime)):
         return f'datetime.{_copy(_read_qualname(cls))}'
     return _copy(_read_qualname(cls))
 
@@ -344,7 +344,7 @@ def _date_text(value: typing.Any) -> str | None:
         value, (datetime.date, datetime.time, datetime.timedelta)
     ):
         return None
-    exact: bool = _is_one_of(value, _date_classes(datetime))
+    exact: bool = is_one_of(value, _date_classes(datetime))
     if not exact and not _native(datetime.date.__dict__['year']):
         return type_label(value)
     if _is(value, datetime.timedelta):
@@ -561,7 +561,7 @@ def _date_length(value: typing.Any, datetime: typing.Any) -> int:
     That is the name of a subclass and the name of the zone, measured
     before either is written, as ``_date_text`` reads them.
     """
-    if _is_one_of(value, _date_classes(datetime)):
+    if is_one_of(value, _date_classes(datetime)):
         length: int = 0
     else:
         length = _qualname_length(value)
@@ -602,10 +602,15 @@ def _date_classes(datetime: typing.Any) -> tuple[type, ...]:
     )
 
 
-def _is_one_of(value: object, classes: tuple[type, ...]) -> bool:
+def is_one_of(value: object, classes: tuple[type, ...]) -> bool:
     """Tell whether the type of a value is one of ``classes``, by identity.
 
-    ``in`` compares with ``==``, which the metaclass of the type can define.
+    ``type(value) in classes`` compares the classes with ``==``, which the
+    metaclass of the type of a caller's value can define, and ``in`` a set
+    asks its ``hash`` as well. A check by identity asks neither.
+
+    >>> is_one_of(True, (int, float)), is_one_of(1.5, (int, float))
+    (False, True)
     """
     cls: type = type(value)
     return any(cls is known for known in classes)
@@ -781,10 +786,19 @@ def snapshot(value: typing.Any) -> typing.Any:
     return float(value)
 
 
-#: The built-in number types whose values are plain as they are.
-PLAIN_TYPES: frozenset[type] = frozenset(
-    {int, float, complex, decimal.Decimal}
-)
+def is_plain(value: object) -> bool:
+    """Tell whether a value is of a built-in number type, not a subclass.
+
+    Such a value is plain as it is. The type is compared by identity, so
+    the metaclass of a caller's type is asked nothing.
+
+    >>> is_plain(1), is_plain(True), is_plain(decimal.Decimal(1))
+    (True, False, True)
+    """
+    cls: type = type(value)
+    return (
+        cls is int or cls is float or cls is complex or cls is decimal.Decimal
+    )
 
 
 def plain_number(value: typing.Any) -> typing.Any:
@@ -804,7 +818,7 @@ def plain_number(value: typing.Any) -> typing.Any:
     >>> plain_number('text')
     'text'
     """
-    if type(value) in PLAIN_TYPES:
+    if is_plain(value):
         return value
     if _is(value, (int, float, complex, decimal.Decimal)):
         return snapshot(value)

@@ -192,7 +192,7 @@ def _multiplier_to_float(interval_multiplier: typing.Any) -> float:
         ValueError: If the multiplier is nan, negative or infinite.
     """
     multiplier: float
-    if type(interval_multiplier) in (int, float):
+    if type(interval_multiplier) is int or type(interval_multiplier) is float:
         # A plain number is its own snapshot. Its float fails the range
         # check below when it is nan or negative, or an int beyond the
         # float range.

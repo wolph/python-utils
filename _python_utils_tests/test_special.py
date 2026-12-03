@@ -10,6 +10,7 @@ import typing
 
 import pytest
 
+from _python_utils_tests import pretend
 from python_utils import _special, types
 
 #: The pure Python ``datetime`` and ``decimal`` of PyPy read the instance,
@@ -907,3 +908,13 @@ def test_describe_class_reads_its_names_without_their_hooks() -> None:
     assert text == "<class 'eggs.Spam'>"
     assert type(text) is str
     assert _Hooked.calls == []
+
+
+def test_plain_number_compares_classes_by_identity() -> None:
+    """Never ask the metaclass of a value to compare or hash its class."""
+    value: object = pretend.compared(int)(2)
+
+    number: object = _special.plain_number(value)
+
+    assert number == 2
+    assert type(number) is int

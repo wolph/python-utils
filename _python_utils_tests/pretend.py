@@ -70,3 +70,30 @@ def asked_outside(info: typing.Any, package: str) -> bool:
     """
     path: str = str(info.traceback[-2].path)
     return f'/{package}/' not in path
+
+
+def _compare(cls: type, other: object) -> bool:
+    """Raise instead of comparing a class."""
+    raise ClassAskedError('__eq__ of the class')
+
+
+def _hash(cls: type) -> int:
+    """Raise instead of hashing a class."""
+    raise ClassAskedError('__hash__ of the class')
+
+
+def compared(base: type) -> type:
+    """Return a subclass of ``base`` whose class cannot be compared.
+
+    ``type(value) in (int, float)`` compares the classes with ``==``, which
+    asks the metaclass of the class of ``value`` first, and ``in`` a set
+    asks its ``hash``. A check by identity asks neither. The metaclass
+    derives from the one of ``base``, as ``Fraction`` has ``ABCMeta``.
+    """
+    meta: type = type(
+        f'Comparing{type(base).__name__}',
+        (type(base),),
+        {'__eq__': _compare, '__hash__': _hash},
+    )
+    cls: type = meta(f'Compared{base.__name__}', (base,), {})
+    return cls
