@@ -2214,11 +2214,13 @@ def _refusing_scope(error: BaseException) -> dict[str, object]:
 def test_import_global_passes_on_a_failing_write(
     monkeypatch: pytest.MonkeyPatch, name: str, error: BaseException
 ) -> None:
-    """Propagate the error of the scope, as 4.2.2 did (PR85-R9-IMPORT-WRITE).
+    """Propagate the error of the scope (PR85-R9-IMPORT-WRITE).
 
     The lookup of a name and its write to the scope shared one ``try``, so
     an ``AttributeError`` of the write, and any error of the write of a
-    lazy export, was taken for a missing name and the name skipped.
+    lazy export, was taken for a missing name and the name skipped. 4.2.2
+    passed the error on for a listed name, and skipped the lazy export
+    without an error (PR85-R15-LAZY-WRITE-CHANGELOG).
     """
     module = ModuleType('python_utils_lazy_write_fixture')
     module.__dict__['__all__'] = ['sep']

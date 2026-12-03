@@ -335,7 +335,14 @@
   `AttributeError` for (PR4-R8-04), where 4.2.2 passed that
   `AttributeError` on. Any other error of such a lookup is still passed
   on, and so is every error of writing a name to the scope, such as the
-  `AttributeError` of a read-only scope, as in 4.2.2 (PR85-R9-IMPORT-WRITE).
+  `AttributeError` of a read-only scope (PR85-R9-IMPORT-WRITE). For a
+  name that `dir()` of the module lists, 4.2.2 passed that error on as
+  well. For a name that the module only exports lazily, through `__all__`
+  and a module `__getattr__`, 4.2.2 caught every error of the write
+  together with the lookup and skipped the name: a scope that refused the
+  write with `AttributeError` or `RuntimeError` got nothing and
+  `import_global` returned as if the import had worked. That error is
+  passed on now (PR85-R15-LAZY-WRITE-CHANGELOG).
 - Show the value in the error messages of `raise_exception`,
   `import_global` and `Logurud.log` without running code of the caller
   (R9-ERROR-01). The messages are new in 5.0. A `__repr__`, a
