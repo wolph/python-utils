@@ -72,6 +72,8 @@ _MORE: str = '...'
 _TYPE_NAME: typing.Any = type.__dict__['__name__']
 _TYPE_QUALNAME: typing.Any = type.__dict__['__qualname__']
 _TYPE_MODULE: typing.Any = type.__dict__['__module__']
+_TYPE_MRO: typing.Any = type.__dict__['__mro__']
+_TYPE_DICT: typing.Any = type.__dict__['__dict__']
 
 #: A function that writes the stored value of one builtin type.
 _Writer = collections.abc.Callable[[typing.Any], str]
@@ -491,18 +493,55 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
     return f"Decimal('{_python_decimal_text(*fields)}')"
 
 
-def _fraction_text(value: object, fraction_class: type) -> str:
+def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
+    """Return the slots of the ``Fraction`` class among the bases of ``kind``.
+
+    A ``Fraction`` is recognised by the class that defines it, one in a
+    module named ``fractions`` with the slot descriptors ``_numerator``
+    and ``_denominator``, of any load of that module, never by identity
+    with the class in ``sys.modules['fractions']`` (R13-B). Only the
+    method resolution order and the namespaces of its classes are read,
+    through the descriptors of ``type``, so no code of a metaclass runs
+    (R13-C).
+
+    Args:
+        kind: The type of a value.
+
+    Returns:
+        The two slot descriptors, or ``None`` when ``kind`` is no
+        ``Fraction``.
+    """
+    order: tuple[type, ...] = _TYPE_MRO.__get__(kind)
+    for klass in order:
+        namespace: collections.abc.Mapping[str, object] = _TYPE_DICT.__get__(
+            klass
+        )
+        module: object = namespace.get('__module__')
+        if type(module) is not str or module != 'fractions':
+            continue
+        numerator: object = namespace.get('_numerator')
+        denominator: object = namespace.get('_denominator')
+        if (
+            type(numerator) is types.MemberDescriptorType
+            and type(denominator) is types.MemberDescriptorType
+        ):
+            return numerator, denominator
+
+    return None
+
+
+def _fraction_text(value: object, slots: tuple[typing.Any, typing.Any]) -> str:
     """Return ``Fraction(n, d)`` from the stored numerator and denominator.
 
     Args:
         value: A ``Fraction``, possibly of a subclass.
-        fraction_class: ``fractions.Fraction``.
+        slots: The slot descriptors of the numerator and the denominator.
 
     Returns:
         The text of the fraction.
     """
-    numerator: int = fraction_class.__dict__['_numerator'].__get__(value)
-    denominator: int = fraction_class.__dict__['_denominator'].__get__(value)
+    numerator: int = slots[0].__get__(value)
+    denominator: int = slots[1].__get__(value)
     return f'Fraction({_int_text(numerator)}, {_int_text(denominator)})'
 
 
@@ -827,9 +866,9 @@ class _Labeller:
         if _is_subclass(kind, decimal_class):
             return _decimal_text(value, kind, typing.cast(type, decimal_class))
 
-        fraction_class: type | None = _loaded_class('fractions', 'Fraction')
-        if _is_subclass(kind, fraction_class):
-            return _fraction_text(value, typing.cast(type, fraction_class))
+        slots: tuple[typing.Any, typing.Any] | None = _fraction_slots(kind)
+        if slots is not None:
+            return _fraction_text(value, slots)
 
         text: str | None = _datetime_text(value, kind, limit)
         if text is not None:

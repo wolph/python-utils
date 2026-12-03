@@ -335,7 +335,10 @@
   `Fraction` and a `datetime` value from what it stores, a class as
   `<class 'module.Name'>`, a list, tuple or dict item by item up to two
   levels, eight items and 200 characters, and every other object as
-  `<Name object>`. Only as much of a long text, `bytes` value or int is
+  `<Name object>`. A `Fraction` is recognised by the slots `_numerator`
+  and `_denominator` of a class in a module named `fractions`, of any
+  load of that module, so whether `sys.modules['fractions']` holds the
+  same class does not matter (R13-B). Only as much of a long text, `bytes` value or int is
   written as the label shows, an int with more than 4300 digits is
   `<int of N bits>` even when `sys.set_int_max_str_digits(0)` lifted the
   limit, and once the 200 characters are used up nothing more is read

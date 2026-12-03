@@ -9,6 +9,7 @@ import _pydecimal
 import datetime
 import decimal
 import fractions
+import importlib.util
 import sys
 import types
 import typing
@@ -1054,3 +1055,59 @@ def test_python_decimal_outside_the_fields_rule(
     """
     monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
     assert shown(_python_decimal(slots)) == '<Decimal object>'
+
+
+def _second_fractions() -> types.ModuleType:
+    """Return a second load of the ``fractions`` module."""
+    spec: typing.Any = importlib.util.find_spec('fractions')
+    module: types.ModuleType = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    'case', ['second load', 'module not loaded', 'module replaced']
+)
+def test_fraction_is_recognised_by_its_slots(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Recognise a Fraction by the slots of its class (R13-B).
+
+    A ``Fraction`` was recognised by identity with the class in
+    ``sys.modules['fractions']``, so the class of a second load of the
+    module, or any ``Fraction`` once that entry was gone or replaced, was
+    shown by its type. The class that defines the slots, in a module
+    named ``fractions``, decides now.
+    """
+    fraction_class: typing.Any = fractions.Fraction
+    if case == 'second load':
+        fraction_class = _second_fractions().Fraction
+    elif case == 'module not loaded':
+        monkeypatch.delitem(sys.modules, 'fractions')
+    else:
+        monkeypatch.setitem(sys.modules, 'fractions', types.ModuleType('spam'))
+    assert shown(fraction_class(-1, 3)) == 'Fraction(-1, 3)'
+
+
+@pytest.mark.parametrize(
+    'namespace',
+    [
+        {'__slots__': ('_numerator', '_denominator'), '__module__': 'spam'},
+        {'__module__': 'fractions', '_numerator': 1, '_denominator': 3},
+    ],
+    ids=['other module', 'no slots'],
+)
+def test_fraction_lookalike_is_shown_by_its_type(
+    namespace: dict[str, object],
+) -> None:
+    """Show a lookalike of a Fraction by its type (R13-B).
+
+    Slots of those names in another module, or a class of the module
+    ``fractions`` whose names are no slots, are no ``Fraction``.
+    """
+    lookalike: type = type('Fraction', (), namespace)
+    value: typing.Any = lookalike()
+    if '__slots__' in namespace:
+        value._numerator = 1
+        value._denominator = 3
+    assert shown(value) == '<Fraction object>'
