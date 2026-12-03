@@ -325,6 +325,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     - A message that the log method formats itself, which is a ``%``
       message or a message object with positional arguments, is converted
       with ``str()`` once, and formatted, when `loguru` emits the record.
+      A ``str`` subclass is formatted from its stored text, the text that
+      decided its style, without its own ``__str__``.
       The ``template`` of such a record is ``'{}'``. A call that `loguru`
       rejects before it builds the record converts nothing and so raises
       nothing, as a filtered `logging` call does. That is a call below the
@@ -494,8 +496,19 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
 
         def render() -> str:
-            """Return the text of the record, from one ``str(msg)``."""
-            return _render(str(msg), args, keywords)
+            """Return the text of the record, from the stored text.
+
+            A ``str`` subclass gives the text that ``_is_loguru_message``
+            read, never its own ``__str__``, which could pick another
+            formatting style (PR85-R10-LOGGER-02). Any other message is
+            converted by one ``str(msg)``.
+            """
+            text: str = (
+                str.__add__(typing.cast(str, msg), '')
+                if issubclass(type(msg), str)
+                else str(msg)
+            )
+            return _render(text, args, keywords)
 
         lazy: dict[str, collections.abc.Callable[[], object]] = {
             key: _as_is(value) for key, value in keywords.items()

@@ -2640,3 +2640,44 @@ def test_class_with_both_mixins_keeps_its_own_logger(
     child.info('value: %s', 1)
     assert calls == ['own factory']
     assert [record['message'] for record in records] == ['value: 1']
+
+
+class _BraceText(str):
+    """A ``%`` template whose ``__str__`` gives a brace template."""
+
+    def __str__(self) -> str:
+        return '{} {}'
+
+
+class _NoteObject:
+    """A message object that is no string, converted by ``str()``."""
+
+    def __str__(self) -> str:
+        return 'note: %s'
+
+
+@pytest.mark.parametrize(
+    ('message', 'expected'),
+    [
+        (_BraceText('value: %s'), 'value: 1'),
+        (_NoteObject(), 'note: 1'),
+    ],
+    ids=['str subclass', 'object'],
+)
+def test_logurud_renders_the_stored_text(
+    records: list[typing.Any], message: object, expected: str
+) -> None:
+    """Format the stored text of a ``str`` subclass (PR85-R10-LOGGER-02).
+
+    The forwarding check read the stored ``%`` template, and the lazy
+    renderer called ``str()`` again, whose ``'{} {}'`` picked brace
+    formatting and raised ``IndexError`` for one argument. A message that
+    is no string is still converted by ``str()``, once the record is
+    emitted.
+    """
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    MyClass.info(message, 1)
+    assert [record['message'] for record in records] == [expected]
