@@ -630,13 +630,31 @@ def _prefix_count(n_prefixes: typing.Any) -> int:
     if type(n_prefixes) is int:
         return n_prefixes
 
+    # A subclass of text with ``__index__`` is still text (review
+    # CVF-R11-05), so it is refused before its method is asked, with the
+    # cause that ``operator.index`` gives plain text.
+    if _is_text_or_bytes(n_prefixes):
+        raise _not_a_prefix_count(n_prefixes) from TypeError(
+            f"'{_messages.type_name(n_prefixes)}' object cannot be "
+            'interpreted as an integer'
+        )
+
     try:
         return operator.index(n_prefixes)
     except TypeError as error:
-        shown: str = _messages.shown(n_prefixes)
-        raise TypeError(
-            f'n_prefixes must be an integer, got {shown}'
-        ) from error
+        raise _not_a_prefix_count(n_prefixes) from error
+
+
+def _not_a_prefix_count(n_prefixes: object) -> TypeError:
+    """Return the error for an ``n_prefixes`` that is no integer."""
+    return TypeError(
+        f'n_prefixes must be an integer, got {_messages.shown(n_prefixes)}'
+    )
+
+
+def _is_text_or_bytes(value: object) -> bool:
+    """Tell by its type whether a value is text or bytes of any kind."""
+    return issubclass(type(value), (str, bytes, bytearray))
 
 
 def _scale_magnitude(
@@ -698,7 +716,12 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
         or kind is fraction
     )
     has_float: bool = quick or _type_defines(kind, '__float__')
-    if not (has_float or _type_defines(kind, '__index__')):
+    if _is_text_or_bytes(x) or not (
+        has_float or _type_defines(kind, '__index__')
+    ):
+        # Text and bytes are refused by their type, before their methods
+        # are asked: a subclass of ``str`` with ``__float__`` is still text
+        # (review CVF-R11-05).
         raise TypeError(f'x must be a number, got {_messages.shown(x)}')
 
     # ``x`` is read completely before ``n_prefixes``, as in 4.2.2, so a hook

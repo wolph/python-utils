@@ -3775,3 +3775,49 @@ def test_scale_1024_rejects_a_pure_decimal_without_parts(
         TypeError, match=r'^Decimal holds parts that are no number$'
     ):
         _scale_1024(value, 9)
+
+
+_PROTOCOL_HOOKS: list[str] = []
+
+
+def _numeric_text(base: type[typing.Any]) -> type[typing.Any]:
+    """Return a subclass of ``base`` with recording number hooks."""
+
+    def as_float(self: object) -> float:
+        _PROTOCOL_HOOKS.append('__float__')
+        return 2048.0
+
+    def as_index(self: object) -> int:
+        _PROTOCOL_HOOKS.append('__index__')
+        return 3
+
+    return type(
+        f'Numeric{base.__name__.title()}',
+        (base,),
+        {'__float__': as_float, '__index__': as_index},
+    )
+
+
+@pytest.mark.parametrize(
+    ('base', 'argument'),
+    [(str, '2048'), (bytes, b'2048'), (bytearray, b'2048')],
+    ids=['str', 'bytes', 'bytearray'],
+)
+def test_scale_1024_rejects_text_with_number_methods(
+    base: type[typing.Any], argument: object
+) -> None:
+    """Reject text and bytes by their type, not by their methods (CVF-R11-05).
+
+    A str subclass with ``__float__`` passed the protocol check of ``x``
+    and scaled as 2048. 4.2.2 raised ``TypeError`` when it compared the
+    text with zero. ``n_prefixes`` gets the same check.
+    """
+    value: object = _numeric_text(base)(argument)
+    _PROTOCOL_HOOKS.clear()
+    with pytest.raises(TypeError, match=r'^x must be a number, got '):
+        _scale_1024(value, 3)
+    with pytest.raises(
+        TypeError, match=r'^n_prefixes must be an integer, got '
+    ):
+        _scale_1024(2048, value)
+    assert _PROTOCOL_HOOKS == []
