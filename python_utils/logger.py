@@ -211,6 +211,12 @@ _ABSENT: object = object()
 #: What ``_class_attribute`` gives when a namespace that it has to read holds
 #: a key that is not an exact ``str``, whose ``__eq__`` the lookup would run.
 _UNREADABLE: object = object()
+#: The flag of ``type.__flags__`` for a class made at run time, and the
+#: reader of those flags.
+_HEAP_TYPE: int = 1 << 9
+_TYPE_FLAGS: collections.abc.Callable[[type], int] = type.__dict__[
+    '__flags__'
+].__get__
 
 
 def _class_attribute(kind: type, name: str, default: object = None) -> object:
@@ -239,9 +245,12 @@ def _class_attribute(kind: type, name: str, default: object = None) -> object:
         namespace: types.MappingProxyType[str, object] = type.__dict__[
             '__dict__'
         ].__get__(owner)
-        for key in namespace:
-            if type(key) is not str:
-                return _UNREADABLE
+        # A class that is not made at run time, as the builtin types,
+        # holds the names that Python gave it, which are exact `str`.
+        if _TYPE_FLAGS(owner) & _HEAP_TYPE:
+            for key in namespace:
+                if type(key) is not str:
+                    return _UNREADABLE
         if name in namespace:
             return namespace[name]
 
