@@ -206,6 +206,11 @@ converters.to_int('abc', regexp=spam)
 # TypeError: unknown argument for regexp parameter: <Spam object>
 ```
 
+On PyPy, whose `decimal` is written in Python, a `Decimal` is formatted from
+its four stored fields without asking the current context, and one with an
+exponent of more than six digits, or with more digits than
+`sys.get_int_max_str_digits()` allows, is written as `<Decimal object>`.
+
 ## `timesince` & `format_time`
 
 `timesince` gives a Django-style "time ago" string; `format_time` renders
