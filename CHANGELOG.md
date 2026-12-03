@@ -57,7 +57,11 @@
   reports a `__code__`, counts by what calling it runs (PR4-R9-7). Such an
   object that runs `object.__new__` raises its `TypeError` like any native
   allocator, where 4.2.2 called it again without the value and created the
-  instance.
+  instance. The traceback of the `TypeError` is read first, so an error
+  from the body of the allocator is passed on before anything else is
+  looked at, and when the `__init__` of the class cannot be read the
+  `TypeError` is passed on as well, not the error of that lookup
+  (PR85-R9-ALLOCATOR).
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
