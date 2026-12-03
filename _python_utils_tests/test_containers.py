@@ -1119,7 +1119,11 @@ def test_unique_list_remove_missing() -> None:
     with pytest.raises(ValueError) as raised:
         values.remove(9)
 
-    assert str(raised.value) == str(expected.value)
+    # The message of CPython on every interpreter: PyPy writes the value
+    # with its `repr` in the message, which `remove` never calls
+    # (CONT-R20-REMOVE-MISS).
+    assert str(raised.value) == 'list.remove(x): x not in list'
+    assert str(expected.value).startswith('list.remove(')
     assert values == [1, 2]
 
 
@@ -7164,7 +7168,10 @@ def test_unique_list_remove_compares_like_a_list() -> None:
         values.remove(absent)
 
     assert calls == expected == [('a', 'z')]
-    assert missing.value.args == native.value.args
+    # The message of CPython, which names no value, also on PyPy, whose
+    # `list.remove` writes the value with its `repr` (CONT-R20-REMOVE-MISS).
+    assert missing.value.args == ('list.remove(x): x not in list',)
+    assert native.value.args[0].startswith('list.remove(')
 
 
 class StoppingComparison:
@@ -11454,15 +11461,69 @@ def test_unique_list_remove_passes_on_a_value_error_of_a_comparison(
 
 def test_unique_list_remove_raises_the_miss_of_a_list() -> None:
     """Raise the error that ``list.remove`` gives a miss, with no context."""
+    # The message of CPython, which names no value. PyPy writes the value
+    # with its `repr` there, which `remove` never calls
+    # (CONT-R20-REMOVE-MISS).
     values: containers.UniqueList[int] = containers.UniqueList(1, 2)
-    with pytest.raises(ValueError) as expected:
-        [1, 2].remove(3)
     with pytest.raises(ValueError) as raised:
         values.remove(3)
 
-    assert raised.value.args == expected.value.args
+    assert raised.value.args == ('list.remove(x): x not in list',)
     assert raised.value.__context__ is None
     assert list(values) == [1, 2]
+
+
+class NativeComplaint:
+    """An item whose comparison raises the ``ValueError`` of a miss in C."""
+
+    # `operator.indexOf` of an empty tuple raises the `ValueError` that it
+    # gives a miss, from C, so no frame of Python is added to it. A static
+    # method, so the comparison calls it with the other value alone.
+    __eq__: typing.Any = staticmethod(functools.partial(operator.indexOf, ()))
+    __hash__: typing.Any = object.__hash__
+
+
+def test_unique_list_remove_passes_on_a_native_comparison_error() -> None:
+    """Raise a ``ValueError`` of a comparison in C as it is, not a miss."""
+    # The miss was told from the error of a comparison by its type, its
+    # traceback and its message, which this comparison matches, so it was
+    # taken for a miss (CONT-R20-REMOVE-MISS). The iterator of the search
+    # tells them apart now: the comparison leaves it on its item.
+    item: NativeComplaint = NativeComplaint()
+    values: containers.UniqueList[object] = containers.UniqueList(item)
+    with pytest.raises(ValueError) as expected:
+        operator.indexOf((), 5)
+    with pytest.raises(ValueError) as raised:
+        values.remove(5)
+
+    assert raised.value.args == expected.value.args
+    assert list(LIST_BASE.__iter__(values)) == [item]
+
+
+class RecordingRepr:
+    """A value whose ``__repr__`` records that it ran and raises."""
+
+    def __init__(self, calls: list[str]) -> None:
+        """Keep the list that records the calls."""
+        self.calls: list[str] = calls
+
+    def __repr__(self) -> str:
+        """Record the call and raise."""
+        self.calls.append('__repr__')
+        raise RuntimeError('repr')
+
+
+def test_unique_list_remove_of_a_missing_value_runs_no_repr() -> None:
+    """Raise the miss without writing the value, also on PyPy."""
+    # The miss was raised by `list.remove` of an empty list, which on PyPy
+    # writes the value with its `repr`, so a `__repr__` that raises
+    # replaced the `ValueError` (CONT-R20-REMOVE-MISS).
+    calls: list[str] = []
+    values: containers.UniqueList[object] = containers.UniqueList(1, 2)
+    with pytest.raises(ValueError, match='x not in list'):
+        values.remove(RecordingRepr(calls))
+
+    assert calls == []
 
 
 #: The calls of a method of ``HookedExponent``.

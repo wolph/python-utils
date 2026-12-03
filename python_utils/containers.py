@@ -1849,56 +1849,34 @@ def _read_sort_reverse(
 _INDEX_OF: typing.Any = operator.indexOf
 
 
-def _miss_of_index_of() -> tuple[object, ...]:
+#: Describes a list iterator, see `_searched_to_the_end`.
+_LIST_ITERATOR_REDUCE: typing.Any = vars(type(iter([])))['__reduce__']
+#: The message of the error that `list.remove` of CPython gives a miss. It
+#: names no value, so no `__repr__` of the value runs for it.
+_REMOVE_MISS: str = 'list.remove(x): x not in list'
+
+
+def _searched_to_the_end(iterator: object, items: list[typing.Any]) -> bool:
     """
-    Returns the arguments of the error that `operator.indexOf` gives a miss.
+    Tells whether a search ran out of items, by the state of its iterator.
 
-    Returns:
-        tuple[object, ...]: The arguments, a message that names no value.
-    """
-    arguments: tuple[object, ...] = ()
-    try:
-        _INDEX_OF((), _MISSING)
-    except ValueError as error:
-        arguments = error.args
-
-    return arguments
-
-
-#: The arguments of the error of a miss of `operator.indexOf`.
-_INDEX_OF_MISS: tuple[object, ...] = _miss_of_index_of()
-
-
-def _is_index_miss(error: ValueError) -> bool:
-    """
-    Tells a miss of `operator.indexOf` from an error of a comparison.
-
-    The miss is a `ValueError` that `operator.indexOf` raises itself, so
-    its traceback ends in the frame that called it, with the message that
-    names no value. A comparison that raises the same is not told apart.
-    Nothing of the error is called: its type and its arguments are
-    compared as builtins.
+    `operator.indexOf` raises the same `ValueError` for a miss as a
+    comparison can (CONT-R20-REMOVE-MISS). A miss asks the list iterator
+    for the item after the last one, which lets go of the list, and the
+    description of the iterator then holds an empty sequence. A comparison
+    that raises leaves the iterator on its item, still holding `items`.
+    The description is read with the method of the list iterator itself,
+    which runs no code of an item.
 
     Args:
-        error (ValueError): The error that the search raised.
+        iterator (object): The list iterator that the search used.
+        items (list[typing.Any]): The list it iterates.
 
     Returns:
-        bool: True for the error of a miss.
+        bool: True when the search met every item and found none.
     """
-    if type(error) is not ValueError:
-        return False
-
-    traceback: types.TracebackType | None = error.__traceback__
-    if traceback is not None and traceback.tb_next is not None:
-        return False
-
-    arguments: tuple[object, ...] = error.args
-    return (
-        type(arguments) is tuple
-        and len(arguments) == 1
-        and type(arguments[0]) is str
-        and arguments == _INDEX_OF_MISS
-    )
+    described: tuple[typing.Any, ...] = _LIST_ITERATOR_REDUCE(iterator)
+    return described[1][0] is not items
 
 
 def _class_chain(klass: type) -> tuple[type, ...]:
@@ -4429,10 +4407,12 @@ class UniqueList(list[HT]):
         otherwise `item == value` decides, with the item on the left. The
         membership is not asked, so every comparison runs once, in the
         order of 4.2.2, and the error of one is passed on as it is, with
-        the list untouched. The item that matches leaves the list first
+        the list untouched, also a `ValueError` like the one of a miss: a
+        miss is told by the iterator, which ran out of items, see
+        `_searched_to_the_end`. The item that matches leaves the list first
         and the membership after that, see `_released`. A value that is
-        not in the list raises the error of `list.remove`, without another
-        comparison.
+        not in the list raises the `ValueError` of `list.remove` of
+        CPython, without another comparison and without its `__repr__`.
 
         A list base after this class with a `remove` of its own gets the
         value, as in 4.2.2, and searches for it and removes it itself, see
@@ -4456,19 +4436,20 @@ class UniqueList(list[HT]):
             return
 
         position: int
+        iterator: collections.abc.Iterator[HT] = _LIST_ITER(self)
         try:
-            position = _INDEX_OF(_LIST_ITER(self), value)
-        except ValueError as error:
-            if not _is_index_miss(error):
+            position = _INDEX_OF(iterator, value)
+        except ValueError:
+            if not _searched_to_the_end(iterator, self):
                 raise
 
             position = -1
 
         if position < 0:
-            # Outside the handler, so that the error has no context. An
-            # empty list compares nothing and raises the error of a miss.
-            empty: list[HT] = []
-            empty.remove(value)
+            # Outside the handler, so that the error has no context. The
+            # message names no value, so no `__repr__` of it runs, also on
+            # PyPy, whose `list.remove` writes the value.
+            raise ValueError(_REMOVE_MISS)
 
         # As `pop`: one write of the list and one `discard`, see
         # `_released`. The item is still a member whenever that fails.

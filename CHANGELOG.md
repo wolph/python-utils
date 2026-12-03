@@ -681,20 +681,23 @@
   after `UniqueList` with a `remove` of its own gets the value instead, as in
   4.2.2, and one with only a `__delitem__` of its own is not called by `remove`,
   as in 4.2.2. The error of a comparison is raised as it is, a `StopIteration`
-  included, and a value that is not in the list raises the error of
-  `list.remove`, as in 4.2.2. `remove` searches the stored items once, in list
-  order, with `operator.indexOf` over the iterator of `list` in C, and does not
-  ask the membership, so it runs the comparisons of `list.remove` of 4.2.2, each
-  once, and the error of a comparison is raised as `list.remove` raises it, with
-  the list untouched: when the value itself is stored before the item whose
-  comparison raises, it is found by identity and removed, as in 4.2.2, and a
-  comparison that raises only the first time it runs is raised, where asking the
-  membership first and searching after it ran it twice and removed the value. A
-  value that cannot be hashed, or equals an item of another hash, is found the
-  same way. A list base after `UniqueList` with a `pop` of its own decides which
-  item `pop` removes: it gets the index object as it was given and the item it
-  returns leaves the membership, as in 4.2.2. That item is hashed after the
-  write, because it is not known before.
+  or a `ValueError` like the one of a miss included, and a value that is not in
+  the list raises the `ValueError` of `list.remove` of CPython,
+  `list.remove(x): x not in list`, as in 4.2.2. On PyPy, whose `list.remove`
+  writes the value with its `repr` in that message, the message is the same as
+  on CPython, so no `__repr__` of the value runs. `remove` searches the stored
+  items once, in list order, with `operator.indexOf` over the iterator of `list`
+  in C, and does not ask the membership, so it runs the comparisons of
+  `list.remove` of 4.2.2, each once, and the error of a comparison is raised as
+  `list.remove` raises it, with the list untouched: when the value itself is
+  stored before the item whose comparison raises, it is found by identity and
+  removed, as in 4.2.2, and a comparison that raises only the first time it runs
+  is raised, where asking the membership first and searching after it ran it
+  twice and removed the value. A value that cannot be hashed, or equals an item
+  of another hash, is found the same way. A list base after `UniqueList` with a
+  `pop` of its own decides which item `pop` removes: it gets the index object as
+  it was given and the item it returns leaves the membership, as in 4.2.2. That
+  item is hashed after the write, because it is not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that, `l[index] = 9`
