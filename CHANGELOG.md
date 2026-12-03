@@ -462,9 +462,12 @@
   message is written. The fields of a `datetime` value are read without calling
   a method of an `int` subclass that the classes written in Python, which PyPy
   uses, store for `fold`. On PyPy, whose `decimal` module is written in Python
-  and reads the instance, a `Decimal` subclass is written by its type, and so
-  is a `Decimal` of that module whose stored sign, digits or exponent is of a
-  subclass of `int` or `str`, as the constructor from a tuple keeps them. A
+  and reads the instance and the default context, a `Decimal` is written from
+  its four stored fields, as its `__str__` writes them, without calling a method
+  or reading a context. A `Decimal` subclass is written by its type there, and
+  so is a `Decimal` of that module whose stored sign, digits or exponent is of
+  a subclass of `int` or `str`, as the constructor from a tuple keeps them, or
+  whose exponent has more than six digits. A
   duplicate of another type that 4.2.2 wrote with `str`, such as a
   `datetime.date`, is now written as its `repr`, as
   `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote

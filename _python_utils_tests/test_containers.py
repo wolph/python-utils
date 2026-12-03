@@ -9959,6 +9959,104 @@ def test_label_shows_a_python_decimal_with_a_hooked_field_by_type(
     assert [label(plain), text(plain)] == ["Decimal('1')", '1']
 
 
+#: The calls of ``ArmedPrecision.__lt__`` once it is armed.
+PRECISION_CALLS: list[str] = []
+
+
+class ArmedPrecision(int):
+    """A precision whose ``<`` records a call once it is armed."""
+
+    armed: typing.ClassVar[bool] = False
+
+    def __lt__(self, other: object) -> bool:
+        """Record the call when armed, and compare as an int."""
+        if ArmedPrecision.armed:
+            PRECISION_CALLS.append('__lt__')
+        return int(self) < typing.cast(int, other)
+
+
+def test_label_writes_a_python_decimal_without_a_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Write a Decimal written in Python without its default context."""
+    # A fresh context for the letter case took the precision of the
+    # default context, which a program can replace, and compared it, so
+    # an int subclass ran its `__lt__` in an error message (CONT-R13-03,
+    # R13-A).
+    monkeypatch.setitem(sys.modules, 'decimal', pydecimal)
+    monkeypatch.setattr(pydecimal.DefaultContext, 'prec', ArmedPrecision(28))
+    # A mapping in the place of the key cast, which the constructor refuses.
+    misplaced: typing.Any = {'value': pydecimal.Decimal('1E+5')}
+    PRECISION_CALLS.clear()
+    ArmedPrecision.armed = True
+    try:
+        shown: list[str] = [
+            label(pydecimal.Decimal('1E+5')),
+            text(pydecimal.Decimal('-1.50')),
+        ]
+        with pytest.raises(TypeError) as raised:
+            containers.CastedDict(misplaced)
+    finally:
+        ArmedPrecision.armed = False
+
+    assert PRECISION_CALLS == []
+    assert shown == ["Decimal('1E+5')", '-1.50']
+    assert "Decimal('1E+5')" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        '0',
+        '-0.0',
+        '1.50',
+        '1E+5',
+        '1.2E+3',
+        '0.000001',
+        '1E-7',
+        '123E-10',
+        '0E+3',
+        'NaN',
+        '-sNaN12',
+        '-Infinity',
+    ],
+)
+def test_label_writes_a_python_decimal_as_its_str(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write a Decimal written in Python from its fields as ``str`` does."""
+    monkeypatch.setitem(sys.modules, 'decimal', pydecimal)
+    number: object = pydecimal.Decimal(value)
+    written: str = str(number)
+
+    assert [label(number), text(number)] == [f"Decimal('{written}')", written]
+
+
+@pytest.mark.parametrize('sign', [1, -1], ids=['positive', 'negative'])
+def test_label_shows_a_python_decimal_with_a_huge_exponent_by_type(
+    sign: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write no exponent of more than six digits (CONT-R13-04, R13-A)."""
+    # The Python `Decimal` keeps any int exponent of a tuple, and its
+    # `__str__` wrote all of its digits once the digit limit was off.
+    monkeypatch.setitem(sys.modules, 'decimal', pydecimal)
+    huge: object = pydecimal.Decimal((0, (1,), sign * 10**50000))
+    edge: object = pydecimal.Decimal((0, (1,), sign * 999_999))
+    limit: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    shown: list[str] = []
+    try:
+        peak: int = peak_allocation(
+            lambda: shown.extend((label(huge), text(huge)))
+        )
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+    assert peak < 100_000
+    assert shown == ['<Decimal object>'] * 2
+    assert text(edge) == str(edge)
+
+
 def init_clearing_then_appending(self: list[typing.Any]) -> None:
     """Empty the list with ``list.__init__``, then append 1."""
     LIST_BASE.__init__(self)
