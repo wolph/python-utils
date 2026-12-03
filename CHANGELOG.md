@@ -904,6 +904,12 @@
   default logger and can be instantiated, as 4.2.2 gave it one at every
   instance. The default comes from a private class after `LoggerBase` in
   the bases of `Logged` and `Logurud`, which `__bases__` and `__mro__` show.
+  It caches the logger on each class. For a class whose metaclass is not
+  `type` or `abc.ABCMeta` the cache is read from the namespace of the
+  class through the descriptor of `type`, so a `__getattribute__` of the
+  metaclass that refuses `__dict__` after the first lookup no longer
+  breaks `Child.logger` and the log calls
+  (PR85-R17-CLASS-NAMESPACE-HOOK).
   The test
   `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
   changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`

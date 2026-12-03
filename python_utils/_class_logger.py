@@ -41,6 +41,12 @@ _Cached = tuple[type | None, typing.Any]
 #: with no namespaces, and no class with no logger.
 _NO_LATER: _Later = (None, ())
 _NO_LOGGER: _Cached = (None, None)
+#: The namespace of a class, read through the descriptor of ``type``, so
+#: that the ``__getattribute__`` of a metaclass does not see the read and
+#: cannot refuse it, as it can for ``vars`` (PR85-R17-CLASS-NAMESPACE-HOOK).
+_namespace: collections.abc.Callable[
+    [type], collections.abc.Mapping[str, typing.Any]
+] = type.__dict__['__dict__'].__get__
 #: What ``BACKEND`` holds: the method resolution order that a class was
 #: resolved for, the logging mixin that comes last in it, ``Logged`` or
 #: ``Logurud``, whose logger and methods the class uses, and the live
@@ -92,7 +98,9 @@ class ClassLogger:
         # metaclass. The names are those of `LATER_CACHE` and
         # `LOGGER_CACHE`. Another metaclass could see or refuse a class
         # attribute lookup in its `__getattribute__`, so its classes are
-        # read from their namespace instead (PR85-R16-CLASS-CACHE-LOOKUP).
+        # read from their namespace instead (PR85-R16-CLASS-CACHE-LOOKUP),
+        # which the descriptor of `type` reads without asking the metaclass
+        # (PR85-R17-CLASS-NAMESPACE-HOOK).
         kind: type = type(owner)
         namespace: collections.abc.Mapping[str, typing.Any] | None = None
         order: tuple[type, ...]
@@ -101,7 +109,7 @@ class ClassLogger:
             order = owner.__mro__
             later = owner._python_utils_logger_later
         else:
-            namespace = vars(owner)
+            namespace = _namespace(owner)
             order = owner.__mro__
             later = namespace.get(LATER_CACHE, _NO_LATER)
 
@@ -150,7 +158,7 @@ class ClassLogger:
         spaces: list[collections.abc.Mapping[str, object]] = []
         later: bool = False
         for klass in order:
-            space: collections.abc.Mapping[str, object] = vars(klass)
+            space: collections.abc.Mapping[str, object] = _namespace(klass)
             if later:
                 if klass is not object:
                     spaces.append(space)

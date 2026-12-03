@@ -1279,3 +1279,41 @@ def test_new_reads_no_init_descriptor_for_its_decision(mixin: type) -> None:
     with pytest.raises(TypeError, match='positional argument'):
         child_class(1, 2)
     assert ExitingInit.calls == []
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_logger_lookup_reads_no_namespace_through_a_metaclass(
+    mixin: type,
+) -> None:
+    """Read the namespace of a class without its metaclass.
+
+    For a metaclass that the package does not know, the logger caches are
+    read from the namespace of the class, which ``vars`` asked the
+    ``__getattribute__`` of the metaclass for. A metaclass that allowed
+    that while the caches were filled and refused it later broke
+    ``Child.logger`` and every log call, where the reads of the cache
+    attributes themselves had worked. The namespace is now read through
+    the descriptor of ``type`` (PR85-R17-CLASS-NAMESPACE-HOOK).
+    """
+    refused: list[bool] = [False]
+
+    class Guarded(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Refuse ``__dict__`` once ``refused`` says so."""
+            if name == '__dict__' and refused[0]:
+                raise RuntimeError('namespace refused')
+            return super().__getattribute__(name)
+
+    parent_class: typing.Any = types.new_class(
+        'Parent', (mixin,), {'metaclass': Guarded}
+    )
+    child_class: typing.Any = types.new_class('Child', (parent_class,))
+    warm: object = child_class.logger
+    instance: typing.Any = child_class()
+    refused[0] = True
+    again: object = child_class.logger
+    from_instance: object = instance.logger
+    assert again is warm
+    assert from_instance is warm
+    child_class.info('spam')
+    instance.warning('eggs')
