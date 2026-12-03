@@ -123,16 +123,16 @@ stands in for it, so a key function finds no member in the list, where 4.2.2
 answered from the items of before the sort.
 
 `pop`, `del` and `remove` keep the items they removed from the list, and `pop`
-returns its item, whatever the `set` does after the write, as in 4.2.2. When
-the items cannot be taken out of the `set`, it is built again from the items
-the list keeps, and when that fails as well the `set` of before stays as it
-was. When several items leave and that fails halfway, the items that had left
-go back into the `set`. No `Exception` of that step reaches the caller. An interruption
-that is not an `Exception`, such as `KeyboardInterrupt`, is raised once the
-`set` is settled, so the item stays removed and `pop` raises instead of
-returning it. An item whose `__hash__` or `__eq__` method changes the list
-while one of them writes it, or answers otherwise during the write than before
-it, is not supported. The list and its internal `set` can then disagree, and
+returns its item, whatever the `set` does after the write, as in 4.2.2. When the
+items cannot be taken out of the `set`, it is built again from the items the
+list keeps, and when that fails as well the `set` of before stays as it was.
+When several items leave and the rebuild fails as well, the removed items go
+back into the `set`. No `Exception` of that step reaches the caller. An
+interruption that is not an `Exception`, such as `KeyboardInterrupt`, is raised
+once the `set` is settled, so the item stays removed and `pop` raises instead of
+returning it. An item whose `__hash__` or `__eq__` method changes the list while
+one of them writes it, or answers otherwise during the write than before it, is
+not supported. The list and its internal `set` can then disagree, and
 `UniqueList` does not detect it.
 
 An item or slice assignment of a value that equals the item it replaces, but
@@ -154,23 +154,25 @@ long it is. Any other value that is not a builtin scalar, a `Decimal`, a
 its type, as `<Spam object>`.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list` with
-a write of its own, still gets that write through `super()`. Which writes a
-base has is read once, when the subclass is created, so a method given to a base
-later is not used. The internal `set` then follows what really left and entered the list, compared by identity,
-whether the base returns or raises. For a write that adds, replaces or reorders
-items, when the `set` cannot follow, because an item that entered cannot be
-hashed or the list holds a duplicate, the list and the `set` of before the
-write are put back and the error is raised. `extend`, `+=` and the values of
+a write of its own, still gets that write through `super()`. Which writes a base
+has is read once, when the subclass is created, so a method given to a base
+later is not used, and neither is a list base of a subclass created below a
+class whose `__init_subclass__` does not call `super().__init_subclass__()`. The
+internal `set` then follows what really left and entered the list, compared by
+identity, whether the base returns or raises. For a write that adds, replaces or
+reorders items, when the `set` cannot follow, because an item that entered
+cannot be hashed or the list holds a duplicate, the list and the `set` of before
+the write are put back and the error is raised. `extend`, `+=` and the values of
 `__init__` are one write through such a base: when the `set` cannot follow the
 write of one value, the list and the `set` of before the first value are put
 back. A removal through such a base, `pop`, `remove`, `del` and `clear`, keeps
 what the base did and returns its result, as without a base: the `set` follows
 what left and entered by identity, and when that raises, it is built from the
 items the list keeps, or stays as it was when that fails too. Items that the
-`__new__` of such a base stores are members of a new list from the start.
-`copy` and `pickle` give the copy the items of the original in their order, in
-place of what that `__new__` stores, and so they do for a subclass whose own
-`__new__` stores items.
+`__new__` of such a base stores are members of a new list from the start. `copy`
+and `pickle` give the copy the items of the original in their order, in place of
+what that `__new__` stores, and so they do for a subclass whose own `__new__`
+stores items.
 
 ## `SliceableDeque` — a deque you can slice
 
@@ -189,19 +191,21 @@ s == {5, 4, 3, 2, 1}    # True
 ```
 
 A list or tuple has to hold the same items in the same order. A `set` or
-`frozenset` is equal when the deque holds the same items and none of them
-twice, so `SliceableDeque([1, 1, 2]) == {1, 2}` is `False`. A slice keeps the
-`maxlen` of the deque it was taken from. `pop(index)` only removes the first
-or the last item, and raises `IndexError` for an index in between. The first
-and the last item are found by the number of items the deque stores, so a
-subclass whose `__len__` reports another length does not change which item
-`pop` removes. They are removed with `deque.pop` and `deque.popleft`
-themselves, so a deque base with a `pop` of its own does not change it either.
-Item assignment and deletion, `insert` and `remove` write with the methods of
-`collections.deque` itself as well, and count positions in the items the deque
-stores, so neither a deque base after `SliceableDeque` nor a `__len__` that
-reports another length can make them write another position than the index
-names. A class that has neither keeps the writes of `collections.deque` itself,
-which is decided when the class is created.
+`frozenset` is equal when the deque holds the same items and none of them twice,
+so `SliceableDeque([1, 1, 2]) == {1, 2}` is `False`. A slice keeps the `maxlen`
+of the deque it was taken from. `pop(index)` only removes the first or the last
+item, and raises `IndexError` for an index in between. The first and the last
+item are found by the number of items the deque stores, so a subclass whose
+`__len__` reports another length does not change which item `pop` removes. They
+are removed with `deque.pop` and `deque.popleft` themselves, so a deque base
+with a `pop` of its own does not change it either. Item assignment and deletion,
+`insert` and `remove` write with the methods of `collections.deque` itself as
+well, and count positions in the items the deque stores, so neither a deque base
+after `SliceableDeque` nor a `__len__` that reports another length can make them
+write another position than the index names. A class that has neither keeps the
+writes of `collections.deque` itself. This is decided when the class is created,
+so it misses a `__len__` given to a class later and a class created below one
+whose `__init_subclass__` does not call `super().__init_subclass__()`. A write
+of a subclass, a parent or a mixin before `SliceableDeque` is still used.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.

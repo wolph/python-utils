@@ -3114,7 +3114,9 @@ class UniqueList(list[HT]):
         do is decided here, once per class, so that the writes of a class
         without such a base take the path of `UniqueList` itself without
         looking at the method resolution order. A method that a base gets
-        after the class was created is not seen.
+        after the class was created is not seen, and neither is a class
+        created below a base whose `__init_subclass__` does not call that
+        of the next class: it keeps the record of its parent.
 
         Args:
             **kwargs (typing.Any): Passed on to the next class.
@@ -4354,9 +4356,12 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         `_GUARDED_DEQUE_WRITES` instead, which count positions in the
         stored items and write with the methods of `collections.deque`
         itself. This is decided once, when the class is created: a
-        `__len__` or a write given to a class later is not seen. A write
-        that the subclass defines itself stays, and its `super()` reaches
-        the next class after `SliceableDeque`.
+        `__len__` or a write given to a class later is not seen, and
+        neither is a class created below a base whose `__init_subclass__`
+        does not call that of the next class. A write that a class before
+        `SliceableDeque` in the method resolution order defines, the
+        subclass itself, a parent or a mixin, stays, and its `super()`
+        reaches the next class after `SliceableDeque`.
 
         Args:
             **kwargs (typing.Any): Passed on to the next class.
@@ -4365,11 +4370,14 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         if not _needs_guarded_writes(cls):
             return
 
-        namespace: typing.Any = _CLASS_NAMESPACE.__get__(cls, type)
         name: str
         write: object
         for name, write in _GUARDED_DEQUE_WRITES.items():
-            if name not in namespace:
+            # Only a write that comes from after `SliceableDeque` is
+            # replaced, so that one of a class before it is still used.
+            if _defining_class(cls, name) is _defining_class(
+                cls, name, SliceableDeque
+            ):
                 type.__setattr__(cls, name, write)
 
     def pop(self, index: int = -1) -> T:

@@ -297,55 +297,55 @@
   because its `__hash__` or an `__eq__` that the set calls for two items of the
   same hash raises, takes the write back by position, which hashes and compares
   nothing, and raises that error. With `a` and `b` two items of the same hash
-  and a list base whose `insert` makes the `__eq__` of `a` raise, `l.insert(1,
-  b)` on `UniqueList(a)` stored `b` in 4.2.2 and now raises with `[a]` left. A
-  removal, `pop`, `del` with an index or a slice and `remove`, keeps what it
-  removed and returns its result whatever the membership does after the write,
-  as in 4.2.2: when taking the items out raises or does not find them, the
-  membership is built again from the items the list keeps, and when that raises
-  as well it stays as it was. Several items, as for `del l[1:3]`, leave the
-  membership one by one, and when a release raises after some of them and the
-  rebuild raises as well, the items that had left go back in, so the membership
-  of before stays whole, where some items used to stay out of it. The items are
-  hashed after the list is written, once each, as in 4.2.2, so a removal takes
-  time in the number of items it removes, and an interruption such as
-  `KeyboardInterrupt` from that `__hash__` comes after the write, as in 4.2.2.
-  No `Exception` while the membership follows a removal reaches the caller, and
-  an interruption that is not an `Exception`, such as `KeyboardInterrupt`, is
-  raised once the membership is built from the items the list keeps, because
-  swallowing it would be worse than losing the removed value. An item
-  assignment is one write that changes the membership before the list: the new
-  value enters it, then the old item leaves it, by the hash it had before, and
-  only then is the list written. When the new value cannot enter, nothing has
-  changed. When the old item cannot leave, the new value leaves again, or the
-  membership is built from the stored items when that raises too, and the first
-  error is raised with the later ones as its context. Each step is one
-  operation on the set, so an assignment takes constant time, as in 4.2.2. When
-  every way back raises, the new value stays a member that the list does not
-  store, which is an accepted limit. With `a`, `b`, `c` and `r` items of one
-  hash and an `__eq__` of `a` that raises once `r` is stored, `l[1] = r` on
-  `UniqueList(a, b, c)` raised in 4.2.2 with `[a, r, c]` stored and `b` and `r`
-  both members. It now succeeds with `[a, r, c]` stored and those three as
-  members, because nothing is compared after the write. When `r` has a hash of
-  its own, the assignment now succeeds with `b` no longer a member, where 4.2.2
-  left `b` behind. Slice assignment builds its new membership before the list
-  is written and installs it after, so a list base after `UniqueList` that
-  reads the membership while it writes sees the membership of before the
-  assignment, for a slice as for a single item. 4.2.2 counted the new values of
-  a slice as members before the list held them. A new value that equals the
-  item it replaces, but is another object, now becomes the member that stands
-  for it, for a single item and for a slice. 4.2.2 kept the old item as the
-  member, so after `l[0] = b` on `UniqueList(a)`, with `a == b`, a change to
-  `a` once it had left the list made `b in l` false and let `l.append(b)` store
-  `b` a second time. `remove` searches the stored items once, as `list.remove`
-  does, and deletes the item it finds by its position, so such a list base sees
-  a deletion where 4.2.2 called its `remove`. The error of a comparison is
-  raised as it is, a `StopIteration` included, and a value that is not in the
-  list raises the error of `list.remove`, as in 4.2.2. A list base after
-  `UniqueList` with a `pop` of its own decides which item `pop` removes: it
-  gets the index as it was given, read once, and the item it returns leaves the
-  membership, as in 4.2.2. That item is hashed after the write, because it is
-  not known before.
+  and a list base whose `insert` makes the `__eq__` of `a` raise,
+  `l.insert(1, b)` on `UniqueList(a)` stored `b` in 4.2.2 and now raises with
+  `[a]` left. A removal, `pop`, `del` with an index or a slice and `remove`,
+  keeps what it removed and returns its result whatever the membership does
+  after the write, as in 4.2.2: when taking the items out raises or does not
+  find them, the membership is built again from the items the list keeps, and
+  when that raises as well it stays as it was. Several items, as for
+  `del l[1:3]`, leave the membership in one step, and when that raises or
+  misses and the rebuild raises as well, the removed items go back in, so the
+  membership of before stays whole, where some items used to stay out of it.
+  The items are hashed after the list is written, once each, as in 4.2.2, so a
+  removal takes time in the number of items it removes, and an interruption
+  such as `KeyboardInterrupt` from that `__hash__` comes after the write, as in
+  4.2.2. No `Exception` while the membership follows a removal reaches the
+  caller, and an interruption that is not an `Exception`, such as
+  `KeyboardInterrupt`, is raised once the membership is built from the items
+  the list keeps, because swallowing it would be worse than losing the removed
+  value. An item assignment is one write that changes the membership before the
+  list: the new value enters it, then the old item leaves it, by the hash it
+  had before, and only then is the list written. When the new value cannot
+  enter, nothing has changed. When the old item cannot leave, the new value
+  leaves again, or the membership is built from the stored items when that
+  raises too, and the first error is raised with the later ones as its context.
+  Each step is one operation on the set, so an assignment takes constant time,
+  as in 4.2.2. When every way back raises, the new value stays a member that
+  the list does not store, which is an accepted limit. With `a`, `b`, `c` and
+  `r` items of one hash and an `__eq__` of `a` that raises once `r` is stored,
+  `l[1] = r` on `UniqueList(a, b, c)` raised in 4.2.2 with `[a, r, c]` stored
+  and `b` and `r` both members. It now succeeds with `[a, r, c]` stored and
+  those three as members, because nothing is compared after the write. When `r`
+  has a hash of its own, the assignment now succeeds with `b` no longer a
+  member, where 4.2.2 left `b` behind. Slice assignment builds its new
+  membership before the list is written and installs it after, so a list base
+  after `UniqueList` that reads the membership while it writes sees the
+  membership of before the assignment, for a slice as for a single item. 4.2.2
+  counted the new values of a slice as members before the list held them. A new
+  value that equals the item it replaces, but is another object, now becomes
+  the member that stands for it, for a single item and for a slice. 4.2.2 kept
+  the old item as the member, so after `l[0] = b` on `UniqueList(a)`, with
+  `a == b`, a change to `a` once it had left the list made `b in l` false and
+  let `l.append(b)` store `b` a second time. `remove` searches the stored items
+  once, as `list.remove` does, and deletes the item it finds by its position,
+  so such a list base sees a deletion where 4.2.2 called its `remove`. The
+  error of a comparison is raised as it is, a `StopIteration` included, and a
+  value that is not in the list raises the error of `list.remove`, as in 4.2.2.
+  A list base after `UniqueList` with a `pop` of its own decides which item
+  `pop` removes: it gets the index as it was given, read once, and the item it
+  returns leaves the membership, as in 4.2.2. That item is hashed after the
+  write, because it is not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that,
