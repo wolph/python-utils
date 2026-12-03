@@ -6,6 +6,9 @@ Functions::
     camel_to_underscore: Convert camel case naming to underscore/snake case.
     apply_recursive: Apply a function to all keys in a scope recursively.
     timesince: Return a string representing 'time since', e.g. 3 days ago.
+
+An error message writes the keys and values it is about without running
+code of the caller, as the error messages of ``converters`` do.
 """
 
 # pyright: reportUnnecessaryIsInstance=false
@@ -13,7 +16,7 @@ import collections.abc
 import datetime
 import typing
 
-from python_utils import _aliases
+from python_utils import _aliases, _messages
 
 
 def camel_to_underscore(name: str) -> str:
@@ -34,7 +37,19 @@ def camel_to_underscore(name: str) -> str:
     '__spam_and_bacon__'
     >>> camel_to_underscore('__SpamANDBacon__')
     '__spam_and_bacon__'
+
+    Only a ``str`` can be converted. Anything else raises ``TypeError``:
+
+    >>> camel_to_underscore(b'SpamEggs')
+    Traceback (most recent call last):
+    ...
+    TypeError: expected str, got bytes
     """
+    # The type is tested without ``isinstance``, which would ask the value
+    # for its ``__class__`` (review R9-ERROR-03).
+    if not issubclass(type(name), str):
+        raise TypeError(f'expected str, got {_messages.type_name(name)}')
+
     output: list[str] = []
     for i, c in enumerate(name):
         if i > 0:
@@ -61,12 +76,19 @@ def camel_to_underscore(name: str) -> str:
 
 
 def apply_recursive(
-    function: collections.abc.Callable[[str], str],
+    function: collections.abc.Callable[..., str],
     data: _aliases.OptionalScope = None,
     **kwargs: typing.Any,
 ) -> _aliases.OptionalScope:
     """
     Apply a function to all keys in a scope recursively.
+
+    Extra keyword arguments are passed on to ``function`` with every key:
+
+    >>> def prefix(key: str, prefix: str = '') -> str:
+    ...     return prefix + key
+    >>> apply_recursive(prefix, {'spam': {'eggs': 1}}, prefix='x_')
+    {'x_spam': {'x_eggs': 1}}
 
     >>> apply_recursive(camel_to_underscore, {'SpamEggsAndBacon': 'spam'})
     {'spam_eggs_and_bacon': 'spam'}
@@ -86,17 +108,241 @@ def apply_recursive(
     {'a_b_c': 123, 'def': {'de_f': 456}}
 
     >>> apply_recursive(camel_to_underscore, None)
+
+    A value whose type is exactly ``list`` or ``tuple`` is walked too, and
+    comes back as a new ``list`` or ``tuple``. A subclass of them, such as a
+    named tuple, is left untouched, because its constructor is not known:
+
+    >>> apply_recursive(camel_to_underscore, {'A': [{'BcD': 1}, ({'E': 2},)]})
+    {'a': [{'bc_d': 1}, ({'e': 2},)]}
+
+    A ``dict`` that the data refers to more than once through dicts alone is
+    converted once per reference, as in 4.2.2, so ``function`` sees the keys
+    inside it every time and the result holds an independent copy in every
+    place. Data that shares a dict at every level through dicts alone costs
+    twice as much per level, as it did in 4.2.2:
+
+    >>> shared = {'AbC': 1}
+    >>> b = apply_recursive(camel_to_underscore, {'X': shared, 'Z': shared})
+    >>> b
+    {'x': {'ab_c': 1}, 'z': {'ab_c': 1}}
+    >>> b['x'] is b['z']
+    False
+
+    Everything that the data reaches through a ``list`` or ``tuple``, the
+    lists and tuples themselves and every dict inside them, is converted
+    once per call. Every reference to it through a list or tuple gets the
+    same result, and ``function`` sees the keys inside it once. 4.2.2
+    returned these unchanged, so they were shared there as well, and
+    converting them once keeps the walk linear in the objects that 4.2.2
+    did not walk. A reference through dicts alone still gets its own copy:
+
+    >>> b = apply_recursive(
+    ...     camel_to_underscore, {'X': [shared], 'Y': (shared,), 'Z': shared}
+    ... )
+    >>> b
+    {'x': [{'ab_c': 1}], 'y': ({'ab_c': 1},), 'z': {'ab_c': 1}}
+    >>> b['x'][0] is b['y'][0], b['x'][0] is b['z']
+    (True, False)
+    >>> items = [{'AbC': 1}]
+    >>> b = apply_recursive(camel_to_underscore, {'X': items, 'Y': items})
+    >>> b['x'] is b['y']
+    True
+
+    A ``dict`` or a subclass of it, such as ``collections.OrderedDict``,
+    comes back as a plain ``dict``. Any other mapping type is returned as it
+    is, with its keys unconverted. The walk is recursive, so a dict or a list
+    that contains itself, or one nested deeper than the recursion limit, ends
+    in ``RecursionError``. A dict inside a dict costs one frame per level.
+    A list is walked with the items that it holds when its walk begins, so
+    items that ``function`` adds to it meanwhile are not converted.
+
+    Two keys of one dict that convert to the same name raise ``ValueError``,
+    because one of the two values would be lost:
+
+    >>> apply_recursive(camel_to_underscore, {'AbC': 1, 'ab_c': 2})
+    Traceback (most recent call last):
+    ...
+    ValueError: keys 'AbC' and 'ab_c' both convert to 'ab_c'
     """
     if data is None:
         return None
 
     elif isinstance(data, dict):
-        return {
-            function(key): apply_recursive(function, value, **kwargs)
-            for key, value in data.items()
-        }
+        return _apply_to_dict(function, data, kwargs, {}, False)
     else:
         return data
+
+
+#: The converted values of one call that are shared by every reference, by
+#: the ``id`` of the original, with the original itself, so that its ``id``
+#: is not reused meanwhile.
+_Converted: typing.TypeAlias = dict[int, tuple[typing.Any, typing.Any]]
+
+
+def _apply_to_dict(
+    function: collections.abc.Callable[..., str],
+    data: dict[typing.Any, typing.Any],
+    kwargs: dict[str, typing.Any],
+    converted: _Converted,
+    shared: bool,
+) -> _aliases.Scope:
+    """Convert the keys of one dict and walk its values.
+
+    ``shared`` tells that the dict was reached through a list or tuple. Its
+    result is then kept in ``converted`` and every later reference through
+    a list or tuple gets the same one. A dict reached through dicts alone is
+    walked once per reference, as in 4.2.2.
+    """
+    if shared:
+        known: tuple[typing.Any, typing.Any] | None = converted.get(id(data))
+        if known is not None:
+            result: _aliases.Scope = known[1]
+            return result
+
+    output: _aliases.Scope = {}
+    insert: typing.Callable[[str, typing.Any], typing.Any] = output.setdefault
+    #: The source key of every entry of ``output``, in the same order.
+    sources: list[typing.Any] = []
+    for key, value in data.items():
+        name: str = function(key, **kwargs)
+        # A dict value is walked from here and any other value that is no
+        # list or tuple is kept, without a frame in between, so a chain of
+        # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
+        item: typing.Any
+        if issubclass(type(value), dict):
+            item = _apply_to_dict(function, value, kwargs, converted, shared)
+        elif type(value) is list or type(value) is tuple:
+            # The cast keeps the value untyped after the narrowing above,
+            # and runs only for a list or tuple, not for every key.
+            item = _apply_to_sequence(
+                function, typing.cast(typing.Any, value), kwargs, converted
+            )
+        else:
+            item = value
+
+        # The insertion itself finds a collision: the result does not grow.
+        # So every key is hashed once, as in 4.2.2, and a key that
+        # ``items`` gives twice counts twice (review CVF-R11-02).
+        size: int = len(output)
+        existing: typing.Any = insert(name, item)
+        if len(output) == size:
+            raise _collision(output, sources, existing, name, key)
+        sources.append(key)
+
+    # Kept only once the walk is complete, so a dict that contains itself
+    # still ends in ``RecursionError``.
+    if shared:
+        converted[id(data)] = (data, output)
+    return output
+
+
+def _collision(
+    output: _aliases.Scope,
+    sources: list[typing.Any],
+    existing: object,
+    name: object,
+    key: object,
+) -> ValueError:
+    """Return the error for ``key``, which converts to a key in ``output``.
+
+    The entry that ``name`` collided with is found without hashing or
+    comparing ``name`` with its own code, which could raise in place of
+    this error (review CVF-R10-02): it holds the value object
+    ``existing``. When more entries hold that object, the one whose key is
+    the same plain ``str`` text as ``name`` is taken, but only when every
+    key of those entries and ``name`` are plain ``str``: a key of another
+    type can equal ``name`` by its own code, and the lookup may have
+    matched that key instead (review CVF-R13-03). A key that cannot be
+    told that way is not named, and the generic message is used.
+    """
+    candidates: list[int] = [
+        index
+        for index, stored in enumerate(output.values())
+        if stored is existing
+    ]
+    if len(candidates) > 1:
+        keys: list[object] = list(output)
+        candidates = (
+            [index for index in candidates if _same_text(keys[index], name)]
+            if type(name) is str
+            and all(type(keys[index]) is str for index in candidates)
+            else []
+        )
+
+    if len(candidates) == 1:
+        return ValueError(
+            f'keys {_messages.shown(sources[candidates[0]])} and '
+            f'{_messages.shown(key)} both convert to '
+            f'{_messages.shown(name)}'
+        )
+    return ValueError(
+        f'key {_messages.shown(key)} converts to {_messages.shown(name)}, '
+        'as an earlier key does'
+    )
+
+
+def _same_text(first: object, second: object) -> bool:
+    """Tell whether two keys are the same key of a dict, without their code.
+
+    Only for two plain ``str`` does the dict compare the text, which
+    ``str.__eq__`` repeats. A str subclass can hash and compare as other
+    text than it holds, so equal text does not tell that the dict took it
+    for the same key (review CVF-R12-04).
+    """
+    return (
+        type(first) is str
+        and type(second) is str
+        and str.__eq__(first, second)
+    )
+
+
+def _apply_to_sequence(
+    function: collections.abc.Callable[..., str],
+    sequence: list[typing.Any] | tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+    converted: _Converted,
+) -> list[typing.Any] | tuple[typing.Any, ...]:
+    """Convert the dicts inside a ``list`` or ``tuple``, once per call.
+
+    Everything reached through a list or tuple is converted once and its
+    result is shared by every reference, so the walk is linear in the
+    objects that 4.2.2 did not walk at all.
+    """
+    known: tuple[typing.Any, typing.Any] | None = converted.get(id(sequence))
+    if known is not None:
+        result: list[typing.Any] | tuple[typing.Any, ...] = known[1]
+        return result
+
+    items: list[typing.Any] = []
+    # The items as they are now: a function that adds items to the list
+    # while its keys are converted cannot make the walk go on without end.
+    # A tuple is its own snapshot.
+    for item in tuple(sequence):
+        # The type is compared without narrowing ``item``, so that it stays
+        # the untyped value it is.
+        if issubclass(type(item), dict):
+            items.append(
+                _apply_to_dict(function, item, kwargs, converted, True)
+            )
+        # Only the exact builtin types: the constructor of a subclass, such
+        # as a named tuple, is not known.
+        elif type(item) is list or type(item) is tuple:
+            items.append(
+                _apply_to_sequence(
+                    function, typing.cast(typing.Any, item), kwargs, converted
+                )
+            )
+        else:
+            items.append(item)
+
+    output: list[typing.Any] | tuple[typing.Any, ...] = (
+        items if type(sequence) is list else tuple(items)
+    )
+    # Kept only once the walk is complete, so a list that contains itself
+    # still ends in ``RecursionError``.
+    converted[id(sequence)] = (sequence, output)
+    return output
 
 
 def timesince(
@@ -144,6 +390,12 @@ def timesince(
     '1 hour and 2 minutes ago'
     >>> timesince(datetime.timedelta(seconds=3721))
     '1 hour and 2 minutes ago'
+
+    A year counts as 365 days and a month as 30 days. Inside a year the
+    months stop at eleven, and the days that are left go to the weeks:
+
+    >>> timesince(datetime.timedelta(days=360))
+    '11 months and 4 weeks ago'
     """
     if isinstance(dt, datetime.timedelta):
         # A negative timedelta has negative days and positive seconds, so
@@ -171,7 +423,11 @@ def timesince(
     weeks: int
     days: int
     years, days = divmod(diff.days, 365)
-    months, days = divmod(days, 30)
+    # A year of 365 days is twelve months of 30 days and 5 days more. Twelve
+    # months would read as a year that is not there yet, so the months stop
+    # at eleven and the rest falls to the weeks and days.
+    months = min(days // 30, 11)
+    days -= months * 30
     weeks, days = divmod(days, 7)
 
     periods = (
