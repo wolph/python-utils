@@ -16,7 +16,10 @@ import typing
 import loguru as loguru_lib
 import pytest
 
-from python_utils import loguru
+from python_utils import (
+    logger as logger_module,
+    loguru,
+)
 
 pytest.importorskip('loguru')
 
@@ -2568,3 +2571,72 @@ def test_logurud_empty_extra_is_forwarded(records: list[typing.Any]) -> None:
 
     Child.info('{record[level].name}', extra={})
     assert [record['message'] for record in records] == ['INFO']
+
+
+@pytest.mark.parametrize(
+    ('order', 'kind'),
+    [('Logged, Logurud', 'loguru'), ('Logurud, Logged', 'logging')],
+)
+@pytest.mark.parametrize('when', ['class', 'instance', 'class after'])
+def test_class_with_both_mixins(
+    records: list[typing.Any],
+    caplog: pytest.LogCaptureFixture,
+    order: str,
+    kind: str,
+    when: str,
+) -> None:
+    """Log through the last of the two mixins (PR85-R10-LOGGER-01).
+
+    In 4.2.2 each constructor assigned its logger and then called the next
+    one, so the mixin later in the method resolution order won: loguru for
+    ``(Logged, Logurud)`` and logging for ``(Logurud, Logged)``. The branch
+    took the default logger of the first mixin and the methods of the
+    other, so ``Both().info('value: %s', 1)`` failed at ``target.opt``. Now
+    the logger and its methods both come from the last mixin, on first
+    use too (S14, S16).
+    """
+    mixins: dict[str, type] = {
+        'Logged': logger_module.Logged,
+        'Logurud': loguru.Logurud,
+    }
+    bases: tuple[type, ...] = tuple(mixins[part] for part in order.split(', '))
+    both: typing.Any = type('Both', bases, {})
+    caplog.set_level(logging.INFO, logger=both.__module__)
+    target: typing.Any = both() if when == 'instance' else both
+    if when == 'class after':
+        both()
+    target.info('value: %s', 1)
+
+    loguru_messages: list[str] = [record['message'] for record in records]
+    logging_messages: list[str] = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.endswith('Both')
+    ]
+    if kind == 'loguru':
+        assert (loguru_messages, logging_messages) == (['value: 1'], [])
+    else:
+        assert (loguru_messages, logging_messages) == ([], ['value: 1'])
+
+
+def test_class_with_both_mixins_keeps_its_own_logger(
+    records: list[typing.Any],
+) -> None:
+    """Keep a logger and a method of the class itself (PR85-R10-LOGGER-01)."""
+    calls: list[str] = []
+
+    def create(cls: type) -> typing.Any:
+        calls.append('own factory')
+        return loguru_lib.logger
+
+    # Built with `type`, as the type checkers refuse two bases whose
+    # `logger` annotations differ.
+    both: type = type(
+        'Both',
+        (logger_module.Logged, loguru.Logurud),
+        {'_create_logger': classmethod(create)},
+    )
+    child: typing.Any = type('Child', (both,), {})
+    child.info('value: %s', 1)
+    assert calls == ['own factory']
+    assert [record['message'] for record in records] == ['value: 1']

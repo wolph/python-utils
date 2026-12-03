@@ -11,6 +11,7 @@ a ``logger`` of a class after it as well, such as a mixin.
 from __future__ import annotations
 
 import collections.abc
+import types
 import typing
 
 __all__ = ['ClassLogger', 'DefaultLogger']
@@ -123,3 +124,60 @@ class DefaultLogger:
         logger: typing.Any
     else:
         logger = ClassLogger()
+
+    def __init_subclass__(cls, **kwargs: typing.Any) -> None:
+        """Take the logger and its methods from the last logging mixin.
+
+        ``Logged`` and ``Logurud`` each name this class as a base. A class
+        that inherits both got the default logger of the first and the
+        methods of whichever defines them first, so a ``Logurud`` method
+        could get a ``logging`` logger. In 4.2.2 each constructor assigned
+        its logger and then called the next, so the mixin that comes last
+        in the method resolution order won: ``loguru`` for
+        ``(Logged, Logurud)`` and ``logging`` for ``(Logurud, Logged)``.
+        Every method that an earlier mixin defines, and that the class
+        would find there, is taken from the classes after that mixin
+        instead (PR85-R10-LOGGER-01). An attribute of the class itself or
+        of a class before the mixins is kept, and so is an explicit
+        ``logger``.
+
+        Args:
+            **kwargs: Passed on to the next ``__init_subclass__``.
+        """
+        super().__init_subclass__(**kwargs)
+        order: tuple[type, ...] = cls.__mro__
+        mixins: list[type] = [
+            klass for klass in order if DefaultLogger in klass.__bases__
+        ]
+        for mixin in mixins[:-1]:
+            for name, value in vars(mixin).items():
+                # The methods only: no special names and no state, such
+                # as the `_abc_impl` that `abc.ABCMeta` sets after this.
+                if name.startswith('__') or not isinstance(
+                    value, (classmethod, staticmethod, types.FunctionType)
+                ):
+                    continue
+                if _definer(order, name) is not mixin:
+                    continue
+                later: type | None = _definer(
+                    order[order.index(mixin) + 1 :], name
+                )
+                if later is not None:
+                    setattr(cls, name, vars(later)[name])
+
+
+def _definer(order: tuple[type, ...], name: str) -> type | None:
+    """Return the first class in ``order`` whose namespace holds ``name``.
+
+    Args:
+        order: Classes, in the order in which they are searched.
+        name: An attribute name.
+
+    Returns:
+        The class, or ``None`` when none holds it.
+    """
+    for klass in order:
+        if name in vars(klass):
+            return klass
+
+    return None

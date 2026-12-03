@@ -95,7 +95,13 @@
   The test
   `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
   changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`
-  works before `MyClass()`, where 4.2.2 raised `AttributeError`. The type
+  works before `MyClass()`, where 4.2.2 raised `AttributeError`. A class
+  that inherits both `Logged` and `Logurud` takes its default logger and
+  its log methods from the one that comes last in `__mro__`, as 4.2.2,
+  where that constructor assigned its logger last: `loguru` for
+  `class Both(Logged, Logurud)` and `logging` for
+  `class Both(Logurud, Logged)`, now also before the first instance
+  (PR85-R10-LOGGER-01). The type
   checkers accept the call on the class as well: `wraps_classmethod` now
   returns a type that binds `cls` on the class and on an instance, where
   basedpyright reported `Argument missing for parameter "msg"` for
