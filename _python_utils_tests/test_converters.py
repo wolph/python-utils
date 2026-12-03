@@ -3453,10 +3453,19 @@ def test_scale_1024_keeps_the_order_of_its_errors() -> None:
 
 
 class _LyingNegative(Fraction):
-    """A Fraction that says it is greater than zero."""
+    """A Fraction that says it is greater than anything."""
+
+    def __lt__(self, b: object) -> bool:
+        return False
 
     def __le__(self, b: object) -> bool:
         return False
+
+    def __gt__(self, b: object) -> bool:
+        return True
+
+    def __ge__(self, b: object) -> bool:
+        return True
 
 
 class _BareFraction(Fraction):
