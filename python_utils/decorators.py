@@ -178,6 +178,20 @@ def _rate_type_error(sample_rate: object) -> TypeError:
     )
 
 
+def _snapshot_rate(sample_rate: object) -> typing.Any:
+    """Read a sample rate once, as the plain number it stands for.
+
+    Raises:
+        TypeError: If the rate is not a number.
+    """
+    # An object that is no number can still order itself between 0 and 1,
+    # so its type is asked before the range.
+    if _special.converts_as_number(sample_rate):
+        with contextlib.suppress(TypeError, ValueError):
+            return _special.snapshot(sample_rate)
+    raise _rate_type_error(sample_rate)
+
+
 def sample(
     sample_rate: float,
 ) -> collections.abc.Callable[
@@ -215,15 +229,18 @@ def sample(
     # the plain number it stores or converts to, and the range check and
     # every call compare that number: the ordering of the rate itself is
     # never asked.
-    rate: typing.Any = None
-    if _special.converts_as_number(sample_rate):
-        with contextlib.suppress(TypeError, ValueError):
-            rate = _special.snapshot(sample_rate)
-    if rate is None:
-        raise _rate_type_error(sample_rate)
-    # A nan is asked for first: comparing a `Decimal` nan raises
-    # `decimal.InvalidOperation` in the default context.
-    if _special.is_nan(rate) or not 0 <= rate <= 1:
+    rate: typing.Any
+    if type(sample_rate) in (float, int):
+        # A plain number is its own snapshot, and nan fails the range check
+        # by itself.
+        rate = sample_rate
+        in_range: bool = 0 <= rate <= 1
+    else:
+        rate = _snapshot_rate(sample_rate)
+        # A nan is asked for first: comparing a `Decimal` nan raises
+        # `decimal.InvalidOperation` in the default context.
+        in_range = not _special.is_nan(rate) and 0 <= rate <= 1
+    if not in_range:
         raise ValueError(
             'sample_rate must be a fraction between 0 and 1: '
             f'{_special.describe(sample_rate)}'

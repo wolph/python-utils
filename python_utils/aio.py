@@ -141,9 +141,19 @@ def _reached(value: typing.Any, descending: bool, stop: typing.Any) -> bool:
         descending: Whether the count goes down, from ``_descending``.
         stop: The bound as ``_count`` read it once, or None.
     """
+    if type(value) not in _special.PLAIN_TYPES:
+        value = _special.plain_number(value)
+    return _beyond(value, descending, stop)
+
+
+def _beyond(value: typing.Any, descending: bool, stop: typing.Any) -> bool:
+    """Tell whether a plain ``value`` is at or past ``stop``.
+
+    ``_reached`` without the read of the plain value, for the values that
+    the counts compute themselves from plain arguments.
+    """
     if stop is None:
         return False
-    value = _special.plain_number(value)
     # A count down has `stop` as its lower bound.
     reached: bool = value <= stop if descending else value >= stop
     return reached
@@ -198,6 +208,34 @@ def _exact_stop(stop: typing.Any) -> typing.Any:
     return None
 
 
+def _scaled_bound(
+    exact_stop: typing.Any, denominator: int, descending: bool
+) -> typing.Any:
+    """Return what the numerators of a float count are compared with.
+
+    A numerator ``n`` over ``denominator`` is at or past a ``Fraction``
+    stop exactly when ``n`` is at or past the int that rounds the stop
+    times the denominator towards the count, the ceiling for a count up
+    and the floor for a count down. An infinity compares with an int
+    exactly as it is.
+
+    Args:
+        exact_stop: A plain ``Fraction``, a plain float infinity or None.
+        denominator: The denominator of every value of the count.
+        descending: Whether the count goes down.
+
+    Returns:
+        An int, a float infinity, or None for no bound.
+    """
+    # Imported lazily, only a count with a float needs it.
+    import fractions
+
+    if type(exact_stop) is fractions.Fraction:
+        scaled: fractions.Fraction = exact_stop * denominator
+        return math.floor(scaled) if descending else math.ceil(scaled)
+    return exact_stop
+
+
 def _float_count(
     start: typing.Any, step: typing.Any, stop: typing.Any
 ) -> collections.abc.Iterator[typing.Any]:
@@ -225,15 +263,43 @@ def _float_count(
     if stop is not None and not exact_step:
         _refuse_zero_step(step)
     descending: bool = exact_step < 0
+    # The value at `index` is `(first + index * increment) / denominator`,
+    # counted in ints. The true division of two ints rounds once, exactly
+    # as `float()` of the `Fraction` does.
+    denominator: int = math.lcm(
+        exact_start.denominator, exact_step.denominator
+    )
+    first: int = exact_start.numerator * (
+        denominator // exact_start.denominator
+    )
+    increment: int = exact_step.numerator * (
+        denominator // exact_step.denominator
+    )
     exact_stop: typing.Any = _exact_stop(stop)
+    # A `Decimal` would need all of its digits as an int, so each value is
+    # compared with it as a `Fraction` instead, and so is a subclass of
+    # `Fraction`, whose own arithmetic is not asked.
+    by_fraction: bool = not (
+        exact_stop is None or type(exact_stop) in (fractions.Fraction, float)
+    )
+    bound: typing.Any = (
+        exact_stop
+        if by_fraction
+        else _scaled_bound(exact_stop, denominator, descending)
+    )
     index: int = 0
     while True:
-        exact: fractions.Fraction = exact_start + index * exact_step
-        if _reached(exact, descending, exact_stop):
+        numerator: int = first + index * increment
+        value: typing.Any = (
+            fractions.Fraction(numerator, denominator)
+            if by_fraction
+            else numerator
+        )
+        if _beyond(value, descending, bound):
             return
         item: float
         try:
-            item = float(exact)
+            item = numerator / denominator
         except OverflowError:
             if stop is None:
                 raise OverflowError(
@@ -243,7 +309,7 @@ def _float_count(
                 ) from None
             return
         # Rounding can lift a value below `stop` onto it.
-        if _reached(item, descending, stop):
+        if _beyond(item, descending, stop):
             return
         if not index:
             # The first value is `start` as it was passed in: an int stays
@@ -407,7 +473,7 @@ def _decimal_count(
     # caller, so that a float or a `Fraction` next to a `Decimal` is refused
     # by the operators before the first value, as it always was.
     _decimal_item(_wide_context(decimal.getcontext()), start, step, 0)
-    if _reached(start, descending, stop):
+    if _beyond(start, descending, stop):
         return
     yield start
     index: int = 1
@@ -421,7 +487,7 @@ def _decimal_count(
             bound: typing.Any = _exact_decimal_item(start, step, stop, index)
             if bound is None:
                 bound = _rounded_decimal_item(start, step, index)
-            if _reached(bound, descending, stop):
+            if _beyond(bound, descending, stop):
                 return
         # Rounded once, in the context of the caller, with its exponent
         # range, its traps and its flags. An underflow can round a value
@@ -429,7 +495,7 @@ def _decimal_count(
         item: typing.Any = _decimal_item(
             decimal.getcontext(), start, step, index
         )
-        if _reached(item, descending, stop):
+        if _beyond(item, descending, stop):
             return
         yield item
         index += 1
@@ -447,7 +513,7 @@ def _generic_count(
     index: int = 0
     while True:
         item: typing.Any = start + index * step
-        if _reached(item, descending, stop):
+        if _beyond(item, descending, stop):
             return
         yield item
         index += 1

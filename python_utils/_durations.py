@@ -40,7 +40,9 @@ def saturating_float(value: typing.Any) -> float:
     """
     # An int or a float of a subclass counts by the value it stores, as it
     # does in the sums of 4.2.2, not by what its own `__float__` says.
-    number: typing.Any = _special.snapshot(value)
+    number: typing.Any = (
+        value if type(value) in (int, float) else _special.snapshot(value)
+    )
     try:
         return float(number)
     except OverflowError:
@@ -75,7 +77,9 @@ def to_seconds(seconds: _aliases.Number, name: str) -> float:
         ...
     ValueError: interval must not be nan
     """
-    float_seconds: float = saturating_float(seconds)
+    float_seconds: float = (
+        seconds if type(seconds) is float else saturating_float(seconds)
+    )
     # A plain float now, which `math.isnan` reads as `!=` would.
     if math.isnan(float_seconds):
         raise ValueError(f'{name} must not be nan')
