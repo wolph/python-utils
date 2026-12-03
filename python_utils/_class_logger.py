@@ -23,9 +23,11 @@ LOGGER_CACHE: str = '_python_utils_logger'
 #: they were taken from. The namespaces are live views, so a ``logger``
 #: that is assigned to such a class later is still seen.
 LATER_CACHE: str = '_python_utils_logger_later'
-#: Name of the class attribute that holds the logging mixin that comes last
-#: in the method resolution order of a class, ``Logged`` or ``Logurud``,
-#: whose logger and methods the class uses.
+#: Name of the class attribute that holds the class it was resolved for and
+#: the logging mixin that comes last in its method resolution order,
+#: ``Logged`` or ``Logurud``, whose logger and methods the class uses. A
+#: subclass inherits the attribute, so the class in it tells whether the
+#: subclass was resolved itself.
 BACKEND: str = '_python_utils_backend'
 
 #: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
@@ -81,6 +83,9 @@ class ClassLogger:
 
         cached: typing.Any = namespace.get(LOGGER_CACHE)
         if cached is None:
+            # A class whose hook was bypassed is resolved first, so that
+            # `_create_logger` is the one of its backend.
+            backend(owner)
             cached = owner._create_logger()
             setattr(owner, LOGGER_CACHE, cached)
 
@@ -145,33 +150,15 @@ class DefaultLogger:
         of a class before the mixins is kept, and so is an explicit
         ``logger``.
 
+        A base before this one whose ``__init_subclass__`` does not call
+        ``super()`` keeps this from running. ``backend`` then does the
+        same on first use (PR85-R13-LOGGER-INIT-SUBCLASS).
+
         Args:
             **kwargs: Passed on to the next ``__init_subclass__``.
         """
         super().__init_subclass__(**kwargs)
-        order: tuple[type, ...] = cls.__mro__
-        mixins: list[type] = [
-            klass for klass in order if DefaultLogger in klass.__bases__
-        ]
-        setattr(cls, BACKEND, mixins[-1])
-        for mixin in mixins[:-1]:
-            for name, value in vars(mixin).items():
-                # The methods only: no special names and no state, such
-                # as the `_abc_impl` that `abc.ABCMeta` sets after this.
-                # The type decides, never the `__class__` that the value
-                # reports (R13-C).
-                if name.startswith('__') or not issubclass(
-                    type(value),
-                    (classmethod, staticmethod, types.FunctionType),
-                ):
-                    continue
-                if _definer(order, name) is not mixin:
-                    continue
-                later: type | None = _definer(
-                    order[order.index(mixin) + 1 :], name
-                )
-                if later is not None:
-                    setattr(cls, name, vars(later)[name])
+        _resolve(cls)
 
 
 def backend(cls: type) -> type:
@@ -182,6 +169,11 @@ def backend(cls: type) -> type:
     whether to hand the call on to the next class in the method resolution
     order (PR85-R11-LOGGER-SUPER, PR85-R12-LOGGER-MRO).
 
+    A class that ``DefaultLogger.__init_subclass__`` did not run for, as a
+    framework base that skips ``super()`` causes, would inherit the marker
+    of its first mixin. It is resolved here instead, from its own method
+    resolution order, on the first call (PR85-R13-LOGGER-INIT-SUBCLASS).
+
     Args:
         cls: A subclass of ``DefaultLogger``.
 
@@ -189,8 +181,54 @@ def backend(cls: type) -> type:
         The last of ``Logged`` and ``Logurud`` in the method resolution
         order of ``cls``.
     """
-    found: type = getattr(cls, BACKEND)
-    return found
+    found: tuple[type, type] = getattr(cls, BACKEND)
+    if found[0] is cls:
+        return found[1]
+
+    return _resolve(cls)
+
+
+def _resolve(cls: type) -> type:
+    """Take the logger and methods of ``cls`` from its last logging mixin.
+
+    Every method that an earlier mixin defines, and that ``cls`` would
+    find there, is assigned to ``cls`` from the classes after that mixin.
+    An attribute of ``cls`` itself or of a class before the mixins is
+    kept, and so is an explicit ``logger``. The marker is set last, so a
+    thread that finds it finds the methods as well.
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+
+    Returns:
+        The last of ``Logged`` and ``Logurud`` in the method resolution
+        order of ``cls``.
+    """
+    order: tuple[type, ...] = cls.__mro__
+    mixins: list[type] = [
+        klass for klass in order if DefaultLogger in klass.__bases__
+    ]
+    for mixin in mixins[:-1]:
+        for name, value in list(vars(mixin).items()):
+            # The methods only: no special names and no state, such as
+            # the `_abc_impl` that `abc.ABCMeta` sets after this. The
+            # type decides, never the `__class__` that the value reports
+            # (R13-C).
+            if name.startswith('__') or not issubclass(
+                type(value),
+                (classmethod, staticmethod, types.FunctionType),
+            ):
+                continue
+            if _definer(order, name) is not mixin:
+                continue
+            later: type | None = _definer(
+                order[order.index(mixin) + 1 :], name
+            )
+            if later is not None:
+                setattr(cls, name, vars(later)[name])
+
+    setattr(cls, BACKEND, (cls, mixins[-1]))
+    return mixins[-1]
 
 
 def _definer(order: tuple[type, ...], name: str) -> type | None:

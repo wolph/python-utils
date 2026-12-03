@@ -20,7 +20,7 @@ from python_utils import (
     logger as logger_module,
     loguru,
 )
-from python_utils._class_logger import DefaultLogger
+from python_utils._class_logger import DefaultLogger, backend
 
 pytest.importorskip('loguru')
 
@@ -3052,3 +3052,137 @@ def test_keyword_message_reaches_an_intervening_override(
     target: typing.Any = both() if when == 'instance' else both
     getattr(target, method)(**_KEYWORD_CALLS[method])
     assert received == [_KEYWORD_CALLS[method]]
+
+
+class _Framework:
+    """A framework base whose ``__init_subclass__`` skips ``super()``.
+
+    It registers each subclass and does not call the hook of the next
+    class, as a framework may.
+    """
+
+    registered: typing.ClassVar[list[type]] = []
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        _Framework.registered.append(cls)
+
+
+def _without_the_hook(bases: tuple[type, ...]) -> typing.Any:
+    """Return a class of ``_Framework`` and ``bases``.
+
+    The hook of ``DefaultLogger`` does not run for it.
+    """
+    made: typing.Any = type('App', (_Framework, *bases), {})
+    assert made in _Framework.registered
+    return made
+
+
+@pytest.mark.parametrize(
+    ('order', 'kind'),
+    [('Logurud, Logged', 'logging'), ('Logged, Logurud', 'loguru')],
+)
+@pytest.mark.parametrize('when', ['before', 'after'])
+@pytest.mark.parametrize('method', sorted(_KEYWORD_CALLS))
+def test_class_whose_hook_is_bypassed_logs_through_the_last_mixin(
+    records: list[typing.Any],
+    caplog: pytest.LogCaptureFixture,
+    order: str,
+    kind: str,
+    when: str,
+    method: str,
+) -> None:
+    """Choose the backend from the MRO without the hook.
+
+    PR85-R13-LOGGER-INIT-SUBCLASS.
+
+    A base before the mixins whose ``__init_subclass__`` skips ``super()``
+    keeps the hook of ``DefaultLogger`` from running, and the class took
+    the backend of the first mixin from the marker it inherits. In 4.2.2
+    the constructor of the last mixin set the logger. The backend, its
+    logger and its methods now come from the MRO of the class on first
+    use, before or after the first instance, for each log method. The
+    traceback shows that the ``_log_kwargs`` of the backend ran.
+    """
+    names: dict[str, type] = {
+        'Logged': logger_module.Logged,
+        'Logurud': loguru.Logurud,
+    }
+    app: typing.Any = _without_the_hook(
+        tuple(names[name] for name in order.split(', '))
+    )
+    if when == 'after':
+        app()
+    caplog.set_level(logging.DEBUG, logger=app.__module__)
+    found_logger: object = app.logger
+    level: tuple[int, ...] = (logging.ERROR,) if method == 'log' else ()
+    getattr(app, method)(*level, 'value %s', 1, exc_info=ValueError('spam'))
+
+    logging_records: list[logging.LogRecord] = [
+        record for record in caplog.records if record.name.endswith('App')
+    ]
+    if kind == 'logging':
+        assert isinstance(found_logger, logging.Logger)
+        assert records == []
+        assert [record.getMessage() for record in logging_records] == [
+            'value 1'
+        ]
+        (record,) = logging_records
+        assert record.funcName == (
+            'test_class_whose_hook_is_bypassed_logs_through_the_last_mixin'
+        )
+        assert record.exc_info is not None
+    else:
+        assert not isinstance(found_logger, logging.Logger)
+        assert logging_records == []
+        assert [record['message'] for record in records] == ['value 1']
+        assert records[0]['function'] == (
+            'test_class_whose_hook_is_bypassed_logs_through_the_last_mixin'
+        )
+        assert records[0]['exception'] is not None
+
+
+def test_subclass_of_a_class_whose_hook_is_bypassed() -> None:
+    """Resolve a subclass by its own MRO (PR85-R13-LOGGER-INIT-SUBCLASS).
+
+    The framework hook skips the hook of ``DefaultLogger`` for every
+    subclass as well, and a subclass that adds ``Logged`` after a class
+    with ``Logurud`` logs through `logging`.
+    """
+    app: typing.Any = _without_the_hook((loguru.Logurud,))
+    sub: typing.Any = type('Sub', (app, logger_module.Logged), {})
+    assert not isinstance(app.logger, logging.Logger)
+    assert isinstance(sub.logger, logging.Logger)
+    assert backend(app) is loguru.Logurud
+    assert backend(sub) is logger_module.Logged
+
+
+def test_class_whose_hook_is_bypassed_keeps_its_own_attributes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Keep an explicit logger and override (PR85-R13-LOGGER-INIT-SUBCLASS).
+
+    Resolving the backend on first use takes the methods of the last
+    mixin only where the class would find those of an earlier one. A
+    ``logger`` and a log method that are assigned to the class stay.
+    """
+    own_logger: logging.Logger = logging.getLogger('own-logger-of-app')
+    calls: list[tuple[object, ...]] = []
+    holder: list[typing.Any] = []
+
+    def override(cls: type[typing.Any], /, *args: object) -> None:
+        calls.append(args)
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(holder[0], cls)
+        proxy.info(*args)
+
+    app: typing.Any = _without_the_hook((loguru.Logurud, logger_module.Logged))
+    holder.append(app)
+    app.logger = own_logger
+    assigned: typing.Any = classmethod(override)
+    app.info = assigned
+    caplog.set_level(logging.DEBUG, logger='own-logger-of-app')
+    app.info('value %s', 1)
+    assert app.logger is own_logger
+    assert calls == [('value %s', 1)]
+    assert [record.getMessage() for record in caplog.records] == ['value 1']
+    assert caplog.records[0].funcName == 'override'

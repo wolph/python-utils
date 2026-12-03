@@ -103,7 +103,10 @@
   `class Both(Logurud, Logged)`, now also before the first instance
   (PR85-R10-LOGGER-01). The methods taken that way are found by the type
   of each attribute of the mixin, never by the `__class__` it reports
-  (R13-C). A log method that such a class defines itself and
+  (R13-C). A class for which that hook does not run, because a base
+  before the mixins has an `__init_subclass__` that skips `super()`, is
+  resolved the same way from its own `__mro__` on first use, keeping
+  what was assigned to it (PR85-R13-LOGGER-INIT-SUBCLASS). A log method that such a class defines itself and
   that calls `super()` reaches the `Logurud` method first, which hands the
   call on to the next class after `Logurud` in the MRO when `Logged` comes
   last, so it logs through `logging` as in 4.2.2 (PR85-R11-LOGGER-SUPER).
