@@ -8094,3 +8094,95 @@ def test_label_long_bytearray_subclass_keeps_its_name(calls: Calls) -> None:
     assert shown.endswith('...')
     assert len(shown) == 183
     assert calls.names == []
+
+
+class SneakyWriter:
+    """A method of a list base whose lookup stores 7 and then raises.
+
+    Unarmed, it gives the method of `list`, so the list can be built.
+    """
+
+    armed: bool = False
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        """Remember the name of the method."""
+        self.name: str = name
+
+    def __get__(self, instance: object, owner: type | None = None) -> object:
+        """Store 7 in the instance before the write is even called."""
+        if instance is None:
+            return self
+
+        if not SneakyWriter.armed:
+            method: typing.Any = vars(list)[self.name]
+            bound: object = method.__get__(instance, owner)
+            return bound
+
+        LIST_BASE.append(typing.cast(list[typing.Any], instance), 7)
+        raise OSError('raised while the method was looked up')
+
+
+#: A list base whose writes store an item when they are looked up.
+SneakyBase: type = type(
+    'SneakyBase',
+    (list,),
+    {
+        'append': SneakyWriter(),
+        'clear': SneakyWriter(),
+        'reverse': SneakyWriter(),
+        '__setstate__': SneakyWriter(),
+    },
+)
+#: A UniqueList with the sneaky list base after it.
+SneakyUniqueList: type[containers.UniqueList[typing.Any]] = type(
+    'SneakyUniqueList', (containers.UniqueList, SneakyBase), {}
+)
+
+
+def assert_membership_follows(
+    values: containers.UniqueList[typing.Any],
+) -> None:
+    """Check that the membership holds exactly the stored items."""
+    stored: list[typing.Any] = list(LIST_BASE.__iter__(values))
+    assert len(set(stored)) == len(stored)
+    assert vars(values)['_set'] == set(stored)
+
+
+def sneaky_append(values: containers.UniqueList[typing.Any]) -> None:
+    """Append through the sneaky base."""
+    values.append(9)
+
+
+def sneaky_clear(values: containers.UniqueList[typing.Any]) -> None:
+    """Clear through the sneaky base."""
+    values.clear()
+
+
+def sneaky_reverse(values: containers.UniqueList[typing.Any]) -> None:
+    """Reverse through the sneaky base."""
+    values.reverse()
+
+
+def sneaky_setstate(values: containers.UniqueList[typing.Any]) -> None:
+    """Restore the state through the sneaky base."""
+    values.__setstate__(dict(vars(values)))
+
+
+@pytest.mark.parametrize(
+    'write',
+    [sneaky_append, sneaky_clear, sneaky_reverse, sneaky_setstate],
+)
+def test_unique_list_write_whose_lookup_writes(
+    write: collections.abc.Callable[[containers.UniqueList[typing.Any]], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile what the lookup of a base method stores (R3)."""
+    values: containers.UniqueList[typing.Any] = SneakyUniqueList(1, 2)
+    monkeypatch.setattr(SneakyWriter, 'armed', True)
+    with pytest.raises(OSError, match='looked up'):
+        write(values)
+
+    monkeypatch.setattr(SneakyWriter, 'armed', False)
+    assert_membership_follows(values)
+    values.append(3)
+    assert_membership_follows(values)

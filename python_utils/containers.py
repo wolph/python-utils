@@ -2599,8 +2599,6 @@ class UniqueList(list[HT]):
             state (typing.Any): The instance attributes, with the slot values
                 when a subclass has slots.
         """
-        # A mixin after this class can have a `__setstate__` of its own.
-        inherited: typing.Any = getattr(super(), '__setstate__', None)
         before: list[HT] = _LIST_COPY(self)
         # A pickle of protocol 0 or 1 creates the list without `__new__`.
         members: set[HT] | None = getattr(self, '_set', None)
@@ -2609,6 +2607,9 @@ class UniqueList(list[HT]):
 
         saved: set[HT] = members.copy()
         try:
+            # A mixin after this class can have a `__setstate__` of its own,
+            # and looking it up runs its code, as calling it does.
+            inherited: typing.Any = getattr(super(), '__setstate__', None)
             _restore_attributes(self, state, inherited)
         except BaseException as error:
             self._restored(before, members, saved, error)
@@ -2826,7 +2827,9 @@ class UniqueList(list[HT]):
         Calls a write of the list base after this class, see `_through_base`.
 
         Kept apart from the writes themselves, so that they create no
-        closure when there is no such base.
+        closure when there is no such base. The method is looked up inside
+        the call that `_through_base` reconciles, because the lookup runs
+        code of the base as well, a descriptor that writes the list.
 
         Args:
             name (str): The name of the method.
@@ -2836,8 +2839,10 @@ class UniqueList(list[HT]):
         Returns:
             typing.Any: What the method of the base returns.
         """
-        method: typing.Any = getattr(super(), name)
-        return self._through_base(lambda: method(*args), removal)
+        parent: typing.Any = super()
+        return self._through_base(
+            lambda: getattr(parent, name)(*args), removal
+        )
 
     def _through_base(
         self,
@@ -3225,12 +3230,11 @@ class UniqueList(list[HT]):
         change the items as well, and the membership follows, see
         `_through_base`.
         """
-        if self._base_defines('reverse'):
-            parent: typing.Any = super()
-            self._through_base(parent.reverse)
+        if type(self) is not UniqueList and self._base_defines('reverse'):
+            self._base_call('reverse')
             return
 
-        vars(list)['reverse'](self)
+        _LIST_REVERSE(self)
 
     def sort(
         self,
