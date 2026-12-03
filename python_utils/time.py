@@ -968,8 +968,11 @@ def _read_task(
     at once and a pending one is cancelled itself (TIME-FINAL-01). So is
     any other future, whose class defines ``_asyncio_future_blocking``
     (TIME-R14-30). Its class is told by its MRO and the namespaces in it,
-    so no ``__class__`` of the caller runs. A request that is neither a
-    future nor can be awaited raises ``TypeError`` (TIME-R11-03). Any
+    so no ``__class__`` of the caller runs. A future of another loop than
+    the running one raises ``ValueError`` and is left alone, as
+    `asyncio.ensure_future` refused it (TIME-R11-02). A request that is
+    neither a future nor can be awaited raises ``TypeError``
+    (TIME-R11-03). Any
     other element of a class defined in Python is awaited in a coroutine for
     the task, without asking what it is: `asyncio.iscoroutine` would hash
     its class and ask `collections.abc.Coroutine`, which can run a
@@ -992,10 +995,18 @@ def _read_task(
     # its class defines, as `asyncio.isfuture` tells it, but read from the
     # namespaces of the classes, so neither the future nor its
     # `__class__` is asked (TIME-R14-30).
-    if _special.has_base(cls, asyncio.Future) or (
-        _special.class_attribute(cls, '_asyncio_future_blocking') is not None
-    ):
-        return typing.cast('asyncio.Future[_T]', awaitable)
+    future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
+    if _special.has_base(cls, asyncio.Future):
+        # The loop the Future stores, past a `get_loop` of a subclass.
+        get_loop: typing.Any = vars(asyncio.Future)['get_loop']
+        _check_loop(get_loop(future))
+        return future
+    if _special.class_attribute(cls, '_asyncio_future_blocking') is not None:
+        if sys.version_info < (3, 12):
+            # Asked as `asyncio.ensure_future` asked it for `wait_for`
+            # there, with the running loop.
+            _check_loop(future.get_loop())
+        return future
     built_in: bool = not _read_flags(cls) & _HEAP_TYPE
     coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T]
     if built_in and asyncio.iscoroutine(awaitable):
@@ -1028,6 +1039,25 @@ def _iterable_coroutine(value: object) -> bool:
         return False
     code: types.CodeType = typing.cast(typing.Any, value).gi_code
     return bool(code.co_flags & inspect.CO_ITERABLE_COROUTINE)
+
+
+def _check_loop(loop: object) -> None:
+    """Refuse a future of another loop than the running one.
+
+    ``asyncio.ensure_future`` refused it for ``asyncio.wait_for`` with this
+    ``ValueError``, before anything waited for or cancelled the future
+    (TIME-R11-02).
+
+    Raises:
+        ValueError: If ``loop`` is not the running loop.
+    """
+    import asyncio
+
+    if loop is not asyncio.get_running_loop():
+        raise ValueError(
+            'The future belongs to a different loop than the one specified '
+            'as the loop argument'
+        )
 
 
 async def _awaited(awaitable: collections.abc.Awaitable[_T]) -> _T:

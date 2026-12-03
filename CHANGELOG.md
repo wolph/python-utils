@@ -1781,7 +1781,13 @@
   request does not count. A timeout below zero still makes a task there,
   with a copy of the context, and cancels it at once unless it is done
   already, as `asyncio.wait_for` did. Without a timeout, or with an infinite one, the
-  generator still runs in the task of the consumer.
+  generator still runs in the task of the consumer. Where the detector
+  waits in a task of its own, a future that `__anext__` hands over, an
+  `asyncio.Future` or another future that `asyncio.isfuture` takes, is
+  waited for and cancelled itself and never hashed, a Future of another
+  loop raises `ValueError` and is left alone, and a request that cannot
+  be awaited raises `TypeError` without calling `on_timeout`, as
+  `asyncio.ensure_future` had `asyncio.wait_for` do in 4.2.2.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the
   fields its own sums use. A subclass whose `seconds` property said `7`

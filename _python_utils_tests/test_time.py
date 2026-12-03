@@ -4980,6 +4980,10 @@ class _DuckFuture:
         """Give the result."""
         return 7
 
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop, which ``ensure_future`` asked before 3.12."""
+        return asyncio.get_running_loop()
+
 
 class _OneFutureElements:
     """An async iterator whose ``__anext__`` hands over one future-like."""
@@ -5041,3 +5045,35 @@ async def test_aio_generator_timeout_detector_cancels_pending_py_future() -> (
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(_collect_ints(detector), timeout=5)
     assert future.cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_refuses_a_future_of_another_loop(
+    timeout: float,
+) -> None:
+    """Refuse a Future of another loop and leave it alone (TIME-R11-02).
+
+    ``asyncio.ensure_future`` refused it for ``wait_for`` of 4.2.2 with
+    ``ValueError`` and never cancelled it. The detector does the same where
+    it waits in a task of its own. On 3.12 and later a positive timeout
+    awaits it in the task of the consumer, which raises the
+    ``RuntimeError`` of asyncio, as ``wait_for`` did there.
+    """
+    other: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+    try:
+        future: asyncio.Future[int] = other.create_future()
+        detector: types.Any = python_utils.aio_generator_timeout_detector(
+            _as_any(_OneFutureElements(future)), timeout=timeout
+        )
+        error: type[Exception] = (
+            RuntimeError
+            if timeout > 0 and sys.version_info >= (3, 12)
+            else ValueError
+        )
+
+        with pytest.raises(error):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+        assert not future.done()
+    finally:
+        other.close()
