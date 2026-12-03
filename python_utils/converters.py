@@ -23,6 +23,7 @@ level and 200 characters in all, and anything else as
 from __future__ import annotations
 
 import decimal
+import functools
 import math
 import numbers
 import operator
@@ -560,14 +561,18 @@ def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
 _INFINITY: float = math.inf
 
 
-def _scale_float(x: typing.Any, kind: type[object], has_float: bool) -> float:
+def _scale_float(
+    x: typing.Any, kind: type[object], quick: bool, has_float: bool
+) -> float:
     """Convert a number that is no ``numbers.Integral`` for ``scale_1024``.
 
     The number is converted to ``float`` once, as 4.1.4 did, so a numeric
     type without ``__lt__`` keeps working. A number too large for a float
     counts as infinity with its own sign, and nan raises ``ValueError``.
     ``has_float`` tells whether the class of the number defines
-    ``__float__``, which ``scale_1024`` has looked up already.
+    ``__float__``, which ``scale_1024`` has looked up already, and
+    ``quick`` whether the number is of one of the exact number types of the
+    standard library.
     """
     number: typing.Any
     if issubclass(kind, decimal.Decimal):
@@ -578,10 +583,11 @@ def _scale_float(x: typing.Any, kind: type[object], has_float: bool) -> float:
         number = decimal.Decimal(x)
         if number.is_nan():
             raise ValueError('cannot scale nan')
-    elif _is_fraction(x):
+    elif not quick and _is_fraction(x):
         # The conversion and the sign of a number beyond the float range
         # come from one snapshot, never from the caller's ``<=`` (review
-        # CVF-R10-01).
+        # CVF-R10-01). An exact Fraction runs only the code of ``fractions``
+        # and is read before ``n_prefixes``, so it needs no copy.
         number = _fraction_snapshot(x)
         kind = typing.cast('type[object]', type(number))
     elif has_float:
@@ -664,7 +670,7 @@ def _scale_exact(
         # is as exact as an ``int`` and takes the same path.
         exact = operator.index(x)
     else:
-        exact = _scale_float(x, kind, has_float)
+        exact = _scale_float(x, kind, quick, has_float)
     return exact
 
 
@@ -884,8 +890,27 @@ def _is_fraction(number: object) -> bool:
     return fraction is not None and _is_instance(number, fraction)
 
 
+@functools.cache
+def _fraction_slots() -> tuple[type[typing.Any], typing.Any, typing.Any]:
+    """Return ``Fraction`` and the descriptors of its two stored parts.
+
+    Looked up once, when the first Fraction is snapshotted, because the
+    lookups cost more than the copy itself. A Fraction exists by then, so
+    importing ``fractions`` here loads nothing new.
+    """
+    from fractions import Fraction
+
+    slots: typing.Any = vars(Fraction)
+    return Fraction, slots['_numerator'], slots['_denominator']
+
+
+def _plain_int(number: int) -> int:
+    """Return an int, copying an int subclass into a plain int."""
+    return number if type(number) is int else int.__add__(number, 0)
+
+
 def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
-    """Return a Fraction as a plain ``fractions.Fraction``.
+    """Return a new plain ``fractions.Fraction`` with the value of a Fraction.
 
     The two stored parts are read once, through the slots of ``Fraction``,
     so every later comparison and conversion works on the snapshot instead
@@ -896,21 +921,24 @@ def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
     with ``isinstance``, which raises for a class that cannot be hashed
     (review CVF-R9-4), so the copy is made from the slots.
     """
-    from fractions import Fraction
-
-    slots: typing.Any = vars(Fraction)
+    fraction: type[typing.Any]
+    numerator_slot: typing.Any
+    denominator_slot: typing.Any
+    fraction, numerator_slot, denominator_slot = _fraction_slots()
     numerator: typing.Any
     denominator: typing.Any
     try:
-        numerator = slots['_numerator'].__get__(number)
-        denominator = slots['_denominator'].__get__(number)
+        numerator = numerator_slot.__get__(number)
+        denominator = denominator_slot.__get__(number)
     except AttributeError:
         # A subclass whose ``__new__`` never stored the parts.
-        return Fraction(number.numerator, number.denominator)
+        return typing.cast(
+            numbers.Rational, fraction(number.numerator, number.denominator)
+        )
 
-    snapshot: Fraction = object.__new__(Fraction)
-    slots['_numerator'].__set__(snapshot, int.__add__(numerator, 0))
-    slots['_denominator'].__set__(snapshot, int.__add__(denominator, 0))
+    snapshot: typing.Any = object.__new__(fraction)
+    numerator_slot.__set__(snapshot, _plain_int(numerator))
+    denominator_slot.__set__(snapshot, _plain_int(denominator))
     return typing.cast(numbers.Rational, snapshot)
 
 
