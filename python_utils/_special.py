@@ -294,6 +294,10 @@ _BUILTIN_REPRS: tuple[tuple[type, typing.Any], ...] = (
 )
 
 
+#: ``date``, ``time``, ``datetime`` and ``timedelta``, in that order.
+_DateClasses = tuple[type, type, type, type]
+
+
 def _field(cls: typing.Any, name: str, value: typing.Any) -> typing.Any:
     """Read a field of a value through the descriptor of a built-in class."""
     descriptor: typing.Any = _field_descriptor(cls, name)
@@ -331,20 +335,18 @@ def _numbers(
     return [int.__repr__(_field(fields, name, value)) for name in names]
 
 
-def _timedelta_text(value: typing.Any) -> str:
+def _timedelta_text(value: typing.Any, classes: _DateClasses) -> str:
     """Return a ``timedelta`` as its ``repr`` writes it, from stored fields."""
-    timedelta: type = date_classes(sys.modules['datetime'])[3]
-    names: tuple[str, ...] = ('days', 'seconds', 'microseconds')
-    numbers: list[str] = _numbers(value, timedelta, names)
+    numbers: list[str] = _numbers(value, classes[3], _DELTA_NAMES)
     parts: list[str] = [
         f'{name}={number}'
-        for name, number in zip(names, numbers, strict=True)
+        for name, number in zip(_DELTA_NAMES, numbers, strict=True)
         if number != '0'
     ]
-    return f'{_class_name(value)}({", ".join(parts) or "0"})'
+    return f'{_class_name(value, classes)}({", ".join(parts) or "0"})'
 
 
-def _tzinfo_text(tzinfo: typing.Any) -> str:
+def _tzinfo_text(tzinfo: typing.Any, classes: _DateClasses) -> str:
     """Return the ``tzinfo`` of a date or a time without asking it anything.
 
     It is never asked for its ``repr`` or its offset. The UTC zone and any
@@ -360,8 +362,8 @@ def _tzinfo_text(tzinfo: typing.Any) -> str:
     stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     parts: list[str] = [
-        _timedelta_text(offset)
-        if type(offset) is datetime.timedelta
+        _timedelta_text(offset, classes)
+        if type(offset) is classes[3]
         else type_label(offset)
     ]
     parts += [str.__repr__(name) for name in stored[1:]]
@@ -380,35 +382,38 @@ def _time_fields(value: typing.Any, fields: typing.Any) -> list[str]:
     return numbers
 
 
-def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
+def _with_zone(
+    value: typing.Any,
+    fields: typing.Any,
+    arguments: str,
+    trusted: tuple[bool, _DateClasses],
+) -> str:
     """Add the ``tzinfo`` and the ``fold`` to the arguments of a time.
 
     They come in the order of ``repr``: the C ``datetime.datetime`` writes
     ``fold`` first, the C ``datetime.time`` and the pure Python module
     write ``tzinfo`` first.
     """
+    native, classes = trusted
     tzinfo: typing.Any = _field(fields, 'tzinfo', value)
     words: list[str] = []
     if tzinfo is not None:
-        words.append(f'tzinfo={_tzinfo_text(tzinfo)}')
+        words.append(f'tzinfo={_tzinfo_text(tzinfo, classes)}')
     (fold,) = _numbers(value, fields, ('fold',))
     if fold != '0':
-        date, _, datetime, _ = date_classes(sys.modules['datetime'])
-        fold_first: bool = fields is datetime and _native(
-            _field_descriptor(date, 'year')
-        )
+        fold_first: bool = native and fields is classes[2]
         words.insert(0 if fold_first else len(words), f'fold={fold}')
     return arguments + ''.join(f', {word}' for word in words)
 
 
-def _class_name(value: object) -> str:
+def _class_name(value: object, classes: _DateClasses) -> str:
     """Return the name a date or time ``repr`` starts with.
 
     ``datetime.date`` for the class itself, the qualified name for a
     subclass.
     """
     cls: type = type(value)
-    if is_one_of(value, date_classes(sys.modules['datetime'])):
+    if is_one_of(value, classes):
         return f'datetime.{copy_text(_read_qualname(cls))}'
     return copy_text(_read_qualname(cls))
 
@@ -416,6 +421,22 @@ def _class_name(value: object) -> str:
 #: The fields of a date and of a time, in the order ``repr`` writes them.
 _DATE_NAMES: tuple[str, ...] = ('year', 'month', 'day')
 _TIME_NAMES: tuple[str, ...] = ('hour', 'minute', 'second', 'microsecond')
+_DELTA_NAMES: tuple[str, ...] = ('days', 'seconds', 'microseconds')
+
+#: The fields that each of ``date``, ``time``, ``datetime`` and
+#: ``timedelta`` defines, and which a label reads through its descriptors.
+_OWN_FIELDS: tuple[tuple[str, ...], ...] = (
+    _DATE_NAMES,
+    (*_TIME_NAMES, 'tzinfo', 'fold'),
+    (*_TIME_NAMES, 'tzinfo', 'fold'),
+    _DELTA_NAMES,
+)
+
+#: The types of the descriptors that C code makes for the stored fields.
+_C_FIELD_TYPES: tuple[type, ...] = (
+    types.GetSetDescriptorType,
+    types.MemberDescriptorType,
+)
 
 
 def stored_wall_clock(
@@ -448,24 +469,28 @@ def stored_wall_clock(
 def _date_text(value: typing.Any) -> str | None:
     """Return a date, time, datetime or timedelta as its ``repr`` writes it.
 
-    The fields are read through the descriptors of the built-in classes.
-    Where those are properties that read the instance, as on PyPy, only an
-    instance of the built-in class itself is written that way, because no
-    hook of a subclass can run for it, and a subclass is shown by its type.
-    None for a value of any other type.
+    The fields are read through the descriptors of the built-in classes,
+    once ``label_classes`` has verified them, and a value is shown by its
+    type when it cannot. Where those are properties that read the
+    instance, as on PyPy, only an instance of the built-in class itself is
+    written that way, because no hook of a subclass can run for it, and a
+    subclass is shown by its type. None for a value of any other type.
     """
     module: typing.Any = sys.modules.get('datetime')
     if module is None:
         return None
-    classes: tuple[type, type, type, type] = date_classes(module)
+    classes: _DateClasses = date_classes(module)
     date, time, datetime, timedelta = classes
     if not _is(value, (date, time, timedelta)):
         return None
-    exact: bool = is_one_of(value, classes)
-    if not exact and not _native(_field_descriptor(date, 'year')):
+    trusted: tuple[bool, _DateClasses] | None = label_classes(classes)
+    if trusted is None:
+        return type_label(value)
+    native: bool = trusted[0]
+    if not native and not is_one_of(value, classes):
         return type_label(value)
     if _is(value, timedelta):
-        return _timedelta_text(value)
+        return _timedelta_text(value, classes)
     numbers: list[str] = []
     fields: typing.Any = None
     if _is(value, time):
@@ -475,10 +500,10 @@ def _date_text(value: typing.Any) -> str | None:
         if _is(value, datetime):
             fields = datetime
     if fields is None:
-        return f'{_class_name(value)}({", ".join(numbers)})'
+        return f'{_class_name(value, classes)}({", ".join(numbers)})'
     numbers += _time_fields(value, fields)
-    arguments: str = _with_zone(value, fields, ', '.join(numbers))
-    return f'{_class_name(value)}({arguments})'
+    arguments: str = _with_zone(value, fields, ', '.join(numbers), trusted)
+    return f'{_class_name(value, classes)}({arguments})'
 
 
 class _Shower:
@@ -702,14 +727,13 @@ def _date_length(
     That is the name of a subclass and the name of the zone, measured
     before either is written, as ``_date_text`` reads them.
     """
-    date, time, datetime, _ = classes
-    if is_one_of(value, classes):
-        length: int = 0
-    else:
-        length = _qualname_length(value)
-        if not _native(_field_descriptor(date, 'year')):
-            # Shown by its type, as ``_date_text`` does.
-            return length
+    _, time, datetime, _ = classes
+    trusted: tuple[bool, _DateClasses] | None = label_classes(classes)
+    exact: bool = is_one_of(value, classes)
+    if trusted is None or not (exact or trusted[0]):
+        # Shown by its type, as ``_date_text`` does.
+        return _qualname_length(value)
+    length: int = 0 if exact else _qualname_length(value)
     fields: typing.Any = None
     if _is(value, time):
         fields = time
@@ -759,6 +783,53 @@ def date_classes(module: typing.Any) -> tuple[type, type, type, type]:
         _defining_class(module.time, 'hour'),
         _defining_class(module.datetime, 'hour'),
         _defining_class(module.timedelta, 'days'),
+    )
+
+
+def label_classes(
+    classes: _DateClasses,
+) -> tuple[bool, _DateClasses] | None:
+    """Return whether the date classes are C classes, and the classes.
+
+    None when they cannot be verified, so a label shows a value of them by
+    its type and no field descriptor of a caller's class runs while an
+    error message is built (TIME-R25-02). C classes are, by identity, the
+    ones ``date_classes`` resolves from the loaded C module ``_datetime``,
+    and each of their fields is a descriptor that C code made for that
+    class itself, as ``__objclass__`` tells. Such a descriptor reads the
+    stored value in C. The classes of the pure Python module, as on PyPy,
+    derive from none of the C classes and hold each field as a
+    ``property`` in their own namespace. So a class that took the place of
+    one in the ``datetime`` module and inherits or replaces part of the
+    fields qualifies as neither.
+    """
+    c_module: object = sys.modules.get('_datetime')
+    c_classes: tuple[type, ...] = (
+        date_classes(c_module) if type(c_module) is types.ModuleType else ()
+    )
+    native: bool = bool(c_classes) and all(
+        cls is c_cls for cls, c_cls in zip(classes, c_classes, strict=True)
+    )
+    for cls, names in zip(classes, _OWN_FIELDS, strict=True):
+        if not native and any(has_base(cls, c_cls) for c_cls in c_classes):
+            return None
+        namespace: typing.Any = _read_namespace(cls)
+        for name in names:
+            descriptor: object = namespace.get(name)
+            if not (
+                _c_field_of(descriptor, cls)
+                if native
+                else type(descriptor) is property
+            ):
+                return None
+    return native, classes
+
+
+def _c_field_of(descriptor: object, cls: type) -> bool:
+    """Tell whether C code made a descriptor for a field of ``cls``."""
+    return (
+        any(type(descriptor) is kind for kind in _C_FIELD_TYPES)
+        and typing.cast(typing.Any, descriptor).__objclass__ is cls
     )
 
 

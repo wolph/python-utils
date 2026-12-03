@@ -1399,3 +1399,49 @@ def test_date_labels_are_kept_while_datetime_is_replaced(
         _special.type_label(frozen),
     )
     assert type(wall_clock) is real_datetime
+
+
+@pytest.mark.parametrize('c_module', [False, True], ids=['module', 'c_module'])
+def test_date_labels_verify_a_replacement_before_its_fields(
+    monkeypatch: pytest.MonkeyPatch, c_module: bool
+) -> None:
+    """Show a value by its type when the date classes cannot be verified.
+
+    A replacement of ``datetime.date`` that holds the descriptor of
+    ``year`` of the built-in class, inherits ``month`` and has a ``day``
+    property of its own counts as the class that defines the fields. Its
+    fields are not read while an error message is built, so the property
+    does not run, also where it replaced the class in the C module
+    ``_datetime`` as well, as ``freezegun.freeze_time`` does (TIME-R25-02).
+    """
+    reads: list[str] = []
+
+    def read_day(self: object) -> int:
+        """Record a read of the field."""
+        reads.append('day')
+        return 2
+
+    real_date: types.Any = datetime.date
+    namespace: dict[str, object] = {
+        'year': vars(real_date)['year'],
+        'day': property(read_day),
+    }
+    recording: types.Any = type('Recording', (real_date,), namespace)
+    value: types.Any = recording(2000, 1, 2)
+    monkeypatch.setattr(datetime, 'date', recording)
+    # PyPy has no C module, and there the module itself is patched again.
+    patched: object = (
+        sys.modules.get('_datetime', datetime) if c_module else datetime
+    )
+    monkeypatch.setattr(patched, 'date', recording)
+
+    text: str = _special.describe(value)
+    listed: str = _special.describe([value, 'a' * 300])
+    with pytest.raises(TypeError) as raised:
+        python_utils.delta_to_seconds(value)
+
+    label: str = _special.type_label(value)
+    assert reads == []
+    assert text == label
+    assert listed.startswith(f'[{label}, ')
+    assert label in str(raised.value)
