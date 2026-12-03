@@ -2886,6 +2886,39 @@ async def test_acount_reads_the_ratio_of_numerator_and_denominator() -> None:
     assert values == [1]
 
 
+class _StepChangingStop:
+    """A stop of 3 whose conversion sets the numerator of a step to -1."""
+
+    def __init__(self, step: fractions.Fraction) -> None:
+        self.step: fractions.Fraction = step
+
+    def __float__(self) -> float:
+        """Change the step, then give 3."""
+        object.__setattr__(self.step, '_numerator', -1)
+        return 3.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start', [0, 0.0], ids=['int', 'float'])
+async def test_acount_counts_in_the_numbers_read_at_entry(
+    start: float,
+) -> None:
+    """Count with the step as it was read, not as it is now (TIME-R21-01).
+
+    The stop is converted after the step was read, and its conversion
+    turns the stored step negative. The checks, the direction and the sums
+    all use the step read at entry, so the count still goes up to 3.
+    """
+    step: fractions.Fraction = fractions.Fraction(1)
+    stop: types.Any = _StepChangingStop(step)
+
+    values: types.List[types.Any] = await _first_values(
+        aio.acount(start, types.cast(types.Any, step), stop=stop), 5
+    )
+
+    assert values == [0, 1, 2]
+
+
 class _IndexStop:
     """A stop that converts to an int only, as ``numpy.int64`` does."""
 

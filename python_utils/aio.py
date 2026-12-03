@@ -715,10 +715,11 @@ def _count(
     # One read of each argument for every check and for the bound, so a
     # conversion that answers differently each time is asked once
     # (TIME-R20-01). The sums keep the arguments themselves.
+    start_number: typing.Any = _entry_number(start)
     step_number: typing.Any = _entry_number(step)
     stop_number: typing.Any = _entry_number(stop)
     _check_count_arguments(
-        (start, step, stop), (_entry_number(start), step_number, stop_number)
+        (start, step, stop), (start_number, step_number, stop_number)
     )
     if (
         not _has_builtin_arithmetic(start) or not _has_builtin_arithmetic(step)
@@ -735,8 +736,15 @@ def _count(
         start
     ) and _has_builtin_arithmetic(step)
     if arithmetic and _counts_in_floats(start, step):
-        # The float count tells a step of zero by its exact ratio.
-        return _float_count(start, step, stop)
+        # The float count tells a step of zero by its exact ratio. It counts
+        # in the numbers read at entry, so a `Fraction` that changes while
+        # another argument converts changes nothing (TIME-R21-01).
+        floats: collections.abc.Iterator[typing.Any] = _float_count(
+            start_number, step_number, stop
+        )
+        if start_number is start:
+            return floats
+        return _first_as_passed(start, floats)
     if stop is not None and _is_zero(step_number):
         _refuse_zero_step(step)
     descending: bool = _descending(step_number, stop)
@@ -752,16 +760,16 @@ def _count(
         # that step twice is `1e308`.
         return _additive_count(start, step, stop, descending)
     # The built-in arithmetic in the plain values that the arguments
-    # store, so a subclass is never asked for its own methods.
-    plain_start: typing.Any = _special.plain_number(start)
-    plain_step: typing.Any = _special.plain_number(step)
+    # stored at entry, read once with the checks, so a subclass is never
+    # asked for its own methods and a value that changed since is not read
+    # again (TIME-R21-01).
     values: collections.abc.Iterator[typing.Any]
     if _special.is_a(start, decimal.Decimal) or _special.is_a(
         step, decimal.Decimal
     ):
-        values = _decimal_count(plain_start, plain_step, stop, descending)
+        values = _decimal_count(start_number, step_number, stop, descending)
     else:
-        values = _generic_count(plain_start, plain_step, stop, descending)
+        values = _generic_count(start_number, step_number, stop, descending)
     return _first_as_passed(start, values)
 
 
