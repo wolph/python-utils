@@ -284,84 +284,82 @@ def _is_loguru_message(msg: object, args: tuple[object, ...]) -> bool:
     return issubclass(type(text), str) and str.__contains__(text, '{')
 
 
-#: The defaults of the keywords of the log methods.
-_DEFAULTS: dict[str, typing.Any] = {
-    'exc_info': None,
-    'stack_info': False,
-    'stacklevel': 1,
-    'extra': None,
-}
-#: The defaults of the keywords of ``exception``.
-_EXCEPTION_DEFAULTS: dict[str, typing.Any] = {**_DEFAULTS, 'exc_info': True}
+#: A log method, as ``_steps_aside`` takes and returns it.
+_LogMethod = typing.TypeVar('_LogMethod')
+if typing.TYPE_CHECKING:
+    _ClassMethod = classmethod[typing.Any, ..., typing.Any]
+else:
+    # `classmethod` takes no subscript at run time.
+    _ClassMethod = classmethod
 
 
-def _handed_on(
-    cls: type,
-    name: str,
-    positional: tuple[object, ...],
-    keywords: dict[str, typing.Any],
-    defaults: dict[str, typing.Any],
-) -> bool:
-    """Hand a log call on to the class after ``Logurud``, if it logs there.
+class _AsideMethod(_ClassMethod):
+    """A log method of ``Logurud`` that steps aside for a later backend.
 
     A class that inherits ``Logurud`` and then ``Logged`` logs through
-    `logging`, as in 4.2.2. A ``Logurud`` method is still reached through
-    a ``super()`` call of a method that such a class defines itself
-    (PR85-R11-LOGGER-SUPER), and the call goes on to the next class after
-    ``Logurud`` in the MRO of the class, where 4.2.2, whose ``Logurud``
-    had no such method, sent it (PR85-R12-LOGGER-MRO). When that is the
-    method of ``LoggerBase``, it gets every keyword and a ``stacklevel``
-    that skips this function and the ``Logurud`` method, so the record
-    names the caller of the ``Logurud`` method.
-    An override in between gets the arguments of the caller as they are:
-    a keyword only when it differs from its default.
+    `logging`, as in 4.2.2, and takes its log methods from the classes
+    after ``Logurud``. A ``Logurud`` method is still reached through a
+    ``super()`` call of a method that such a class defines itself
+    (PR85-R11-LOGGER-SUPER). In 4.2.2 ``Logurud`` had no such method, so
+    the call went on to the next class in the method resolution order,
+    such as an override in between or ``LoggerBase`` itself
+    (PR85-R12-LOGGER-MRO).
+
+    The attribute lookup decides, before any argument is bound: for such
+    a class this returns the method of the next class after ``Logurud``,
+    bound as that lookup binds it, so the call reaches it with the
+    arguments of the caller as they are, a message by keyword included,
+    and without a frame in between (PR85-R13-LOGGER-KEYWORD-MESSAGE). For
+    a class that logs through `loguru` it is the classmethod it wraps.
+    """
+
+    def __init__(self, method: typing.Any) -> None:
+        """Wrap the classmethod ``method`` and keep its metadata.
+
+        Args:
+            method: The classmethod, as ``wraps_classmethod`` returns it.
+        """
+        function: typing.Any = method.__func__
+        source: object = method
+        metadata: dict[str, typing.Any] = vars(source)
+        super().__init__(function)
+        vars(self).update(metadata)
+        self._name: str = function.__name__
+
+    def __get__(
+        self, instance: object, owner: type | None = None, /
+    ) -> typing.Any:
+        """Return the method that a call through ``owner`` should reach.
+
+        Args:
+            instance: The instance that the method is looked up on, or
+                ``None`` for a lookup on the class.
+            owner: The class that the method is looked up on.
+
+        Returns:
+            The bound method of the next class after ``Logurud`` when the
+            class logs through another backend, otherwise this method
+            bound to the class.
+        """
+        klass: type = type(instance) if owner is None else owner
+        if backend(klass) is Logurud:
+            return super().__get__(instance, klass)
+
+        subject: typing.Any = klass if instance is None else instance
+        return getattr(super(Logurud, subject), self._name)
+
+
+def _steps_aside(method: _LogMethod) -> _LogMethod:
+    """Make the log method ``method`` step aside for a later backend.
 
     Args:
-        cls: The class whose log method was called.
-        name: The name of the log method.
-        positional: The positional arguments of the call.
-        keywords: The keyword arguments of the call, all of them.
-        defaults: The defaults of those keywords.
+        method: A classmethod of ``Logurud``, as ``wraps_classmethod``
+            returns it.
 
     Returns:
-        Whether the call was handed on, ``False`` when ``cls`` logs
-        through `loguru`.
+        The same method as an ``_AsideMethod``, typed as it was given.
     """
-    if backend(cls) is Logurud:
-        return False
-
-    proxy: typing.Any = super(Logurud, typing.cast(typing.Any, cls))
-    method: typing.Any = getattr(proxy, name)
-    standard: typing.Any = vars(logger_module.LoggerBase)[name].__func__
-    if getattr(method, '__func__', None) is standard:
-        # Up past this function and the `Logurud` method.
-        keywords = {**keywords, 'stacklevel': keywords['stacklevel'] + 2}
-    else:
-        keywords = {
-            key: value
-            for key, value in keywords.items()
-            if not _is_default(value, defaults[key])
-        }
-    method(*positional, **keywords)
-    return True
-
-
-def _is_default(value: object, default: object) -> bool:
-    """Return whether ``value`` is the default ``default`` of a keyword.
-
-    The defaults are ``None``, ``True``, ``False`` and ``1``. The type
-    decides, so no method of the value runs.
-
-    Args:
-        value: The value that the caller passed or left.
-        default: The default of the keyword.
-
-    Returns:
-        Whether ``value`` is that default.
-    """
-    if type(default) is int:
-        return type(value) is int and value == default
-    return value is default
+    return typing.cast(_LogMethod, _AsideMethod(method))
 
 
 def _as_is(value: object) -> collections.abc.Callable[[], object]:
@@ -608,6 +606,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         )
         lazy_log(*level, '{}', render, **lazy)
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.debug)
     @classmethod
     def debug(
@@ -620,20 +619,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
-        if _handed_on(
-            cls,
-            'debug',
-            (msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _DEFAULTS,
-        ):
-            return
-
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -648,6 +633,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 target, 'debug', (), msg, args, exc_info, pairs, keywords
             )
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.info)
     @classmethod
     def info(
@@ -660,20 +646,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
-        if _handed_on(
-            cls,
-            'info',
-            (msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _DEFAULTS,
-        ):
-            return
-
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -686,6 +658,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         else:
             cls._emit(target, 'info', (), msg, args, exc_info, pairs, keywords)
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
     @classmethod
     def warning(
@@ -698,20 +671,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
-        if _handed_on(
-            cls,
-            'warning',
-            (msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _DEFAULTS,
-        ):
-            return
-
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -726,6 +685,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 target, 'warning', (), msg, args, exc_info, pairs, keywords
             )
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.error)
     @classmethod
     def error(
@@ -738,20 +698,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
-        if _handed_on(
-            cls,
-            'error',
-            (msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _DEFAULTS,
-        ):
-            return
-
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -766,6 +712,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 target, 'error', (), msg, args, exc_info, pairs, keywords
             )
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.critical)
     @classmethod
     def critical(
@@ -778,20 +725,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
-        if _handed_on(
-            cls,
-            'critical',
-            (msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _DEFAULTS,
-        ):
-            return
-
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
             exc_info, stack_info, stacklevel, extra
@@ -806,6 +739,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 target, 'critical', (), msg, args, exc_info, pairs, keywords
             )
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.exception)
     @classmethod
     def exception(
@@ -818,20 +752,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
-        if _handed_on(
-            cls,
-            'exception',
-            (msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _EXCEPTION_DEFAULTS,
-        ):
-            return
-
         # The ``stacklevel`` that 4.2.2 passed on for `logging`.
         target: loguru.Logger = cls.logger
         keywords: dict[str, typing.Any] = cls._log_kwargs(
@@ -851,6 +771,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 target, 'error', (), msg, args, exc_info, pairs, keywords
             )
 
+    @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.log)
     @classmethod
     def log(
@@ -876,20 +797,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 when no sink would take the record. The message shows the
                 level without running any code of it.
         """
-        if _handed_on(
-            cls,
-            'log',
-            (level, msg, *args),
-            {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                'stacklevel': stacklevel,
-                'extra': extra,
-            },
-            _DEFAULTS,
-        ):
-            return
-
         # The annotation is a promise of the caller, the check is for the
         # rest. A bool is an int here, as it is for `logging`, and `loguru`
         # takes the name of a level as well. The type of the value decides,
