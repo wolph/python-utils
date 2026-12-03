@@ -10,6 +10,7 @@ import typing
 
 import pytest
 
+import python_utils
 from _python_utils_tests import int_digits, pretend
 from python_utils import _special, types
 
@@ -1174,3 +1175,41 @@ def test_fraction_lookalike(namespace: dict[str, object]) -> None:
     lookalike: type = type('Fraction', (), dict(namespace))
 
     assert _special.describe(lookalike()) == '<Fraction object>'
+
+
+class _RecordingSlot:
+    """A descriptor that records every read, to replace a slot with."""
+
+    def __init__(self) -> None:
+        """Start without reads."""
+        self.reads: list[object] = []
+
+    def __get__(self, instance: object, owner: typing.Any = None) -> int:
+        """Record the read and give a number."""
+        self.reads.append(instance)
+        return 1
+
+
+def test_fraction_class_keeps_the_slots_it_recognised() -> None:
+    """Read a recognised ``Fraction`` through the slots it was checked by.
+
+    The class is recognised once, by the slot descriptors in its namespace.
+    A descriptor that replaces one later is never called: the value is read
+    through the slot descriptors that were checked, in a label as well as
+    in a snapshot (TIME-FINAL-05).
+    """
+    spec: typing.Any = importlib.util.find_spec('fractions')
+    module: typing.Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    value: typing.Any = module.Fraction(1, 3)
+    with pytest.raises(TypeError):
+        python_utils.format_time(1, value)
+    recording: _RecordingSlot = _RecordingSlot()
+    module.Fraction._numerator = recording
+
+    with pytest.raises(TypeError, match=r'Fraction\(1, 3\)'):
+        python_utils.format_time(1, value)
+    copy: object = _special.snapshot(value)
+
+    assert copy == fractions.Fraction(1, 3)
+    assert recording.reads == []

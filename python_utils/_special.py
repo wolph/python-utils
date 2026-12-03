@@ -848,9 +848,11 @@ def has_base(cls: type, base: type) -> bool:
 
 #: The slots a ``Fraction`` stores its numerator and denominator in.
 _FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
-#: The ``Fraction`` classes recognised so far, compared by identity. A
-#: class is added once, the first time a value of it is checked.
-_fraction_classes: list[type] = []
+#: The ``Fraction`` classes recognised so far, each with the two slot
+#: descriptors it was recognised by. A class is added once, the first time
+#: a value of it is checked, and its values are read through those
+#: descriptors from then on, whatever its namespace holds later.
+_fraction_classes: list[tuple[type, typing.Any, typing.Any]] = []
 
 
 def fraction_class(value: object) -> type | None:
@@ -871,27 +873,45 @@ def fraction_class(value: object) -> type | None:
     >>> fraction_class(0.5) is None
     True
     """
+    entry: tuple[type, typing.Any, typing.Any] | None = _fraction_entry(value)
+    return None if entry is None else entry[0]
+
+
+def _fraction_entry(
+    value: object,
+) -> tuple[type, typing.Any, typing.Any] | None:
+    """Return the ``Fraction`` class of a value with its slot descriptors.
+
+    A class that was recognised before is found by identity, with the
+    descriptors that were checked then: a descriptor that replaces a slot
+    in its namespace later is never called (TIME-FINAL-05).
+    """
     base: type
     for base in _read_mro(type(value)):
-        if any(base is known for known in _fraction_classes):
-            return base
-        if _defines_fraction(base):
-            _fraction_classes.append(base)
-            return base
+        entry: tuple[type, typing.Any, typing.Any]
+        for entry in _fraction_classes:
+            if entry[0] is base:
+                return entry
+        slots: tuple[typing.Any, typing.Any] | None = _fraction_slots(base)
+        if slots is not None:
+            entry = (base, slots[0], slots[1])
+            _fraction_classes.append(entry)
+            return entry
     return None
 
 
-def _defines_fraction(cls: type) -> bool:
-    """Tell whether a class is a ``Fraction`` of a ``fractions`` module.
+def _fraction_slots(cls: type) -> tuple[typing.Any, typing.Any] | None:
+    """Return the slot descriptors of a ``Fraction`` of a ``fractions`` module.
 
     The module named in its namespace is ``fractions``, and the slot
     descriptors of ``_numerator`` and ``_denominator`` in its namespace are
-    its own, as ``__slots__`` makes them.
+    its own, as ``__slots__`` makes them. None for any other class.
     """
     namespace: typing.Any = _read_namespace(cls)
     module: object = namespace.get('__module__')
     if type(module) is not str or module != 'fractions':
-        return False
+        return None
+    slots: list[typing.Any] = []
     name: str
     for name in _FRACTION_SLOTS:
         slot: typing.Any = namespace.get(name)
@@ -900,29 +920,27 @@ def _defines_fraction(cls: type) -> bool:
             and slot.__objclass__ is cls
             and slot.__name__ == name
         ):
-            return False
-    return True
+            return None
+        slots.append(slot)
+    return slots[0], slots[1]
 
 
 def fraction_parts(value: object) -> tuple[typing.Any, typing.Any] | None:
     """Return the numerator and denominator a ``Fraction`` stores.
 
-    They are read through the slot descriptors of its ``Fraction`` class,
-    so no property of a subclass runs. None for a value that is no
-    ``Fraction``, as ``fraction_class`` tells.
+    They are read through the slot descriptors that its ``Fraction`` class
+    was recognised by, so no property of a subclass runs, and neither does
+    a descriptor that replaced a slot of the class later. None for a value
+    that is no ``Fraction``, as ``fraction_class`` tells.
 
     >>> import fractions
     >>> fraction_parts(fractions.Fraction(6, 4)), fraction_parts(1)
     ((3, 2), None)
     """
-    cls: type | None = fraction_class(value)
-    if cls is None:
+    entry: tuple[type, typing.Any, typing.Any] | None = _fraction_entry(value)
+    if entry is None:
         return None
-    namespace: typing.Any = _read_namespace(cls)
-    return (
-        namespace['_numerator'].__get__(value),
-        namespace['_denominator'].__get__(value),
-    )
+    return entry[1].__get__(value), entry[2].__get__(value)
 
 
 #: The methods that ``float()`` converts a number with, in the order it
