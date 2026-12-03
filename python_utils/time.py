@@ -375,26 +375,42 @@ def _subtracts_as(
     ) is _special.class_attribute(datetime.timedelta, '__rsub__')
 
 
-#: The ``datetime`` class that defines the fields, past a subclass that
-#: replaced ``datetime.datetime`` in its module, as ``freezegun.freeze_time``
-#: does. The truncation reads the wall clock, compares the subtraction and
-#: counts the range with it, so a method of the replacement is never
-#: called on a plain datetime (TIME-R25-01).
-_DATETIME: type[datetime.datetime] = _special.date_classes(datetime)[2]
+class _WallClock(typing.NamedTuple):
+    """The ``datetime`` class that defines the fields, with its readers.
 
-#: Read the wall clock a datetime stores, as an instance of ``_DATETIME``.
-_read_wall_clock: typing.Callable[[datetime.datetime], datetime.datetime] = (
-    _special.wall_clock_reader(_DATETIME)
-)
+    ``base`` is the class past a subclass that replaced
+    ``datetime.datetime`` in its module, as ``freezegun.freeze_time`` does.
+    The truncation reads the wall clock, compares the subtraction and
+    counts the range with it, so a method of the replacement is never
+    called on a plain datetime (TIME-R25-01). The class is kept in this
+    record and not in a name of the module, because ``freeze_time``
+    replaces every name of a loaded module that refers to the real class
+    (TIME-R26-02).
+    """
 
-#: The ``tzinfo`` a datetime stores, read past a property of a subclass.
-#: The descriptor is the one of the class in the MRO that holds it, so a
-#: subclass that replaced ``datetime.datetime`` in its module while this
-#: module was imported, as ``freezegun.freeze_time`` does, is passed over
-#: (TIME-R13-FG-01).
-_read_tzinfo: typing.Any = typing.cast(
-    typing.Any, _special.class_attribute(datetime.datetime, 'tzinfo')
-).__get__
+    #: The class that defines the fields.
+    base: type[datetime.datetime]
+    #: Read the wall clock a datetime stores, as an instance of ``base``.
+    read: typing.Callable[[datetime.datetime], datetime.datetime]
+    #: Read the ``tzinfo`` a datetime stores, past a property of a
+    #: subclass (TIME-R13-FG-01).
+    read_tzinfo: typing.Callable[[datetime.datetime], typing.Any]
+
+
+def _new_wall_clock() -> _WallClock:
+    """Resolve the class that defines the fields, and make its readers."""
+    base: typing.Any = _special.date_classes(datetime)[2]
+    return _WallClock(
+        base,
+        _special.wall_clock_reader(base),
+        typing.cast(
+            typing.Any, _special.class_attribute(base, 'tzinfo')
+        ).__get__,
+    )
+
+
+#: The class that defines the fields of a datetime, with its readers.
+_WALL_CLOCK: _WallClock = _new_wall_clock()
 
 
 def _truncate_wall_clock(
@@ -426,22 +442,24 @@ def _truncate_wall_clock(
     has one at the truncated time (TIME-FINAL-03). The ``fold`` of the
     input is put back on the result either way.
     """
+    clock: _WallClock = _WALL_CLOCK
+    base: type[datetime.datetime] = clock.base
     # Read from the fields the datetime stores: the `replace` of a subclass
     # can give another wall clock than the one its own sums use.
     wall_clock: datetime.datetime = (
         timestamp.replace(tzinfo=None)
-        if type(timestamp) is _DATETIME
-        else _read_wall_clock(timestamp)
+        if type(timestamp) is base
+        else clock.read(timestamp)
     )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
     by_base: bool = _special.is_a(
         remainder, datetime.timedelta
-    ) and _subtracts_as(_DATETIME, timestamp, remainder)
-    if by_base and _plain_timedelta(remainder) > _DATETIME.__sub__(
-        wall_clock, _DATETIME.min
+    ) and _subtracts_as(base, timestamp, remainder)
+    if by_base and _plain_timedelta(remainder) > base.__sub__(
+        wall_clock, base.min
     ):
-        result = _DATETIME.min.replace(tzinfo=timestamp.tzinfo)
+        result = base.min.replace(tzinfo=timestamp.tzinfo)
     else:
         result = timestamp - remainder
     if type(timestamp) is datetime.datetime and (
@@ -456,7 +474,9 @@ def _truncate_wall_clock(
         and result is not timestamp
         and _special.is_a(result, datetime.datetime)
     ):
-        truncated: datetime.datetime | None = _truncated(wall_clock, remainder)
+        truncated: datetime.datetime | None = _truncated(
+            base, wall_clock, remainder
+        )
         if truncated is not None:
             # The own `-` of the subclass ran, and its result stands only
             # as a check: it can keep more than the fields hold, such as
@@ -470,20 +490,24 @@ def _truncate_wall_clock(
                 else datetime.timezone(_plain_timedelta(offset))
             )
             return truncated.replace(tzinfo=kept, fold=timestamp.fold)
-    if type(result) is _DATETIME:
+    if type(result) is base:
         if offset is None:
             return result.replace(tzinfo=None, fold=timestamp.fold)
         zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
         return result.replace(tzinfo=zone, fold=timestamp.fold)
     # The `tzinfo` the input stores, read past a property of a subclass.
-    zoned: bool = _read_tzinfo(timestamp) is not None
-    return _put_back(result, offset, timestamp.fold, by_base, zoned)
+    zoned: bool = clock.read_tzinfo(timestamp) is not None
+    return _put_back(base, result, offset, timestamp.fold, by_base, zoned)
 
 
 def _truncated(
-    wall_clock: datetime.datetime, remainder: object
+    base: type[datetime.datetime],
+    wall_clock: datetime.datetime,
+    remainder: object,
 ) -> datetime.datetime | None:
     """Return the wall clock less the remainder, by the base classes.
+
+    ``base`` is the ``datetime`` class that defines the fields.
 
     None where the remainder is no timedelta, or no plain one would be:
     below zero, or past the distance to the first datetime. Only the
@@ -491,13 +515,14 @@ def _truncated(
     """
     if _special.is_a(remainder, datetime.timedelta):
         plain: datetime.timedelta = _plain_timedelta(remainder)
-        room: datetime.timedelta = _DATETIME.__sub__(wall_clock, _DATETIME.min)
+        room: datetime.timedelta = base.__sub__(wall_clock, base.min)
         if _NO_TIME <= plain <= room:
-            return _DATETIME.__sub__(wall_clock, plain)
+            return base.__sub__(wall_clock, plain)
     return None
 
 
 def _put_back(
+    base: type[datetime.datetime],
     result: datetime.datetime,
     offset: datetime.timedelta | None,
     fold: int,
@@ -515,7 +540,8 @@ def _put_back(
     not be able to make one. So is a result that is no datetime.
     Without an offset the result of an input with a ``tzinfo``, as
     ``zoned`` tells, gets none, so it is written without an offset, as the
-    input is (TIME-FINAL-03).
+    input is (TIME-FINAL-03). ``base`` is the ``datetime`` class that
+    defines the fields.
     """
     changes: dict[str, typing.Any] = {'fold': fold}
     if offset is not None:
@@ -523,7 +549,7 @@ def _put_back(
     elif zoned:
         changes['tzinfo'] = None
     if by_base and _special.is_a(result, datetime.datetime):
-        return _DATETIME.replace(result, **changes)
+        return base.replace(result, **changes)
     replaced: datetime.datetime = result.replace(**changes)
     return replaced
 

@@ -5667,7 +5667,7 @@ def test_time_imports_while_datetime_is_replaced(
 
     formatted: str = module.format_time(frozen)
     hours: str = module.format_time(frozen, datetime.timedelta(hours=1))
-    zone: object = module._read_tzinfo(aware)
+    zone: object = module._WALL_CLOCK.read_tzinfo(aware)
 
     assert formatted == '2001-02-03 04:05:06'
     assert hours == '2001-02-03 04:00:00'
@@ -5773,3 +5773,50 @@ def test_format_time_looks_up_the_wall_clock_fields_once(
 
     assert text == '2001-02-03 04:05:06'
     assert not set(lookups) & {'year', 'month', 'day', 'hour', 'microsecond'}
+
+
+def _rewrite_aliases(
+    monkeypatch: pytest.MonkeyPatch, real: object, fake: object
+) -> None:
+    """Replace each name of a loaded module that refers to ``real``.
+
+    ``freezegun.freeze_time`` does this for every loaded module, the
+    package itself included.
+    """
+    for name in ('python_utils.time', 'python_utils._special'):
+        module: types.ModuleType = sys.modules[name]
+        namespace: dict[str, object] = vars(module)
+        attribute: str
+        value: object
+        for attribute, value in list(namespace.items()):
+            if value is real:
+                monkeypatch.setattr(module, attribute, fake)
+
+
+def test_format_time_keeps_its_datetime_class_past_an_alias_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the class that defines the fields where a freeze cannot reach.
+
+    ``freezegun.freeze_time`` replaces each name of a loaded module that
+    refers to the real ``datetime`` class. The class the truncation uses
+    is kept in a record instead, so its subtraction check and its range
+    arithmetic keep using the class that defines the fields, also with a
+    replacement whose ``__sub__`` delegates through ``super()``
+    (TIME-R26-02).
+    """
+    real: type[datetime.datetime] = datetime.datetime
+    frozen_date, frozen_datetime = frozen_classes.classes(delegating=True)
+    child: types.Any = type(frozen_datetime)('Child', (frozen_datetime,), {})
+    # The package was loaded and used before the freeze.
+    python_utils.format_time(real(2001, 2, 3))
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
+    _rewrite_aliases(monkeypatch, real, frozen_datetime)
+    value: datetime.datetime = child(2001, 2, 3, 4, 5, 6, 7)
+
+    seconds: str = python_utils.format_time(value)
+    hours: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert seconds == '2001-02-03 04:05:06'
+    assert hours == '2001-02-03 04:00:00'
