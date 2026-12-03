@@ -4752,3 +4752,63 @@ def test_format_time_reads_text_of_a_str_subclass_as_plain_text() -> None:
 
     assert python_utils.format_time(_UnprintableText('1.5')) == '0:00:01'
     assert python_utils.format_time(_FloatText('invalid')) == '0:00:02'
+
+
+class _OffsetOnTheHour(datetime.tzinfo):
+    """A zone with an offset on the hour only, and none at other times."""
+
+    def utcoffset(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell one hour on the hour, and no offset otherwise."""
+        if dt is not None and dt.minute == 0:
+            return datetime.timedelta(hours=1)
+        return None
+
+    def dst(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell nothing about daylight saving time."""
+        return None
+
+    def tzname(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[str]:
+        """Tell no name."""
+        return None
+
+
+class _PlainSubclass(datetime.datetime):
+    """A datetime subclass with the arithmetic of the base class."""
+
+
+class _OwnSubtraction(datetime.datetime):
+    """A datetime subclass with a subtraction of its own."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract as the base class does, as a method of this class."""
+        return datetime.datetime.__sub__(
+            self, types.cast(datetime.timedelta, other)
+        )
+
+
+@pytest.mark.parametrize(
+    'cls',
+    [datetime.datetime, _PlainSubclass, _OwnSubtraction],
+    ids=['plain', 'subclass', 'own_subtraction'],
+)
+def test_format_time_writes_no_offset_for_an_offsetless_input(
+    cls: types.Type[datetime.datetime],
+) -> None:
+    """Write no offset for an input without one (TIME-FINAL-03).
+
+    The zone of the input has no offset at 03:45, but one at 03:00, where
+    the truncation lands. The input is written without an offset, so the
+    result is as well.
+    """
+    value: datetime.datetime = cls(
+        2000, 1, 2, 3, 45, tzinfo=_OffsetOnTheHour()
+    )
+    hour: datetime.timedelta = datetime.timedelta(hours=1)
+
+    assert python_utils.format_time(value, hour) == '2000-01-02 03:00:00'

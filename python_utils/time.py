@@ -375,6 +375,10 @@ def _subtracts_as(
     ) is _special.class_attribute(datetime.timedelta, '__rsub__')
 
 
+#: The ``tzinfo`` a datetime stores, read past a property of a subclass.
+_read_tzinfo: typing.Any = datetime.datetime.__dict__['tzinfo'].__get__
+
+
 def _truncate_wall_clock(
     timestamp: datetime.datetime, precision: datetime.timedelta
 ) -> datetime.datetime:
@@ -399,8 +403,10 @@ def _truncate_wall_clock(
     An aware result keeps the UTC offset of the input, as a fixed zone,
     also where its truncated wall time falls in a gap or a repeated hour of
     the zone of the input, or on the other side of a transition. Where the
-    input has no offset, the result keeps its ``tzinfo``. The ``fold`` of
-    the input is put back on the result either way.
+    input has no offset, the result has no ``tzinfo``, so it is written
+    without an offset as the input is, also where the zone of the input
+    has one at the truncated time (TIME-FINAL-03). The ``fold`` of the
+    input is put back on the result either way.
     """
     # Read from the fields the datetime stores: the `replace` of a subclass
     # can give another wall clock than the one its own sums use.
@@ -441,17 +447,19 @@ def _truncate_wall_clock(
             # The truncated wall clock is the result (TIME-R10-01). The
             # input itself, as `pandas.NaT` gives back, is no wall clock.
             kept: datetime.tzinfo | None = (
-                timestamp.tzinfo
+                None
                 if offset is None
                 else datetime.timezone(_plain_timedelta(offset))
             )
             return truncated.replace(tzinfo=kept, fold=timestamp.fold)
     if type(result) is datetime.datetime:
         if offset is None:
-            return result.replace(fold=timestamp.fold)
+            return result.replace(tzinfo=None, fold=timestamp.fold)
         zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
         return result.replace(tzinfo=zone, fold=timestamp.fold)
-    return _put_back(result, offset, timestamp.fold, by_base)
+    # The `tzinfo` the input stores, read past a property of a subclass.
+    zoned: bool = _read_tzinfo(timestamp) is not None
+    return _put_back(result, offset, timestamp.fold, by_base, zoned)
 
 
 def _truncated(
@@ -478,6 +486,7 @@ def _put_back(
     offset: datetime.timedelta | None,
     fold: int,
     by_base: bool,
+    zoned: bool,
 ) -> datetime.datetime:
     """Return a result of a subclass with the offset and ``fold`` of the input.
 
@@ -488,11 +497,15 @@ def _put_back(
     truncated, for a remainder that is no timedelta or is below zero, and
     its own ``replace`` is asked, as the ``replace`` of the base class may
     not be able to make one. So is a result that is no datetime.
-    Without an offset the result keeps its ``tzinfo``.
+    Without an offset the result of an input with a ``tzinfo``, as
+    ``zoned`` tells, gets none, so it is written without an offset, as the
+    input is (TIME-FINAL-03).
     """
     changes: dict[str, typing.Any] = {'fold': fold}
     if offset is not None:
         changes['tzinfo'] = datetime.timezone(_plain_timedelta(offset))
+    elif zoned:
+        changes['tzinfo'] = None
     if by_base and _special.is_a(result, datetime.datetime):
         return datetime.datetime.replace(result, **changes)
     replaced: datetime.datetime = result.replace(**changes)
