@@ -240,8 +240,9 @@
   keyword arguments the caller passed and no others, as in 4.2.2, so a `sort`
   of its own without parameters still works when `l.sort()` leaves them out,
   and one with a parameter of its own gets `l.sort(True)` or
-  `l.sort(descending=True)`. Without such a base, `sort` refuses those with the
-  `TypeError` of `list.sort`.
+  `l.sort(descending=True)`. Without such a base, `sort` hands those to
+  `list.sort` as they are, which refuses them on CPython and takes `key` and
+  `reverse` by position on PyPy.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items

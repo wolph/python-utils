@@ -9751,22 +9751,65 @@ def test_unique_list_sort_passes_positional_arguments_to_a_base() -> None:
     assert_membership_follows(values)
 
 
+def sort_outcome(
+    values: list[int],
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+) -> tuple[str, list[int]]:
+    """Sort and return the error, if any, and the items after it."""
+    try:
+        values.sort(*args, **kwargs)
+    except TypeError as error:
+        return str(error), list(LIST_BASE.__iter__(values))
+
+    return '', list(LIST_BASE.__iter__(values))
+
+
 @pytest.mark.parametrize(
     ('args', 'kwargs'),
-    [((True,), {}), ((), {'descending': True}), ((None,), {'key': abs})],
+    [
+        ((True,), {}),
+        ((abs,), {}),
+        ((None, True), {}),
+        ((), {'descending': True}),
+        ((None,), {'key': abs}),
+    ],
+    ids=['bool', 'key', 'key-reverse', 'keyword', 'twice'],
 )
-def test_unique_list_sort_refuses_what_a_list_refuses(
+def test_unique_list_sort_takes_what_a_list_takes(
     args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
 ) -> None:
-    """Refuse a positional argument or keyword as ``list.sort`` does."""
-    values: containers.UniqueList[int] = containers.UniqueList(2, 3, 1)
-    with pytest.raises(TypeError) as expected:
-        LIST_BASE.sort([2, 3, 1], *args, **kwargs)
-    with pytest.raises(TypeError) as raised:
-        values.sort(*args, **kwargs)
+    """Refuse or take a positional argument or keyword as a list does."""
+    # CPython refuses every one of them, PyPy takes `key` and `reverse` by
+    # position (CONT-R13-02).
+    values: containers.UniqueList[int] = containers.UniqueList(2, -3, 1)
+    expected: tuple[str, list[int]] = sort_outcome([2, -3, 1], args, kwargs)
 
-    assert str(raised.value) == str(expected.value)
-    assert list(values) == [2, 3, 1]
+    assert sort_outcome(values, args, kwargs) == expected
+    assert_membership_follows(values)
+
+
+def test_unique_list_sort_hands_positional_arguments_to_a_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hand ``list.sort`` the positional arguments that it takes on PyPy."""
+    # CPython refuses them, so a `list.sort` that takes them as PyPy does
+    # stands in for it here. The membership stands aside while it sorts.
+    calls: list[tuple[tuple[typing.Any, ...], dict[str, typing.Any]]] = []
+
+    def positional_sort(
+        values: list[typing.Any], *args: typing.Any, **kwargs: typing.Any
+    ) -> None:
+        calls.append((args, kwargs))
+        assert vars(values)['_set'] == set()
+        LIST_BASE.sort(values, key=args[0], reverse=args[1])
+
+    monkeypatch.setattr(containers, '_LIST_SORT', positional_sort)
+    values: containers.UniqueList[int] = containers.UniqueList(2, -3, 1)
+    values.sort(abs, True)
+
+    assert calls == [((abs, True), {})]
+    assert list(values) == [-3, 2, 1]
     assert_membership_follows(values)
 
 

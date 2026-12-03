@@ -122,6 +122,32 @@ class _Default:
 #: so that a list base gets only the arguments the caller passed.
 _NO_KEY: typing.Any = _Default('None')
 _NO_REVERSE: typing.Any = _Default('False')
+
+
+def _sort_keywords(
+    key: object, reverse: object, kwargs: dict[str, typing.Any]
+) -> dict[str, typing.Any]:
+    """
+    Returns the keyword arguments that a `UniqueList.sort` call passed.
+
+    Args:
+        key (object): The key function, or `_NO_KEY`.
+        reverse (object): The order, or `_NO_REVERSE`.
+        kwargs (dict[str, typing.Any]): The other keyword arguments.
+
+    Returns:
+        dict[str, typing.Any]: `key` and `reverse` where they were passed,
+            followed by the others.
+    """
+    passed: dict[str, typing.Any] = {}
+    if key is not _NO_KEY:
+        passed['key'] = key
+    if reverse is not _NO_REVERSE:
+        passed['reverse'] = reverse
+    passed.update(kwargs)
+    return passed
+
+
 #: A type alias for a dictionary with keys of type KT and values of type VT.
 DT = dict[KT, VT]
 #: A type alias for the casted type of a dictionary key.
@@ -3899,9 +3925,10 @@ class UniqueList(list[HT]):
         a base, see `_through_base`. When that fails, the list and the
         membership of before the sort are put back and the error is raised.
 
-        Without such a base, a positional argument or another keyword is
-        refused with the `TypeError` of `list.sort`. `reverse` is read
-        before the sort, because
+        Without such a base, a positional argument or another keyword goes
+        to `list.sort` as it is, which refuses it with its own `TypeError`
+        on CPython and takes `key` and `reverse` by position on PyPy.
+        Otherwise `reverse` is read before the sort, because
         reading it can run code as well: the `__bool__` or `__index__`
         method of the object that was passed. What that method does to the
         list happens before the sort and stays. The interpreter reads it,
@@ -3921,9 +3948,8 @@ class UniqueList(list[HT]):
             return
 
         if args or kwargs:
-            # `list.sort` raises its own `TypeError` for any of them, before
-            # it reads an argument, and an empty list sorts nothing.
-            _LIST_SORT([], *args, **kwargs)
+            self._sort_as_a_list(args, key, reverse, kwargs)
+            return
 
         descending: bool
         if reverse is _NO_REVERSE or reverse is False:
@@ -3966,14 +3992,38 @@ class UniqueList(list[HT]):
             reverse (object): The order, or `_NO_REVERSE`.
             kwargs (dict[str, typing.Any]): The other keyword arguments.
         """
-        passed: dict[str, typing.Any] = {}
-        if key is not _NO_KEY:
-            passed['key'] = key
-        if reverse is not _NO_REVERSE:
-            passed['reverse'] = reverse
-        passed.update(kwargs)
+        passed: dict[str, typing.Any] = _sort_keywords(key, reverse, kwargs)
         parent: typing.Any = super()
         self._through_base(lambda: parent.sort(*args, **passed))
+
+    def _sort_as_a_list(
+        self,
+        args: tuple[typing.Any, ...],
+        key: object,
+        reverse: object,
+        kwargs: dict[str, typing.Any],
+    ) -> None:
+        """
+        Sorts with `list.sort` and the arguments the caller passed.
+
+        For a call with a positional argument or a keyword other than `key`
+        and `reverse`, which `list.sort` refuses on CPython before it reads
+        an argument, and takes by position on PyPy. The membership stands
+        aside as for every sort, see `sort`.
+
+        Args:
+            args (tuple[typing.Any, ...]): The positional arguments.
+            key (object): The key function, or `_NO_KEY`.
+            reverse (object): The order, or `_NO_REVERSE`.
+            kwargs (dict[str, typing.Any]): The other keyword arguments.
+        """
+        passed: dict[str, typing.Any] = _sort_keywords(key, reverse, kwargs)
+        members: set[HT] = self._set
+        self._set = set()
+        try:
+            _LIST_SORT(self, *args, **passed)
+        finally:
+            self._set = members
 
     def _find_duplicates(
         self,
