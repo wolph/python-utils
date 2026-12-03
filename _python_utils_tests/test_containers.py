@@ -4298,7 +4298,9 @@ def test_sliceable_deque_index_object_beyond_index_size(position: int) -> None:
 
     assert str(raised.value) == str(expected.value)
     assert index.uses == 1
-    assert values[FixedIndex(0)] == values[FixedIndex(-1)] == 1
+    first: int = values[FixedIndex(0)]
+    last: int = values[FixedIndex(-1)]
+    assert first == last == 1
 
 
 @pytest.mark.parametrize('index', ['a', 1.0, None, [0]])
@@ -4539,9 +4541,13 @@ def test_slice_parts_are_read_in_the_order_of_a_list() -> None:
     queue_events: list[str] = []
     values_events: list[str] = []
 
-    assert plain[recording_slice(1, plain_events)] == [1]
+    plain_part: list[int] = plain[recording_slice(1, plain_events)]
+    assert plain_part == [1]
     assert plain_events == order
-    assert list(queue[recording_slice(1, queue_events)]) == [1]
+    queue_part: containers.SliceableDeque[int] = queue[
+        recording_slice(1, queue_events)
+    ]
+    assert list(queue_part) == [1]
     assert queue_events == order
     values[recording_slice(1, values_events)] = [7]
     assert values_events == order
@@ -5124,9 +5130,11 @@ def test_sliceable_deque_reads_a_hidden_index_once(bounds: str) -> None:
     )
     index: typing.Any = HiddenSteppingIndex()
     if bounds == 'index':
-        assert values[index] == 1
+        item: int = values[typing.cast(int, index)]
+        assert item == 1
     else:
-        assert list(values[index:2]) == [1, 2]
+        part: containers.SliceableDeque[int] = values[index:2]
+        assert list(part) == [1, 2]
 
     assert index.uses == 1
 
