@@ -5159,9 +5159,10 @@ async def test_aio_generator_timeout_detector_instance_marker(
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(_collect_ints(detector), timeout=5)
     else:
-        assert await asyncio.wait_for(_collect_ints(detector), timeout=5) == [
-            3
-        ]
+        awaited: list[int] = await asyncio.wait_for(
+            _collect_ints(detector), timeout=5
+        )
+        assert awaited == [3]
     future_detector: types.Any = python_utils.aio_generator_timeout_detector(
         _as_any(_OneFutureElements(_OptedInFuture())), timeout=-1
     )
@@ -5258,13 +5259,14 @@ async def test_aio_generator_timeout_detector_reads_a_stored_marker(
     detector: types.Any = python_utils.aio_generator_timeout_detector(
         _as_any(_OneFutureElements(request_())), timeout=-1
     )
-    collected: types.Any = asyncio.wait_for(_collect_ints(detector), timeout=5)
-
     if future:
-        assert await collected == [7]
+        elements: list[int] = await asyncio.wait_for(
+            _collect_ints(detector), timeout=5
+        )
+        assert elements == [7]
     else:
         with pytest.raises(asyncio.TimeoutError):
-            await collected
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
 
 
 @pytest.mark.asyncio
@@ -5330,15 +5332,14 @@ async def test_aio_generator_timeout_detector_done_foreign_future() -> None:
         detector: types.Any = python_utils.aio_generator_timeout_detector(
             _as_any(_OneFutureElements(future)), timeout=-1
         )
-        collected: types.Any = asyncio.wait_for(
-            _collect_ints(detector), timeout=5
-        )
-
         if sys.version_info >= (3, 12):
-            assert await collected == [7]
+            elements: list[int] = await asyncio.wait_for(
+                _collect_ints(detector), timeout=5
+            )
+            assert elements == [7]
         else:
             with pytest.raises(ValueError, match='different loop'):
-                await collected
+                await asyncio.wait_for(_collect_ints(detector), timeout=5)
     finally:
         other.close()
 
