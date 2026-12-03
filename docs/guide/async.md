@@ -62,9 +62,21 @@ async for batch in generators.abatcher(source(), interval=0.1):
 ```
 
 After each yield the interval timer resets from the current time, so a slow,
-blocking loop never causes a runaway burst. When you stop early while an item
-is still on its way, `abatcher` cancels that request and waits at most five
-seconds for the source to take the cancellation.
+blocking loop never causes a runaway burst. When the batcher is closed while an
+item is still on its way, `abatcher` cancels that request and waits at most
+five seconds for the source to take the cancellation. It is closed by
+`aclose()`, by a cancellation while it iterates, or by its finalisation once
+nothing refers to it. A `break` alone does not close a batcher that is still
+referenced: it stays suspended with its request running. Use
+`contextlib.aclosing` when the cleanup has to happen at the end of the loop:
+
+```python
+import contextlib
+
+async with contextlib.aclosing(generators.abatcher(source(), interval=0.1)) as batches:
+    async for batch in batches:
+        break             # closed, and its request cancelled, as the block ends
+```
 
 A `batch_size` has to equal an integer of at least 1, so `2`, `2.0` and
 `Decimal(2)` are fine and `0`, `2.5` or `float('inf')` raise `ValueError`

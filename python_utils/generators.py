@@ -273,14 +273,19 @@ async def abatcher(
     Asyncio generator wrapper that returns items with a given batch size or
     interval (whichever is reached first).
 
-    Stopping early while the next item is still on its way cancels the
-    request for it. A source that is an async generator ends at that point.
-    A source with nothing on its way stays usable. The cleanup waits at
-    most five seconds for that cancellation. A source that delays or
+    Closing the batcher while the next item is still on its way cancels the
+    request for it, and a source that is an async generator ends at that
+    point. A source with nothing on its way stays usable. The cleanup waits
+    at most five seconds for that cancellation. A source that delays or
     ignores it longer is left running, and an error it raises when it ends
     after all is reported to the event loop. An item that the source
     returns while it is cancelled is no error, also when it is an exception
     object.
+
+    The batcher is closed by `aclose()`, by a cancellation while it
+    iterates, or by its finalisation. A `break` alone does not close a
+    batcher that is still referenced, so `contextlib.aclosing` is the way
+    to clean up at the end of a loop.
 
     Items arriving within an interval share its deadline. Waiting for the
     next item does not restart the interval of a nonempty batch.
@@ -391,10 +396,10 @@ async def abatcher(
                 # want to burst too much
                 next_yield = time.perf_counter() + interval_s
     finally:
-        # The consumer can stop while the next item is still on its way: an
-        # early `break`, `aclose()` or a cancellation. Without this the task
-        # keeps running, takes the next item from the generator and nobody
-        # ever receives it.
+        # The batcher can be closed while the next item is still on its
+        # way: by `aclose()`, a cancellation or its finalisation. Without
+        # this the task keeps running, takes the next item from the
+        # generator and nobody ever receives it.
         await _cancel(pending)
 
 
