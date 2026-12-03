@@ -17,7 +17,8 @@ import typing
 
 __all__ = ['ClassLogger', 'DefaultLogger', 'backend', 'marker']
 
-#: Name of the class attribute that caches the default logger of a class.
+#: Name of the class attribute that caches the default logger of a class,
+#: with the class that it belongs to.
 LOGGER_CACHE: str = '_python_utils_logger'
 #: Name of the class attribute that caches the namespaces of the classes
 #: after the holder of the lookup, with the method resolution order that
@@ -30,8 +31,12 @@ BACKEND: str = '_python_utils_backend'
 #: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
 #: of the classes after the holder of the lookup in it.
 _Later = tuple[
-    tuple[type, ...], tuple[collections.abc.Mapping[str, object], ...]
+    tuple[type, ...] | None,
+    tuple[collections.abc.Mapping[str, object], ...],
 ]
+#: What ``LOGGER_CACHE`` holds: the class that the logger was created for
+#: and the logger.
+_Cached = tuple[type | None, typing.Any]
 #: What ``BACKEND`` holds: the method resolution order that a class was
 #: resolved for, the logging mixin that comes last in it, ``Logged`` or
 #: ``Logurud``, whose logger and methods the class uses, and the live
@@ -74,10 +79,17 @@ class ClassLogger:
         each time made a disabled ``Logged.info`` twice as slow as in
         4.2.2.
         """
-        namespace: collections.abc.Mapping[str, typing.Any] = vars(owner)
+        # Both caches are read as class attributes, which is several times
+        # faster than a read of the namespace. A subclass inherits them, so
+        # each entry names what it belongs to: the method resolution order
+        # of `owner`, which no other class has, and `owner` itself.
+        # `DefaultLogger` holds entries that belong to no class, so the
+        # lookup never misses and never reaches a `__getattr__` of a
+        # metaclass. The names are those of `LATER_CACHE` and
+        # `LOGGER_CACHE`.
         order: tuple[type, ...] = owner.__mro__
-        later: _Later | None = namespace.get(LATER_CACHE)
-        if later is None or later[0] is not order:
+        later: _Later = owner._python_utils_logger_later
+        if later[0] is not order:
             later = (order, self._later_namespaces(order))
             setattr(owner, LATER_CACHE, later)
 
@@ -89,15 +101,15 @@ class ClassLogger:
                     value if binder is None else binder(value, instance, owner)
                 )
 
-        cached: typing.Any = namespace.get(LOGGER_CACHE)
-        if cached is None:
+        cached: _Cached = owner._python_utils_logger
+        if cached[0] is not owner:
             # A class whose hook was bypassed is resolved first, so that
             # `_create_logger` is the one of its backend.
             backend(owner)
-            cached = owner._create_logger()
+            cached = (owner, owner._create_logger())
             setattr(owner, LOGGER_CACHE, cached)
 
-        return cached
+        return cached[1]
 
     def _later_namespaces(
         self, order: tuple[type, ...]
@@ -141,6 +153,11 @@ class DefaultLogger:
         logger: typing.Any
     else:
         logger = ClassLogger()
+
+    #: The cache entries that belong to no class, which every subclass
+    #: finds until it has its own (``LATER_CACHE``, ``LOGGER_CACHE``).
+    _python_utils_logger_later: typing.ClassVar[_Later] = (None, ())
+    _python_utils_logger: typing.ClassVar[_Cached] = (None, None)
 
     def __init_subclass__(cls, **kwargs: typing.Any) -> None:
         """Take the logger and its methods from the last logging mixin.
