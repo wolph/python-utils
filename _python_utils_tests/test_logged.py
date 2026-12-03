@@ -3,6 +3,7 @@
 import abc
 import functools
 import inspect
+import io
 import logging
 import types
 import typing
@@ -1294,6 +1295,14 @@ def init_with_a_fixed_value(
     self.seen = (fixed, value)
 
 
+class _InitRecorder:
+    """An ``__init__`` without a ``__get__``, which records its call."""
+
+    def __call__(self, instance: typing.Any, *args: object) -> None:
+        """Store the arguments on the instance."""
+        instance.seen = args
+
+
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
 def test_new_retries_for_a_partialmethod_init(mixin: type) -> None:
     """Construct with a ``functools.partialmethod`` ``__init__`` as in 4.2.2.
@@ -1317,6 +1326,50 @@ def test_new_retries_for_a_partialmethod_init(mixin: type) -> None:
     assert child_class(2).seen == (1, 2)
 
 
+@pytest.mark.parametrize(
+    'stored', ['builtin', 'no __get__', 'partial', 'staticmethod']
+)
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_retries_for_a_partialmethod_of_any_callable(
+    mixin: type, stored: str
+) -> None:
+    """Retry for what the lookup of a ``partialmethod`` gives, as in 4.2.2.
+
+    The lookup gives the ``_method`` wrapper of ``functools``, written in
+    Python, for a builtin, for a callable without a ``__get__`` and for a
+    ``functools.partial``, so 4.2.2 retried the allocator for those too,
+    and a ``staticmethod`` gives a ``partial`` of the function that it
+    wraps (PR85-R20-INIT-PARTIALMETHOD).
+    """
+    written: io.StringIO = io.StringIO()
+    init: object = {
+        'builtin': functools.partialmethod(print, 1, file=written),
+        'no __get__': functools.partialmethod(_InitRecorder(), 1),
+        'partial': functools.partialmethod(
+            functools.partial(init_with_a_fixed_value), 1
+        ),
+        'staticmethod': functools.partialmethod(
+            staticmethod(init_with_a_fixed_value), 1
+        ),
+    }[stored]
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type('Child', (mixin, base), {'__init__': init})
+    if stored == 'staticmethod':
+        # The `partial` of the function gets no instance, as in 4.2.2.
+        with pytest.raises(TypeError, match='missing 1 required positional'):
+            child_class(2)
+        return
+
+    child: typing.Any = child_class(2)
+    if stored == 'builtin':
+        assert written.getvalue().endswith(' 1 2\n')
+    else:
+        assert child.seen == (1, 2)
+
+
 class _SubclassedPartialmethod(functools.partialmethod[typing.Any]):
     """A ``functools.partialmethod`` of a class of its own."""
 
@@ -1325,6 +1378,11 @@ def _partialmethod_init(variant: str, calls: list[str]) -> object:
     """Return a ``partialmethod`` ``__init__`` whose function is not read."""
     if variant == 'subclass':
         return _SubclassedPartialmethod(init_with_a_fixed_value, 1)
+    if variant == 'descriptor':
+        stored: functools.partialmethod[None] = functools.partialmethod(
+            ExitingInit(), 1
+        )
+        return stored
 
     method: functools.partialmethod[None] = functools.partialmethod(
         init_with_a_fixed_value, 1
@@ -1339,7 +1397,9 @@ def _partialmethod_init(variant: str, calls: list[str]) -> object:
     return method
 
 
-@pytest.mark.parametrize('variant', ['subclass', 'colliding', 'no func'])
+@pytest.mark.parametrize(
+    'variant', ['subclass', 'colliding', 'no func', 'descriptor']
+)
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
 def test_new_keeps_its_error_for_an_unread_partialmethod(
     mixin: type, variant: str
@@ -1348,10 +1408,12 @@ def test_new_keeps_its_error_for_an_unread_partialmethod(
 
     Only an object of exactly ``functools.partialmethod`` is looked
     through, and only when its namespace holds a ``func`` under keys that
-    are all exact ``str``, so no ``__eq__`` of a caller runs
-    (PR85-R20-INIT-PARTIALMETHOD).
+    are all exact ``str``, so no ``__eq__`` of a caller runs. A stored
+    descriptor of another type would have its ``__get__`` run by the
+    lookup, so it keeps the error as well (PR85-R20-INIT-PARTIALMETHOD).
     """
     calls: list[str] = []
+    ExitingInit.calls.clear()
     base: type = type('Base', (), {})
     type.__setattr__(
         base, '__new__', staticmethod(python_new_of_the_class_only)
@@ -1364,6 +1426,7 @@ def test_new_keeps_its_error_for_an_unread_partialmethod(
     with pytest.raises(TypeError, match='takes 1 positional argument'):
         child_class(2)
     assert calls == []
+    assert ExitingInit.calls == []
 
 
 class _BorrowedBinder:

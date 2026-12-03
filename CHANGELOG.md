@@ -878,9 +878,11 @@
   counts as an unknown descriptor, so a descriptor that borrows the
   `__get__` of `staticmethod` keeps the `TypeError` of the allocator
   (PR85-R20-INIT-BINDER-RECEIVER). An `__init__` made with
-  `functools.partialmethod` is judged by the function it wraps, so with
-  an allocator that takes only the class the arguments reach that
-  `__init__` as in 4.2.2 (PR85-R20-INIT-PARTIALMETHOD).
+  `functools.partialmethod` is judged by what its lookup gives in 4.2.2,
+  worked out from the callable that it stores, so with an allocator that
+  takes only the class the arguments reach that `__init__` as in 4.2.2,
+  also for a builtin, a `functools.partial` or a `staticmethod`
+  (PR85-R20-INIT-PARTIALMETHOD).
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of

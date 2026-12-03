@@ -409,6 +409,54 @@ def _stored_function(method: object) -> object:
     return _dict_get(namespace, 'func', _ABSENT)
 
 
+def _partialmethod_wrapper(*args: object, **kwargs: object) -> None:
+    """Stand for the ``_method`` that ``functools.partialmethod`` makes.
+
+    The lookup of a ``partialmethod`` on its class gives a function of
+    ``functools`` that is written in Python whenever the stored callable
+    binds to itself or cannot be bound, which 4.2.2 judged. This function
+    is what ``_raw_init`` returns for it, and it is never called.
+
+    Args:
+        *args: Not used.
+        **kwargs: Not used.
+    """
+
+
+def _partialmethod_call(stored: object) -> object | None:
+    """Return what the lookup of a ``partialmethod`` that stores it runs.
+
+    ``functools.partialmethod.__get__`` binds the stored callable, and
+    makes its ``_method`` wrapper, a function written in Python, when the
+    callable has no ``__get__``, is a function, which binds to itself
+    without an object, or is a ``functools.partial``. A ``staticmethod`` or
+    a ``classmethod`` gives a ``partial`` of the function that it wraps
+    (PR85-R20-INIT-PARTIALMETHOD).
+
+    Args:
+        stored: The callable that the ``partialmethod`` keeps in ``func``.
+
+    Returns:
+        ``_partialmethod_wrapper`` for the wrapper, the function of a
+        ``staticmethod`` or ``classmethod``, or ``None`` for any other
+        descriptor, whose ``__get__`` would have to run.
+    """
+    binder: object = _class_attribute(type(stored), '__get__', _ABSENT)
+    if binder is _ABSENT:
+        return _partialmethod_wrapper
+
+    # The entries that give the object itself are the ones of a function
+    # and of a `functools.partial`, whose `__get__` without an object gives
+    # the object back, so the wrapper is made for them as well.
+    for known, owner, unwrap in _KNOWN_BINDERS:
+        if binder is known and issubclass(type(stored), owner):
+            return (
+                _partialmethod_wrapper if unwrap is _itself else unwrap(stored)
+            )
+
+    return None
+
+
 def _known_callable(found: object) -> object | None:
     """Return what the call of ``found`` runs first, if its type tells.
 
@@ -441,9 +489,9 @@ def _raw_init(cls: type) -> object | None:
     ``staticmethod``, a ``classmethod`` and a ``functools.partial`` are
     looked through, by the descriptors of their own types. An object
     without a ``__get__`` is called as it is, so it is returned as well.
-    An object of exactly ``functools.partialmethod`` is judged by the
-    function that it wraps, which is what 4.2.2 found behind it
-    (PR85-R20-INIT-PARTIALMETHOD).
+    An object of exactly ``functools.partialmethod`` is judged by what its
+    lookup runs, as 4.2.2 judged it, worked out from the callable that it
+    stores (PR85-R20-INIT-PARTIALMETHOD).
 
     Args:
         cls: The class that is being instantiated.
@@ -455,12 +503,11 @@ def _raw_init(cls: type) -> object | None:
     """
     found: object = _class_attribute(cls, '__init__')
     kind: type = type(found)
-    if kind is functools.partialmethod:
-        found = _stored_function(found)
-        if found is _ABSENT:
-            return None
+    if kind is not functools.partialmethod:
+        return _known_callable(found)
 
-    return _known_callable(found)
+    stored: object = _stored_function(found)
+    return None if stored is _ABSENT else _partialmethod_call(stored)
 
 
 def _create_instance(
