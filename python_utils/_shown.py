@@ -52,6 +52,8 @@ loaded has no instances to show.
 from __future__ import annotations
 
 import collections.abc
+import itertools
+import operator
 import sys
 import types
 import typing
@@ -141,10 +143,63 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     namespace: dict[str, object] = types.ModuleType.__getattribute__(
         module, '__dict__'
     )
-    found: object = namespace.get(class_name)
+    found: object = _exact_entry(namespace, class_name)
     return typing.cast(type, found) if issubclass(type(found), type) else None
 
 
+def _exact_entry(namespace: dict[str, object], name: str) -> object:
+    """Return the value of ``name`` in ``namespace`` when every key is a str.
+
+    A lookup by name compares the name with each stored key of the same
+    hash, and a key of a ``str`` subclass runs its own ``__eq__`` there
+    (CVF-FINAL-01). Only a namespace whose keys are all exact ``str`` is
+    asked. The types of the keys are read in C, which compares nothing.
+
+    Args:
+        namespace: The namespace of a module.
+        name: The name to find.
+
+    Returns:
+        The value, or ``None`` when ``name`` is missing or a key is of
+        another type than ``str``.
+    """
+    if not all(map(operator.is_, map(type, namespace), itertools.repeat(str))):
+        return None
+
+    return namespace.get(name)
+
+
+def _named(kind: type, names: frozenset[str]) -> bool:
+    """Tell whether a class in the order of ``kind`` has one of ``names``.
+
+    The names are read through the descriptor of ``type`` and copied to
+    their stored text, so neither a metaclass nor a ``str`` subclass name
+    runs code. A class of a standard module is looked up in that module
+    only for a value that passes, so a label of any other value reads no
+    module namespace (CVF-FINAL-01).
+
+    Args:
+        kind: The type of a value.
+        names: The names of the classes, such as ``Decimal``.
+
+    Returns:
+        Whether one of the classes has one of the names.
+    """
+    order: tuple[type, ...] = _TYPE_MRO.__get__(kind)
+    stored: collections.abc.Iterator[str] = map(_TYPE_NAME.__get__, order)
+    return not names.isdisjoint(map(str.__str__, stored))
+
+
+#: The name of ``decimal.Decimal``, for ``_named``.
+_DECIMAL_NAMES: frozenset[str] = frozenset({'Decimal'})
+#: The classes that ``_fraction_slots`` recognised, by ``id``. Their
+#: namespaces hold only exact ``str`` keys, which is checked once per
+#: class: ``setattr`` on a class stores the name as an exact ``str``, so
+#: only the namespace that a class was made with can hold another key. The
+#: class is kept as the value, so its ``id`` stays taken, and is compared
+#: by identity only: a dict keyed by the class would hash it through its
+#: metaclass (CVF-FINAL-01).
+_FRACTION_CLASSES: dict[int, type] = {}
 #: The classes that ``_genuine`` accepted, by ``id``, with their order.
 #: Only the few classes of the standard modules that labels read get in.
 _GENUINE: dict[int, tuple[type, tuple[type, ...]]] = {}
@@ -550,7 +605,9 @@ def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
     with the class in ``sys.modules['fractions']`` (R13-B). Only the
     method resolution order and the namespaces of its classes are read,
     through the descriptors of ``type``, so no code of a metaclass runs
-    (R13-C).
+    (R13-C). Only a class named ``Fraction`` whose namespace has exact
+    ``str`` keys is asked, so no key of a ``str`` subclass compares itself
+    with the names that are looked up (CVF-FINAL-01).
 
     Args:
         kind: The type of a value.
@@ -561,11 +618,22 @@ def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
     """
     order: tuple[type, ...] = _TYPE_MRO.__get__(kind)
     for klass in order:
+        # The name is compared with the method of ``str``, which a ``str``
+        # subclass cannot override, before any namespace is read.
+        if not str.__eq__(_TYPE_NAME.__get__(klass), 'Fraction'):
+            continue
+
         namespace: collections.abc.Mapping[str, object] = _TYPE_DICT.__get__(
             klass
         )
+        # A lookup compares the name with each stored key of the same hash,
+        # so only a namespace of exact ``str`` keys is asked (CVF-FINAL-01).
+        known: bool = _FRACTION_CLASSES.get(id(klass)) is klass
+        if not known and not all(type(key) is str for key in namespace):
+            continue
+
         module: object = namespace.get('__module__')
-        if type(module) is not str or module != 'fractions':
+        if type(module) is not str or not str.__eq__(module, 'fractions'):
             continue
         numerator: object = namespace.get('_numerator')
         denominator: object = namespace.get('_denominator')
@@ -573,6 +641,8 @@ def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:
             type(numerator) is types.MemberDescriptorType
             and type(denominator) is types.MemberDescriptorType
         ):
+            if not known:
+                _FRACTION_CLASSES[id(klass)] = klass
             return numerator, denominator
 
     return None
@@ -601,6 +671,8 @@ _DATETIME_CLASSES: dict[str, str] = {
     'time': 'hour',
     'timedelta': 'days',
 }
+#: The names of those classes, for ``_named``.
+_DATETIME_NAMES: frozenset[str] = frozenset(_DATETIME_CLASSES)
 
 
 def _datetime_descriptor(base: type, name: str) -> typing.Any:
@@ -787,6 +859,9 @@ def _datetime_text(value: object, kind: type, limit: int) -> str | None:
         TypeError: When the fields are properties written in Python and
             ``value`` is of a subclass, which could intercept them.
     """
+    if not _named(kind, _DATETIME_NAMES):
+        return None
+
     base: type | None = None
     name: str = ''
     for name in _DATETIME_CLASSES:
@@ -915,7 +990,11 @@ class _Labeller:
         if _is_subclass(kind, type):
             return _class_text(typing.cast(type, value), limit)
 
-        decimal_class: type | None = _loaded_class('decimal', 'Decimal')
+        decimal_class: type | None = (
+            _loaded_class('decimal', 'Decimal')
+            if _named(kind, _DECIMAL_NAMES)
+            else None
+        )
         if _is_subclass(kind, decimal_class) and _genuine(
             typing.cast(type, decimal_class), 'Decimal'
         ):

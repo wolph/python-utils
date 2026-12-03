@@ -1197,7 +1197,13 @@
   name it is looked up by and no class after it in its order has that
   name, so with `datetime.date` rebound to a subclass whose `year` is a
   property, a value of that subclass is `<Name object>` and the property
-  is never read (PR85-R15-LABEL-CLASS-TRUST). The size of an int, of
+  is never read (PR85-R15-LABEL-CLASS-TRUST). A label reads the namespace
+  of `datetime` or `decimal` only for a value with a class of that name,
+  and of a class only when it is named `Fraction`, and asks a namespace
+  for a name only when all its keys are exact `str`, so a key of a `str`
+  subclass with the hash of that name never runs its `__eq__`. A class
+  named `Fraction` with such a key is `<Fraction object>` (CVF-FINAL-01).
+  The size of an int, of
   each part of a `Fraction` and of an `import_global` level is read with
   `int.bit_length` or compared through `int` itself before the number is
   copied, so an int too large to show or a level beyond the limit is

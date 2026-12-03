@@ -16,7 +16,7 @@ import typing
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from _python_utils_tests.int_copies import record_int_copies
 from python_utils import _shown, exceptions
 
@@ -484,6 +484,8 @@ def test_module_that_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, 'decimal', None)
     monkeypatch.setitem(sys.modules, 'fractions', types.ModuleType('spam'))
     assert shown(object.__new__(Calls)) == '<Calls object>'
+    # A class named like the one of the module that is not loaded.
+    assert shown(type('Decimal', (), {})()) == '<Decimal object>'
 
 
 @pytest.mark.parametrize(
@@ -1164,3 +1166,95 @@ def test_fraction_lookalike_is_shown_by_its_type(
         value._numerator = 1
         value._denominator = 3
     assert shown(value) == '<Fraction object>'
+
+
+@pytest.mark.parametrize(
+    'target', ['__module__', '_numerator', '_denominator']
+)
+def test_fraction_class_with_a_colliding_key(target: str) -> None:
+    """Tell a Fraction without comparing a key of its class (CVF-FINAL-01).
+
+    The test of a Fraction looked ``__module__`` and the two slots up in
+    the namespace of every class in the order of the value, and a lookup
+    compares a stored key of the same hash with the name. A ``str``
+    subclass key ran its ``__eq__`` there. Only a namespace of exact
+    ``str`` keys is asked now, so such a class is no Fraction and gets the
+    label of its type. PyPy stores the key as an exact ``str``, so there it
+    is a Fraction.
+    """
+    calls: list[str] = []
+    pretender: typing.Any = colliding.make_class(
+        'Fraction',
+        (),
+        {
+            '__slots__': ('_numerator', '_denominator'),
+            '__module__': 'fractions',
+        },
+        target,
+        calls,
+    )
+    value: typing.Any = object.__new__(pretender)
+    value._numerator = 1
+    value._denominator = 2
+    # Setting the slots looks them up in the namespace of the class, which
+    # compares the key too: no call of this package.
+    calls.clear()
+    expected: str = (
+        '<Fraction object>'
+        if colliding.has_colliding_key(pretender)
+        else 'Fraction(1, 2)'
+    )
+    assert shown(value) == expected
+    assert shown([value]) == f'[{expected}]'
+    assert calls == []
+
+
+def test_fraction_classes_are_checked_once() -> None:
+    """Scan the namespace of a Fraction class once (CVF-FINAL-01).
+
+    The check for keys of another type than ``str`` reads every key, so
+    the verdict is kept for the class, which can only get exact ``str``
+    keys after it was made.
+    """
+    recognised: dict[int, type] = vars(_shown)['_FRACTION_CLASSES']
+    assert shown(fractions.Fraction(1, 3)) == 'Fraction(1, 3)'
+    assert recognised[id(fractions.Fraction)] is fractions.Fraction
+    count: int = len(recognised)
+    assert shown(fractions.Fraction(2, 3)) == 'Fraction(2, 3)'
+    assert len(recognised) == count
+
+
+def test_module_namespace_with_a_colliding_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Find a class of ``datetime`` without comparing a key (CVF-FINAL-01).
+
+    The label looked ``date`` up in the namespace of ``datetime``, and a
+    key of a ``str`` subclass with the hash of ``date`` ran its ``__eq__``
+    there. The namespace is read by iteration now, and only an exact
+    ``str`` key is compared. The name ``date`` is taken out for the test,
+    so the lookup reaches the key instead of stopping at the real entry,
+    and the value is shown by its type.
+    """
+    calls: list[str] = []
+    key: colliding.CollidingKey = colliding.colliding_key('date', calls)
+    namespace: dict[str, object] = datetime.__dict__
+    real: type = datetime.date
+    monkeypatch.delitem(namespace, 'date')
+    monkeypatch.setitem(namespace, key, None)
+    key.armed = True
+    try:
+        assert shown(real(2000, 1, 2)) == '<date object>'
+    finally:
+        key.armed = False
+    assert calls == []
+
+
+def test_value_of_no_standard_class_reads_no_module() -> None:
+    """Look no class of a standard module up for an unrelated value.
+
+    Only a value with a class named like one of ``datetime`` or
+    ``decimal`` has the namespace of that module scanned (CVF-FINAL-01).
+    """
+    assert not vars(_shown)['_named'](object, {'date', 'Decimal'})
+    assert vars(_shown)['_named'](bool, {'int'})
