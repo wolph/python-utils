@@ -3257,3 +3257,73 @@ def test_argument_checks_run_no_caller_code(
     if error is not None:
         assert str(exc_info.value) == error
     assert _SPY_HOOKS == []
+
+
+#: The hooks of the lying subclasses below that were called, in order.
+_LIES: list[str] = []
+
+
+class _LyingInt(int):
+    """An int whose conversions all lie and are recorded."""
+
+    def __int__(self) -> int:
+        _LIES.append('__int__')
+        return 8
+
+    def __index__(self) -> int:
+        _LIES.append('__index__')
+        return 7
+
+    def __abs__(self) -> int:
+        _LIES.append('__abs__')
+        return 9
+
+    def __str__(self) -> str:
+        _LIES.append('__str__')
+        return '6'
+
+
+class _LyingFloat(float):
+    """A float whose conversions lie and are recorded."""
+
+    def __float__(self) -> float:
+        _LIES.append('__float__')
+        return 1e300
+
+    def __repr__(self) -> str:
+        _LIES.append('__repr__')
+        return '6.0'
+
+
+class _LyingText(str):
+    """Text whose length and conversion lie and are recorded."""
+
+    def __len__(self) -> int:
+        _LIES.append('__len__')
+        return 0
+
+    def __str__(self) -> str:
+        _LIES.append('__str__')
+        return '6'
+
+
+@pytest.mark.parametrize(
+    'bound',
+    [
+        pytest.param(_LyingInt(10), id='int subclass'),
+        pytest.param(_LyingFloat(10.0), id='float subclass'),
+        pytest.param(_LyingText('10'), id='str subclass'),
+    ],
+)
+def test_remap_decimal_reads_a_subclass_by_its_value(bound: object) -> None:
+    """Read an int, float or str subclass by the value it holds (CVF-R9-6).
+
+    The C ``decimal`` reads the stored value. The pure Python ``decimal`` of
+    PyPy asks the value for its ``__int__``, ``__float__`` or ``__len__``, so
+    the result depended on the interpreter. The value is copied into the
+    builtin type without its hooks first.
+    """
+    _LIES.clear()
+    assert _remap(decimal.Decimal(5), 0, bound, 0, 100) == decimal.Decimal(50)
+    assert _remap(bound, decimal.Decimal(0), 20, 0, 100) == decimal.Decimal(50)
+    assert _LIES == []
