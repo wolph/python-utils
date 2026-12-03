@@ -4167,8 +4167,12 @@ def lazy_read_outcomes(
     )
     stored: dict[typing.Any, typing.Any] = {1: '10', '2': '20', 3: None}
     stored['x'] = 'bad'
+    # The marker of a missing key is missing as a key of its own too.
+    marker: object = vars(containers)['_MISSING']
+    stored[marker] = 'marker'
     dict[typing.Any, typing.Any].update(values, stored)
     keys: list[object] = [1, '1', 2, '2', 3, '3', 4, 'x', 'y', 1.0, [1], None]
+    keys.append(marker)
     reads: list[collections.abc.Callable[[typing.Any], object]] = [
         lambda key: key in values,
         lambda key: values[key],
