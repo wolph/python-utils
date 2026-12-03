@@ -8310,3 +8310,58 @@ def test_unique_list_sort_restores_the_members_by_identity() -> None:
     assert old in values
     with pytest.raises(ValueError, match='Duplicate'):
         values.append(old)
+
+
+class FourTwiceList(list[typing.Any]):
+    """A list base after `UniqueList` that stores 4 twice."""
+
+    def append(self, value: typing.Any) -> None:
+        """Store the value, and 4 a second time."""
+        LIST_BASE.append(self, value)
+        if value == 4:
+            LIST_BASE.append(self, value)
+
+
+class FourTwiceUniqueList(containers.UniqueList[typing.Any], FourTwiceList):
+    """A UniqueList whose base stores 4 twice."""
+
+
+def four_twice_extend(values: containers.UniqueList[typing.Any]) -> None:
+    """Extend the list with 3 and 4."""
+    values.extend([3, 4])
+
+
+def four_twice_add(values: containers.UniqueList[typing.Any]) -> None:
+    """Add 3 and 4 in place."""
+    values += [3, 4]
+
+
+def four_twice_init(values: containers.UniqueList[typing.Any]) -> None:
+    """Initialise the list again with 3 and 4."""
+    containers.UniqueList[typing.Any].__init__(values, 3, 4)
+
+
+@pytest.mark.parametrize(
+    'write', [four_twice_extend, four_twice_add, four_twice_init]
+)
+def test_unique_list_compound_write_through_a_base_is_one_write(
+    write: collections.abc.Callable[[containers.UniqueList[typing.Any]], None],
+) -> None:
+    """Put back the list of before a compound write that fails (R3)."""
+    values: containers.UniqueList[typing.Any] = FourTwiceUniqueList(1, 2)
+
+    with pytest.raises(ValueError, match='Duplicate'):
+        write(values)
+
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)
+
+
+def test_unique_list_construction_through_a_base_is_one_write() -> None:
+    """Leave no partial list when the values of a new list fail (R3)."""
+    values: containers.UniqueList[typing.Any] = FourTwiceUniqueList()
+    with pytest.raises(ValueError, match='Duplicate'):
+        containers.UniqueList[typing.Any].__init__(values, 3, 4)
+
+    assert list(values) == []
+    assert_membership_follows(values)
