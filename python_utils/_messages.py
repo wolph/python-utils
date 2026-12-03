@@ -43,6 +43,12 @@ import typing
 _QUALNAME: typing.Any = type.__dict__['__qualname__']
 _NAME: typing.Any = type.__dict__['__name__']
 _MRO: typing.Any = type.__dict__['__mro__']
+#: The bytes and the decimal digits of one word of the C ``decimal``. Its
+#: ``Decimal.__sizeof__`` adds the words it allocated for the digits.
+_WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
+#: The words the C ``decimal`` of CPython allocates at least, which can hold
+#: fewer digits. Above it the allocation fits the digits.
+_LEAST_WORDS: int = 4
 
 #: The containers that are labelled item by item, with their brackets.
 _BRACKETS: tuple[tuple[type, str, str], ...] = (
@@ -354,11 +360,16 @@ def _within(
 def _surely_longer(
     value: typing.Any, mro: tuple[type, ...], room: int
 ) -> bool:
-    """Tell, without writing it, that a text or an int needs more room.
+    """Tell, without writing it, that a value needs more room.
 
-    The ``repr`` of text has its quotes around it, and an int of ``n`` bits
-    has at least ``(n - 1) * log10(2) + 1`` digits.
+    No label is shorter than one character. The ``repr`` of text has its
+    quotes around it, and an int of ``n`` bits has at least
+    ``(n - 1) * log10(2) + 1`` digits. A Fraction is measured by its two
+    parts and a Decimal by its digits, so a value that is cut costs no work
+    in proportion to its size (review R9-ERROR-02).
     """
+    if room < 1:
+        return True
     if _has(mro, str):
         return str.__len__(value) + len("''") > room
     if _has(mro, bytes):
@@ -368,7 +379,61 @@ def _surely_longer(
     if _has(mro, int):
         return (int.bit_length(value) - 1) * 0.30102 >= room
 
-    return False
+    return _least_length(value, mro) > room
+
+
+def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
+    """Return how long the label of a Fraction or a Decimal is at least.
+
+    Anything else, and a value whose parts cannot be measured, gives 0, and
+    its label is written and measured instead.
+    """
+    try:
+        fraction_class: type | None = _loaded('fractions', 'Fraction')
+        if fraction_class is not None and _has(mro, fraction_class):
+            slots: typing.Any = fraction_class.__dict__
+            return (
+                len(type_name(value))
+                + len('(, )')
+                + _least_digits(slots['_numerator'].__get__(value))
+                + _least_digits(slots['_denominator'].__get__(value))
+            )
+
+        decimal_class: type | None = _loaded('decimal', 'Decimal')
+        if decimal_class is not None and _has(mro, decimal_class):
+            return len("Decimal('')") + _decimal_digits(value, decimal_class)
+    except Exception:
+        return 0
+
+    return 0
+
+
+def _least_digits(number: int) -> int:
+    """Return how many digits an int has at least, from its bits."""
+    bits: int = int.bit_length(number)
+    return int((bits - 1) * 0.30102) + 1 if bits else 1
+
+
+def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
+    """Return how many digits a Decimal has at least, without writing it.
+
+    The C ``decimal`` allocates its digits in words, exactly once they need
+    more than ``_LEAST_WORDS``, so the size of the value counts them. The
+    pure Python ``decimal`` keeps them as text, read from its slot of an
+    exact ``Decimal``. A subclass there is labelled by its type.
+    """
+    if hasattr(decimal_class.__dict__['__str__'], '__code__'):
+        if type(value) is not decimal_class:
+            return 0
+        return str.__len__(decimal_class.__dict__['_int'].__get__(value))
+
+    size: int = decimal_class.__dict__['__sizeof__'](value)
+    # ``object.__sizeof__`` gives the size without the allocated words.
+    words: int = (size - object.__sizeof__(value)) // _WORD[0]
+    if words <= _LEAST_WORDS:
+        return 0
+
+    return _WORD[1] * (words - 1) + 1
 
 
 def _scalar(value: typing.Any, mro: tuple[type, ...]) -> str:
