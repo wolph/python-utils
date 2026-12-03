@@ -7,10 +7,12 @@ import contextvars
 import datetime
 import decimal
 import fractions
+import gc
 import itertools
 import os
 import sys
 import time
+import weakref
 
 import pytest
 
@@ -4363,6 +4365,68 @@ async def test_aio_generator_timeout_detector_times_the_request_only(
     outcome: list[int] = await _collect_ints(detector)
     assert outcome == [7]
     assert source.requests == 2
+
+
+class _FreshRequests:
+    """Hand over a fresh coroutine per request and keep a weak reference.
+
+    A request can hold a large scratch buffer of its own and resolve to a
+    small element, so a request kept alive past its element keeps that
+    buffer as well.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[weakref.ref[types.Any]] = []
+
+    def __aiter__(self) -> '_FreshRequests':
+        return self
+
+    def __anext__(self) -> types.Coroutine[types.Any, types.Any, int]:
+        """Hand over a coroutine that resolves to the request number."""
+        number: int = len(self.requests)
+
+        async def request() -> int:
+            return number
+
+        coroutine: types.Coroutine[types.Any, types.Any, int] = request()
+        self.requests.append(weakref.ref(coroutine))
+        return coroutine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [None, 60])
+@pytest.mark.parametrize('variant', ['detector', 'decorator'])
+async def test_aio_generator_timeout_detector_releases_a_done_request(
+    variant: str, timeout: types.Optional[int]
+) -> None:
+    """Drop a request once its element is in, before yielding it.
+
+    The detector stays suspended after the first element, as it does
+    while the consumer works on that element or keeps the detector after
+    a ``break``. ``asyncio.wait_for`` of 4.2.2 let go of the request
+    before the element was yielded, so the detector holds no reference
+    to it then (TIME-G11-01).
+    """
+    source: _FreshRequests = _FreshRequests()
+    elements: types.Any = source
+
+    detector: types.AsyncGenerator[int, None]
+    if variant == 'detector':
+        detector = python_utils.aio_generator_timeout_detector(
+            elements, timeout=timeout
+        )
+    else:
+        detector = python_utils.aio_generator_timeout_detector_decorator(
+            timeout=timeout
+        )(lambda: elements)()
+
+    try:
+        first: int = await asyncio.wait_for(detector.__anext__(), 10)
+        assert first == 0
+        gc.collect()
+        assert [request() for request in source.requests] == [None]
+    finally:
+        await detector.aclose()
 
 
 class _NanoStamp(datetime.datetime):
