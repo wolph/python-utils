@@ -8658,6 +8658,45 @@ def test_fraction_classes_are_checked_once() -> None:
     assert len(recognised) == count
 
 
+def test_label_of_a_class_with_a_colliding_module_key() -> None:
+    """Write a class whose namespace holds a key that collides first."""
+    # `type.__module__` looks `__module__` up in the namespace of the class,
+    # and a key of a `str` subclass with its hash, stored before the exact
+    # key, answered that lookup with its own `__eq__` when the class itself
+    # was labelled (CONT-R20-CLASS-LABEL-COLLISION). The namespace is read
+    # by iteration now. PyPy stores the key as an exact `str`.
+    calls: list[str] = []
+    key: colliding.CollidingKey = colliding.colliding_key('__module__', calls)
+    kind: type = type('Spam', (), {key: None, '__module__': 'ham'})
+    key.armed = True
+    values: containers.UniqueList[object] = containers.UniqueList(
+        kind, on_duplicate='raise'
+    )
+
+    assert label(kind) == "<class 'ham.Spam'>"
+    with pytest.raises(ValueError, match=r"<class 'ham\.Spam'>"):
+        values.append(kind)
+    assert calls == []
+
+
+def test_label_of_a_class_without_a_module() -> None:
+    """Write a class made at run time without a module by its name."""
+
+    def make() -> type:
+        return type('Spam', (), {})
+
+    # `type` sets no `__module__` when the globals of its caller have no
+    # `__name__`, and `type.__module__` then raises on CPython.
+    bare: collections.abc.Callable[[], type] = types.FunctionType(
+        make.__code__, {'type': type}
+    )
+    kind: type = bare()
+
+    assert '__module__' not in vars(kind)
+
+    assert label(kind) == "<class 'Spam'>"
+
+
 def test_label_fraction_without_its_slots() -> None:
     """Show a Fraction whose slots were never set by its type."""
     empty: object = object.__new__(

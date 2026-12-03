@@ -212,6 +212,10 @@ _LABEL_PREFIX: slice = slice(0, _LABEL_LENGTH)
 _TYPE_NAME: typing.Any = type.__dict__['__name__']
 _TYPE_QUALNAME: typing.Any = type.__dict__['__qualname__']
 _TYPE_MODULE: typing.Any = type.__dict__['__module__']
+_TYPE_FLAGS: typing.Any = type.__dict__['__flags__']
+#: `Py_TPFLAGS_HEAPTYPE`: a class made at run time, whose `__module__` is an
+#: entry of its namespace. CPython and PyPy set it alike.
+_HEAP_TYPE: int = 1 << 9
 
 
 def _is_subclass(kind: type, base: type | None) -> bool:
@@ -451,11 +455,37 @@ def _class_text(value: type, room: int = _LABEL_LENGTH) -> str:
     No more of either name than `room` characters is copied.
     """
     qualname: str = _type_text(value, _TYPE_QUALNAME, room)
-    module: object = _TYPE_MODULE.__get__(value)
+    module: object = _class_module(value)
     if _is_text(module) and not str.__eq__(module, 'builtins'):
         qualname = f'{_cut_text(module, room)}.{qualname}'
 
     return f"<class '{qualname}'>"
+
+
+def _class_module(value: type) -> object:
+    """
+    Returns the `__module__` of a class without comparing a key of it.
+
+    `type.__module__` looks the name up in the namespace of a class made
+    at run time, which compares it with each stored key of the same hash,
+    and a key of a `str` subclass runs its own `__eq__` there
+    (CONT-R20-CLASS-LABEL-COLLISION). Such a namespace is read by
+    iteration instead, which compares nothing, and only an exact `str`
+    key is compared, with the method of `str`. A class built into the
+    interpreter or an extension takes the name from its C type and looks
+    nothing up. None when the class has no such entry.
+    """
+    if not _TYPE_FLAGS.__get__(value) & _HEAP_TYPE:
+        builtin: object = _TYPE_MODULE.__get__(value)
+        return builtin
+
+    key: object
+    entry: object
+    for key, entry in _class_namespace(value).items():
+        if type(key) is str and str.__eq__(key, '__module__'):
+            return entry
+
+    return None
 
 
 def _least_decimal_digits(value: object, decimal_class: type) -> int:
