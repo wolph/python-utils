@@ -1272,8 +1272,13 @@ def _plain_items(sequence: typing.Any) -> tuple[object, ...]:
         return tuple(_list_add(sequence, []))
 
 
+#: Whether ``decimal`` is the pure Python module, as on PyPy, whose Decimal
+#: keeps its parts in slots that can be read and written.
+_PURE_DECIMAL: bool = '_int' in vars(decimal.Decimal)
+
+
 def _decimal_snapshot(number: typing.Any) -> decimal.Decimal:
-    """Return a plain ``Decimal`` with the value of a Decimal subclass.
+    """Return a new plain ``Decimal`` with the value of a Decimal.
 
     The C ``decimal`` copies the stored value. The pure Python ``decimal``
     of PyPy copies a Decimal by reading ``_exp``, ``_int``, ``_sign`` and
@@ -1282,9 +1287,10 @@ def _decimal_snapshot(number: typing.Any) -> decimal.Decimal:
     through the slots of ``Decimal`` instead, copied into builtin types,
     and set on a new plain Decimal.
     """
-    namespace: typing.Any = vars(decimal.Decimal)
-    if '_int' not in namespace:
+    if not _PURE_DECIMAL:
         return decimal.Decimal(number)
+
+    namespace: typing.Any = vars(decimal.Decimal)
 
     exponent: typing.Any = _builtin_scalar(namespace['_exp'].__get__(number))
     snapshot: decimal.Decimal = object.__new__(decimal.Decimal)
@@ -1370,7 +1376,10 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     """Convert one argument of the Decimal path of ``remap``."""
     # The common cases skip the checks below.
     if type(argument) is decimal.Decimal:
-        return argument
+        # A C Decimal cannot be changed. The pure Python one of PyPy can,
+        # through its slots, by the code of an argument read later, so it
+        # is copied (review CVF-R11-04).
+        return _decimal_snapshot(argument) if _PURE_DECIMAL else argument
     elif type(argument) is int or (
         type(argument) is float and math.isfinite(argument)
     ):
