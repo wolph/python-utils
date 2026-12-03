@@ -4066,6 +4066,69 @@ def test_remap_fraction_after_a_reload_of_fractions(
     assert _remap(other.Fraction(10**400), 0, Fraction(10**400), 0, 1) == 1.0
 
 
+class _ConvertedInt(_RecordedInt):
+    """An int whose conversions to int record each call as well."""
+
+    def __int__(self) -> int:
+        _PROTOCOL_HOOKS.append('__int__')
+        return int.__add__(self, 0)
+
+    def __index__(self) -> int:
+        _PROTOCOL_HOOKS.append('__index__')
+        return int.__add__(self, 0)
+
+
+@pytest.mark.parametrize(
+    ('bounds', 'expected'),
+    [
+        ((0, 1, 0, 100), 50.0),
+        ((None, 1, 0, 100), 50.0),
+        ((0, 10**400, 0, 100), 0.0),
+    ],
+    ids=['Fraction value', 'Fraction bound', 'beyond the floats'],
+)
+def test_remap_keeps_the_fraction_parts_it_started_with(
+    monkeypatch: pytest.MonkeyPatch,
+    bounds: tuple[object, ...],
+    expected: float,
+) -> None:
+    """Read the parts of the cached Fraction once per call (CVF-R13-01).
+
+    Another thread can replace them between the dispatch of ``remap`` and
+    the helper that copies the Fraction, played here by a remap of a
+    Fraction of the current load. A Fraction of an earlier load was then
+    read with the slots of the other class, which raised ``TypeError``, or
+    was not copied at all, so the arithmetic called the methods of an int
+    subclass in its slot. 4.2.2 had no such cache.
+    """
+    other: typing.Any = _another_fractions()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, 'fractions', other)
+        assert _remap(other.Fraction(1, 4), 0, 1, 0, 100) == 25.0
+
+    helper: str
+    for helper in ('_remap_fraction_value', '_remap_fractions'):
+        original: typing.Any = vars(converters)[helper]
+
+        def interleaved(
+            *arguments: object, original: typing.Any = original
+        ) -> object:
+            assert _remap(Fraction(3, 4), 0, 1, 0, 100) == 75.0
+            return original(*arguments)
+
+        monkeypatch.setattr(converters, helper, interleaved)
+
+    value: typing.Any = other.Fraction(1, 2)
+    slots: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', vars(other.Fraction)
+    )
+    slots['_numerator'].__set__(value, _ConvertedInt(1))
+    low: object = other.Fraction(0) if bounds[0] is None else bounds[0]
+    _PROTOCOL_HOOKS.clear()
+    assert _remap(value, low, *bounds[1:]) == expected
+    assert _PROTOCOL_HOOKS == []
+
+
 _METACLASS_HOOKS: list[str] = []
 
 
