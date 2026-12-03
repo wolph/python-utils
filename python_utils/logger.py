@@ -496,6 +496,11 @@ def _known_callable(found: object) -> object | None:
         holds, or ``None`` for any other descriptor, a ``__get__`` that is
         ``None`` included, whose ``__get__`` would have to run to find out.
     """
+    # A function of exactly the function type binds with its own
+    # `__get__` and runs itself, which is the common case.
+    if type(found) is types.FunctionType:
+        return found
+
     binder: object = _class_attribute(type(found), '__get__', _ABSENT)
     if binder is _UNREADABLE:
         return None
