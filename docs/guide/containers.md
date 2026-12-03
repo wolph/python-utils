@@ -221,8 +221,9 @@ with a `pop` of its own does not change it either. Item assignment and deletion,
 `insert` and `remove` write with the methods of `collections.deque` itself as
 well, and count positions in the items the deque stores, so neither a deque base
 after `SliceableDeque` nor a `__len__` that reports another length can make them
-write another position than the index names. A class that has neither keeps the
-writes of `collections.deque` itself. This is decided when the class is created,
+write another position than the index names, also when a metaclass reports the
+`__len__` of a deque for the class. A class that has neither keeps the writes of
+`collections.deque` itself. This is decided when the class is created,
 so it misses a `__len__` given to a class later and a class created below one
 whose `__init_subclass__` does not call `super().__init_subclass__()`. A write
 of a subclass, a parent or a mixin before `SliceableDeque` is still used.

@@ -507,7 +507,11 @@
   writes as methods: `SliceableDeque` itself, and a subclass without such a
   base or `__len__`, keeps the slots of `collections.deque`, as in 4.2.2, so
   its writes cost what they cost there. This is decided when the class is
-  created, so a `__len__` or a write given to a class later is not seen.
+  created, so a `__len__` or a write given to a class later is not seen. The
+  `__len__` is found in the namespaces of the classes, as `len` finds it, so a
+  metaclass that reports the `__len__` of a deque for the class, as a property,
+  does not hide one of a subclass: `d[-1] = 99` wrote the second item for it in
+  4.2.2 as well, and now writes the fourth.
 - Raise `IndexError` for an index beyond the index size in a
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the

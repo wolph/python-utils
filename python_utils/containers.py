@@ -5220,7 +5220,7 @@ def _needs_guarded_writes(klass: type) -> bool:
             `SliceableDeque` and `collections.deque` defines a write by
             position.
     """
-    if _CLASS_ATTRIBUTE(klass, '__len__') is not _DEQUE_LEN:
+    if not _takes_stored_length(klass):
         return True
 
     return any(
@@ -5258,10 +5258,10 @@ def _writes_by_position(deque: 'SliceableDeque[typing.Any]') -> bool:
     They count a negative index from the length the class reports, and
     PyPy checks every position against it. That is the length the deque
     stores as long as the class takes `__len__` from `collections.deque`,
-    which the lookup of `type` tells in one step, whatever a metaclass
-    reports. A class with a `__len__` of its own writes by rotating the
-    stored items instead, with methods of `collections.deque` that read no
-    length.
+    which the namespaces of its method resolution order tell, whatever a
+    metaclass reports, see `_takes_stored_length`. A class with a
+    `__len__` of its own writes by rotating the stored items instead, with
+    methods of `collections.deque` that read no length.
 
     Args:
         deque (SliceableDeque[typing.Any]): The deque.
@@ -5269,7 +5269,27 @@ def _writes_by_position(deque: 'SliceableDeque[typing.Any]') -> bool:
     Returns:
         bool: True when the class reports the length it stores.
     """
-    return _CLASS_ATTRIBUTE(type(deque), '__len__') is _DEQUE_LEN
+    return _takes_stored_length(type(deque))
+
+
+def _takes_stored_length(klass: type) -> bool:
+    """
+    Tells whether a deque class takes `__len__` from `collections.deque`.
+
+    The method is found in the namespaces of the method resolution order,
+    as the interpreter finds it for `len` of an instance, so a `__len__`
+    that a metaclass provides, a data descriptor included, does not
+    change the answer, see `_defining_class`.
+
+    Args:
+        klass (type): A subclass of `SliceableDeque`.
+
+    Returns:
+        bool: True when the `__len__` of the class is the one of
+            `collections.deque`.
+    """
+    owner: type = _defining_class(klass, '__len__')
+    return _class_namespace(owner)['__len__'] is _DEQUE_LEN
 
 
 def _guarded_setitem(

@@ -9955,6 +9955,44 @@ def test_sliceable_deque_writes_count_the_stored_items(
     assert queue.lengths == 0
 
 
+class DequeLengthMeta(type):
+    """A metaclass that reports the ``__len__`` of a deque for its class."""
+
+    @property
+    def __len__(cls) -> typing.Any:
+        """Report the length method of ``collections.deque``."""
+        return DEQUE_BASE.__len__
+
+
+class MetaLengthDeque(CountingLengthDeque, metaclass=DequeLengthMeta):
+    """A deque that reports 2, whose metaclass reports the deque length."""
+
+
+@pytest.mark.parametrize(
+    ('name', 'args', 'kept'),
+    [
+        ('__setitem__', (-1, 99), [10, 20, 30, 99]),
+        ('__delitem__', (-1,), [10, 20, 30]),
+        ('insert', (-1, 99), [10, 20, 30, 99, 40]),
+        ('insert', (3, 99), [10, 20, 30, 99, 40]),
+    ],
+)
+def test_sliceable_deque_writes_ignore_a_metaclass_length(
+    name: str, args: tuple[int, ...], kept: list[int]
+) -> None:
+    """Find ``__len__`` in the class namespaces, not through the metaclass."""
+    # A data descriptor on the metaclass answered the lookup of `type`, so
+    # the class kept the slots of the deque, which count from the length
+    # the instance reports: `q[-1] = 99` wrote the second item, as in
+    # 4.2.2 (CONT-R15-04).
+    queue: CountingLengthDeque = MetaLengthDeque([10, 20, 30, 40])
+
+    getattr(queue, name)(*args)
+
+    assert list(DEQUE_BASE.__iter__(queue)) == kept
+    assert queue.lengths == 0
+
+
 def test_sliceable_deque_subscription_counts_the_stored_items() -> None:
     """Write through subscription syntax as through the methods."""
     queue: CountingLengthDeque = CountingLengthDeque([10, 20, 30, 40])
