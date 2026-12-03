@@ -8226,6 +8226,9 @@ SneakyBase: type = type(
         'clear': SneakyWriter(),
         'reverse': SneakyWriter(),
         '__setstate__': SneakyWriter(),
+        'sort': SneakyWriter(),
+        '__setitem__': SneakyWriter(),
+        '__init__': SneakyWriter(),
     },
 )
 #: A UniqueList with the sneaky list base after it.
@@ -8263,9 +8266,39 @@ def sneaky_setstate(values: containers.UniqueList[typing.Any]) -> None:
     values.__setstate__(dict(vars(values)))
 
 
+def sneaky_sort(values: containers.UniqueList[typing.Any]) -> None:
+    """Sort through the sneaky base."""
+    values.sort()
+
+
+def sneaky_setitem(values: containers.UniqueList[typing.Any]) -> None:
+    """Assign an item through the sneaky base."""
+    values[0] = 9
+
+
+def sneaky_slice(values: containers.UniqueList[typing.Any]) -> None:
+    """Assign a slice through the sneaky base, which needs 'raise'."""
+    values.on_duplicate = 'raise'
+    values[0:1] = [9]
+
+
+def sneaky_init(values: containers.UniqueList[typing.Any]) -> None:
+    """Initialise the list again through the sneaky base."""
+    containers.UniqueList[typing.Any].__init__(values, 9)
+
+
 @pytest.mark.parametrize(
     'write',
-    [sneaky_append, sneaky_clear, sneaky_reverse, sneaky_setstate],
+    [
+        sneaky_append,
+        sneaky_clear,
+        sneaky_reverse,
+        sneaky_setstate,
+        sneaky_sort,
+        sneaky_setitem,
+        sneaky_slice,
+        sneaky_init,
+    ],
 )
 def test_unique_list_write_whose_lookup_writes(
     write: collections.abc.Callable[[containers.UniqueList[typing.Any]], None],
