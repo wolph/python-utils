@@ -1242,12 +1242,34 @@ def _plain_items(sequence: typing.Any) -> tuple[object, ...]:
         return tuple(_list_add(sequence, []))
 
 
-def _builtin_part(part: typing.Any) -> typing.Any:
-    """Copy one part of a ``(sign, digits, exponent)`` sequence."""
-    if issubclass(type(part), (tuple, list)):
-        return tuple(_builtin_scalar(item) for item in _plain_items(part))
+def _sequence_scalar(item: typing.Any) -> typing.Any:
+    """Copy one item of a Decimal sequence, or replace it by ``None``.
+
+    An int, float or str is copied as ``_builtin_scalar`` does. Anything
+    else is no valid sign, digit or exponent, and the pure Python
+    ``decimal`` of PyPy would compare it with ``==`` or test it with
+    ``isinstance``, which runs the code of the caller's object (review
+    CVF-R10-04). The C ``decimal`` rejects ``None`` in its place with the
+    same error.
+    """
+    if issubclass(type(item), (int, float, str)):
+        return _builtin_scalar(item)
     else:
-        return _builtin_scalar(part)
+        return None
+
+
+def _builtin_digits(digits: typing.Any) -> tuple[object, ...]:
+    """Copy the digits of a ``(sign, digits, exponent)`` sequence.
+
+    Digits that are no tuple or list become ``(None,)``, which the C
+    ``decimal`` rejects with the error of the original and which the pure
+    Python ``decimal`` rejects as well, instead of iterating the caller's
+    object.
+    """
+    if issubclass(type(digits), (tuple, list)):
+        return tuple(_sequence_scalar(item) for item in _plain_items(digits))
+    else:
+        return (None,)
 
 
 def _builtin_copy(argument: typing.Any) -> typing.Any:
@@ -1257,15 +1279,32 @@ def _builtin_copy(argument: typing.Any) -> typing.Any:
     a ``(sign, digits, exponent)`` tuple or list, which the pure Python
     ``decimal`` of PyPy reads through its ``__len__``, ``__getitem__`` and
     ``__iter__`` where the C ``decimal`` reads the stored items (review
-    CVF-R9-7). Such a sequence becomes a plain tuple of copied parts, and
-    its digits a plain tuple of copied ints, the two levels that
-    ``Decimal()`` reads. A list becomes a tuple, which ``Decimal()`` reads
-    the same way.
+    CVF-R9-7). Such a sequence becomes a plain tuple, its digits a plain
+    tuple of copied items, and its sign and exponent copied items, the two
+    levels that ``Decimal()`` reads. A list becomes a tuple, which
+    ``Decimal()`` reads the same way. An item of no type that ``Decimal()``
+    takes there is replaced as ``_sequence_scalar`` and ``_builtin_digits``
+    describe, so the triple is checked without running caller code (review
+    CVF-R10-04). The special exponents ``'F'``, ``'n'`` and ``'N'`` are
+    text and stay as they are.
     """
-    if issubclass(type(argument), (tuple, list)):
-        return tuple(_builtin_part(item) for item in _plain_items(argument))
-    else:
+    if not issubclass(type(argument), (tuple, list)):
         return _builtin_scalar(argument)
+
+    parts: tuple[object, ...] = _plain_items(argument)
+    if len(parts) != 3:
+        # ``Decimal()`` rejects the size before it reads any item.
+        return tuple(_sequence_scalar(part) for part in parts)
+
+    sign: object
+    digits: object
+    exponent: object
+    sign, digits, exponent = parts
+    return (
+        _sequence_scalar(sign),
+        _builtin_digits(digits),
+        _sequence_scalar(exponent),
+    )
 
 
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:

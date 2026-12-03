@@ -3513,3 +3513,46 @@ def test_remap_number_of_a_class_that_hides_its_mro() -> None:
     """
     number: typing.Any = _HiddenNumber()
     assert _remap(number, 0, 10, 0, 100) == 50
+
+
+class _RaisingEquality:
+    """A part of a Decimal tuple whose comparison raises."""
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError('compared')
+
+    def __ne__(self, other: object) -> bool:
+        raise RuntimeError('compared')
+
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize(
+    'triple',
+    [
+        pytest.param((0, (1,), _RaisingEquality()), id='exponent'),
+        pytest.param((_RaisingEquality(), (1,), 0), id='sign'),
+        pytest.param((0, (1, _RaisingEquality()), 0), id='digit'),
+        pytest.param((0, _RaisingEquality(), 0), id='digits'),
+        pytest.param((0, (1,), _SPY), id='exponent spy'),
+        pytest.param((_SPY, (1,), 0), id='sign spy'),
+        pytest.param((0, (_SPY,), 0), id='digit spy'),
+        pytest.param((0, _SPY, 'F'), id='digits spy of an infinity'),
+        pytest.param((0, _SPY), id='spy in a pair'),
+    ],
+)
+def test_remap_decimal_rejects_a_bad_tuple_part_without_its_code(
+    triple: object,
+) -> None:
+    """Reject a part of a Decimal tuple without running it (CVF-R10-04, R1).
+
+    The pure Python ``decimal`` of PyPy compares the exponent with ``'F'``
+    and tests the type of each part with ``isinstance``, which runs the
+    ``__eq__`` and the ``__class__`` of the caller's object, in 4.2.2 as
+    well. A part that is no int, float, text or tuple of them is replaced
+    by ``None`` first, which the C ``decimal`` rejects with the same error.
+    """
+    _SPY_HOOKS.clear()
+    with pytest.raises(ValueError):
+        _remap(decimal.Decimal(1), 0, triple, 0, 100)
+    assert _SPY_HOOKS == []
