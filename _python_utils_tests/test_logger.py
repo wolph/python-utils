@@ -2455,10 +2455,14 @@ def test_logurud_bind_parameters(
     """Read parameters only from a function written in Python (PR4-R9-8).
 
     On PyPy the native methods are functions too, with a code object that
-    is not a ``types.CodeType``, so both checks are needed.
+    is not a ``types.CodeType``, so both checks are needed. The names of
+    the last code object are kept, so a second read gives them again.
     """
     bind_parameters: typing.Any = vars(loguru)['_bind_parameters']
-    assert bind_parameters(bind) == expected
+    first: frozenset[str] = bind_parameters(bind)
+    again: frozenset[str] = bind_parameters(bind)
+    assert first == expected
+    assert again == expected
 
 
 class Pairs(list[tuple[object, object]]):
