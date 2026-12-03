@@ -868,3 +868,20 @@ def test_label_writes_a_fold_without_testing_it(
     assert _messages.shown(value) == label
     assert _messages.shown([value]) == f'[{label}]'
     assert _FOLD_HOOKS == []
+
+
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+def test_label_of_an_int_beyond_the_string_limit(limit: int) -> None:
+    """Label an int that the int string limit cannot write by its size.
+
+    This was a doctest of ``shown``, which depended on the limit of the
+    interpreter that ran it (review CVF-R10-06).
+    """
+    value: int = 10**5000
+    with int_digits.int_digit_limit(limit) as limited:
+        expected: str = (
+            f'<int of {value.bit_length()} bits>'
+            if limited
+            else int.__repr__(value)
+        )
+        assert _messages.shown(value) == expected
