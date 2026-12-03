@@ -4942,6 +4942,22 @@ async def test_aio_generator_timeout_detector_refuses_a_non_awaitable(
     assert timeouts == []
 
 
+class _DisabledAwaitable:
+    """A request that awaits, before its subclass disables ``__await__``."""
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 1."""
+        yield None
+        return 1
+
+
+#: A request whose class sets ``__await__`` to None, made by ``type``
+#: because a class statement may not give a method another type.
+_NoLongerAwaitable: type = type(
+    '_NoLongerAwaitable', (_DisabledAwaitable,), {'__await__': None}
+)
+
+
 def _as_any(value: object) -> types.Any:
     """Give a value as ``Any``, for an argument of a looser kind."""
     return value
@@ -4990,6 +5006,33 @@ async def test_aio_generator_timeout_detector_reads_generator_coroutines(
     )
 
     assert elements == ([] if timeout < 0 else [1, 2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_refuses_a_disabled_await(
+    timeout: float,
+) -> None:
+    """Raise ``TypeError`` for a request whose ``__await__`` is None.
+
+    Its class shadows the ``__await__`` of its base with None, which makes
+    it no awaitable, so the detector refuses it as ``asyncio.ensure_future``
+    did, and ``on_timeout`` is never called (TIME-R20-06).
+    """
+    timeouts: list[object] = []
+
+    def on_timeout(*args: object) -> None:
+        timeouts.append(args)
+
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(_NoLongerAwaitable())),
+        timeout=timeout,
+        on_timeout=on_timeout,
+    )
+
+    with pytest.raises(TypeError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert timeouts == []
 
 
 #: The pure Python Future of asyncio, which is no ``asyncio.Future``.

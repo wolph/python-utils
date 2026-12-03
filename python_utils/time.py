@@ -1013,7 +1013,12 @@ def _read_task(
     coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T]
     if built_in and asyncio.iscoroutine(awaitable):
         coroutine = awaitable
-    elif _special.type_has(cls, '__await__') or _iterable_coroutine(awaitable):
+    elif _special.class_attribute(
+        cls, '__await__'
+    ) is not None or _iterable_coroutine(awaitable):
+        # The first `__await__` of the MRO is the one `await` calls, and one
+        # set to None disables it, as `collections.abc.Awaitable` tells
+        # (TIME-R20-06).
         coroutine = _awaited(awaitable)
     else:
         # Refused before a task is made, as `asyncio.ensure_future` refused
