@@ -22,6 +22,7 @@ level and 200 characters in all, and anything else as
 # constructs... please, use pyright instead if you can.
 from __future__ import annotations
 
+import abc
 import decimal
 import math
 import numbers
@@ -878,37 +879,64 @@ def _is_instance(value: object, class_: type[object]) -> bool:
 
     ``numbers.Real`` and ``fractions.Fraction`` have ``abc.ABCMeta`` as their
     metaclass, which remembers every class it has checked in a weak set and
-    so hashes the class of ``value``. A metaclass with an ``__eq__`` of its
-    own makes its classes unhashable, and ``isinstance`` then raises
-    ``TypeError``. Such a class cannot be registered with an abstract class
-    either, which hashes it too, so it is an instance only through one of
-    its bases, such as ``int`` for ``numbers.Integral``. Every base that can
-    be hashed is asked in turn (review CVF-R9-4).
+    so hashes the class of ``value``, and compares it on a collision. A
+    metaclass of the caller with ``__hash__`` or ``__eq__`` of its own runs
+    its code there, which can raise anything (review CVF-R9-4 and
+    CVF-R12-02). Such a class is only asked through its bases: every base
+    whose metaclass runs no code of the caller is asked in turn, which
+    finds ``int`` for ``numbers.Integral``. A class with such a metaclass
+    can be registered with an abstract class, but finding that would run
+    its code, so it is not found.
     """
-    try:
-        return issubclass(type(value), class_)
-    except TypeError:
-        # The bases are read with the descriptor of ``type``, not through the
-        # metaclass, whose attribute lookup is the caller's code (review
-        # CVF-R10-05).
-        base: type[object]
-        for base in _type_mro(type(value)):
-            if _is_hashable_subclass(base, class_):
-                return True
+    kind: type[object] = type(value)
+    if _plain_metaclass(kind):
+        return issubclass(kind, class_)
 
-        return False
+    # The bases are read with the descriptor of ``type``, not through the
+    # metaclass, whose attribute lookup is the caller's code (review
+    # CVF-R10-05).
+    base: type[object]
+    for base in _type_mro(kind):
+        if _plain_metaclass(base) and issubclass(base, class_):
+            return True
+
+    return False
 
 
-def _is_hashable_subclass(base: type[object], class_: type[object]) -> bool:
-    """Tell whether a base is a subclass, and ``False`` when it is unhashable.
+#: The special methods of a metaclass that ``issubclass`` against an
+#: abstract class can call: the hash and comparison of its weak set, and
+#: the attribute lookup of the pure Python ``abc`` of PyPy.
+_METACLASS_HOOKS: tuple[str, ...] = (
+    '__hash__',
+    '__eq__',
+    '__getattribute__',
+    '__getattr__',
+)
 
-    An unhashable base was not registered with ``class_``, so it is a
-    subclass only through a base of its own, which the caller asks next.
+
+def _plain_metaclass(kind: type[object]) -> bool:
+    """Tell whether ``issubclass(kind, ...)`` runs only code of Python.
+
+    That holds for ``type`` and ``abc.ABCMeta``, and for any metaclass
+    whose classes other than these and ``object`` define none of
+    ``_METACLASS_HOOKS`` in their namespaces.
     """
-    try:
-        return issubclass(base, class_)
-    except TypeError:
-        return False
+    meta: type[typing.Any] = typing.cast('type[typing.Any]', type(kind))
+    if meta is type or meta is abc.ABCMeta:
+        return True
+
+    base: type[object]
+    for base in _type_mro(meta):
+        if base is type or base is abc.ABCMeta or base is object:
+            continue
+
+        namespace: typing.Mapping[str, object] = _type_namespace(base)
+        name: str
+        for name in _METACLASS_HOOKS:
+            if name in namespace:
+                return False
+
+    return True
 
 
 def _is_fraction(number: object) -> bool:
