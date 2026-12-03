@@ -23,7 +23,6 @@ level and 200 characters in all, and anything else as
 from __future__ import annotations
 
 import decimal
-import functools
 import math
 import numbers
 import operator
@@ -720,12 +719,13 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
         or kind is fraction
     )
     has_float: bool = quick or _type_defines(kind, '__float__')
-    if _is_text_or_bytes(x) or not (
+    if (not quick and _is_text_or_bytes(x)) or not (
         has_float or _type_defines(kind, '__index__')
     ):
         # Text and bytes are refused by their type, before their methods
         # are asked: a subclass of ``str`` with ``__float__`` is still text
-        # (review CVF-R11-05).
+        # (review CVF-R11-05). The four exact number types of ``quick`` are
+        # no text and skip the test.
         raise TypeError(f'x must be a number, got {_messages.shown(x)}')
 
     # ``x`` is read completely before ``n_prefixes``, as in 4.2.2, so a hook
@@ -925,18 +925,48 @@ def _is_fraction(number: object) -> bool:
     return fraction is not None and _is_instance(number, fraction)
 
 
-@functools.cache
-def _fraction_slots() -> tuple[type[typing.Any], typing.Any, typing.Any]:
-    """Return ``Fraction`` and the descriptors of its two stored parts.
+#: ``Fraction`` and the getters and setters of the slots ``_numerator`` and
+#: ``_denominator``, in that order.
+_FractionParts: typing.TypeAlias = tuple[
+    type[typing.Any], typing.Any, typing.Any, typing.Any, typing.Any
+]
 
-    Looked up once, when the first Fraction is snapshotted, because the
-    lookups cost more than the copy itself. A Fraction exists by then, so
-    importing ``fractions`` here loads nothing new.
+#: The parts of ``Fraction``, filled by ``_fraction_slots`` when the first
+#: Fraction is snapshotted. ``remap`` reads it to tell a plain Fraction by
+#: its exact type without looking ``fractions`` up: while it is empty, or
+#: holds a ``Fraction`` of an earlier load of the module, a Fraction misses
+#: that test and goes the way of every other number.
+_fraction_parts: list[_FractionParts] = []
+
+
+def _fraction_slots(number: object) -> _FractionParts:
+    """Return ``Fraction`` and the methods that read and write its parts.
+
+    ``number`` is a Fraction. The parts are bound once, when the first
+    Fraction is snapshotted, because the lookups cost more than the copy
+    itself. A Fraction exists by then, so importing ``fractions`` here
+    loads nothing new. When ``number`` is no instance of the stored
+    ``Fraction``, because ``fractions`` was loaded again since, the parts
+    are bound again from the module. Two threads may both store them, with
+    the same parts, and the stored entry is replaced as a whole.
     """
+    if _fraction_parts:
+        parts: _FractionParts = _fraction_parts[0]
+        if type(number) is parts[0] or _is_instance(number, parts[0]):
+            return parts
+
     from fractions import Fraction
 
     slots: typing.Any = vars(Fraction)
-    return Fraction, slots['_numerator'], slots['_denominator']
+    fresh: _FractionParts = (
+        Fraction,
+        slots['_numerator'].__get__,
+        slots['_denominator'].__get__,
+        slots['_numerator'].__set__,
+        slots['_denominator'].__set__,
+    )
+    _fraction_parts[:] = [fresh]
+    return fresh
 
 
 def _plain_int(number: int) -> int:
@@ -957,23 +987,38 @@ def _fraction_snapshot(number: typing.Any) -> numbers.Rational:
     (review CVF-R9-4), so the copy is made from the slots.
     """
     fraction: type[typing.Any]
-    numerator_slot: typing.Any
-    denominator_slot: typing.Any
-    fraction, numerator_slot, denominator_slot = _fraction_slots()
+    get_numerator: typing.Any
+    get_denominator: typing.Any
+    set_numerator: typing.Any
+    set_denominator: typing.Any
+    (
+        fraction,
+        get_numerator,
+        get_denominator,
+        set_numerator,
+        set_denominator,
+    ) = _fraction_slots(number)
     numerator: typing.Any
     denominator: typing.Any
     try:
-        numerator = numerator_slot.__get__(number)
-        denominator = denominator_slot.__get__(number)
+        numerator = get_numerator(number)
+        denominator = get_denominator(number)
     except AttributeError:
         # A subclass whose ``__new__`` never stored the parts.
         return typing.cast(
             numbers.Rational, fraction(number.numerator, number.denominator)
         )
 
+    # A plain int, the usual part, is kept without a call to ``_plain_int``.
     snapshot: typing.Any = object.__new__(fraction)
-    numerator_slot.__set__(snapshot, _plain_int(numerator))
-    denominator_slot.__set__(snapshot, _plain_int(denominator))
+    set_numerator(
+        snapshot,
+        numerator if type(numerator) is int else _plain_int(numerator),
+    )
+    set_denominator(
+        snapshot,
+        denominator if type(denominator) is int else _plain_int(denominator),
+    )
     return typing.cast(numbers.Rational, snapshot)
 
 
@@ -1146,16 +1191,36 @@ def _remap_float(
     # unusable arguments raise the error that they raised there.
     out_high: _ExactReal = _exact_real(new_max)
     out_low: _ExactReal = _exact_real(new_min)
+    return _remap_reals(number, low, high, out_low, out_high)
 
-    name: str
-    bound: _ExactReal
-    for name, bound in zip(
-        _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
+
+def _check_bounds(
+    low: _ExactReal,
+    high: _ExactReal,
+    out_low: _ExactReal,
+    out_high: _ExactReal,
+) -> None:
+    """Raise ``ValueError`` for bounds that are no finite, non-empty ranges.
+
+    The bounds are plain ints, floats or Fractions that no caller holds.
+    """
+    # Only a float can be infinite or nan, and the common call has none
+    # among its bounds, so the loop is skipped for it.
+    if (
+        type(low) is float
+        or type(high) is float
+        or type(out_low) is float
+        or type(out_high) is float
     ):
-        if isinstance(bound, float) and not math.isfinite(bound):
-            raise ValueError(
-                f'{name} must be finite, got {_messages.shown(bound)}'
-            )
+        name: str
+        bound: _ExactReal
+        for name, bound in zip(
+            _REMAP_BOUNDS, (low, high, out_low, out_high), strict=True
+        ):
+            if isinstance(bound, float) and not math.isfinite(bound):
+                raise ValueError(
+                    f'{name} must be finite, got {_messages.shown(bound)}'
+                )
 
     # The bounds are compared before anything is rounded: distinct ints that
     # share a float are a range, and '0' next to 0 is an empty one.
@@ -1164,6 +1229,21 @@ def _remap_float(
 
     if out_low == out_high:
         raise _empty_range('Output', out_low, out_high)
+
+
+def _remap_reals(
+    number: _ExactReal,
+    low: _ExactReal,
+    high: _ExactReal,
+    out_low: _ExactReal,
+    out_high: _ExactReal,
+) -> float:
+    """Remap the normalised arguments of the float path of ``remap``.
+
+    Each argument is a plain int, a plain float or a plain Fraction that no
+    caller holds, so nothing here runs the caller's code.
+    """
+    _check_bounds(low, high, out_low, out_high)
 
     if isinstance(number, float) and not math.isfinite(number):
         return _remap_nonfinite_value(number, low, high, out_low, out_high)
@@ -1198,6 +1278,87 @@ def _remap_float(
 
     if result is None:
         return _remap_exact(number, low, high, out_low, out_high)
+
+    return result
+
+
+def _remap_fraction_value(
+    value: typing.Any,
+    low: typing.Any,
+    high: typing.Any,
+    out_low: typing.Any,
+    out_high: typing.Any,
+) -> float:
+    """Remap a plain Fraction between plain int and float bounds.
+
+    This is ``_remap_reals`` for the common call with a Fraction, worked on
+    the two ints of the Fraction instead of a copy: its float is
+    ``numerator / denominator``, which ``float()`` of a Fraction computes
+    as well. Only when the float arithmetic cannot give the result, or the
+    float of the value equals the float of ``low``, is the Fraction built
+    from the two ints and handed to ``_remap_reals``, which decides as for
+    any other Fraction.
+    """
+    fraction: type[typing.Any]
+    get_numerator: typing.Any
+    get_denominator: typing.Any
+    set_numerator: typing.Any
+    set_denominator: typing.Any
+    (
+        fraction,
+        get_numerator,
+        get_denominator,
+        set_numerator,
+        set_denominator,
+    ) = _fraction_parts[0]
+    numerator: typing.Any
+    denominator: typing.Any
+    try:
+        numerator = get_numerator(value)
+        denominator = get_denominator(value)
+    except AttributeError:
+        # A Fraction whose parts were never stored.
+        return _remap_reals(
+            _fraction_snapshot(value), low, high, out_low, out_high
+        )
+
+    # The parts are copied into plain ints, as ``_fraction_snapshot`` does.
+    if type(numerator) is not int:
+        numerator = _plain_int(numerator)
+    if type(denominator) is not int:
+        denominator = _plain_int(denominator)
+
+    _check_bounds(low, high, out_low, out_high)
+
+    result: float | None = None
+    try:
+        float_number: float = numerator / denominator
+        float_low: float = float(low)
+        float_high: float = float(high)
+        float_out_low: float = float(out_low)
+        float_out_high: float = float(out_high)
+    except OverflowError:
+        # A value or an int bound beyond the float range.
+        pass
+    else:
+        if not (
+            float_low == float_high
+            or float_out_low == float_out_high
+            or float_number == float_low
+        ):
+            result = _remap_float_arithmetic(
+                float_number,
+                float_low,
+                float_high,
+                float_out_low,
+                float_out_high,
+            )
+
+    if result is None:
+        snapshot: typing.Any = object.__new__(fraction)
+        set_numerator(snapshot, numerator)
+        set_denominator(snapshot, denominator)
+        return _remap_reals(snapshot, low, high, out_low, out_high)
 
     return result
 
@@ -2245,9 +2406,91 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
         # Not all of them are ints, so at least one is a float.
         result = _remap_plain_float(value, old_min, old_max, new_min, new_max)
     else:
-        result = _remap_checked(value, old_min, old_max, new_min, new_max)
+        # A plain Fraction among plain ints and floats skips the checks of
+        # ``_remap_checked`` as well, but is copied like any other Fraction.
+        # Its type is known once a Fraction has been copied, and until then
+        # it goes the way of every other number.
+        fraction: type[object] | None = (
+            _fraction_parts[0][0] if _fraction_parts else None
+        )
+        if fraction is not None and (
+            (
+                value_kind is fraction
+                or value_kind is int
+                or value_kind is float
+            )
+            and (
+                old_min_kind is fraction
+                or old_min_kind is int
+                or old_min_kind is float
+            )
+            and (
+                old_max_kind is fraction
+                or old_max_kind is int
+                or old_max_kind is float
+            )
+            and (
+                new_min_kind is fraction
+                or new_min_kind is int
+                or new_min_kind is float
+            )
+            and (
+                new_max_kind is fraction
+                or new_max_kind is int
+                or new_max_kind is float
+            )
+        ):
+            if (
+                value_kind is fraction
+                and old_min_kind is not fraction
+                and old_max_kind is not fraction
+                and new_min_kind is not fraction
+                and new_max_kind is not fraction
+            ):
+                result = _remap_fraction_value(
+                    value, old_min, old_max, new_min, new_max
+                )
+            else:
+                result = _remap_fractions(
+                    value, old_min, old_max, new_min, new_max
+                )
+        else:
+            result = _remap_checked(value, old_min, old_max, new_min, new_max)
 
     return typing.cast(_TN, result)
+
+
+def _remap_fractions(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> float:
+    """Remap plain ints, floats and Fractions, with a Fraction among them.
+
+    Every Fraction is copied, so ``_remap_reals`` works on numbers that no
+    caller holds.
+    """
+    fraction: type[typing.Any] = _fraction_parts[0][0]
+    # Only a Fraction is copied, and ``new_max`` is read before ``new_min``,
+    # as in ``_remap_float``.
+    number: typing.Any = (
+        _fraction_snapshot(value) if type(value) is fraction else value
+    )
+    low: typing.Any = (
+        _fraction_snapshot(old_min) if type(old_min) is fraction else old_min
+    )
+    high: typing.Any = (
+        _fraction_snapshot(old_max) if type(old_max) is fraction else old_max
+    )
+    out_high: typing.Any = (
+        _fraction_snapshot(new_max) if type(new_max) is fraction else new_max
+    )
+    out_low: typing.Any = (
+        _fraction_snapshot(new_min) if type(new_min) is fraction else new_min
+    )
+    return _remap_reals(number, low, high, out_low, out_high)
 
 
 def _remap_checked(

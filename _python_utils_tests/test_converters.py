@@ -1046,7 +1046,14 @@ class _ModuleTable:
 def test_remap_looks_fractions_up_only_for_a_rational(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Skip the module lookup for a number that cannot be a Fraction (R1)."""
+    """Skip the module lookup for a number that cannot be a Fraction (R1).
+
+    No Fraction has been copied yet, so the first one looks the module up
+    once. After that ``remap`` knows a plain Fraction by its type, and
+    neither it nor a plain int or float looks anything up (host ruling
+    HOST-R11-PERF-LOOKUP).
+    """
+    monkeypatch.setattr(converters, '_fraction_parts', [])
     table: _ModuleTable = _ModuleTable()
     monkeypatch.setattr(
         converters,
@@ -1062,6 +1069,38 @@ def test_remap_looks_fractions_up_only_for_a_rational(
 
     assert _remap(Fraction(1, 2), 0.0, 1.0, 0.0, 100.0) == 50.0
     assert table.lookups == ['fractions']
+
+    assert _remap(Fraction(1, 4), 0, 1, 0, 100) == 25.0
+    assert converters.remap(5, 0, 10, 0, 100) == 50
+    assert converters.remap(0.5, 0, 1, 0, 100) == 50.0
+    assert table.lookups == ['fractions']
+
+
+class _Unrelated:
+    """A class that is no Fraction, to stand in for a stale cached type."""
+
+
+def test_remap_with_a_stale_fraction_type() -> None:
+    """Miss the exact-type test when the cached type is stale.
+
+    A ``Fraction`` of an earlier load of ``fractions`` is not the class of
+    a new Fraction, so the Fraction takes the checked path, gets the right
+    result, and the parts are bound again (host ruling
+    HOST-R11-PERF-LOOKUP).
+    """
+    stale: tuple[type[object], None, None, None, None] = (
+        _Unrelated,
+        None,
+        None,
+        None,
+        None,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(converters, '_fraction_parts', [stale])
+        assert _remap(Fraction(1, 2), 0, 1, 0, 100) == 50.0
+        assert _remap(0, Fraction(-1), 1, 0, 100) == 50.0
+        parts: list[typing.Any] = vars(converters)['_fraction_parts']
+        assert parts[0][0] is Fraction
 
 
 @pytest.mark.parametrize(
@@ -3893,3 +3932,83 @@ def test_remap_decimal_exact_with_a_subnormal_product() -> None:
 
     assert str(result) == f'2.86E{exponent - 2}'
     assert raised == {'Inexact', 'Rounded'}
+
+
+class _RecordedInt(int):
+    """An int whose arithmetic and comparisons record each call."""
+
+    def __truediv__(self, other: object) -> float:
+        _PROTOCOL_HOOKS.append('__truediv__')
+        return int.__truediv__(self, typing.cast(int, other))
+
+    def __mul__(self, other: object) -> int:
+        _PROTOCOL_HOOKS.append('__mul__')
+        return int.__mul__(self, typing.cast(int, other))
+
+    def __eq__(self, other: object) -> bool:
+        _PROTOCOL_HOOKS.append('__eq__')
+        return int.__eq__(self, other)
+
+    __hash__ = int.__hash__
+
+
+@pytest.mark.parametrize('slot', ['_numerator', '_denominator'])
+def test_remap_copies_a_plain_fraction_with_an_int_subclass_part(
+    slot: str,
+) -> None:
+    """Copy the parts of a plain Fraction into plain ints (CVF-R10-01).
+
+    The slots of a plain Fraction can hold an int subclass, whose methods
+    the arithmetic of ``Fraction`` would call.
+    """
+    value: Fraction = Fraction(1, 2)
+    slots: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', vars(Fraction)
+    )
+    slots[slot].__set__(value, _RecordedInt(slots[slot].__get__(value)))
+    _PROTOCOL_HOOKS.clear()
+    assert _remap(value, 0, 1, 0, 100) == 50.0
+    assert _remap(0, value, 1, 0, 100) == -100.0
+    assert _PROTOCOL_HOOKS == []
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'exact'),
+    [
+        (
+            (Fraction(10**17 + 1), 10**17, 10**17 + 10, 0, 10),
+            Fraction(1),
+        ),
+        (
+            (Fraction(1, 2), 2**60, 2**60 + 1, 0, 1),
+            Fraction(1, 2) - 2**60,
+        ),
+        (
+            (Fraction(1, 2), 0, 1, 2**60, 2**60 + 1),
+            Fraction(1, 2) + 2**60,
+        ),
+        (
+            (Fraction(10**400, 3), 0, 10**400, 0, 3),
+            Fraction(1),
+        ),
+    ],
+    ids=['offset', 'input range', 'output range', 'beyond the floats'],
+)
+def test_remap_fraction_value_where_floats_collapse(
+    arguments: tuple[object, ...], exact: Fraction
+) -> None:
+    """Remap a Fraction exactly where its float or a bound collapses.
+
+    A plain Fraction between plain int bounds is remapped on its two ints.
+    Where the float of the value equals the float of ``old_min``, a range
+    collapses in floats or a number leaves the float range, the Fraction is
+    built again and the exact path rounds the result once.
+    """
+    assert _remap(*arguments) == float(exact)
+
+
+def test_remap_fraction_value_without_parts() -> None:
+    """Fail on a plain Fraction whose parts were never stored, as before."""
+    value: object = object.__new__(Fraction)
+    with pytest.raises(AttributeError):
+        _remap(value, 0, 1, 0, 100)
