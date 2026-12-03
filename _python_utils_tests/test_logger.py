@@ -3864,6 +3864,100 @@ def test_copied_log_property_keeps_its_setter_and_deleter() -> None:
     assert vars(both) == {}
 
 
+def _noted_property(tag: str, calls: list[tuple[str, object]]) -> property:
+    """Return a property that notes its reads, assignments and deletions."""
+
+    def read(self: object) -> object:
+        calls.append((tag, 'get'))
+        return vars(self).get('stored', tag)
+
+    def write(self: object, value: object) -> None:
+        calls.append((tag, value))
+        vars(self)['stored'] = value
+
+    def delete(self: object) -> None:
+        calls.append((tag, 'delete'))
+        del vars(self)['stored']
+
+    return property(read, write, delete)
+
+
+class _SetOnly:
+    """A data descriptor with a ``__set__`` and no ``__delete__``."""
+
+    def __get__(self, instance: object, owner: object = None) -> str:
+        """Give a fixed text."""
+        return 'set only'
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+def test_copied_log_property_is_the_one_of_the_subclass() -> None:
+    """Reach the property that the subclass finds, as in 4.2.2.
+
+    ``Child(Both, Other)`` reads the property of ``Other`` through
+    ``super()``, and an instance of a subclass that is not resolved yet
+    assigns and deletes through it. An ``info`` of ``Other`` that is no
+    data descriptor leaves the value to the instance dictionary, and a
+    descriptor without a ``__delete__`` refuses the deletion
+    (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _noted_property('mid', calls)}
+    )
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _noted_property('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+
+    def read(self: object) -> object:
+        calls.append(('child', 'get'))
+        make_proxy: typing.Any = super
+        return make_proxy(child_class, self).info
+
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'info': property(read)}
+    )
+    assert child_class().info == 'other'
+    late_class: typing.Any = type(
+        'Late', (_SkipsTheHook, both_class, other), {}
+    )
+    late: typing.Any = object.__new__(late_class)
+    late.info = 'spam'
+    assert late.info == 'spam'
+    del late.info
+    assert calls == [
+        ('child', 'get'),
+        ('other', 'get'),
+        ('other', 'spam'),
+        ('other', 'get'),
+        ('other', 'delete'),
+    ]
+
+    plain: typing.Any = type('Plain', (mid,), {'info': _NotedCall('', [])})
+    for name in ('Set', 'Delete'):
+        unresolved: typing.Any = object.__new__(
+            type(name, (_SkipsTheHook, both_class, plain), {})
+        )
+        if name == 'Set':
+            unresolved.info = 'eggs'
+            assert vars(unresolved) == {'info': 'eggs'}
+        else:
+            with pytest.raises(AttributeError):
+                del unresolved.info
+
+    set_only: typing.Any = type(
+        'Both', (loguru.Logurud, type('Mid', (mid,), {'info': _SetOnly()})), {}
+    )()
+    set_only.info = 'ham'
+    assert set_only.info == 'set only'
+    with pytest.raises(AttributeError):
+        del set_only.info
+
+
 def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
     """Remove the methods of an earlier resolution with the bases changed.
 

@@ -1482,6 +1482,14 @@ class _AcceptsAnything:
         """Take the arguments and do nothing."""
 
 
+class _ClassOnlyAllocator:
+    """An allocator that takes only the class, by a ``__call__`` in Python."""
+
+    def __call__(self, kind: type[object]) -> object:
+        """Return a new instance of ``kind``."""
+        return object.__new__(kind)
+
+
 def _colliding_init(
     form: str, target: str, mixin: type, calls: list[str]
 ) -> tuple[typing.Any, type]:
@@ -1489,13 +1497,20 @@ def _colliding_init(
 
     The key collides with ``target`` in the namespace of the class of the
     ``__init__``, of the callable that a ``partialmethod`` ``__init__``
-    stores, or of the class itself. The class that holds the key is
-    returned as well.
+    stores, of the class itself, or of the class of the allocator. The
+    class that holds the key is returned as well.
     """
     base: type = type('Base', (), {})
     type.__setattr__(
         base, '__new__', staticmethod(python_new_of_the_class_only)
     )
+    if form == 'allocator':
+        allocator: type = colliding.make_class(
+            'Allocator', (_ClassOnlyAllocator,), {}, target, calls
+        )
+        type.__setattr__(base, '__new__', staticmethod(allocator()))
+        type.__setattr__(base, '__init__', _AcceptsAnything())
+        return type('Child', (mixin, base), {}), allocator
     if form == 'class':
         type.__setattr__(base, '__init__', _AcceptsAnything())
         made: typing.Any = colliding.make_class(
@@ -1521,6 +1536,7 @@ def _colliding_init(
         ('plain', '__get__'),
         ('plain', '__call__'),
         ('class', '__init__'),
+        ('allocator', '__call__'),
     ],
 )
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
@@ -1530,21 +1546,25 @@ def test_new_keeps_its_error_for_a_colliding_init_lookup(
     """Keep the error of ``__new__`` when a lookup would meet a hook.
 
     The ``__init__``, the ``__get__`` of the callable that a
-    ``partialmethod`` stores and the ``__call__`` of an ``__init__`` were
-    looked up by name in class namespaces, which ran the ``__eq__`` of a
-    key with the same hash, code of the caller. Such a namespace is not
-    read now and the error of the allocator stays. Where the namespace
-    keeps only exact ``str`` keys, as on PyPy, the lookup is as in 4.2.2
-    and the allocator is retried (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP).
+    ``partialmethod`` stores and the ``__call__`` of an ``__init__`` or of
+    the allocator were looked up by name in class namespaces, which ran
+    the ``__eq__`` of a key with the same hash, code of the caller. Such a
+    namespace is not read now and the error of the allocator stays. Where
+    the namespace keeps only exact ``str`` keys, as on PyPy, the lookup is
+    as in 4.2.2 and the allocator is retried
+    (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP).
     """
     calls: list[str] = []
     child_class, holder = _colliding_init(form, target, mixin, calls)
     if colliding.has_colliding_key(holder):
-        with pytest.raises(TypeError, match='takes 1 positional argument'):
+        with pytest.raises(TypeError, match='positional argument'):
             child_class(2)
     else:
         assert type(child_class(2)) is child_class
-    assert calls == []
+    # Python compares the key itself when it calls the allocator, whose
+    # `__call__` it looks up in the same namespace.
+    if form != 'allocator':
+        assert calls == []
 
 
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])

@@ -330,15 +330,17 @@ def _copy_methods(
             # copies, as a log call looks several of them up, and a
             # class that skipped its resolution is resolved by the first
             # log method that it reaches (PR85-R20-LOGGER-COPIED-SUPER).
-            # A data descriptor, such as a property with a setter, stays
-            # itself as well, so an assignment and a deletion reach it
-            # and it comes before the instance dictionary
+            # A data descriptor, such as a property with a setter, gets a
+            # copy that is one as well, so it comes before the instance
+            # dictionary and an assignment and a deletion reach it
             # (PR85-R21-LOGGER-DATA-DESCRIPTOR).
-            copies[name] = (
-                found
-                if name.startswith('_') or _is_data_descriptor(found)
-                else _Copied(cls, name, found)
-            )
+            copied: object = found
+            if not name.startswith('_'):
+                kind: type[_Copied] = (
+                    _CopiedData if _is_data_descriptor(found) else _Copied
+                )
+                copied = kind(cls, name, found)
+            copies[name] = copied
 
     own: collections.abc.Mapping[str, typing.Any] = _namespace(cls)
     earlier: dict[str, object] = own.get(COPIES, {})
@@ -410,6 +412,105 @@ class _Copied:
         method: object = _method_for(klass, self.holder, self.name)
         return _bound(_binder(method), method, instance, owner)
 
+    def selected(self, instance: object) -> object:
+        """Return the attribute that the class of ``instance`` should find.
+
+        Args:
+            instance: The instance that the attribute is looked up on.
+
+        Returns:
+            The attribute, as the namespace of its class holds it.
+        """
+        klass: type = type(instance)
+        if klass is self.holder:
+            return self.method
+
+        return _method_for(klass, self.holder, self.name)
+
+
+class _CopiedData(_Copied):
+    """A copy of a data descriptor, such as a property with a setter.
+
+    An assignment and a deletion go to the descriptor that the lookup
+    through the class of the instance gives, as ``__get__`` does for a
+    read (PR85-R21-LOGGER-DATA-DESCRIPTOR). A class that is resolved for
+    that gets its own copy, so when that descriptor is none, as in 4.2.2
+    the value is set in the instance dictionary or deleted from it.
+    """
+
+    __slots__ = ()
+
+    def __set__(self, instance: object, value: object, /) -> None:
+        """Assign ``value`` through the descriptor of the class.
+
+        Args:
+            instance: The instance that the attribute is assigned on.
+            value: The new value.
+        """
+        descriptor: object = self.selected(instance)
+        setter: typing.Any = _type_attribute(descriptor, '__set__')
+        if setter is None:
+            self.instead(instance).__setattr__(instance, self.name, value)
+        else:
+            setter(descriptor, instance, value)
+
+    def __delete__(self, instance: object, /) -> None:
+        """Delete the attribute through the descriptor of the class.
+
+        Args:
+            instance: The instance that the attribute is deleted on.
+        """
+        descriptor: object = self.selected(instance)
+        deleter: typing.Any = _type_attribute(descriptor, '__delete__')
+        if deleter is None:
+            self.instead(instance).__delattr__(instance, self.name)
+        else:
+            deleter(descriptor, instance)
+
+    def instead(self, instance: object) -> type[object]:
+        """Return ``object`` once the class has a copy of its own.
+
+        ``selected`` resolved a class that is not the holder, which gives
+        it a copy of its own, so the lookup through it finds that copy and
+        no longer this one.
+
+        Args:
+            instance: The instance that has no descriptor to go to.
+
+        Returns:
+            ``object``, whose ``__setattr__`` and ``__delattr__`` reach the
+            instance dictionary past the copy of the class itself.
+
+        Raises:
+            AttributeError: For an instance of the holder, whose lookup
+                finds this copy, as Python refuses a data descriptor
+                without the method.
+        """
+        if type(instance) is self.holder:
+            message: str = f'{self.name} of this object cannot be changed'
+            raise AttributeError(message)
+
+        return object
+
+
+def _type_attribute(value: object, name: str) -> typing.Any:
+    """Return the attribute ``name`` of the type of ``value``, unbound.
+
+    Args:
+        value: An attribute of a class.
+        name: The name of a special method, such as ``__get__``.
+
+    Returns:
+        What the type of ``value`` or the first of its bases that defines
+        ``name`` holds, or ``None`` when none does.
+    """
+    for kind in type.__dict__['__mro__'].__get__(type(value)):
+        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
+        if name in space:
+            return space[name]
+
+    return None
+
 
 def _binder(value: object) -> _Binder | None:
     """Return the ``__get__`` of the type of ``value``, as Python finds it.
@@ -421,13 +522,8 @@ def _binder(value: object) -> _Binder | None:
         The ``__get__`` that the type of ``value`` or one of its bases
         defines, or ``None`` when none does.
     """
-    for kind in type.__dict__['__mro__'].__get__(type(value)):
-        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
-        if '__get__' in space:
-            found: _Binder = space['__get__']
-            return found
-
-    return None
+    found: _Binder | None = _type_attribute(value, '__get__')
+    return found
 
 
 def _is_data_descriptor(value: object) -> bool:
@@ -440,12 +536,10 @@ def _is_data_descriptor(value: object) -> bool:
         Whether the type of ``value`` or one of its bases defines
         ``__set__`` or ``__delete__``, as Python finds them.
     """
-    for kind in type.__dict__['__mro__'].__get__(type(value)):
-        space: collections.abc.Mapping[str, typing.Any] = _namespace(kind)
-        if '__set__' in space or '__delete__' in space:
-            return True
-
-    return False
+    return (
+        _type_attribute(value, '__set__') is not None
+        or _type_attribute(value, '__delete__') is not None
+    )
 
 
 def _bound(
