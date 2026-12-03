@@ -3134,3 +3134,41 @@ def test_to_int_empty_text_that_the_pattern_matches(
     default comes back, as in 4.2.2, which did not search empty text.
     """
     assert converters.to_int('', 5, regexp=regexp) == expected
+
+
+class _NoDecimal:
+    """A number that ``Decimal()`` does not take, which records its repr."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __float__(self) -> float:
+        return 5.0
+
+    def __repr__(self) -> str:
+        self.calls.append('repr')
+        return '<spam>'
+
+
+@pytest.mark.parametrize('position', [0, 1, 2, 3, 4])
+def test_remap_decimal_refuses_a_type_without_running_its_code(
+    position: int,
+) -> None:
+    """Test the error for an argument that ``Decimal()`` does not accept.
+
+    The pure Python ``decimal`` of PyPy writes the ``repr`` of the argument
+    into its error, which runs the caller's code on an error path (R1). The
+    type is checked before ``Decimal()`` is called, and the message is the
+    one of CPython (review CVF-R9-5).
+    """
+    spam: _NoDecimal = _NoDecimal()
+    arguments: list[object] = [decimal.Decimal(5), 0, 10, 0, 100]
+    if position == 0:
+        arguments[1] = decimal.Decimal(0)
+    arguments[position] = spam
+    with pytest.raises(
+        TypeError,
+        match=r'^conversion from _NoDecimal to Decimal is not supported$',
+    ):
+        _remap(*arguments)
+    assert spam.calls == []

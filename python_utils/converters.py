@@ -1088,6 +1088,22 @@ def _remap_plain_float(
     return _remap_float(value, old_min, old_max, new_min, new_max)
 
 
+#: The types other than text that ``decimal.Decimal()`` converts: a tuple or
+#: list holds the sign, digits and exponent.
+_DECIMAL_SOURCES: tuple[type[object], ...] = (
+    decimal.Decimal,
+    int,
+    float,
+    tuple,
+    list,
+)
+
+
+def _decimal_takes(argument: object) -> bool:
+    """Tell whether ``decimal.Decimal()`` converts ``argument``, not text."""
+    return isinstance(argument, _DECIMAL_SOURCES)
+
+
 def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
     """Convert one argument of the Decimal path of ``remap``."""
     # The common cases skip the checks below.
@@ -1113,6 +1129,16 @@ def _decimal_operand(name: str, argument: typing.Any) -> _DecimalOperand:
         return decimal.Decimal.from_float(argument)
 
     if not isinstance(argument, str):
+        # ``Decimal()`` takes these types and text. The pure Python
+        # ``decimal`` of PyPy writes the ``repr`` of any other argument into
+        # its error, which would run the caller's code, so the error is
+        # raised here, in the words of the C ``decimal`` (review CVF-R9-5).
+        if not _decimal_takes(argument):
+            raise TypeError(
+                f'conversion from {_messages.type_name(argument)} to '
+                'Decimal is not supported'
+            )
+
         return decimal.Decimal(argument)
 
     # Text that is no number signals ``InvalidOperation``. With that trap

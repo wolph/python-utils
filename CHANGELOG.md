@@ -156,6 +156,11 @@
   raises `TypeError: x must be a number, got [[[...]]]`, and
   `to_int('abc', regexp=deep)` raised `RecursionError` in 4.2.2 and now
   raises the `TypeError` for an unknown `regexp` argument.
+  On PyPy, `remap` with a `decimal.Decimal` and an argument that
+  `Decimal()` does not take raised the error of the pure Python `decimal`,
+  which writes the `repr` of the argument, and now raises
+  `TypeError: conversion from Spam to Decimal is not supported`, the
+  message CPython already gave.
 - Raise `ValueError` in `remap` for an argument of the Decimal path that is
   no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
   `decimal.InvalidOperation` in 4.2.2 and now raises
