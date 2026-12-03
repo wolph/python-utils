@@ -4334,6 +4334,77 @@ def test_lazy_casted_dict_releases_the_key_cast_before_the_lookup(
     assert found == (outcomes[lookup], {'x': 10})
 
 
+class SelfDroppingValueCast(EntryOnFinalise):
+    """A value cast that takes itself out of its dictionary."""
+
+    def __call__(self, stored: object) -> str:
+        """Initialise the dictionary again without casts, keep the items."""
+        type(self.target).__init__(self.target)
+        return 'plain'
+
+
+def first_read_with_a_dropped_cast(
+    klass: LazyClass, view: str
+) -> tuple[object, bool, object]:
+    """Advance once with a value cast that the first read finalises."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, None, {'a': 1, 'b': 2}
+    )
+    klass.__init__(values, None, SelfDroppingValueCast(values))
+    outcome: object
+    with collector_paused():
+        reads: collections.abc.Iterator[typing.Any] = getattr(values, view)()
+        first: object = next(reads)
+        # Whether the finaliser of the cast stored its entry by now.
+        stored: bool = DICT_BASE.__contains__(values, 'x')
+        try:
+            outcome = ('value', next(reads))
+        except RuntimeError as error:
+            outcome = ('error', type(error), error.args)
+
+        del reads
+
+    gc.collect()
+    gc.collect()
+    return first, stored, outcome
+
+
+@pytest.mark.parametrize(
+    ('view', 'first', 'second'),
+    [('items', ('a', 'plain'), ('b', 2)), ('values', 'plain', 2)],
+)
+def test_lazy_casted_dict_iterators_keep_no_value_cast(
+    view: str, first: object, second: object
+) -> None:
+    """Release a value cast that leaves its dictionary at the first read."""
+    # The regression of CONT-G11-02 drops the cast result, while the
+    # dictionary keeps the cast, so it would pass if `items` and `values`
+    # kept the cast itself in a generator local across the `yield`. This
+    # cast takes itself out of the dictionary, so it is finalised when its
+    # call returns, on CPython, and its entry is there by the first
+    # suspension, as on the general path (CONT-G12-02). Without reference
+    # counting both paths yield the second item first.
+    changed: object = (
+        'error',
+        RuntimeError,
+        ('dictionary changed size during iteration',),
+    )
+    expected: tuple[object, bool, object] = first_read_with_a_dropped_cast(
+        PlainLazyCastedDict, view
+    )
+    found: tuple[object, bool, object] = first_read_with_a_dropped_cast(
+        containers.LazyCastedDict, view
+    )
+    at_once: bool = finalisers_run_at_once()
+
+    assert found == expected
+    assert found == (
+        first,
+        at_once,
+        changed if at_once else ('value', second),
+    )
+
+
 def read_label(item: typing.Any) -> object:
     """Label a read of `items` by its key and one of `values` by its type."""
     if type(item) is EntryOnFinalise:
