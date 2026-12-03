@@ -179,7 +179,10 @@ from the items the list keeps, or stays as it was when that fails too. Items
 that the `__new__` of such a base stores are members of a new list from the
 start. `copy` and `pickle` give the copy the items of the original in their
 order, in place of what that `__new__` stores, and so they do for a subclass
-whose own `__new__` stores items.
+whose own `__new__` stores items, as long as the class keeps the `__reduce__`,
+`__reduce_ex__` and `__setstate__` of `UniqueList`. A class that replaces one of
+them gets the description of 4.2.2, so its copy starts with what its `__new__`
+stores and the items of the original follow, as in 4.2.2.
 
 ## `SliceableDeque` — a deque you can slice
 

@@ -3048,7 +3048,11 @@ class UniqueList(list[HT]):
         stored with them.
 
         The default description is returned unchanged everywhere else, so
-        `UniqueList` and its ordinary subclasses pickle as in 4.2.2.
+        `UniqueList` and its ordinary subclasses pickle as in 4.2.2. That
+        includes a class that replaces `__reduce__`, `__reduce_ex__` or
+        `__setstate__`, which expects that description: its copy starts
+        with what its `__new__` stores and the items of the original follow
+        it, in the order of 4.2.2.
 
         Args:
             protocol (typing.SupportsIndex): The pickle protocol.
