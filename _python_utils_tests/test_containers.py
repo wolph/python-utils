@@ -9404,3 +9404,70 @@ def test_unique_list_reads_its_list_bases_when_created(
     assert calls == []
     assert list(values) == [1, 2]
     assert_membership_follows(values)
+
+
+@pytest.mark.parametrize(
+    ('write', 'index'),
+    [('set', 2**100), ('set', -(2**100)), ('delete', 2**100)],
+)
+def test_sliceable_deque_with_a_deque_base_refuses_a_huge_index(
+    write: str, index: int
+) -> None:
+    """Refuse an index beyond the index size with the error of a deque."""
+    # The class gets the guarded writes for its deque base and counts
+    # positions as a deque does, so an int that does not fit the index
+    # size raises the error that subscription of a plain deque raises.
+    plain: collections.deque[int] = collections.deque([1, 2])
+    queue: containers.SliceableDeque[typing.Any] = FrontSliceableDeque([1, 2])
+    with pytest.raises(Exception) as expected:
+        if write == 'set':
+            plain[index] = 9
+        else:
+            del plain[index]
+    with pytest.raises(Exception) as refused:
+        if write == 'set':
+            queue[index] = 9
+        else:
+            del queue[index]
+
+    assert type(refused.value) is type(expected.value)
+    assert str(refused.value) == str(expected.value)
+    assert list(DEQUE_BASE.__iter__(queue)) == [1, 2]
+
+
+def test_sliceable_deque_keeps_the_writes_of_a_subclass() -> None:
+    """Leave a write that a subclass defines itself in place."""
+    writes: list[int] = []
+
+    def own_write(
+        self: containers.SliceableDeque[int], index: int, value: int
+    ) -> None:
+        """Record the value and store it with the slot of the deque."""
+        writes.append(value)
+        DEQUE_BASE.__setitem__(self, index, value)
+
+    def two(self: containers.SliceableDeque[int]) -> int:
+        """Report two items."""
+        return 2
+
+    reporting: type[containers.SliceableDeque[int]] = type(
+        'ReportingDeque',
+        (containers.SliceableDeque,),
+        {'__len__': two, '__setitem__': own_write},
+    )
+    queue: containers.SliceableDeque[int] = reporting([10, 20, 30])
+    queue[1] = 99
+    queue.insert(-1, 7)
+
+    assert writes == [99]
+    assert list(DEQUE_BASE.__iter__(queue)) == [10, 99, 7, 30]
+    assert vars(reporting)['insert'] is vars(containers)['_guarded_insert']
+
+
+def test_sliceable_deque_plain_class_writes_with_the_slots() -> None:
+    """Give the plain class the writes of ``collections.deque`` itself."""
+    for name in ('__setitem__', '__delitem__', 'insert', 'remove'):
+        assert name not in vars(containers.SliceableDeque)
+        assert getattr(containers.SliceableDeque, name) is getattr(
+            DEQUE_BASE, name
+        )
