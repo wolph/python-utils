@@ -12,9 +12,12 @@ through ``isinstance``, which asks the value for its ``__class__``:
   and ``bytearray``, subclasses included: the ``__repr__`` of the builtin
   class. An int with more digits than ``sys.get_int_max_str_digits()``
   allows is described by its size.
-- ``decimal.Decimal``: ``Decimal('<text>')`` with ``Decimal.__str__``. The
-  pure Python ``decimal`` of PyPy reads the digits through attribute lookup,
-  so there only an exact ``Decimal`` is written this way.
+- ``decimal.Decimal``: ``Decimal('<text>')`` with ``Decimal.__str__`` of the
+  C ``decimal``. The ``__str__`` of the pure Python ``decimal`` of PyPy reads
+  the digits through attribute lookup and the current context, so there only
+  an exact ``Decimal`` is written, formatted from its four stored fields,
+  when they are plain builtins in range: an exponent of at most six digits
+  and no more digits than ``sys.get_int_max_str_digits()`` allows.
 - ``fractions.Fraction``, of any load of ``fractions``: ``Fraction(n, d)``
   from the slots that hold the numerator and the denominator, or
   ``<Fraction with too many digits to show>`` when CPython refuses to
@@ -503,9 +506,10 @@ def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
     """
     namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
     if hasattr(namespace['__str__'], '__code__'):
-        if not _plain_decimal(value, decimal_class, namespace):
-            return 0
-        return str.__len__(namespace['_int'].__get__(value))
+        fields: _DecimalFields | None = _decimal_fields(
+            value, decimal_class, namespace
+        )
+        return 0 if fields is None else str.__len__(fields[1])
 
     size: int = namespace['__sizeof__'](value)
     # ``object.__sizeof__`` gives the size without the allocated words.
@@ -593,51 +597,119 @@ def _library(
 
 
 def _decimal_text(value: typing.Any, decimal_class: type) -> str:
-    """Write a ``Decimal`` with ``Decimal.__str__``.
+    """Write a ``Decimal`` as ``str`` writes it.
 
     The ``Decimal.__str__`` of the C module reads the stored digits. The
     one of the pure Python module reads them through attribute lookup on
-    the value, which a subclass can intercept, so there a subclass raises
-    ``TypeError`` and gets the label of its type.
+    the value, which a subclass can intercept, and asks the current
+    context for the letter of the exponent. So there the text is formatted
+    from the four stored fields of an exact ``Decimal`` instead, and any
+    other value raises ``TypeError`` and gets the label of its type
+    (HOST-R13-CLASSES A).
     """
     namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
     writer: typing.Any = namespace['__str__']
-    if hasattr(writer, '__code__') and not _plain_decimal(
+    if not hasattr(writer, '__code__'):
+        return str.__str__(writer(value))
+
+    fields: _DecimalFields | None = _decimal_fields(
         value, decimal_class, namespace
-    ):
+    )
+    if fields is None or not _within_int_digits(fields[1]):
         raise TypeError('a pure Python Decimal that cannot be written')
 
-    return str.__str__(writer(value))
+    return _decimal_fields_text(fields)
 
 
-def _plain_decimal(
+#: The sign, digits, exponent and special flag of a pure Python Decimal.
+_DecimalFields: typing.TypeAlias = tuple[int, str, 'int | str', bool]
+
+#: The largest exponent of a Decimal that a label writes.
+_EXPONENT_LIMIT: int = 999_999
+
+#: The exponents of the special values of the pure Python ``decimal``.
+_SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
+
+
+def _decimal_fields(
     value: typing.Any, decimal_class: type, namespace: typing.Any
-) -> bool:
-    """Tell whether a pure Python Decimal can be written without hooks.
+) -> _DecimalFields | None:
+    """Return the four fields of a pure Python Decimal that can be written.
 
-    Its ``__str__`` reads the parts through attribute lookup and calls
-    their methods, so only an exact ``Decimal`` whose stored parts are
-    plain builtins qualifies. The slots can be written, so a part of
-    another type is possible (review CVF-R11-03).
+    Its slots can be written, so only an exact ``Decimal`` whose stored
+    fields are plain builtins qualifies (review CVF-R11-03), with a sign
+    of 0 or 1, ASCII digits and an exponent of at most six digits, or one
+    of the three exponent letters of a special value (HOST-R13-CLASSES A).
+    Anything else gives ``None``.
     """
     if type(value) is not decimal_class:
-        return False
+        return None
 
     try:
-        exponent: object = namespace['_exp'].__get__(value)
-        digits: object = namespace['_int'].__get__(value)
         sign: object = namespace['_sign'].__get__(value)
+        digits: object = namespace['_int'].__get__(value)
+        exponent: object = namespace['_exp'].__get__(value)
         special: object = namespace['_is_special'].__get__(value)
     except AttributeError:
         # A slot that was never set.
-        return False
+        return None
 
-    return (
-        type(digits) is str
-        and type(sign) is int
-        and type(special) is bool
-        and (type(exponent) is int or type(exponent) is str)
-    )
+    if (
+        type(sign) is not int
+        or type(digits) is not str
+        or type(special) is not bool
+        or not (sign == 0 or sign == 1)
+        or not str.isascii(digits)
+        or not (str.isdecimal(digits) or not digits)
+    ):
+        return None
+
+    if special:
+        if type(exponent) is not str or exponent not in _SPECIAL_EXPONENTS:
+            return None
+    elif (
+        type(exponent) is not int
+        or not digits
+        or not -_EXPONENT_LIMIT <= exponent <= _EXPONENT_LIMIT
+    ):
+        return None
+
+    return sign, digits, exponent, special
+
+
+def _within_int_digits(digits: str) -> bool:
+    """Tell whether text of digits is within the int string limit, if any."""
+    limit: typing.Any = getattr(sys, 'get_int_max_str_digits', None)
+    return limit is None or not limit() or str.__len__(digits) <= limit()
+
+
+def _decimal_fields_text(fields: _DecimalFields) -> str:
+    """Format the fields of a Decimal as its ``__str__`` does.
+
+    This is the scientific form of ``Decimal.__str__`` with the capital
+    ``E`` of the default context.
+    """
+    sign_number, digits, exponent, special = fields
+    sign: str = '-' if sign_number else ''
+    if special:
+        if exponent == 'F':
+            return f'{sign}Infinity'
+        return f'{sign}{"NaN" if exponent == "n" else "sNaN"}{digits}'
+
+    power: int = typing.cast(int, exponent)
+    count: int = str.__len__(digits)
+    leftdigits: int = power + count
+    dotplace: int = leftdigits if power <= 0 and leftdigits > -6 else 1
+    text: str
+    if dotplace <= 0:
+        text = '0.' + '0' * -dotplace + digits
+    elif dotplace >= count:
+        text = digits + '0' * (dotplace - count)
+    else:
+        text = digits[:dotplace] + '.' + digits[dotplace:]
+    if leftdigits != dotplace:
+        text += f'E{leftdigits - dotplace:+d}'
+    return sign + text
 
 
 def _fraction_parts(
