@@ -347,7 +347,11 @@
   0x...>`. The name of a class is copied as a plain `str`, so a name of a
   `str` subclass runs none of its methods. An int too long to write is
   written as `<int of 16610 bits>`, and a `Fraction` with such a part as
-  `<Fraction with too many digits to show>`. `abatcher(source, 2,
+  `<Fraction with too many digits to show>`. On the pure Python `decimal`
+  of PyPy a `Decimal` is written from its four stored fields without
+  asking the value or a context, and one with a field of another type,
+  more digits than an int may have as text, or an exponent of more than
+  six digits, is written by its class. `abatcher(source, 2,
   interval=value)` with a list subclass whose `__repr__` raises now raises
   the `TypeError` for the type of the interval, where 4.2.2 raised the
   error of that `__repr__`.

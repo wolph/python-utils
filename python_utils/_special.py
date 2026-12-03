@@ -152,16 +152,95 @@ def _builtin_text(value: typing.Any) -> str | None:
     for cls, method in _BUILTIN_REPRS:
         if _is(value, cls):
             return typing.cast(str, method(value))
-    if _is(value, decimal.Decimal) and (
-        type(value) is decimal.Decimal or _native(decimal.Decimal.__str__)
-    ):
-        # The pure Python `Decimal` of PyPy reads the instance, so only the
-        # class itself is written there, where no hook of a subclass runs.
+    if _is(value, decimal.Decimal):
+        if not _native(decimal.Decimal.__str__):
+            return _pure_decimal_text(value)
         return f"Decimal('{decimal.Decimal.__str__(value)}')"
     fractions: typing.Any = sys.modules.get('fractions')
     if fractions is not None and _is(value, fractions.Fraction):
         return _fraction_text(value, fractions.Fraction)
     return None
+
+
+#: The names of a special pure Python ``Decimal`` by its stored exponent.
+_SPECIAL_DECIMALS: dict[str, str] = {'F': 'Infinity', 'n': 'NaN', 'N': 'sNaN'}
+
+#: The largest exponent, in decimal digits, that a label writes.
+_MAX_EXPONENT_DIGITS: int = 6
+
+
+def _decimal_fields(value: typing.Any) -> tuple[typing.Any, ...] | None:
+    """Return the sign, digits, exponent and special flag of a ``Decimal``.
+
+    They are read through the slot descriptors of the pure Python
+    ``Decimal``, and returned only when each is of the exact built-in type
+    that class stores: an int sign of 0 or 1, a str of ASCII digits, an
+    int exponent or the str of a special value, and a bool. None for any
+    other field, or one that is not set.
+    """
+    try:
+        sign: typing.Any = _field(decimal.Decimal, '_sign', value)
+        digits: typing.Any = _field(decimal.Decimal, '_int', value)
+        exponent: typing.Any = _field(decimal.Decimal, '_exp', value)
+        special: typing.Any = _field(decimal.Decimal, '_is_special', value)
+    except AttributeError:
+        return None
+    if type(sign) is not int or not 0 <= sign <= 1:
+        return None
+    if type(digits) is not str or not (
+        str.isascii(digits) and (digits == '' or str.isdigit(digits))
+    ):
+        return None
+    if type(special) is not bool:
+        return None
+    if special:
+        if type(exponent) is not str or exponent not in _SPECIAL_DECIMALS:
+            return None
+    elif type(exponent) is not int or digits == '':
+        return None
+    return sign, digits, exponent, special
+
+
+def _pure_decimal_text(value: typing.Any) -> str | None:
+    """Write a pure Python ``Decimal`` from its four stored fields.
+
+    The pure Python ``Decimal`` of PyPy writes itself through attributes of
+    the instance and the current context, so neither is asked: the text is
+    built here as ``Decimal.__str__`` builds it in the default context. A
+    value with odd fields, more digits than an int may have as text, or an
+    exponent of more than six digits gives None, and is shown by its type.
+    """
+    fields: tuple[typing.Any, ...] | None = _decimal_fields(value)
+    if fields is None:
+        return None
+    sign: str = '-' if fields[0] else ''
+    digits: str = fields[1]
+    if fields[3]:
+        payload: str = '' if fields[2] == 'F' else digits
+        return f"Decimal('{sign}{_SPECIAL_DECIMALS[fields[2]]}{payload}')"
+    exponent: int = fields[2]
+    limit: int = sys.get_int_max_str_digits()
+    if (limit and str.__len__(digits) > limit) or str.__len__(
+        int.__repr__(abs(exponent))
+    ) > _MAX_EXPONENT_DIGITS:
+        return None
+    return f"Decimal('{sign}{_decimal_digits_text(digits, exponent)}')"
+
+
+def _decimal_digits_text(digits: str, exponent: int) -> str:
+    """Place the point and the exponent as ``Decimal.__str__`` does."""
+    left: int = exponent + str.__len__(digits)
+    point: int = left if exponent <= 0 and left > -6 else 1
+    text: str
+    if point <= 0:
+        text = '0.' + '0' * -point + digits
+    elif point >= str.__len__(digits):
+        text = digits + '0' * (point - str.__len__(digits))
+    else:
+        text = f'{digits[:point]}.{digits[point:]}'
+    if left == point:
+        return text
+    return f'{text}E{left - point:+d}'
 
 
 def _fraction_text(value: typing.Any, fraction: typing.Any) -> str:
@@ -483,14 +562,13 @@ def _decimal_digits(value: typing.Any) -> int:
     The C ``decimal`` allocates words for the digits, at least
     ``_DECIMAL_LEAST_WORDS`` and above that exactly as many as the digits
     need, and ``Decimal.__sizeof__`` adds them to the size of the object. The
-    pure Python one of PyPy keeps its digits as text, and only an instance
-    of ``Decimal`` itself is written there.
+    pure Python one of PyPy keeps its digits as text, counted through the
+    slot descriptor, and a value with odd fields counts as zero because it
+    is shown by its type.
     """
     if not _native(decimal.Decimal.__str__):
-        if type(value) is not decimal.Decimal:
-            return 0
-        digits: typing.Any = _field(decimal.Decimal, '_int', value)
-        return str.__len__(digits) if _is(digits, str) else 0
+        fields: tuple[typing.Any, ...] | None = _decimal_fields(value)
+        return 0 if fields is None else str.__len__(fields[1])
     # The size of the class, read past a metaclass. Only CPython, whose
     # ``decimal`` is C, has the descriptor.
     basicsize: int = type.__dict__['__basicsize__'].__get__(type(value))
