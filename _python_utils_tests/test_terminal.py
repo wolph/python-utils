@@ -1829,21 +1829,24 @@ def test_pipe_reader_token_cannot_overlap_itself(
     killed: list[bool] = []
     reader, writer = pipe_reader(64, True)
     token: bytes = reader.token
-    assert len(token) == 16
-    assert token[:1] not in token[1:]
     reader.start(lambda: killed.append(True))
     os.write(writer, b'1' * 64 + token[:1])
     wait_for(lambda: reader.total + len(reader.pending) == 65)
     os.write(writer, token)
     reader.thread.join(REAL_TIMEOUT)
+    finished: bool = reader.finish(writer)
+    os.close(writer)
+    # The behaviour first, so the test fails on the count of the bytes,
+    # and the shape of the token that causes it after that
+    # (PR85-R20-PIPE-OVERLAP-REGRESSION).
     assert reader.done
     assert reader.total == 65
     assert reader.overflow
     assert killed == [True]
-    finished: bool = reader.finish(writer)
     assert finished
-    os.close(writer)
     assert bytes(reader.data) == b'1' * 64
+    assert len(token) == 16
+    assert token[:1] not in token[1:]
 
 
 def test_tput_that_stops_on_the_start_of_the_token(
