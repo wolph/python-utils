@@ -703,6 +703,113 @@ def test_label_keeps_short_numbers_in_a_container() -> None:
     ) == ("[Fraction(1, 3), Decimal('" + '1' * 60 + "'), " + str(10**50) + ']')
 
 
+#: Decimal texts and the labels written from the fields of a pure Python
+#: Decimal made from them.
+_PURE_DECIMAL_LABELS: list[tuple[str, str]] = [
+    ('-2.5', "Decimal('-2.5')"),
+    ('0', "Decimal('0')"),
+    ('-0E-3', "Decimal('-0.000')"),
+    ('0.000001', "Decimal('0.000001')"),
+    ('1E-7', "Decimal('1E-7')"),
+    ('123E+2', "Decimal('1.23E+4')"),
+    ('12345678901234567890', "Decimal('12345678901234567890')"),
+    ('1E+999999', "Decimal('1E+999999')"),
+    ('1E-999999', "Decimal('1E-999999')"),
+    ('1E+1000000', '<Decimal object>'),
+    ('-1E-1000000', '<Decimal object>'),
+    ('-Infinity', "Decimal('-Infinity')"),
+    ('NaN', "Decimal('NaN')"),
+    ('-sNaN12', "Decimal('-sNaN12')"),
+]
+
+
+def _refuse(*arguments: object) -> typing.NoReturn:
+    """Stand in for a method or function that a label must not call."""
+    raise AssertionError('called')
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    _PURE_DECIMAL_LABELS,
+    ids=[text for text, _ in _PURE_DECIMAL_LABELS],
+)
+def test_label_of_a_pure_decimal_from_its_fields(
+    monkeypatch: pytest.MonkeyPatch, text: str, expected: str
+) -> None:
+    """Write a pure Python Decimal from its four fields (HOST-R13-CLASSES A).
+
+    Its ``__str__`` reads the current context with ``getcontext()`` for the
+    exponent letter, so the label is formatted from ``_sign``, ``_int``,
+    ``_exp`` and ``_is_special``, and an exponent of more than six digits
+    gets the label of the type.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    value: object = pure.Decimal(text)
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    name: str
+    for name in ('__str__', '__repr__', '__format__'):
+        monkeypatch.setattr(pure.Decimal, name, _refuse)
+    monkeypatch.setattr(pure, 'getcontext', _refuse)
+    monkeypatch.setattr(pure, 'Context', _refuse)
+    assert _messages.shown(value) == expected
+    number: str = (
+        expected[len("Decimal('") : -len("')")]
+        if expected.startswith('Decimal')
+        else expected
+    )
+    assert _messages.shown_number(value) == number
+
+
+@pytest.mark.parametrize(
+    ('slot', 'part'),
+    [
+        pytest.param('_int', 'abc', id='letters'),
+        pytest.param('_int', '\u0663', id='digit that is no ASCII'),
+        pytest.param('_int', '', id='no digits'),
+        pytest.param('_sign', 2, id='sign'),
+        pytest.param('_exp', 'X', id='exponent text of a number'),
+        pytest.param('_is_special', True, id='special flag of a number'),
+    ],
+)
+def test_label_of_a_pure_decimal_with_fields_out_of_range(
+    monkeypatch: pytest.MonkeyPatch, slot: str, part: object
+) -> None:
+    """Label a pure Decimal whose fields are of the right type but unusable.
+
+    The slots can be written, and a sign other than 0 or 1, digits that are
+    no ASCII digits or an exponent text of a finite number cannot be
+    formatted (HOST-R13-CLASSES A).
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    value: object = pure.Decimal('1.5')
+    slots: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', vars(pure.Decimal)
+    )
+    slots[slot].__set__(value, part)
+    assert _messages.shown(value) == '<Decimal object>'
+    assert _messages.shown_number(value) == '<Decimal object>'
+
+
+def test_label_of_a_pure_decimal_beyond_the_int_digit_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep a pure Decimal label within the digit limit of ``int``.
+
+    A coefficient of more digits than ``sys.get_int_max_str_digits()``
+    gets the label of the type, as the ints in a label do
+    (HOST-R13-CLASSES A).
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    value: object = pure.Decimal((0, (1,) * 5000, 0))
+    with int_digits.int_digit_limit(int_digits.DEFAULT_LIMIT) as limited:
+        expected: str = (
+            '<Decimal object>' if limited else f"Decimal('{'1' * 5000}')"
+        )
+        assert _messages.shown(value) == expected
+
+
 def test_label_skips_a_long_pure_python_decimal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
