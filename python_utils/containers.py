@@ -114,6 +114,8 @@ _RAISE: OnDuplicate = 'raise'
 #: Marks the state that ``CastedDictBase.__reduce_ex__`` writes, to tell it
 #: apart from the default state of an instance with slots.
 _CASTED_DICT_STATE: str = 'python_utils.containers.CastedDictBase'
+#: Marks the state that ``UniqueList.__reduce_ex__`` writes, with the items.
+_UNIQUE_LIST_STATE: str = 'python_utils.containers.UniqueList'
 
 
 # The label of a caller's value in an error message of this module. Building
@@ -2697,6 +2699,51 @@ class UniqueList(list[HT]):
         finally:
             _UNDONE.reset(token)
 
+    def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
+        """
+        Describes the list for `pickle` and `copy` with its items in order.
+
+        By default the items are restored through `append` into the list
+        that `__new__` allocates. The `__new__` of a list base after this
+        class can store items in it first, so the copy would start with
+        those, and the items of the original would follow them or be
+        refused as duplicates. For such a base the items travel inside the
+        state, and `__setstate__` replaces what the allocation stored with
+        them.
+
+        The default description is returned unchanged everywhere else, so
+        `UniqueList` and its ordinary subclasses pickle as in 4.2.2.
+
+        Args:
+            protocol (typing.SupportsIndex): The pickle protocol.
+
+        Returns:
+            typing.Any: The default description, with the items moved into
+                the state for a list base that stores items when it is
+                allocated, for protocol 2 and up.
+        """
+        reduced: typing.Any = super().__reduce_ex__(protocol)
+        klass: typing.Any = type(self)
+        if (
+            operator.index(protocol) < 2
+            or not self._base_defines('__new__')
+            or klass.__reduce__ is not object.__reduce__
+            or klass.__reduce_ex__ is not _LIST_REDUCE_EX
+            or klass.__setstate__ is not _LIST_SETSTATE
+        ):
+            # Protocol 0 and 1 allocate through `list.__new__`, which stores
+            # nothing. A subclass with its own `__reduce__` describes itself.
+            # One with its own `__reduce_ex__` or `__setstate__` expects the
+            # default state and items.
+            return reduced
+
+        state: tuple[str, typing.Any, list[HT]] = (
+            _UNIQUE_LIST_STATE,
+            reduced[2],
+            _LIST_COPY(self),
+        )
+        return reduced[0], reduced[1], state, None, None
+
     def __setstate__(self, state: typing.Any) -> None:
         """
         Restores the attributes and rebuilds the membership from the items.
@@ -2710,10 +2757,31 @@ class UniqueList(list[HT]):
         raises as well, and items that cannot be members put the list and
         the membership of before back, see `_restored`.
 
+        The state of `__reduce_ex__` for a list base that stores items when
+        it is allocated carries the items, which replace what the list
+        stores after the attributes are restored.
+
         Args:
             state (typing.Any): The instance attributes, with the slot values
-                when a subclass has slots.
+                when a subclass has slots, or the state of `__reduce_ex__`.
         """
+        attributes: typing.Any = state
+        items: list[HT] | None = None
+        parts: tuple[typing.Any, ...] = ()
+        received: object = state
+        kind: type = type(received)
+        if kind is tuple:
+            parts = state
+
+        if (
+            len(parts) == 3
+            and type(parts[0]) is str
+            and parts[0] == _UNIQUE_LIST_STATE
+            and type(parts[2]) is list
+        ):
+            attributes = parts[1]
+            items = typing.cast('list[HT]', parts[2])
+
         before: list[HT] = _LIST_COPY(self)
         # A pickle of protocol 0 or 1 creates the list without `__new__`.
         members: set[HT] | None = getattr(self, '_set', None)
@@ -2725,7 +2793,9 @@ class UniqueList(list[HT]):
             # A mixin after this class can have a `__setstate__` of its own,
             # and looking it up runs its code, as calling it does.
             inherited: typing.Any = getattr(super(), '__setstate__', None)
-            _restore_attributes(self, state, inherited)
+            _restore_attributes(self, attributes, inherited)
+            if items is not None:
+                _LIST_SETITEM(self, slice(None), items)
         except BaseException as error:
             self._restored(before, members, saved, error)
             raise
@@ -3811,6 +3881,18 @@ class UniqueList(list[HT]):
         leaving: set[HT] | None = self._leaving(removed)
         _LIST_DELITEM(self, index)
         self._released(leaving)
+
+
+#: The `__setstate__` that understands the state of `UniqueList.__reduce_ex__`.
+#: A subclass that replaces it gets the default state.
+_LIST_SETSTATE: collections.abc.Callable[..., None] = vars(UniqueList)[
+    '__setstate__'
+]
+#: The `__reduce_ex__` that writes that state. A subclass that replaces it
+#: gets the default description to build on.
+_LIST_REDUCE_EX: collections.abc.Callable[..., typing.Any] = vars(UniqueList)[
+    '__reduce_ex__'
+]
 
 
 # Type hinting `collections.deque` does not work consistently between Python
