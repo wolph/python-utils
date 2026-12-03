@@ -56,7 +56,8 @@
   only claims `functools.partial` or `staticmethod` as its `__class__`, or
   reports a `__code__`, counts by what calling it runs (PR4-R9-7). Such an
   object that runs `object.__new__` raises its `TypeError` like any native
-  allocator, where 4.2.2 created the instance without the value.
+  allocator, where 4.2.2 called it again without the value and created the
+  instance.
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
