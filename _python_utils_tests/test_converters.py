@@ -4,6 +4,7 @@ import abc
 import array
 import contextlib
 import decimal
+import importlib
 import math
 import numbers
 import os
@@ -3556,3 +3557,92 @@ def test_remap_decimal_rejects_a_bad_tuple_part_without_its_code(
     with pytest.raises(ValueError):
         _remap(decimal.Decimal(1), 0, triple, 0, 100)
     assert _SPY_HOOKS == []
+
+
+_DECIMAL_SLOTS: tuple[str, ...] = ('_exp', '_int', '_sign', '_is_special')
+_DECIMAL_HOOKS: list[str] = []
+
+
+class _RecordedPart:
+    """A part of a Decimal that records each read and gives ``answer``."""
+
+    def __init__(self, name: str, answer: object) -> None:
+        self.name: str = name
+        self.answer: object = answer
+
+    def __get__(self, instance: object, owner: type | None = None) -> object:
+        _DECIMAL_HOOKS.append(self.name)
+        return self.answer
+
+    def __set__(self, instance: object, value: object) -> None:
+        raise AttributeError(self.name)
+
+
+def _shadowed_decimal(pure: typing.Any, text: str) -> object:
+    """Build a Decimal subclass whose parts are descriptors of its own.
+
+    ``pure`` is the ``decimal`` module to use. The parts answer those of 9
+    and record each read. With the pure Python ``decimal`` the
+    instance stores the parts of ``text`` in the slots of ``Decimal``,
+    because its constructor cannot write to those parts.
+    """
+    namespace: dict[str, object] = {
+        '_exp': _RecordedPart('_exp', 0),
+        '_int': _RecordedPart('_int', '9'),
+        '_sign': _RecordedPart('_sign', 0),
+        '_is_special': _RecordedPart('_is_special', False),
+    }
+    shadowed: type[typing.Any] = type('Shadowed', (pure.Decimal,), namespace)
+    if '_int' not in vars(pure.Decimal):
+        # The C ``decimal`` stores the value in the object itself and
+        # never reads these names.
+        value: object = shadowed(text)
+        return value
+
+    slots: dict[str, typing.Any] = typing.cast(
+        'dict[str, typing.Any]', vars(pure.Decimal)
+    )
+    stored: object = pure.Decimal(text)
+    built: object = object.__new__(shadowed)
+    slot: str
+    for slot in _DECIMAL_SLOTS:
+        slots[slot].__set__(built, slots[slot].__get__(stored))
+    return built
+
+
+@pytest.fixture
+def pure_decimal(monkeypatch: pytest.MonkeyPatch) -> typing.Any:
+    """Run ``converters`` with the pure Python ``decimal``, as on PyPy."""
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setattr(converters, 'decimal', pure)
+    _DECIMAL_HOOKS.clear()
+    return pure
+
+
+def test_remap_reads_a_decimal_subclass_by_its_value() -> None:
+    """Read a Decimal subclass by the value it stores (CVF-R10-01).
+
+    The pure Python ``decimal`` of PyPy copies a Decimal by reading its
+    parts through attribute lookup, which the properties of a subclass
+    answer. The C ``decimal`` reads the stored parts. 4.2.2 gave 90 on
+    PyPy and 50 on CPython. This runs ``decimal`` as the interpreter has
+    it, so the matrix covers both kinds.
+    """
+    _DECIMAL_HOOKS.clear()
+    value: object = _shadowed_decimal(decimal, '5')
+    bound: object = _shadowed_decimal(decimal, '10')
+    assert _remap(value, decimal.Decimal(0), 10, 0, 100) == 50
+    assert _remap(decimal.Decimal(5), 0, bound, 0, 100) == 50
+    assert _DECIMAL_HOOKS == []
+
+
+def test_scale_1024_reads_a_pure_decimal_subclass_by_its_slots(
+    pure_decimal: typing.Any,
+) -> None:
+    """Read a Decimal subclass through the slots of ``Decimal`` (CVF-R10-01).
+
+    4.2.2 gave ``(9.0, 0)`` on PyPy and ``(2.0, 1)`` on CPython.
+    """
+    value: object = _shadowed_decimal(pure_decimal, '2048')
+    assert _scale_1024(value, 9) == (2.0, 1)
+    assert _DECIMAL_HOOKS == []
