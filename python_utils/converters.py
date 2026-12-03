@@ -1075,7 +1075,11 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     asks every class registered with ``class_``, whose metaclass can run
     code of its own (review CVF-R20-03). A class registered through an
     abstract class of the caller is not found, and neither is any
-    registration where ``abc._get_dump`` is missing.
+    registration where ``abc._get_dump`` is missing. A class with a plain
+    metaclass is asked with ``issubclass``, as in 4.2.2, which on a class
+    it has not seen asks the classes registered with ``class_`` and so can
+    call a ``__subclasscheck__`` of one of their metaclasses (review
+    CVF-R21-04).
     """
     kind: type[object] = type(value)
     if _plain_metaclass(kind):
