@@ -84,6 +84,41 @@ _T2 = typing.TypeVar('_T2')
 #: Marks a key that a ``LazyCastedDict`` did not find, or that its key cast
 #: rejected.
 _MISSING: typing.Final[object] = object()
+
+
+class _Default:
+    """
+    Marks an argument that the caller did not pass.
+
+    Its representation is the value the argument means when it is left
+    out, so that a signature reads as that of `list`.
+    """
+
+    __slots__ = ('_shown',)
+
+    def __init__(self, shown: str) -> None:
+        """
+        Stores the text to show.
+
+        Args:
+            shown (str): The representation of the value it stands for.
+        """
+        self._shown: str = shown
+
+    def __repr__(self) -> str:
+        """
+        Shows the value the argument means.
+
+        Returns:
+            str: The stored text.
+        """
+        return self._shown
+
+
+#: The `key` and `reverse` of a `UniqueList.sort` call that left them out,
+#: so that a list base gets only the arguments the caller passed.
+_NO_KEY: typing.Any = _Default('None')
+_NO_REVERSE: typing.Any = _Default('False')
 #: A type alias for a dictionary with keys of type KT and values of type VT.
 DT = dict[KT, VT]
 #: A type alias for the casted type of a dictionary key.
@@ -3606,8 +3641,8 @@ class UniqueList(list[HT]):
     def sort(
         self,
         *,
-        key: collections.abc.Callable[[HT], typing.Any] | None = None,
-        reverse: bool = False,
+        key: collections.abc.Callable[[HT], typing.Any] | None = _NO_KEY,
+        reverse: bool = _NO_REVERSE,
     ) -> None:
         """
         Sorts the list in place and keeps the membership in sync.
@@ -3624,17 +3659,20 @@ class UniqueList(list[HT]):
         built again from the items, which would hash them, and that can
         fail for an item that changed after it was added.
 
-        A list base after this class with a `sort` of its own can leave
+        A list base after this class with a `sort` of its own gets the
+        arguments the caller passed and no others, as in 4.2.2, where
+        `UniqueList` had no `sort`, and reads them itself. It can leave
         other objects in the list, so the membership follows what left and
         entered the list, compared by identity, as for every write of such
         a base, see `_through_base`. When that fails, the list and the
         membership of before the sort are put back and the error is raised.
 
-        `reverse` is read before the sort, because reading it can run code
-        as well: the `__bool__` or `__index__` method of the object that
-        was passed. What that method does to the list happens before the
-        sort and stays. The interpreter reads it, on a list of two numbers,
-        so it accepts and refuses the same objects as the `sort` of a list.
+        Without such a base, `reverse` is read before the sort, because
+        reading it can run code as well: the `__bool__` or `__index__`
+        method of the object that was passed. What that method does to the
+        list happens before the sort and stays. The interpreter reads it,
+        on a list of two numbers, so it accepts and refuses the same
+        objects as the `sort` of a list.
 
         Args:
             key (Callable[[HT], typing.Any] | None, optional): Returns the
@@ -3642,17 +3680,22 @@ class UniqueList(list[HT]):
             reverse (bool, optional): Sort in descending order. Defaults to
                 False.
         """
+        if type(self) is not UniqueList and self._base_defines('sort'):
+            self._sort_through_base(key, reverse)
+            return
+
         descending: bool
-        if reverse is True or reverse is False:
-            descending = reverse
+        if reverse is _NO_REVERSE or reverse is False:
+            descending = False
+        elif reverse is True:
+            descending = True
         else:
             probe: list[int] = [0, 1]
             probe.sort(reverse=reverse)
             descending = probe[0] == 1
 
-        if type(self) is not UniqueList and self._base_defines('sort'):
-            self._base_call('sort', key=key, reverse=descending)
-            return
+        if key is _NO_KEY:
+            key = None
 
         members: set[HT] = self._set
         # What a key function writes goes to the stand-in and is discarded
@@ -3662,6 +3705,21 @@ class UniqueList(list[HT]):
             _LIST_SORT(self, key=key, reverse=descending)
         finally:
             self._set = members
+
+    def _sort_through_base(self, key: object, reverse: object) -> None:
+        """
+        Sorts through a list base with the arguments the caller passed.
+
+        Args:
+            key (object): The key function, or `_NO_KEY`.
+            reverse (object): The order, or `_NO_REVERSE`.
+        """
+        passed: dict[str, typing.Any] = {}
+        if key is not _NO_KEY:
+            passed['key'] = key
+        if reverse is not _NO_REVERSE:
+            passed['reverse'] = reverse
+        self._base_call('sort', **passed)
 
     def _find_duplicates(
         self,

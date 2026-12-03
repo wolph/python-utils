@@ -14,6 +14,7 @@ import functools
 import gc
 import importlib
 import importlib.util
+import inspect
 import itertools
 import operator
 import pickle
@@ -9647,3 +9648,76 @@ def test_unique_list_assignment_compares_an_unhashable_item(
         id(stored),
     ]
     assert member_ids(values) == sorted((id(kept), id(stored)))
+
+
+def sort_without_arguments(self: list[typing.Any]) -> None:
+    """Sort with the defaults of ``list``, taking no arguments."""
+    LIST_BASE.sort(self)
+
+
+#: A list base whose ``sort`` takes no arguments.
+NoArgumentSort: type[list[typing.Any]] = type(
+    'NoArgumentSort', (list,), {'sort': sort_without_arguments}
+)
+
+#: The arguments that ``RecordingSort`` received, one dict per call.
+SORT_CALLS: list[dict[str, object]] = []
+
+
+def sort_recording(self: list[typing.Any], **arguments: typing.Any) -> None:
+    """Record the arguments and sort with them."""
+    SORT_CALLS.append(dict(arguments))
+    LIST_BASE.sort(self, **arguments)
+
+
+#: A list base that records the arguments of ``sort``.
+RecordingSort: type[list[typing.Any]] = type(
+    'RecordingSort', (list,), {'sort': sort_recording}
+)
+
+
+def test_unique_list_sort_passes_no_arguments_to_a_base() -> None:
+    """Call the ``sort`` of a list base without the arguments left out."""
+    # The base got `key=None, reverse=False` and raised a TypeError where
+    # 4.2.2, which had no `sort`, called it without arguments
+    # (CONT-R11-03).
+    plain: type[containers.UniqueList[int]] = type(
+        'PlainSortList', (containers.UniqueList, NoArgumentSort), {}
+    )
+    values: containers.UniqueList[int] = plain(2, 3, 1)
+    values.sort()
+
+    assert list(values) == [1, 2, 3]
+    assert_membership_follows(values)
+
+
+def test_unique_list_sort_passes_the_given_arguments_to_a_base() -> None:
+    """Hand a list base the arguments as the caller passed them."""
+    recording: type[containers.UniqueList[int]] = type(
+        'RecordingSortList', (containers.UniqueList, RecordingSort), {}
+    )
+    values: containers.UniqueList[int] = recording(2, 3, 1)
+    SORT_CALLS.clear()
+    descending: dict[str, typing.Any] = {'reverse': 1}
+    values.sort(**descending)
+    values.sort(key=abs)
+
+    calls: list[dict[str, object]] = SORT_CALLS
+    assert calls == [{'reverse': 1}, {'key': abs}]
+    assert type(calls[0]['reverse']) is int
+    assert list(values) == [1, 2, 3]
+    assert_membership_follows(values)
+
+
+def test_unique_list_sort_shows_the_defaults_of_a_list() -> None:
+    """Show the defaults of ``list.sort`` in the signature."""
+    parameters: collections.abc.Mapping[str, inspect.Parameter] = (
+        inspect.signature(containers.UniqueList[int]().sort).parameters
+    )
+    shown: dict[str, str] = {
+        name: repr(parameter.default)
+        for name, parameter in parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+
+    assert shown == {'key': 'None', 'reverse': 'False'}
