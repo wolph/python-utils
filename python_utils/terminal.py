@@ -50,6 +50,10 @@ _READ_SIZE: int = 4096
 #: ``tput`` once ``tput`` has ended, to end the reading of its output, where
 #: the end is signalled in that pipe itself.
 _TOKEN_SIZE: int = 16
+#: The longest step, in seconds, of the wait of a reader of a shared pipe
+#: that a selector can wait for, between two looks at whether the parent
+#: has given the read end up.
+_POLL_INTERVAL: float = 0.1
 #: Whether the end of the reading is signalled in the output pipe itself.
 #: Windows cannot wait for two pipes at once, so it writes a token there.
 #: Elsewhere a separate control pipe carries the signal, and every byte of
@@ -293,7 +297,13 @@ class _PipeReader:
     The descriptors of the read ends are closed by the parent once the
     thread has ended, or by the thread itself when the parent gave up on
     it, never while the thread may still read them: a descriptor that is
-    closed under a read can be reused for another file.
+    closed under a read can be reused for another file. Where a selector
+    can wait for a pipe, a thread on a shared pipe stops within
+    ``_POLL_INTERVAL`` seconds of the parent giving up on it, also when
+    the token never came because ``os.dup`` failed. On Windows, where no
+    selector can wait for a pipe, such a thread and its read end stay
+    until the end of the pipe, which a descendant that holds a write end
+    can put off for as long as it runs (PR85-R11-PIPE-ABANDON).
     """
 
     def __init__(self, descriptor: int, limit: int, shared: bool) -> None:
@@ -349,8 +359,7 @@ class _PipeReader:
         """Read up to the signal or the end of the pipe, then hand back."""
         try:
             if self.control is None:
-                while not self.read():
-                    pass
+                self.read_shared()
             else:
                 self.select(self.control[0])
         except OSError:
@@ -380,6 +389,56 @@ class _PipeReader:
                     return
                 if self.read_available():
                     return
+
+    def read_shared(self) -> None:
+        """Read a pipe that carries the token, up to it or the end.
+
+        Where a selector can wait for the pipe, the pipe does not block
+        and the thread waits for it in steps of ``_POLL_INTERVAL`` seconds
+        at most, and stops once the parent has given the read end up. So
+        a token that never came, because ``os.dup`` failed, does not keep
+        the thread and the read end alive past the deadline of the
+        cleanup while a descendant holds the write end
+        (PR85-R11-PIPE-ABANDON). Where a selector cannot wait for a pipe,
+        as on Windows, every read waits until data or the end of the pipe
+        arrives.
+        """
+        import selectors
+
+        with selectors.DefaultSelector() as selector:
+            try:
+                selector.register(self.descriptor, selectors.EVENT_READ)
+                selector.select(0)
+                os.set_blocking(self.descriptor, False)
+            except (AttributeError, OSError, ValueError):
+                while not self.read():
+                    pass
+                return
+
+            while not self.abandoned:
+                ended: bool | None = self.read_if_ready()
+                if ended is None:
+                    selector.select(_POLL_INTERVAL)
+                elif ended:
+                    return
+
+            # The parent gave up, and the bytes held back are output, as
+            # at the end of the pipe.
+            self.cut_short = True
+            self.keep(self.pending)
+            self.pending = b''
+
+    def read_if_ready(self) -> bool | None:
+        """Read one chunk of a pipe that carries the token, without waiting.
+
+        Returns:
+            What ``read`` returns, or ``None`` when the pipe holds nothing
+            yet.
+        """
+        try:
+            return self.read()
+        except BlockingIOError:
+            return None
 
     def read_available(self) -> bool:
         """Read one chunk of the output pipe without waiting.

@@ -15,6 +15,7 @@ import ctypes
 import importlib.util
 import os
 import pathlib
+import selectors
 import struct
 import subprocess
 import sys
@@ -2731,3 +2732,87 @@ def test_blessings_and_tput_sizes_are_returned_as_they_are(
         fake.ttys = {0}
         fake.tput = (b'100', b'40')
     assert terminal.get_terminal_size() == (100, 40)
+
+
+def test_shared_reader_ends_by_the_deadline_without_its_signal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Stop an abandoned reader at the deadline (PR85-R11-PIPE-ABANDON).
+
+    When ``os.dup`` fails, the token never reaches the pipe, and a
+    descendant that holds a write end of it keeps the end of the pipe
+    away, so the reader that the parent handed the read end to waited in
+    ``os.read`` for as long as the descendant ran. Where a selector can
+    wait for a pipe, the reader now waits in steps and stops at the
+    deadline of the cleanup, closing the read end. Where it cannot, as on
+    Windows, the reader still waits for the end of the pipe, which the
+    docstring of ``_PipeReader`` names as a limit.
+    """
+    import signal
+
+    readers: list[typing.Any] = []
+    reader_class: type = vars(terminal)['_PipeReader']
+
+    def make_reader(*args: typing.Any) -> typing.Any:
+        reader: typing.Any = reader_class(*args)
+        readers.append(reader)
+        return reader
+
+    closed: list[int] = []
+    real_close: typing.Callable[[int], None] = os.close
+
+    def close(descriptor: int) -> None:
+        closed.append(descriptor)
+        real_close(descriptor)
+
+    def dup(descriptor: int) -> int:
+        raise OSError(24, 'Too many open files')
+
+    use_mode(monkeypatch, True)
+    timeout: float = 1.0
+    monkeypatch.setattr(terminal, '_TPUT_TIMEOUT', timeout)
+    monkeypatch.setattr(terminal, '_PipeReader', make_reader)
+    monkeypatch.setattr(os, 'close', close)
+    monkeypatch.setattr(os, 'dup', dup)
+    pid_file: pathlib.Path = tmp_path / 'descendant.pid'
+    try:
+        with pytest.raises(OSError, match='Too many open files'):
+            capture(DESCENDANT, str(pid_file))
+
+        (reader,) = readers
+        reader.thread.join(timeout + 1.0)
+        assert reader.thread.is_alive() is not SELECTABLE_PIPES
+        assert (reader.descriptor in closed) is SELECTABLE_PIPES
+    finally:
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+        readers[0].thread.join(REAL_TIMEOUT)
+
+
+class _SocketsOnlySelector(selectors.SelectSelector):
+    """A selector that refuses to wait for a pipe, as on Windows."""
+
+    def select(
+        self, timeout: float | None = None
+    ) -> list[tuple[selectors.SelectorKey, int]]:
+        raise OSError(10038, 'An operation was attempted on something')
+
+
+def test_shared_reader_without_a_selector_for_pipes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read a shared pipe with waiting reads (PR85-R11-PIPE-ABANDON).
+
+    Where a selector cannot wait for a pipe, as on Windows, the reader of
+    a shared pipe reads up to the token or the end of the pipe, each read
+    waiting for data, as before.
+    """
+    monkeypatch.setattr(selectors, 'DefaultSelector', _SocketsOnlySelector)
+    reader, writer = pipe_reader(64, True)
+    reader.start(lambda: None)
+    os.write(writer, b'132\n')
+    os.close(writer)
+    reader.thread.join(REAL_TIMEOUT)
+    assert reader.done
+    assert not reader.failed
+    assert bytes(reader.data) == b'132\n'
+    reader.close()
