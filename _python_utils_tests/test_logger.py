@@ -2463,3 +2463,108 @@ def test_logurud_extra_key_of_a_str_subclass(
     )
     assert len(records) == 1
     assert _HookedKey.calls == []
+
+
+#: The log methods of ``Logurud`` with the leading arguments they take.
+_EXTRA_METHODS: list[tuple[str, tuple[object, ...]]] = [
+    ('debug', ()),
+    ('info', ()),
+    ('warning', ()),
+    ('error', ()),
+    ('critical', ()),
+    ('exception', ()),
+    ('log', (20,)),
+]
+
+
+def _call_with_extra(
+    cls: type, method: str, leading: tuple[object, ...], **kwargs: object
+) -> None:
+    """Call ``method`` of ``cls`` with the message ``'x'`` and ``kwargs``."""
+    log: typing.Any = getattr(cls, method)
+    log(*leading, 'x', **kwargs)
+
+
+class _FalseMapping(dict[str, object]):
+    """A mapping with entries whose truth value is false."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize(
+    ('extra', 'exc_info', 'message'),
+    [
+        ([], None, 'extra must be a mapping, got list: []'),
+        ([], False, 'extra must be a mapping, got list: []'),
+        ((), None, 'extra must be a mapping, got tuple: ()'),
+        (0, None, 'extra must be a mapping, got int: 0'),
+        ('', None, "extra must be a mapping, got str: ''"),
+        (_FalseMapping({'1': 2}), None, None),
+    ],
+    ids=['list', 'list exc_info False', 'tuple', 'zero', 'empty str', 'ok'],
+)
+def test_logurud_extra_checked_before_forwarding(
+    records: list[typing.Any],
+    extra: typing.Any,
+    exc_info: typing.Any,
+    message: str | None,
+) -> None:
+    """Check every ``extra`` but ``None`` first (PR85-R9-EXTRA).
+
+    A false ``extra`` counted as no ``extra``, so an empty list went to the
+    logger unchecked, and with ``exc_info=False`` it took the translated
+    path, which skipped the check as well.
+    """
+
+    class Child(loguru.Logurud):
+        pass
+
+    for method, leading in _EXTRA_METHODS:
+        if message is None:
+            _call_with_extra(
+                Child, method, leading, extra=extra, exc_info=exc_info
+            )
+            continue
+        with pytest.raises(TypeError) as caught:
+            _call_with_extra(
+                Child, method, leading, extra=extra, exc_info=exc_info
+            )
+        assert str(caught.value) == message
+
+    if message is None:
+        assert len(records) == len(_EXTRA_METHODS)
+    else:
+        assert records == []
+
+
+def test_logurud_extra_of_a_false_mapping_keeps_its_fields(
+    records: list[typing.Any],
+) -> None:
+    """Bind the entries of a mapping whose truth value is false.
+
+    The entries are read once and decide, not the ``__bool__`` of the
+    mapping, which dropped every field (PR85-R9-EXTRA).
+    """
+
+    class Child(loguru.Logurud):
+        pass
+
+    Child.info('x', extra=_FalseMapping(tenant='spam'))
+    assert [dict(record['extra']) for record in records] == [
+        {'tenant': 'spam'}
+    ]
+
+
+def test_logurud_empty_extra_is_forwarded(records: list[typing.Any]) -> None:
+    """Forward a call with an empty mapping as one without ``extra``.
+
+    The options of the class-body logger then stay, as they do for a call
+    without ``extra`` (PR85-R9-EXTRA).
+    """
+
+    class Child(loguru.Logurud):
+        logger = loguru_lib.logger.opt(record=True, depth=1)
+
+    Child.info('{record[level].name}', extra={})
+    assert [record['message'] for record in records] == ['INFO']
