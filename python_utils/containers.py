@@ -4838,8 +4838,10 @@ class UniqueList(list[HT]):
         is not found that way, because its hash changed after it was added,
         the membership is built from the items the list will store instead,
         and when that raises, as for a duplicate, nothing is written and the
-        error is raised. An item that stays in the list and whose hash
-        changed is not found by the check for duplicates, as in 4.2.2.
+        error is raised. A stored item whose hash changed is found by its
+        old hash only, so one that stays in the list is not found by the
+        check for duplicates, and assigning it to another position stores
+        it twice, as in 4.2.2.
 
         Args:
             indices (slice): The slice to replace.

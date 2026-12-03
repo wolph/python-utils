@@ -8200,6 +8200,29 @@ def test_unique_list_slice_assignment_over_an_item_whose_hash_shifted(
         assert_membership_follows(values)
 
 
+def test_unique_list_slice_assignment_of_a_survivor_whose_hash_changed() -> (
+    None
+):
+    """Store an item twice when its hash changed and it is assigned again."""
+    # A stored item whose hash changed is found by its old hash only, so
+    # the check for duplicates misses it as it stays at another position,
+    # and the slice stores it twice, as 4.2.2 does (CONT-R20-SLICE-HASH,
+    # report only). Finding it would cost an identity scan of the items
+    # that stay on every slice assignment. The test pins the result.
+    item: ShiftingHash = ShiftingHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        1, item, on_duplicate='raise'
+    )
+    item.shift = 1
+    values[0:1] = [item]
+
+    stored: list[typing.Any] = list(LIST_BASE.__iter__(values))
+    assert len(stored) == 2
+    assert stored[0] is item
+    assert stored[1] is item
+    assert len(vars(values)['_set']) == 2
+
+
 def test_unique_list_slice_assignment_refuses_before_a_rebuild() -> None:
     """Refuse a duplicate that the rebuild finds, before the list changes."""
     # Both items changed their hash, so the check for duplicates misses
