@@ -389,7 +389,9 @@
   its state, and put them in place of what that `__new__` stores, in their
   order: a copy of `[2, 1]` came back as `[1, 2]`, a copy with the policy
   `'raise'` raised `ValueError` for the 1, and a copy of a list that had
-  removed the 1 got it back. Every other list pickles as in 4.2.2, byte for
+  removed the 1 got it back. The same holds for a subclass whose own
+  `__new__` appends 1: `pickle` with protocol 2 and up gave `[1, 1, 2, 3]` for
+  `[1, 2, 3]` in 4.2.2. Every other list pickles as in 4.2.2, byte for
   byte. `extend`, `+=` and the values of `__init__` are one write through such
   a base: when the membership cannot follow the write of one value, the list
   and the membership of before the first value are put back and the error is

@@ -2859,12 +2859,13 @@ class UniqueList(list[HT]):
         Describes the list for `pickle` and `copy` with its items in order.
 
         By default the items are restored through `append` into the list
-        that `__new__` allocates. The `__new__` of a list base after this
-        class can store items in it first, so the copy would start with
-        those, and the items of the original would follow them or be
-        refused as duplicates. For such a base the items travel inside the
-        state, and `__setstate__` replaces what the allocation stored with
-        them.
+        that `__new__` allocates. The `__new__` of a subclass or of a list
+        base after this class can store items in it first, so the copy
+        would start with those, and the items of the original would follow
+        them or be refused as duplicates. For a class whose `__new__` is
+        not the one of `UniqueList` with `list` after it, the items travel
+        inside the state, and `__setstate__` replaces what the allocation
+        stored with them.
 
         The default description is returned unchanged everywhere else, so
         `UniqueList` and its ordinary subclasses pickle as in 4.2.2.
@@ -2874,14 +2875,17 @@ class UniqueList(list[HT]):
 
         Returns:
             typing.Any: The default description, with the items moved into
-                the state for a list base that stores items when it is
+                the state for a class that can store items when it is
                 allocated, for protocol 2 and up.
         """
         reduced: typing.Any = super().__reduce_ex__(protocol)
         klass: typing.Any = type(self)
         if (
             operator.index(protocol) < 2
-            or not self._base_defines('__new__')
+            or (
+                _defining_class(klass, '__new__') is UniqueList
+                and not self._base_defines('__new__')
+            )
             or klass.__reduce__ is not object.__reduce__
             or klass.__reduce_ex__ is not _LIST_REDUCE_EX
             or klass.__setstate__ is not _LIST_SETSTATE
@@ -2912,7 +2916,7 @@ class UniqueList(list[HT]):
         raises as well, and items that cannot be members put the list and
         the membership of before back, see `_restored`.
 
-        The state of `__reduce_ex__` for a list base that stores items when
+        The state of `__reduce_ex__` for a class that can store items when
         it is allocated carries the items, which replace what the list
         stores after the attributes are restored.
 

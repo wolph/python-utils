@@ -164,7 +164,8 @@ what left and entered by identity, and when that raises, it is built from the
 items the list keeps, or stays as it was when that fails too. Items that the
 `__new__` of such a base stores are members of a new list from the start.
 `copy` and `pickle` give the copy the items of the original in their order, in
-place of what that `__new__` stores.
+place of what that `__new__` stores, and so they do for a subclass whose own
+`__new__` stores items.
 
 ## `SliceableDeque` — a deque you can slice
 
