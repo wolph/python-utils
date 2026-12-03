@@ -396,11 +396,11 @@ def _truncate_wall_clock(
     )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
-    if (
-        _special.is_a(remainder, datetime.timedelta)
-        and _subtracts_as(datetime.datetime, timestamp, remainder)
-        and _plain_timedelta(remainder)
-        > datetime.datetime.__sub__(wall_clock, datetime.datetime.min)
+    by_base: bool = _special.is_a(
+        remainder, datetime.timedelta
+    ) and _subtracts_as(datetime.datetime, timestamp, remainder)
+    if by_base and _plain_timedelta(remainder) > datetime.datetime.__sub__(
+        wall_clock, datetime.datetime.min
     ):
         result = datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
     else:
@@ -412,10 +412,37 @@ def _truncate_wall_clock(
         # the result of the subtraction of the base class has as well.
         return result.replace(fold=timestamp.fold)
     offset: datetime.timedelta | None = datetime.datetime.utcoffset(timestamp)
-    if offset is None:
-        return result.replace(fold=timestamp.fold)
-    zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
-    return result.replace(tzinfo=zone, fold=timestamp.fold)
+    if type(result) is datetime.datetime:
+        if offset is None:
+            return result.replace(fold=timestamp.fold)
+        zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
+        return result.replace(tzinfo=zone, fold=timestamp.fold)
+    return _put_back(result, offset, timestamp.fold, by_base)
+
+
+def _put_back(
+    result: datetime.datetime,
+    offset: datetime.timedelta | None,
+    fold: int,
+    by_base: bool,
+) -> datetime.datetime:
+    """Return a result of a subclass with the offset and ``fold`` of the input.
+
+    Where the subtraction of ``datetime.datetime`` made the result, of the
+    subclass, its ``replace`` puts them back as well: the own ``replace``
+    of the subclass can give another datetime. A subclass with a
+    subtraction of its own, such as ``pandas.Timestamp``, makes the result
+    itself, and its own ``replace`` is asked, as the ``replace`` of the base
+    class may not be able to make one. So is a result that is no datetime.
+    Without an offset the result keeps its ``tzinfo``.
+    """
+    changes: dict[str, typing.Any] = {'fold': fold}
+    if offset is not None:
+        changes['tzinfo'] = datetime.timezone(_plain_timedelta(offset))
+    if by_base and _special.is_a(result, datetime.datetime):
+        return datetime.datetime.replace(result, **changes)
+    replaced: datetime.datetime = result.replace(**changes)
+    return replaced
 
 
 def _check_precision(precision: datetime.timedelta) -> None:
