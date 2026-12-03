@@ -5335,6 +5335,27 @@ class CollidingTrap:
         return self is other
 
 
+def test_unique_list_remove_searches_in_list_order_after_the_check() -> None:
+    """Find the value by identity when only the membership check raises."""
+    # `first` and `second` share a hash and the membership holds `first`
+    # first, so asking it for `second` compares `first` with it, which
+    # raises. `list.remove` of 4.2.2 met `second` itself at position 0
+    # and compared nothing, and so does the search in list order now
+    # (CONT-R14-04). The membership is built from `[first]` when it
+    # cannot drop `second`.
+    first: CollidingTrap = CollidingTrap(1)
+    second: CollidingTrap = CollidingTrap(1)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        first, second, on_duplicate='raise'
+    )
+    values.reverse()
+    first.trap = lambda: True
+    values.remove(second)
+
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [id(first)]
+    assert member_ids(values) == [id(first)]
+
+
 def test_unique_list_slice_assignment_compares_before_the_write() -> None:
     """Run no comparison of the membership after the list has changed."""
     # `first` and `second` share a hash, so a lookup of `second` in the
@@ -10113,11 +10134,10 @@ def test_lazy_casted_dict_in_casts_a_key_of_another_type() -> None:
 
 
 class FirstComparisonRaises:
-    """Items of one hash whose first armed comparison raises."""
+    """Items of one hash whose armed comparisons with a target raise."""
 
     armed: typing.ClassVar[bool] = False
     error: typing.ClassVar[ValueError] = ValueError('first comparison')
-    raised: typing.ClassVar[bool] = False
     target: typing.ClassVar[object] = None
 
     def __hash__(self) -> int:
@@ -10125,12 +10145,11 @@ class FirstComparisonRaises:
         return 7
 
     def __eq__(self, other: object) -> bool:
-        """Raise once when armed and compared with the target."""
+        """Raise when armed and compared with the target."""
         if other is self:
             return True
         cls: type[FirstComparisonRaises] = FirstComparisonRaises
-        if cls.armed and not cls.raised and other is cls.target:
-            cls.raised = True
+        if cls.armed and other is cls.target:
             raise cls.error
         return False
 
@@ -10140,14 +10159,16 @@ def test_unique_list_remove_raises_the_error_of_the_membership_check() -> None:
     # The check of the membership swallowed the error of the first
     # comparison, and the search after it found the value and removed it.
     # `list.remove` of 4.2.2 raised that error with both items stored
-    # (CONT-R12-04).
+    # (CONT-R12-04). The comparison raises every time it runs, so that
+    # the search in list order after the membership check meets it as
+    # well (CONT-R14-04): one that raised only once could not tell that
+    # search from one that skips it.
     first: FirstComparisonRaises = FirstComparisonRaises()
     second: FirstComparisonRaises = FirstComparisonRaises()
     values: containers.UniqueList[FirstComparisonRaises] = (
         containers.UniqueList(first, second)
     )
     FirstComparisonRaises.target = second
-    FirstComparisonRaises.raised = False
     FirstComparisonRaises.armed = True
     try:
         with pytest.raises(ValueError) as raised:
