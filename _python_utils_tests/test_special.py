@@ -1213,3 +1213,36 @@ def test_fraction_class_keeps_the_slots_it_recognised() -> None:
 
     assert copy == fractions.Fraction(1, 3)
     assert recording.reads == []
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        [['a' * 100], 'b' * 80],
+        (('a' * 100,), 'b' * 80),
+        {('a' * 100,): 'b' * 80},
+        {'k': ['a' * 100], 'l': 'b' * 70},
+    ],
+    ids=['list', 'tuple', 'tuple_key', 'dict_of_list'],
+)
+def test_describe_charges_a_nested_container_once(value: object) -> None:
+    """Write a nested label of up to 200 characters in full (TIME-R10-06).
+
+    Every character counts once against the budget, those of a nested
+    container included, so a label that fits is written as its ``repr``.
+    """
+    assert len(repr(value)) <= 200
+    assert _special.describe(value) == repr(value)
+
+
+def test_describe_omits_what_a_nested_label_has_no_room_for() -> None:
+    """Leave out the item that takes a nested label past 200 characters."""
+    value: list[object] = [['a' * 100], 'b' * 100]
+
+    assert _special.describe(value) == f"[['{'a' * 100}'], ...]"
+
+
+def test_describe_leaves_out_a_key_that_has_no_room() -> None:
+    """Leave out a dict item whose key alone takes the whole budget."""
+    assert _special.describe({'a' * 300: 1}) == '{...}'
+    assert _special.describe({'k': 1, 'a' * 300: 1}) == "{'k': 1, ...}"

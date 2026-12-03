@@ -505,6 +505,10 @@ class _Shower:
             if len(parts) == _MAX_ITEMS or self.room <= 0:
                 parts.append('...')
                 break
+            # A nested container takes room for its own items while it is
+            # written. Its whole text is charged once below, in their place
+            # (TIME-R10-06).
+            room: int = self.room
             part: str = (
                 self._pair(item, depth)
                 if kind is dict
@@ -515,7 +519,7 @@ class _Shower:
                 parts.append('...')
                 break
             parts.append(part)
-            self.room -= len(part) + 2
+            self.room = room - len(part) - 2
         text: str = ', '.join(parts)
         if kind is list:
             return f'[{text}]'
@@ -529,11 +533,14 @@ class _Shower:
         """Return the text of a dict item, with the budget checked twice.
 
         The key takes its room before the value is measured, so a value
-        that no longer fits is never written.
+        that no longer fits is never written. The caller charges the whole
+        item once, so the room of the key is given back at the end.
         """
-        key: str = self._item(pair[0], depth)
         room: int = self.room
-        self.room -= len(key) + 2
+        key: str = self._item(pair[0], depth)
+        if self.room > 0:
+            # A key of a tuple took room for its own items: charged once.
+            self.room = room - len(key) - 2
         value: str = self._item(pair[1], depth)
         if self.room > 0:
             # The caller takes the room of the whole item.
