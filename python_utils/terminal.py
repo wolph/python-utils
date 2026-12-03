@@ -575,6 +575,64 @@ def _token_start(buffer: bytes, token: bytes) -> int:
     return 0
 
 
+def _release(
+    reader: _PipeReader | int, writer_end: int, unwinding: bool
+) -> bool:
+    """Finish the reader and close the write end, each step on its own.
+
+    Every step is tried, also after the other failed, so a failing signal
+    to the reader still closes the write end. While the capture unwinds
+    from an error of its own, such as the ``KeyboardInterrupt`` of the
+    wait, an error of a step is dropped, so the original error is the one
+    that propagates (PR85-R10-PIPE-01). Otherwise the first error of a
+    step is raised, once both were tried.
+
+    Args:
+        reader: The reader of the output pipe, or the read end itself when
+            no reader could be made, which is then closed.
+        writer_end: The write end of the output pipe.
+        unwinding: Whether the capture is unwinding from an error.
+
+    Returns:
+        What ``reader.finish`` returned, and ``False`` without a reader or
+        when it failed.
+
+    Raises:
+        Exception: The first error of a step, when not unwinding.
+    """
+    ended: bool = False
+    errors: list[Exception] = []
+    try:
+        if isinstance(reader, int):
+            _close_into(errors, reader)
+        else:
+            try:
+                ended = reader.finish(writer_end)
+            except Exception as error:
+                errors.append(error)
+    finally:
+        # Also after a second interruption, which propagates.
+        _close_into(errors, writer_end)
+
+    if errors and not unwinding:
+        raise errors[0]
+
+    return ended
+
+
+def _close_into(errors: list[Exception], descriptor: int) -> None:
+    """Close ``descriptor``, and add the error to ``errors`` if that fails.
+
+    Args:
+        errors: The errors of the cleanup so far.
+        descriptor: The descriptor to close.
+    """
+    try:
+        os.close(descriptor)
+    except OSError as error:
+        errors.append(error)
+
+
 def _capture(command: list[str]) -> bytes:
     """Run ``command`` and return what it prints on standard output.
 
@@ -605,35 +663,34 @@ def _capture(command: list[str]) -> bytes:
 
     reader_end, writer_end = os.pipe()
     try:
+        reader: _PipeReader = _PipeReader(
+            reader_end, _TPUT_OUTPUT_LIMIT, _SHARED_PIPE
+        )
+    except BaseException:
+        _release(reader_end, writer_end, unwinding=True)
+        raise
+
+    # The reader owns the read end from here on.
+    try:
+        process: subprocess.Popen[bytes] = subprocess.Popen(
+            command,
+            executable=command[0],
+            stdin=subprocess.DEVNULL,
+            stdout=writer_end,
+            stderr=subprocess.DEVNULL,
+        )
         try:
-            reader: _PipeReader = _PipeReader(
-                reader_end, _TPUT_OUTPUT_LIMIT, _SHARED_PIPE
-            )
+            reader.start(process.kill)
         except BaseException:
-            os.close(reader_end)
+            _stop(process)
             raise
 
-        # The reader owns the read end from here on.
-        try:
-            process: subprocess.Popen[bytes] = subprocess.Popen(
-                command,
-                executable=command[0],
-                stdin=subprocess.DEVNULL,
-                stdout=writer_end,
-                stderr=subprocess.DEVNULL,
-            )
-            try:
-                reader.start(process.kill)
-            except BaseException:
-                _stop(process)
-                raise
+        status: int = _wait(process)
+    except BaseException:
+        _release(reader, writer_end, unwinding=True)
+        raise
 
-            status: int = _wait(process)
-        finally:
-            ended: bool = reader.finish(writer_end)
-    finally:
-        os.close(writer_end)
-
+    ended: bool = _release(reader, writer_end, unwinding=False)
     if not ended:
         raise subprocess.TimeoutExpired(command, _TPUT_TIMEOUT)
     if reader.overflow:

@@ -2628,3 +2628,77 @@ def test_capture_stops_the_helper_on_any_way_out_of_the_wait(
     assert process.killed
     assert process.timeouts == [1.0, 1.0]
     assert_pipes_closed(fake)
+
+
+@pytest.mark.parametrize(
+    ('interruption', 'hangs', 'expected'),
+    [
+        (KeyboardInterrupt(), 0, KeyboardInterrupt),
+        (None, 1, subprocess.TimeoutExpired),
+        (None, 0, OSError),
+    ],
+    ids=['interrupted', 'timed out', 'ended'],
+)
+@pytest.mark.parametrize('failing', ['dup', 'close'])
+def test_capture_keeps_its_error_when_the_reader_cannot_be_signalled(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: BaseException | None,
+    hangs: int,
+    expected: type[BaseException],
+    failing: str,
+) -> None:
+    """Keep the error of the wait over one of the cleanup (PR85-R10-PIPE-01).
+
+    On a shared pipe the token is written through ``os.dup``, which fails
+    when the descriptor table is full. Its ``OSError`` replaced the
+    ``KeyboardInterrupt`` of the wait, which the terminal size then
+    swallowed, where PR85-R9-PIPE-INTERRUPT promises that the interruption
+    propagates. The cleanup error is raised only when the capture would
+    otherwise have succeeded, and the pipes are closed in every case,
+    also when closing the write end fails after it was closed.
+    """
+    import time
+
+    fake.tput = (b'100\n', b'40\n')
+    fake.tput_hangs = hangs
+
+    def popen(command: list[str], **kwargs: object) -> FakeProcess:
+        process: FakeProcess = fake.popen(command, **kwargs)
+        process.interruption = interruption
+        return process
+
+    def dup(descriptor: int) -> int:
+        raise OSError(24, 'Too many open files')
+
+    recorded_close: typing.Callable[[int], None] = os.close
+
+    def close(descriptor: int) -> None:
+        recorded_close(descriptor)
+        if descriptor == fake.pipes[0][1]:
+            raise OSError(9, 'Bad file descriptor')
+
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    if failing == 'dup':
+        monkeypatch.setattr(terminal, '_SHARED_PIPE', True)
+        monkeypatch.setattr(os, 'dup', dup)
+    else:
+        monkeypatch.setattr(os, 'close', close)
+    capture_output: typing.Any = vars(terminal)['_capture']
+    with pytest.raises(expected) as caught:
+        capture_output([fake.tput_path, 'cols'])
+
+    errors: dict[str, tuple[int, str]] = {
+        'dup': (24, 'Too many open files'),
+        'close': (9, 'Bad file descriptor'),
+    }
+    if expected is OSError:
+        assert caught.value.args == errors[failing]
+    deadline: float = time.monotonic() + REAL_TIMEOUT
+    while not all(
+        descriptor in fake.closed for pair in fake.pipes for descriptor in pair
+    ):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+    assert_pipes_closed(fake)
