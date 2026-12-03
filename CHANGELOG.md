@@ -108,9 +108,11 @@
   call on to the next class after `Logurud` in the MRO when `Logged` comes
   last, so it logs through `logging` as in 4.2.2 (PR85-R11-LOGGER-SUPER).
   An override of a class in between, such as `Intermediate(Logged)` in
-  `class Both(Logurud, Intermediate)`, runs as it did in 4.2.2, and gets
-  the arguments of the caller, a keyword only when it differs from its
-  default (PR85-R12-LOGGER-MRO). The type
+  `class Both(Logurud, Intermediate)`, runs as it did in 4.2.2
+  (PR85-R12-LOGGER-MRO). It gets the arguments of the caller as they are,
+  a message by keyword included, because the lookup of the `Logurud`
+  method returns the method of the next class before any argument is
+  bound (PR85-R13-LOGGER-KEYWORD-MESSAGE). The type
   checkers accept the call on the class as well: `wraps_classmethod` now
   returns a type that binds `cls` on the class and on an instance, where
   basedpyright reported `Argument missing for parameter "msg"` for

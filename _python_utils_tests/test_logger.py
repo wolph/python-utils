@@ -2935,7 +2935,10 @@ def test_class_with_both_mixins_and_an_intervening_override(
     ('keywords', 'expected'),
     [
         ({}, {}),
-        ({'stacklevel': 1, 'stack_info': False}, {}),
+        (
+            {'stacklevel': 1, 'stack_info': False},
+            {'stacklevel': 1, 'stack_info': False},
+        ),
         ({'extra': {'tag': 2}}, {'extra': {'tag': 2}}),
         ({'stacklevel': True}, {'stacklevel': True}),
     ],
@@ -2944,10 +2947,11 @@ def test_class_with_both_mixins_and_an_intervening_override(
 def test_intervening_override_gets_the_keywords_of_the_caller(
     keywords: dict[str, typing.Any], expected: dict[str, typing.Any]
 ) -> None:
-    """Pass on a keyword that differs from its default (PR85-R12-LOGGER-MRO).
+    """Pass on the keywords of the caller as they are (PR85-R12-LOGGER-MRO).
 
-    A default is left out, as the caller may not have passed it, and the
-    type decides, so ``True`` for a ``stacklevel`` of ``1`` is passed on.
+    A keyword that the caller passed with its default value is passed on
+    as well, as 4.2.2 did, where the call reached the override directly
+    (PR85-R13-LOGGER-KEYWORD-MESSAGE).
     """
     received: list[dict[str, typing.Any]] = []
 
@@ -2995,3 +2999,56 @@ def test_scan_of_a_mixin_checks_the_type_of_its_attributes(
     mixin: type = type('Mixin', (DefaultLogger,), {'info': odd})
     both: typing.Any = type('Both', (mixin, logger_module.Logged), {})
     assert ('info' in vars(both)) is copied
+
+
+#: The arguments of a log call by keyword: the level and the message.
+_KEYWORD_CALLS: dict[str, dict[str, object]] = {
+    'debug': {'msg': 'ready'},
+    'info': {'msg': 'ready'},
+    'warning': {'msg': 'ready'},
+    'error': {'msg': 'ready'},
+    'critical': {'msg': 'ready'},
+    'exception': {'msg': 'ready'},
+    'log': {'level': logging.INFO, 'msg': 'ready'},
+}
+
+
+@pytest.mark.parametrize('method', sorted(_KEYWORD_CALLS))
+@pytest.mark.parametrize('when', ['class', 'instance'])
+def test_keyword_message_reaches_an_intervening_override(
+    method: str, when: str
+) -> None:
+    """Hand on a message by keyword as it came.
+
+    PR85-R13-LOGGER-KEYWORD-MESSAGE.
+
+    ``Intermediate(Logged)`` takes its arguments by keyword only, and so
+    does the override of ``Both(Logurud, Intermediate)``, which hands them
+    on through ``super()``. In 4.2.2 ``Logurud`` had no log methods and the
+    call reached ``Intermediate`` with those keywords. The ``Logurud``
+    method bound the message and handed it on by position, which the
+    override refuses with ``TypeError``.
+    """
+    received: list[dict[str, object]] = []
+    holder: list[typing.Any] = []
+
+    def intermediate(cls: type[typing.Any], /, **kwargs: object) -> None:
+        received.append(kwargs)
+
+    def override(cls: type[typing.Any], /, **kwargs: object) -> None:
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(holder[0], cls)
+        getattr(proxy, method)(**kwargs)
+
+    middle: type = type(
+        'Intermediate',
+        (logger_module.Logged,),
+        {method: classmethod(intermediate)},
+    )
+    both: typing.Any = type(
+        'Both', (loguru.Logurud, middle), {method: classmethod(override)}
+    )
+    holder.append(both)
+    target: typing.Any = both() if when == 'instance' else both
+    getattr(target, method)(**_KEYWORD_CALLS[method])
+    assert received == [_KEYWORD_CALLS[method]]
