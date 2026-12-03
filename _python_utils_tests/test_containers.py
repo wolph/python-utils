@@ -8476,3 +8476,23 @@ def test_unique_list_sort_on_an_interpreter_that_keeps_additions(
 
     assert list(LIST_BASE.__iter__(values)) == stored
     assert_membership_follows(values)
+
+
+def test_label_huge_int_without_a_digit_limit() -> None:
+    """Write a huge int by its size even when the digit limit is off (R1)."""
+    # Writing all digits costs more than linear time, and the message
+    # shows 180 of them at most. Ints of up to 4300 digits are written as
+    # with the default limit.
+    limit: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        assert label(10**20000) == '<int of 66439 bits>'
+        assert label(-(2**14285)) == '<int of 14286 bits>'
+        assert label(10**4299).startswith('1000')
+        assert label(10**4299).endswith('...')
+        sys.set_int_max_str_digits(640)
+        assert label(10**1000) == '<int of 3322 bits>'
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+    assert label(10**4299).startswith('1000')
