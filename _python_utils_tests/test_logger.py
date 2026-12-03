@@ -1126,6 +1126,51 @@ def test_logurud_lets_loguru_bind_the_keywords() -> None:
     assert without_sink == taken
 
 
+def test_logurud_tests_exc_info_before_loguru_checks_its_sinks() -> None:
+    """Emit a record to a sink that the truth test of ``exc_info`` adds.
+
+    An exception instance can run code of its own when its truth value is
+    read, such as adding a sink through loguru's ``add``, which also
+    lowers the minimum level. That test runs before loguru looks at its
+    sinks, so the new sink gets the record
+    (PR85-R16-LOGURU-REENTRANT-SINK).
+    """
+    independent: typing.Any = _independent_logger()
+    collected: list[str] = []
+
+    def collect(message: typing.Any) -> None:
+        """Note the message of the record."""
+        collected.append(message.record['message'])
+
+    class MyClass(loguru.Logurud):
+        logger = independent
+
+    class InstallingError(Exception):
+        """An exception that adds a sink when its truth value is first read.
+
+        loguru reads the truth value again while it emits the record, so
+        the sink is added once per exception.
+        """
+
+        installed: bool = False
+
+        def __bool__(self) -> bool:
+            """Add a sink at level ``0`` on the first test."""
+            if not self.installed:
+                self.installed = True
+                independent.add(collect, level=0)
+            return True
+
+    my_class: typing.Any = MyClass
+    my_class.error('spam %s', 1, exc_info=InstallingError())
+    assert collected == ['spam 1']
+
+    independent.remove()
+    independent.add(ignore_message, level=40)
+    my_class.warning('eggs %s', 2, exc_info=InstallingError())
+    assert collected == ['spam 1', 'eggs 2']
+
+
 def no_sink_scenario() -> None:
     """Log without any sink, which is loguru with ``LOGURU_AUTOINIT=False``."""
     loguru_lib.logger.remove()
