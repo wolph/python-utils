@@ -376,7 +376,13 @@ def _subtracts_as(
 
 
 #: The ``tzinfo`` a datetime stores, read past a property of a subclass.
-_read_tzinfo: typing.Any = datetime.datetime.__dict__['tzinfo'].__get__
+#: The descriptor is the one of the class in the MRO that holds it, so a
+#: subclass that replaced ``datetime.datetime`` in its module while this
+#: module was imported, as ``freezegun.freeze_time`` does, is passed over
+#: (TIME-R13-FG-01).
+_read_tzinfo: typing.Any = typing.cast(
+    typing.Any, _special.class_attribute(datetime.datetime, 'tzinfo')
+).__get__
 
 
 def _truncate_wall_clock(

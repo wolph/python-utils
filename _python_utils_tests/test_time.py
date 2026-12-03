@@ -8,6 +8,7 @@ import datetime
 import decimal
 import fractions
 import gc
+import importlib.util
 import itertools
 import os
 import sys
@@ -5628,3 +5629,45 @@ def test_saturating_float_reads_the_stored_value(
 
     assert result == expected
     assert type(result) is float
+
+
+class _FrozenDatetime(datetime.datetime):
+    """A replacement of ``datetime.datetime``, as freezegun installs one."""
+
+
+class _FrozenDate(datetime.date):
+    """A replacement of ``datetime.date``, as freezegun installs one."""
+
+
+def test_time_imports_while_datetime_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Import the module while ``datetime.datetime`` is a subclass.
+
+    ``freezegun.freeze_time`` puts subclasses in the ``datetime`` module
+    whose own namespace holds no field, and progressbar2 imports
+    ``python_utils.time`` inside it. The descriptor of ``tzinfo`` comes
+    from the class that defines it (TIME-R13-FG-01).
+    """
+    real_datetime: type[datetime.datetime] = datetime.datetime
+    monkeypatch.setattr(datetime, 'datetime', _FrozenDatetime)
+    monkeypatch.setattr(datetime, 'date', _FrozenDate)
+    path: str | None = vars(python_utils.time)['__file__']
+    assert path is not None
+    spec: types.Any = importlib.util.spec_from_file_location(
+        'python_utils._time_while_frozen', path
+    )
+    module: types.Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    frozen: datetime.datetime = _FrozenDatetime(2001, 2, 3, 4, 5, 6)
+    aware: datetime.datetime = real_datetime(
+        2000, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc
+    )
+
+    formatted: str = module.format_time(frozen)
+    hours: str = module.format_time(frozen, datetime.timedelta(hours=1))
+    zone: object = module._read_tzinfo(aware)
+
+    assert formatted == '2001-02-03 04:05:06'
+    assert hours == '2001-02-03 04:00:00'
+    assert zone is datetime.timezone.utc
