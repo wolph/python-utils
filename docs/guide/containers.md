@@ -157,15 +157,16 @@ long it is. Any other value that is not a builtin scalar, a `Decimal`, a
 its type, as `<Spam object>`.
 
 A list base after `UniqueList` in the bases, a mixin between it and `list` with
-a write of its own, still gets that write through `super()`. Which writes a base
-has is read once, when the subclass is created, so a method given to a base
-later is not used, and neither is a list base of a subclass created below a
-class whose `__init_subclass__` does not call `super().__init_subclass__()`. The
-internal `set` then follows what really left and entered the list, compared by
-identity, whether the base returns or raises. For a write that adds, replaces or
-reorders items, when the `set` cannot follow, because an item that entered
-cannot be hashed or the list holds a duplicate, the list and the `set` of before
-the write are put back and the error is raised. `extend`, `+=` and the values of
+a write of its own, still gets that write through `super()`, and its `sort` gets
+only the arguments the caller passed. Which writes a base has is read once, when
+the subclass is created, so a method given to a base later is not used, and
+neither is a list base of a subclass created below a class whose
+`__init_subclass__` does not call `super().__init_subclass__()`. The internal
+`set` then follows what really left and entered the list, compared by identity,
+whether the base returns or raises. For a write that adds, replaces or reorders
+items, when the `set` cannot follow, because an item that entered cannot be
+hashed or the list holds a duplicate, the list and the `set` of before the write
+are put back and the error is raised. `extend`, `+=` and the values of
 `__init__` are one write through such a base: when the `set` cannot follow the
 write of one value, the list and the `set` of before the first value are put
 back. A removal through such a base, `pop`, `remove`, `del` and `clear`, keeps
