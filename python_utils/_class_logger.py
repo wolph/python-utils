@@ -11,10 +11,11 @@ a ``logger`` of a class after it as well, such as a mixin.
 from __future__ import annotations
 
 import collections.abc
+import itertools
 import types
 import typing
 
-__all__ = ['ClassLogger', 'DefaultLogger', 'backend']
+__all__ = ['ClassLogger', 'DefaultLogger', 'backend', 'marker']
 
 #: Name of the class attribute that caches the default logger of a class.
 LOGGER_CACHE: str = '_python_utils_logger'
@@ -23,17 +24,24 @@ LOGGER_CACHE: str = '_python_utils_logger'
 #: they were taken from. The namespaces are live views, so a ``logger``
 #: that is assigned to such a class later is still seen.
 LATER_CACHE: str = '_python_utils_logger_later'
-#: Name of the class attribute that holds the class it was resolved for and
-#: the logging mixin that comes last in its method resolution order,
-#: ``Logged`` or ``Logurud``, whose logger and methods the class uses. A
-#: subclass inherits the attribute, so the class in it tells whether the
-#: subclass was resolved itself.
+#: Name of the class attribute that holds the ``Marker`` of a class.
 BACKEND: str = '_python_utils_backend'
 
 #: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
 #: of the classes after the holder of the lookup in it.
 _Later = tuple[
     tuple[type, ...], tuple[collections.abc.Mapping[str, object], ...]
+]
+#: What ``BACKEND`` holds: the method resolution order that a class was
+#: resolved for, the logging mixin that comes last in it, ``Logged`` or
+#: ``Logurud``, whose logger and methods the class uses, and the live
+#: namespaces of the classes between that mixin and its own next base,
+#: whose overrides come before the methods of that base. A subclass
+#: inherits the attribute and a class whose bases change gets a new
+#: order, so the order in it tells whether the class was resolved
+#: itself, as it is now.
+Marker = tuple[
+    tuple[type, ...], type, tuple[collections.abc.Mapping[str, object], ...]
 ]
 
 
@@ -181,14 +189,26 @@ def backend(cls: type) -> type:
         The last of ``Logged`` and ``Logurud`` in the method resolution
         order of ``cls``.
     """
-    found: tuple[type, type] = getattr(cls, BACKEND)
-    if found[0] is cls:
-        return found[1]
+    return marker(cls)[1]
+
+
+def marker(cls: type) -> Marker:
+    """Return the ``Marker`` of ``cls``, resolving the class if needed.
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+
+    Returns:
+        The marker for the current method resolution order of ``cls``.
+    """
+    found: Marker = getattr(cls, BACKEND)
+    if found[0] is cls.__mro__:
+        return found
 
     return _resolve(cls)
 
 
-def _resolve(cls: type) -> type:
+def _resolve(cls: type) -> Marker:
     """Take the logger and methods of ``cls`` from its last logging mixin.
 
     Every method that an earlier mixin defines, and that ``cls`` would
@@ -201,8 +221,7 @@ def _resolve(cls: type) -> type:
         cls: A subclass of ``DefaultLogger``.
 
     Returns:
-        The last of ``Logged`` and ``Logurud`` in the method resolution
-        order of ``cls``.
+        The new marker of ``cls``.
     """
     order: tuple[type, ...] = cls.__mro__
     mixins: list[type] = [
@@ -227,8 +246,36 @@ def _resolve(cls: type) -> type:
             if later is not None:
                 setattr(cls, name, vars(later)[name])
 
-    setattr(cls, BACKEND, (cls, mixins[-1]))
-    return mixins[-1]
+    last: type = mixins[-1]
+    found: Marker = (order, last, _between(order, last))
+    setattr(cls, BACKEND, found)
+    return found
+
+
+def _between(
+    order: tuple[type, ...], mixin: type
+) -> tuple[collections.abc.Mapping[str, object], ...]:
+    """Return the namespaces between ``mixin`` and its next own base.
+
+    A method that one of these classes defines comes before the one of
+    the base of ``mixin`` in ``order``, as an override that ``super()``
+    reaches first (PR85-R14-LOGGER-COOPERATIVE). The namespaces are live
+    views, so a method assigned to such a class later is seen.
+
+    Args:
+        order: A method resolution order with ``mixin`` in it.
+        mixin: The logging mixin of the class.
+
+    Returns:
+        The namespaces of the classes after ``mixin`` in ``order`` and
+        before the first class that ``mixin`` itself inherits.
+    """
+    own: tuple[type, ...] = mixin.__mro__
+    # The next base of `mixin` always follows it in `order`.
+    between: collections.abc.Iterator[type] = itertools.takewhile(
+        lambda klass: klass not in own, order[order.index(mixin) + 1 :]
+    )
+    return tuple(vars(klass) for klass in between)
 
 
 def _definer(order: tuple[type, ...], name: str) -> type | None:

@@ -115,7 +115,11 @@
   (PR85-R12-LOGGER-MRO). It gets the arguments of the caller as they are,
   a message by keyword included, because the lookup of the `Logurud`
   method returns the method of the next class before any argument is
-  bound (PR85-R13-LOGGER-KEYWORD-MESSAGE). The type
+  bound (PR85-R13-LOGGER-KEYWORD-MESSAGE). An override after `Logurud`
+  on a class that logs through `loguru`, such as `Intermediate(LoggerBase)`
+  in `class Both(Logurud, Intermediate)`, runs as it did in 4.2.2 as well.
+  `LoggerBase` then translates the call for `loguru` once, and the record
+  names the override (PR85-R14-LOGGER-COOPERATIVE). The type
   checkers accept the call on the class as well: `wraps_classmethod` now
   returns a type that binds `cls` on the class and on an instance, where
   basedpyright reported `Argument missing for parameter "msg"` for

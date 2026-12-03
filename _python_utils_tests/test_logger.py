@@ -3227,3 +3227,142 @@ def test_instance_method_override_reaches_an_intervening_override() -> None:
     instance.info(msg='ready')
     vars(loguru.Logurud)['info'].__get__(instance)(msg='direct')
     assert received == [{'msg': 'ready'}, {'msg': 'direct'}]
+
+
+#: The `loguru` level of the record of each log method.
+_LOGURU_LEVELS: dict[str, str] = {
+    'debug': 'DEBUG',
+    'info': 'INFO',
+    'warning': 'WARNING',
+    'error': 'ERROR',
+    'critical': 'CRITICAL',
+    'exception': 'ERROR',
+    'log': 'INFO',
+}
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'message'),
+    [(('value %s', 1), 'prefix value 1'), (('value',), 'prefix value')],
+    ids=['translated', 'forwarded'],
+)
+@pytest.mark.parametrize('method', sorted(_LOGURU_LEVELS))
+@pytest.mark.parametrize('when', ['class', 'instance'])
+def test_override_below_logurud_runs_and_the_bottom_translates(
+    records: list[typing.Any],
+    arguments: tuple[object, ...],
+    message: str,
+    method: str,
+    when: str,
+) -> None:
+    """Run an override after ``Logurud`` (PR85-R14-LOGGER-COOPERATIVE).
+
+    ``class Both(Logurud, Intermediate)``, with ``Intermediate(LoggerBase)``,
+    logs through `loguru`. In 4.2.2 ``Logurud`` had no log methods, so the
+    call reached the override of ``Intermediate`` and then ``LoggerBase``.
+    The ``Logurud`` method logged the call itself and skipped the
+    override. Now the override runs, and ``LoggerBase`` translates the
+    call once for `loguru`. The record names the override, both for a
+    translated call and for one that `loguru` takes as it is.
+    """
+    middle: typing.Any = _prefixing(logger_module.LoggerBase, method)
+    both: typing.Any = type('Both', (loguru.Logurud, middle), {})
+    target: typing.Any = both() if when == 'instance' else both
+    level: tuple[int, ...] = (logging.INFO,) if method == 'log' else ()
+    getattr(target, method)(*level, *arguments)
+
+    assert [record['message'] for record in records] == [message]
+    (record,) = records
+    assert record['function'] == 'intermediate'
+    assert record['level'].name == _LOGURU_LEVELS[method]
+
+
+def test_override_below_logurud_counts_the_exception_frames_once(
+    records: list[typing.Any],
+) -> None:
+    """Add the frames of ``exception`` once (PR85-R14-LOGGER-COOPERATIVE).
+
+    The ``stacklevel`` that ``_log_kwargs`` sees is the same through an
+    override after ``Logurud`` as without one.
+    """
+    seen: list[int] = []
+
+    def log_kwargs(
+        cls: type[typing.Any],
+        /,
+        exc_info: object,
+        stack_info: bool,
+        stacklevel: int,
+        extra: object,
+    ) -> dict[str, typing.Any]:
+        seen.append(stacklevel)
+        return {}
+
+    keywords: dict[str, object] = {'_log_kwargs': classmethod(log_kwargs)}
+    middle: typing.Any = _prefixing(logger_module.LoggerBase, 'exception')
+    both: typing.Any = type('Both', (loguru.Logurud, middle), keywords)
+    alone: typing.Any = type('Alone', (loguru.Logurud,), keywords)
+    both.exception('value')
+    alone.exception('value')
+    expected: int = 1 + int(sys.version_info < (3, 11))
+    assert seen == [expected, expected]
+    assert [record['message'] for record in records] == [
+        'prefix value',
+        'value',
+    ]
+
+
+def test_logger_base_without_a_backend_calls_its_logger_as_it_is() -> None:
+    """Call the logger of a plain ``LoggerBase`` subclass as 4.2.2 did.
+
+    A class without the backend marker of ``Logged`` or ``Logurud`` gets
+    no translation (PR85-R14-LOGGER-COOPERATIVE).
+    """
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def info(self: object, /, *args: object, **kwargs: object) -> None:
+        calls.append((args, kwargs))
+
+    recorder: object = type('Recorder', (), {'info': info})()
+    plain: typing.Any = type(
+        'Plain', (logger_module.LoggerBase,), {'logger': recorder}
+    )
+    plain.info('value %s', 1)
+    assert calls == [
+        (
+            ('value %s', 1),
+            {
+                'exc_info': None,
+                'stack_info': False,
+                'stacklevel': 2,
+                'extra': None,
+            },
+        )
+    ]
+
+
+def test_override_assigned_below_logurud_after_the_first_call(
+    records: list[typing.Any],
+) -> None:
+    """See an override assigned later (PR85-R14-LOGGER-COOPERATIVE).
+
+    The decision is kept per class and method resolution order, over live
+    views of the namespaces, so an override that is assigned to a class
+    after ``Logurud`` once the class has logged is still reached.
+    """
+    middle: typing.Any = type('Intermediate', (logger_module.LoggerBase,), {})
+    both: typing.Any = type('Both', (loguru.Logurud, middle), {})
+
+    def intermediate(cls: type[typing.Any], /, msg: str) -> None:
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(middle, cls)
+        proxy.info('prefix ' + msg)
+
+    both.info('first')
+    assigned: typing.Any = classmethod(intermediate)
+    middle.info = assigned
+    both.info('second')
+    assert [record['message'] for record in records] == [
+        'first',
+        'prefix second',
+    ]
