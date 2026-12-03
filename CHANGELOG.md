@@ -261,7 +261,10 @@
   store: 4.2.2 called the `split` of a name, so one whose `split` lies
   imported another module. A requested name that only claims `str` as its
   `__class__` is skipped like any other name that is not a string, where
-  4.2.2 passed it to `getattr`, which raised `TypeError`. The message of the
+  4.2.2 passed it to `getattr`, which raised `TypeError`. A scope that is
+  a `dict` subclass is read for a relative import with the methods of
+  `dict`, as `__import__` reads it, so none of the subclass runs
+  (PR4-R9-12). The message of the
   `TypeError` for a name or a level shows it without running any code of
   it. A
   `level` that is not an `int` raises `TypeError` for a name without

@@ -30,6 +30,12 @@ class DummyError(Exception):
 #: Backwards-compatible legacy alias for ``DummyError``.
 DummyException = DummyError
 
+#: ``dict`` itself, whose methods read the scope of a relative import
+#: unbound, so that a ``dict`` subclass runs none of its own, as in
+#: ``__import__`` (PR4-R9-12). It is typed loosely, because the unbound
+#: methods of the generic ``dict`` have no type arguments.
+_DICT: typing.Any = dict
+
 
 def _get_attribute(
     module: typing.Any,
@@ -155,8 +161,10 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
     """
     import warnings
 
-    package: object = globals_.get('__package__')
-    spec: typing.Any = globals_.get('__spec__')
+    # The methods of `dict` read the scope, as `__import__` does, so none
+    # of a `dict` subclass runs (PR4-R9-12).
+    package: object = _DICT.get(globals_, '__package__')
+    spec: typing.Any = _DICT.get(globals_, '__spec__')
     # The type decides, and a `str` subclass counts by its stored text, so
     # no method of it runs (PR4-R9-5).
     if package is not None:
@@ -184,12 +192,16 @@ def _package(globals_: dict[str, typing.Any]) -> tuple[str, object]:
         ImportWarning,
         stacklevel=2,
     )
-    name: object = globals_['__name__']
+    name: object = _DICT.__getitem__(globals_, '__name__')
     if not issubclass(type(name), str):
         raise TypeError('__name__ must be a string')
 
     text = str.__add__(typing.cast(str, name), '')
-    package = text if '__path__' in globals_ else text.rpartition('.')[0]
+    package = (
+        text
+        if _DICT.__contains__(globals_, '__path__')
+        else text.rpartition('.')[0]
+    )
     return package, package
 
 
@@ -263,7 +275,10 @@ def _relative_scope(
     Returns:
         A new dict for the ``globals`` argument of ``__import__``.
     """
-    scope: dict[str, typing.Any] = dict(globals_)
+    # The items view of `dict` reads a `dict` subclass from its storage,
+    # where `dict.copy` and `dict()` call its `keys` and `__getitem__` once
+    # it has an `__iter__` of its own (PR4-R9-12).
+    scope: dict[str, typing.Any] = dict(_DICT.items(globals_))
     scope['__package__'] = package
     spec: object = scope.get('__spec__')
     if spec is not None:
@@ -363,9 +378,9 @@ def _check_level(level: int, globals_: object) -> None:
         'dict[str, typing.Any]', globals_
     )
     if (
-        scope.get('__package__') is None
-        and scope.get('__spec__') is None
-        and '__name__' not in scope
+        _DICT.get(scope, '__package__') is None
+        and _DICT.get(scope, '__spec__') is None
+        and not _DICT.__contains__(scope, '__name__')
     ):
         raise ImportError(
             'attempted relative import with no known parent package'
@@ -429,7 +444,8 @@ def import_global(  # noqa: C901
             relative imports. An ``int`` subclass counts by the number it
             stores, none of its methods is called. The same goes for the
             text of a ``str`` subclass in ``name``, in ``modules`` and in
-            the package names of the scope.
+            the package names of the scope, and a ``dict`` subclass scope
+            is read with the methods of ``dict``.
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised

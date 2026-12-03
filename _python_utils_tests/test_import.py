@@ -7,7 +7,8 @@ import pathlib
 import re
 import sys
 import typing
-from types import ModuleType
+import warnings
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -2098,3 +2099,84 @@ def test_import_global_relative_needs_a_dict_scope(
         import_.import_global(name, locals_={}, globals_=scope, level=level)
     assert str(caught.value) == 'globals must be a dict'
     assert scope.data == values
+
+
+def _hooked_scope(calls: list[str], **values: object) -> dict[str, object]:
+    """Return a ``dict`` subclass whose read methods note in ``calls``.
+
+    The class is made with ``type`` so that its methods need not match
+    the overloads of ``dict``.
+    """
+    #: The methods of ``dict``, called unbound on the subclass.
+    base: typing.Any = dict
+
+    def get(
+        self: dict[str, object], key: str, default: object = None
+    ) -> object:
+        calls.append(f'get {key}')
+        return base.get(self, key, default)
+
+    def getitem(self: dict[str, object], key: str) -> object:
+        calls.append(f'getitem {key}')
+        return base.__getitem__(self, key)
+
+    def contains(self: dict[str, object], key: object) -> bool:
+        calls.append(f'contains {key}')
+        found: bool = base.__contains__(self, key)
+        return found
+
+    def keys(self: dict[str, object]) -> object:
+        calls.append('keys')
+        return base.keys(self)
+
+    def iterate(self: dict[str, object]) -> typing.Iterator[str]:
+        calls.append('iter')
+        names: typing.Iterator[str] = base.__iter__(self)
+        return names
+
+    scope_class: type = type(
+        '_HookedScope',
+        (dict,),
+        {
+            'get': get,
+            '__getitem__': getitem,
+            '__contains__': contains,
+            'keys': keys,
+            '__iter__': iterate,
+        },
+    )
+    scope: dict[str, object] = scope_class(values)
+    return scope
+
+
+@pytest.mark.parametrize(
+    'values',
+    [
+        {'__package__': 'python_utils'},
+        {'__name__': 'python_utils.spam'},
+        {'__name__': 'python_utils', '__path__': []},
+        {'__spec__': SimpleNamespace(parent='python_utils')},
+    ],
+    ids=['package', 'name', 'name and path', 'spec'],
+)
+def test_import_global_reads_a_dict_subclass_scope_as_a_dict(
+    values: dict[str, object],
+) -> None:
+    """Read the scope of a relative import as ``__import__`` does (PR4-R9-12).
+
+    ``__import__`` reads the package, spec and name of a ``dict`` subclass
+    with the methods of ``dict``, so 4.2.2 ran none of the subclass. The
+    branch called its ``get``, ``__getitem__``, ``__contains__`` and
+    ``keys`` to resolve the package and to copy the scope.
+    """
+    calls: list[str] = []
+    scope: dict[str, object] = _hooked_scope(calls, **values)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', ImportWarning)
+        import_.import_global(
+            '.import_', ['DummyError'], locals_={}, globals_=scope
+        )
+
+    assert calls == []
+    imported: object = dict(scope.items())['DummyError']
+    assert imported is import_.DummyError
