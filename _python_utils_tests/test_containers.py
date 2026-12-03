@@ -10733,13 +10733,12 @@ def test_unique_list_positional_sort_reverse_that_appends() -> None:
 
 
 def sort_as_pypy(
-    values: list[typing.Any], *args: typing.Any, **kwargs: typing.Any
+    values: list[typing.Any],
+    key: collections.abc.Callable[[typing.Any], typing.Any] | None = None,
+    reverse: bool = False,
 ) -> None:
     """Sort as ``list.sort`` does on PyPy, with ``key`` and ``reverse``."""
-    names: tuple[str, ...] = ('key', 'reverse')[: len(args)]
-    arguments: dict[str, typing.Any] = dict(zip(names, args, strict=True))
-    arguments.update(kwargs)
-    LIST_BASE.sort(values, **arguments)
+    LIST_BASE.sort(values, key=key, reverse=reverse)
 
 
 @pytest.mark.parametrize(
@@ -10803,6 +10802,36 @@ def test_unique_list_sort_takes_pypy_forms(
     values.sort(*args, **kwargs)
 
     assert list(LIST_BASE.__iter__(values)) == stored
+    assert_membership_follows(values)
+
+
+@pytest.mark.parametrize(
+    ('args', 'kwargs'),
+    [
+        ((None, False, 1), {}),
+        ((None,), {'key': abs}),
+        ((None, False), {'reverse': True}),
+        ((), {'descending': True}),
+    ],
+    ids=['three', 'key-twice', 'reverse-twice', 'other-keyword'],
+)
+def test_unique_list_sort_hands_pypy_its_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+) -> None:
+    """Leave a form that PyPy refuses to ``list.sort`` and its error."""
+    monkeypatch.setattr(containers, '_SORT_BY_POSITION', True, raising=False)
+    monkeypatch.setattr(containers, '_LIST_SORT', sort_as_pypy)
+    values: typing.Any = containers.UniqueList(3, 1, 2)
+    plain: typing.Any = [3, 1, 2]
+    with pytest.raises(TypeError) as expected:
+        sort_as_pypy(plain, *args, **kwargs)
+    with pytest.raises(TypeError) as refused:
+        values.sort(*args, **kwargs)
+
+    assert str(refused.value) == str(expected.value)
+    assert list(LIST_BASE.__iter__(values)) == [3, 1, 2]
     assert_membership_follows(values)
 
 
