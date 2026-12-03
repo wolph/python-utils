@@ -5527,6 +5527,20 @@ def test_unique_list_index_assignment_after_a_hash_change_takes_back() -> None:
     assert member_ids(values) == before
 
 
+def test_unique_list_index_assignment_over_an_unhashable_item() -> None:
+    """Replace an item that cannot be hashed any more."""
+    # The old item cannot leave the membership by its hash, so the list is
+    # written and the membership is built from the stored items.
+    old: BrokenHash = BrokenHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(old, 2)
+    old.broken = True
+
+    values[0] = 3
+
+    assert list(values) == [3, 2]
+    assert member_ids(values) == sorted(map(id, (2, 3)))
+
+
 def test_unique_list_index_assignment_of_unhashable_items_takes_back() -> None:
     """Put the old item back when no member can be hashed any more."""
     # The old item cannot be hashed, so the membership is built from the

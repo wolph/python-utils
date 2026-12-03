@@ -3918,10 +3918,7 @@ class UniqueList(list[HT]):
             accepted if accepted >= 0 else accepted + _LIST_LEN(self)
         )
         known: bool = value in self._set
-        if known and value is not old_value and value != old_value:
-            policy: object = self.on_duplicate
-            if policy is not _IGNORE:
-                _refuse(value, policy)
+        if known and self._duplicate_of_another(old_value, value):
             return
 
         if type(self) is not UniqueList and self._base_defines('__setitem__'):
@@ -3933,7 +3930,14 @@ class UniqueList(list[HT]):
             self._assign_known(index, old_value, value)
             return
 
-        leaving: set[HT] | None = self._leaving([old_value])
+        # As `_leaving`, written out because this is the path of every
+        # assignment of a new value.
+        leaving: set[HT] | None
+        try:
+            leaving = {old_value}
+        except Exception:
+            leaving = None
+
         if leaving is None or value is old_value:
             self._replace_and_rebuild(index, position, old_value, value)
             return
@@ -3960,6 +3964,27 @@ class UniqueList(list[HT]):
             # list. The list is as it was, so the membership follows it.
             self._follow_storage(error)
             raise
+
+    def _duplicate_of_another(self, old_value: HT, value: HT) -> bool:
+        """
+        Applies the policy to a member that another item stands for.
+
+        Args:
+            old_value (HT): The item that the value would replace.
+            value (HT): The value, which the membership holds.
+
+        Returns:
+            bool: True when the value is neither the item nor equal to it,
+                so that it is a duplicate and ignored. One that is refused
+                raises instead.
+        """
+        if value is not old_value and value != old_value:
+            policy: object = self.on_duplicate
+            if policy is not _IGNORE:
+                _refuse(value, policy)
+            return True
+
+        return False
 
     def _assign_known(
         self, index: typing.SupportsIndex, old_value: HT, value: HT
