@@ -667,7 +667,7 @@ def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
     string limit is measured by its length alone, so it is never scanned
     (review CVF-FINAL-02, CVF-R20-04 and CVF-R21-05).
     """
-    sizer: typing.Any = _c_method(decimal_class, '__sizeof__')
+    sizer: typing.Any = _c_method(decimal_class, _C_DECIMAL, '__sizeof__')
     if sizer is None:
         if type(value) is not decimal_class:
             return 0
@@ -783,7 +783,7 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     other value raises ``TypeError`` and gets the label of its type
     (HOST-R13-CLASSES A).
     """
-    writer: typing.Any = _c_method(decimal_class, '__str__')
+    writer: typing.Any = _c_method(decimal_class, _C_DECIMAL, '__str__')
     if writer is not None:
         return str.__str__(writer(value))
 
@@ -804,21 +804,34 @@ _EXPONENT_LIMIT: int = 999_999
 _SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
 
 
-def _c_method(cls: type, name: str) -> typing.Any:
-    """Return the method ``name`` that C code defines for ``cls``, or ``None``.
+#: The module and the name of the ``Decimal`` written in C.
+_C_DECIMAL: tuple[str, str] = ('_decimal', 'Decimal')
+#: The module and the name of the ``timezone`` written in C.
+_C_TIMEZONE: tuple[str, str] = ('_datetime', 'timezone')
 
-    Only a class written in C has a slot wrapper or a method descriptor in
-    its namespace whose ``__objclass__`` is the class itself. Such a method
-    checks in C that the value is an instance of the class before it reads
-    the stored fields, and nothing of the value runs. A class of Python,
-    also one put in place of the library class in both ``decimal`` and
-    ``_decimal``, holds a function or a method taken from another class,
-    such as ``object.__str__``, which calls the ``__repr__`` of the value
-    (review CVF-R20-01 and CVF-R21-01). PyPy writes the methods of its
-    built-in classes as functions, so there nothing qualifies and the pure
-    Python classes are read through their slots. The namespace is read as
+
+def _c_method(cls: type, c_class: tuple[str, str], name: str) -> typing.Any:
+    """Return the method ``name`` of the C class ``cls``, or ``None``.
+
+    Two things have to hold together. ``cls`` is, by identity, the class
+    ``c_class`` names in its C module, read as ``_loaded`` reads it, so a
+    class written in C that was put in the public module, such as
+    ``BaseException``, whose ``__str__`` calls the ``__str__`` of its
+    arguments, does not qualify (review CVF-R22-01). And the method is a
+    slot wrapper or a method descriptor in the namespace of ``cls`` whose
+    ``__objclass__`` is ``cls`` itself, which only C code makes, so a
+    class of Python put in both modules, holding a method taken from
+    another class such as ``object.__str__``, does not qualify either
+    (review CVF-R20-01 and CVF-R21-01). Such a method checks in C that the
+    value is an instance of the class before it reads the stored fields.
+    PyPy has no such C module and writes the methods of its built-in
+    classes as functions, so there nothing qualifies and the pure Python
+    classes are read through their slots. The namespace is read as
     ``_class_entry`` reads it.
     """
+    if cls is not _loaded(*c_class):
+        return None
+
     method: object = _class_entry(cls, name)
     kind: type = type(method)
     if (
@@ -1154,7 +1167,7 @@ def _made_with(tzinfo: object, zone: type) -> tuple[typing.Any, ...]:
     where it comes from, and a method of ``object`` that a class takes
     over can call code of the class (review CVF-R20-01).
     """
-    made_with: object = _c_method(zone, '__getinitargs__')
+    made_with: object = _c_method(zone, _C_TIMEZONE, '__getinitargs__')
     if made_with is not None:
         return typing.cast(_ArgumentsReader, made_with)(tzinfo)
 

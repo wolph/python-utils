@@ -1469,10 +1469,11 @@ def test_label_with_an_object_put_in_sys_modules(
     ``__getattribute__`` of an object that a program put in
     ``sys.modules`` and the ``__getattr__`` of a module subclass. Only an
     exact module is read now, through its namespace, so a Decimal whose
-    module was replaced, also by an empty module, is labelled by its type.
-    A Decimal is still written when only ``_decimal`` was replaced: the C
-    class is told by its own methods, not by that module (review
-    CVF-R21-01).
+    module was replaced, also by an empty module, is labelled by its type,
+    and so is a C Decimal when ``_decimal`` was replaced, because the C
+    class is told by identity with the class of that module (review
+    CVF-R22-01). A Decimal of the pure Python module of PyPy is still
+    written then.
     """
     value: object = decimal.Decimal('1.5')
     calls: _Calls = vars(kind).get('calls', [])
@@ -1482,10 +1483,46 @@ def test_label_with_an_object_put_in_sys_modules(
     )
     monkeypatch.setitem(sys.modules, name, replacement)
     expected: str = (
-        "Decimal('1.5')" if name == '_decimal' else '<Decimal object>'
+        "Decimal('1.5')"
+        if name == '_decimal' and _PURE_DECIMAL
+        else '<Decimal object>'
     )
     assert _messages.shown(value) == expected
     assert calls == []
+
+
+class _RecordingText:
+    """An argument whose ``__str__`` records that it was called."""
+
+    calls: typing.ClassVar[_Calls] = []
+
+    def __str__(self) -> str:
+        _RecordingText.calls.append('__str__')
+        raise RuntimeError('__str__ was called')
+
+
+def test_label_with_a_c_class_put_in_place_of_decimal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call no C method of a class put in place of ``Decimal`` (CVF-R22-01).
+
+    ``BaseException`` is written in C, and its ``__str__`` is a slot
+    wrapper of the class itself, which calls the ``__str__`` of its
+    argument. Put in place of ``decimal.Decimal``, it passed as the C
+    Decimal. Only the ``Decimal`` of the ``_decimal`` module itself, told
+    by identity, has its methods called now, so the value is labelled by
+    its type and the argument is not asked.
+    """
+    _RecordingText.calls.clear()
+    value: BaseException = BaseException(_RecordingText())
+    monkeypatch.setattr(decimal, 'Decimal', BaseException)
+    alone: str = _messages.shown(value)
+    inside: str = _messages.shown([value])
+    assert (alone, inside) == (
+        '<BaseException object>',
+        '[<BaseException object>]',
+    )
+    assert _RecordingText.calls == []
 
 
 class _Opaque:
