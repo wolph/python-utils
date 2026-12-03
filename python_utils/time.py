@@ -32,7 +32,6 @@ if typing.TYPE_CHECKING:
     # Imported at run time only where they are used, so that importing
     # `python_utils.time` stays free of `asyncio`.
     import asyncio
-    import contextvars
 
 #: Item type produced by the time/timeout generators.
 _T = typing.TypeVar('_T')
@@ -889,7 +888,7 @@ _read_flags: typing.Any = type.__dict__['__flags__'].__get__
 def _read_task(
     awaitable: collections.abc.Awaitable[_T],
 ) -> 'asyncio.Future[_T]':
-    """Make the task that reads an element, in the context of the consumer.
+    """Make the task that reads an element, as ``asyncio.wait_for`` did.
 
     A future of asyncio, such as a task, that ``__anext__`` hands over is
     the future that is waited for, as `asyncio.ensure_future` returned it
@@ -903,20 +902,12 @@ def _read_task(
     class, such as the one `__anext__` of an async generator gives, runs
     no code of the caller there, so a coroutine of a built-in class goes
     to the task as it is, which closes it when the task is cancelled
-    before its first step. Before Python 3.12 `asyncio.ensure_future`
-    makes the task, as `asyncio.wait_for` did on those versions: it asks
-    the task factory of the loop and gives the task a copy of the context.
-    `asyncio.wait_for` awaited the element in the task of the consumer on
-    Python 3.12 and later, so a `contextvars.ContextVar` that the generator
-    set, or reset with its token, was set for the consumer as well. The
-    task runs in that same `contextvars.Context` object there, not in a
-    copy. Outside a task there is no such context and the task gets a copy
-    of the current one. A task enters its context only for each of its
-    steps, and the consumer is suspended while the task runs, waiting for
-    it, so the two never enter the context at the same time. The task is
-    not started eagerly, because its first step would then run while the
-    consumer still has the context entered. The task factory of the loop is
-    asked, with the context.
+    before its first step. `asyncio.ensure_future` makes the task on every
+    version, as it did for `asyncio.wait_for` of 4.2.2: it asks the task
+    factory of the loop and gives the task a copy of the context. An
+    eager task factory, such as `asyncio.eager_task_factory`, runs the
+    first step at once in that copy, while the consumer still has its own
+    context entered (TIME-FINAL-02).
     """
     import asyncio
 
@@ -928,13 +919,6 @@ def _read_task(
         if built_in and asyncio.iscoroutine(awaitable)
         else _awaited(awaitable)
     )
-    if sys.version_info >= (3, 12):
-        loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
-        consumer: asyncio.Task[typing.Any] | None = asyncio.current_task()
-        context: contextvars.Context | None = (
-            None if consumer is None else consumer.get_context()
-        )
-        return loop.create_task(coroutine, context=context)
     return asyncio.ensure_future(coroutine)
 
 
@@ -1045,12 +1029,14 @@ async def aio_generator_timeout_detector(
     On Python 3.10 and 3.11, and for a `timeout` below zero on every
     version, each element is requested in a task of its own that the
     detector owns, as `asyncio.wait_for` did. The task gets a copy of the
-    context on 3.10 and 3.11, as the task of `asyncio.wait_for` did, and
-    the `contextvars.Context` of the consumer on 3.12 and later. When the
-    timeout fires, or the consumer is cancelled, that task is cancelled and
-    waited for at most five seconds. An element or an error that the
-    generator still hands over in that time is returned or raised, as
-    `asyncio.wait_for` does. A generator that delays or ignores its
+    context, as the task of `asyncio.wait_for` did, and an element that is
+    done when its task is made, as with an eager task factory, is returned
+    even for a negative timeout. A future of asyncio that `__anext__`
+    hands over is waited for itself, without a task. When the timeout
+    fires, or the consumer is cancelled, the task or that future is
+    cancelled and waited for at most five seconds. An element or an error
+    that the generator still hands over in that time is returned or
+    raised, as `asyncio.wait_for` does. A generator that delays or ignores its
     cancellation longer is left running, referenced until it ends, and an
     error it raises then is reported to the event loop.
 

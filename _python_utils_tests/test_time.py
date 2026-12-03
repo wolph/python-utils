@@ -3639,12 +3639,13 @@ async def test_aio_generator_timeout_detector_finite_timeout_context(
 ) -> None:
     """Share the context of the consumer with a finite timeout (TIME-R10-CTX).
 
-    The detector reads each element in a task it owns, R9B-R5-01, and that
-    task runs in the context of the consumer itself on Python 3.12 and
-    later, so the consumer sees what the source sets, as with
-    `asyncio.wait_for` in 4.2.2. Before 3.12 the task has a copy, as the
-    one of `asyncio.wait_for` had. A negative timeout fires before the
-    source runs at all, so only the context of the call is checked there.
+    On Python 3.12 and later a positive timeout reads in the task of the
+    consumer itself (TIME-R13-01), so the consumer sees what the source
+    sets, as with `asyncio.wait_for` in 4.2.2. Before 3.12, and for a
+    negative timeout, the detector reads in a task it owns, with a copy of
+    the context, as the one of `asyncio.wait_for` had (TIME-FINAL-02). A
+    negative timeout fires before the source runs at all, so only the
+    context of the call is checked there.
     """
     if timeout < 0:
         with pytest.raises(asyncio.TimeoutError):
@@ -3965,10 +3966,9 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
         loop.set_task_factory(None)
 
     assert made
-    if sys.version_info >= (3, 12):
-        # The context of the consumer itself (TIME-R10-CTX).
-        current: types.Any = asyncio.current_task()
-        assert contexts == [current.get_context()] * len(made)
+    # No context is passed, so the task gets a copy of the current one, as
+    # the task of `asyncio.wait_for` did (TIME-FINAL-02).
+    assert contexts == [None] * len(made)
 
 
 class _PretendingRemainder(datetime.timedelta):
@@ -4248,3 +4248,38 @@ async def _collect_ints(
 ) -> list[int]:
     """Read every element of a detector."""
     return [element async for element in detector]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_negative_eager_factory() -> None:
+    """Give a task made for a timeout below zero a copy of the context.
+
+    ``asyncio.eager_task_factory`` runs the first step of the task as it is
+    made, while the consumer still has its own context entered, so that
+    context cannot be the one of the task. ``wait_for`` made the task with
+    a copy, and the eager task then reads the element at once
+    (TIME-FINAL-02). Before 3.12 there is no eager factory, and the task
+    is cancelled before its first step.
+    """
+
+    async def source() -> types.AsyncGenerator[int, None]:
+        yield 1
+        yield 2
+
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    factory: types.Any = getattr(asyncio, 'eager_task_factory', None)
+    loop.set_task_factory(factory)
+    try:
+        detector: types.AsyncGenerator[int, None] = (
+            python_utils.aio_generator_timeout_detector(source(), timeout=-1)
+        )
+        if factory is None:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(_collect_ints(detector), timeout=5)
+        else:
+            elements: list[int] = await asyncio.wait_for(
+                _collect_ints(detector), timeout=5
+            )
+            assert elements == [1, 2]
+    finally:
+        loop.set_task_factory(None)
