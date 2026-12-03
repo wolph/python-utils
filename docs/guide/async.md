@@ -28,10 +28,17 @@ that value.
 A `step` of zero with a `stop` raises `ValueError` when the first value is
 requested, as `range` does: `acount(0, 0, stop=3)` yielded `0` forever in
 4.2.2. Without a `stop` a step of zero still yields `start` forever, as
-`itertools.count` does. With a float `start` or `step` each value is computed
-as `start + index * step` and rounded once, instead of adding the step again
-and again, so `acount(0, 0.1, stop=1.0)` yields ten values, `0` and then
-`0.1` to `0.9`, where 4.2.2 yielded eleven and ended on `0.9999999999999999`.
+`itertools.count` does.
+
+When one of `start` and `step` is a float and the other is an int, a float or
+a `Fraction`, the values after the first are computed as
+`start + index * step` and rounded once, instead of adding the step again and
+again. The first value is `start` as it was passed in, as for
+`itertools.count`. So `acount(0, 0.1, stop=1.0)` yields ten values, the int
+`0` and then `0.1` to `0.9`, where 4.2.2 yielded eleven and ended on
+`0.9999999999999999`. A float next to a complex number, as in
+`acount(0.5, 1j)`, still adds the step again and again, and so does a number
+of a class that is not built in.
 
 ## `abatcher` — batch by size *or* time
 
