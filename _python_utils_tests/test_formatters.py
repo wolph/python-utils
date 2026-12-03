@@ -716,7 +716,7 @@ def test_apply_recursive_equal_sequences_stay_separate() -> None:
 
 
 @contextlib.contextmanager
-def _untraced() -> typing.Iterator[None]:
+def _untraced() -> typing.Generator[None, None, None]:
     """Run a call that ends in ``RecursionError`` without a trace function.
 
     A ``RecursionError`` raised inside a trace function written in Python
