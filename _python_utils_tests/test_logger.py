@@ -2795,3 +2795,41 @@ def test_class_with_both_mixins_and_a_cooperative_override(
             'value: 1'
         ]
         assert logging_records[0].funcName == 'override'
+
+
+class _RefusingTemplate(str):
+    """A brace template whose own ``format`` raises."""
+
+    def format(self, *args: object, **kwargs: object) -> str:
+        raise RuntimeError('format of the subclass')
+
+
+@pytest.mark.parametrize(
+    'keywords',
+    [{'extra': {'tag': 2}}, {'exc_info': ValueError('spam')}],
+    ids=['extra', 'exc_info'],
+)
+def test_logurud_formats_the_stored_brace_text(
+    records: list[typing.Any], keywords: dict[str, typing.Any]
+) -> None:
+    """Hand loguru a plain copy of a brace template (PR85-R11-LOGGER-BRACE).
+
+    A call that is translated, here for its ``extra`` or ``exc_info``,
+    passed the ``str`` subclass itself to loguru, which called its
+    ``format``. The stored text decided the style, so it is the stored
+    text that loguru formats. A call that is forwarded unchanged still
+    hands loguru the message as it is (B12).
+    """
+
+    class Child(loguru.Logurud):
+        pass
+
+    Child.info(_RefusingTemplate('value: {}'), 1, **keywords)
+    (record,) = records
+    assert (record['message'], record['template']) == (
+        'value: 1',
+        'value: {}',
+    )
+    assert type(record['template']) is str
+    if 'extra' in keywords:
+        assert record['extra'] == {'tag': 2}

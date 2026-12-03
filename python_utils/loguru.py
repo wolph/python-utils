@@ -338,7 +338,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     - A message with a ``{`` in it is a `loguru` message. Positional
       arguments are formatted into it with ``str.format``, by `loguru`.
       A message counts as a string by its type, not by the ``__class__``
-      that it reports, and a ``str`` subclass by its stored text.
+      that it reports, and a ``str`` subclass by its stored text. When the
+      call is translated, for its ``extra`` or ``exc_info``, `loguru`
+      formats a plain copy of that text, without the ``format`` of the
+      subclass.
     - Any other message that comes with positional arguments is a `logging`
       message and is formatted with ``%``. As in `logging`, a single
       non-empty mapping is the operand itself, so
@@ -516,7 +519,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             log: collections.abc.Callable[..., None] = getattr(
                 target.opt(depth=_DEPTH, exception=exception), method
             )
-            log(*level, msg, *args, **keywords)
+            # A `str` subclass with arguments is formatted by `loguru` with
+            # its own `format`. The stored text decided the style, so a
+            # plain copy of it is formatted (PR85-R11-LOGGER-BRACE). A
+            # call that is forwarded unchanged keeps the message (B12).
+            message: object = msg
+            if args and type(msg) is not str:
+                message = str.__add__(typing.cast(str, msg), '')
+            log(*level, message, *args, **keywords)
             return
 
         def render() -> str:
