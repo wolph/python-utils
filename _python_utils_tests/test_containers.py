@@ -8365,3 +8365,79 @@ def test_unique_list_construction_through_a_base_is_one_write() -> None:
 
     assert list(values) == []
     assert_membership_follows(values)
+
+
+class SeededList(list[typing.Any]):
+    """A list base whose ``__new__`` stores 1 and whose ``__init__`` waits."""
+
+    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Allocate the list and store 1 in it."""
+        instance: typing.Any = super().__new__(cls)
+        LIST_BASE.append(instance, 1)
+        return instance
+
+    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+        """Store nothing."""
+
+
+#: A UniqueList whose list base stores 1 when it is allocated.
+SeededUniqueList: type[containers.UniqueList[typing.Any]] = type(
+    'SeededUniqueList', (containers.UniqueList, SeededList), {}
+)
+
+
+def seeded_new() -> containers.UniqueList[typing.Any]:
+    """Create the list."""
+    return SeededUniqueList()
+
+
+def seeded_copy() -> containers.UniqueList[typing.Any]:
+    """Copy a list, which allocates the copy through ``__new__``."""
+    return copy.copy(SeededUniqueList())
+
+
+def seeded_deepcopy() -> containers.UniqueList[typing.Any]:
+    """Copy a list deeply."""
+    return copy.deepcopy(SeededUniqueList())
+
+
+def seeded_pickle() -> containers.UniqueList[typing.Any]:
+    """Pickle a list and load it, which allocates through ``__new__``."""
+    loaded: containers.UniqueList[typing.Any] = pickle.loads(
+        pickle.dumps(SeededUniqueList())
+    )
+    return loaded
+
+
+@pytest.mark.parametrize(
+    'create', [seeded_new, seeded_copy, seeded_deepcopy, seeded_pickle]
+)
+def test_unique_list_allocation_that_stores_items(
+    create: collections.abc.Callable[[], containers.UniqueList[typing.Any]],
+) -> None:
+    """Make what the ``__new__`` of a list base stores a member (R3)."""
+    values: containers.UniqueList[typing.Any] = create()
+
+    assert list(values) == [1]
+    assert_membership_follows(values)
+    values.append(1)
+    assert list(values) == [1]
+
+
+def test_unique_list_allocation_that_stores_a_duplicate() -> None:
+    """Refuse a list whose base stores the same item twice (R3)."""
+
+    class TwiceSeeded(list[typing.Any]):
+        """A list base whose ``__new__`` stores 1 twice."""
+
+        def __new__(cls, *args: typing.Any) -> typing.Any:
+            """Allocate the list and store 1 twice."""
+            instance: typing.Any = super().__new__(cls)
+            LIST_BASE.extend(instance, [1, 1])
+            return instance
+
+    twice: type[containers.UniqueList[typing.Any]] = type(
+        'TwiceSeededUniqueList', (containers.UniqueList, TwiceSeeded), {}
+    )
+    with pytest.raises(ValueError, match='Duplicate value: 1'):
+        twice()

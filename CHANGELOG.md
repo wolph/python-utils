@@ -366,7 +366,11 @@
   than the one it removed left the removed one a member, and the
   membership now loses the object that left the list while `pop` still
   returns what the base returned. A base whose `__init__` stores an item
-  of its own left it out of the membership, and it is a member now.
+  of its own left it out of the membership, and it is a member now, and
+  so are the items that the `__new__` of a base stores, for a new list,
+  `copy` and `pickle` alike. With a base whose `__new__` stores 1,
+  `l.append(1)` on a new list stored `[1, 1]` in 4.2.2, and so did a list
+  loaded by `pickle`. Both now keep `[1]`.
   `extend`, `+=` and the values of `__init__` are one write through such
   a base: when the membership cannot follow the write of one value, the
   list and the membership of before the first value are put back and the
