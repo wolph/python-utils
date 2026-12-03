@@ -3800,6 +3800,11 @@ class UniqueList(list[HT]):
                 self._put_back(before, members, saved, error)
 
             raise
+        finally:
+            # A traceback that a program keeps holds this frame, so the
+            # errors of the writes that were put back are let go here
+            # (CONT-R22-ROLLBACK-RETENTION).
+            undone.clear()
 
         _UNDONE.reset(token)
 
@@ -3970,6 +3975,11 @@ class UniqueList(list[HT]):
 
             self._restored(before, members, saved, error)
             raise
+        finally:
+            # A traceback that a program keeps holds this frame, so the
+            # errors of the writes that were put back are let go here
+            # (CONT-R22-ROLLBACK-RETENTION).
+            undone.clear()
 
         _UNDONE.reset(token)
         self._restored(before, members, saved, None)
@@ -4209,6 +4219,11 @@ class UniqueList(list[HT]):
 
             self._settle_base(before, members, saved, removal, error)
             raise
+        finally:
+            # A traceback that a program keeps holds this frame, so the
+            # errors of the writes that were put back are let go here
+            # (CONT-R22-ROLLBACK-RETENTION).
+            undone.clear()
 
         _UNDONE.reset(token)
         self._settle_base(before, members, saved, removal, None)

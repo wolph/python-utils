@@ -12333,6 +12333,50 @@ def test_unique_list_second_caught_failure_keeps_the_first_put_back() -> None:
     assert_membership_follows(values)
 
 
+class Twice:
+    """A value that the base of a test stores twice, and that can be let go."""
+
+
+def test_unique_list_kept_error_holds_no_caught_failure() -> None:
+    """Let a caught failure go while a later error of the base is kept."""
+    # The scope of a write kept the errors of the writes that were put back
+    # in a local of its frame, which the traceback of any error raised
+    # through it holds. A program that kept the later error of the base
+    # kept the caught failure, its traceback and the values in its frames
+    # alive (CONT-R22-ROLLBACK-RETENTION). The scope is emptied on every
+    # exit now.
+    references: list[weakref.ref[Twice]] = []
+
+    def append(self: typing.Any, value: object) -> None:
+        if type(value) is Twice:
+            store_twice(self, value)
+            return
+
+        LIST_BASE.append(self, value)
+        if value == 4:
+            twice: Twice = Twice()
+            references.append(weakref.ref(twice))
+            with contextlib.suppress(ValueError):
+                self.extend([twice])
+            del twice
+            raise RuntimeError('later')
+
+    base: type[list[typing.Any]] = type(
+        'KeptErrorBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[typing.Any]] = type(
+        'KeptErrorList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[typing.Any] = kind(1, 2)
+    with pytest.raises(RuntimeError, match='later') as kept:
+        values.append(4)
+    gc.collect()
+
+    assert kept.value.__traceback__ is not None
+    assert references[0]() is None
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 4]
+
+
 class ReducingListBase(list[typing.Any]):
     """A list base that describes itself with a two-part reduction."""
 
