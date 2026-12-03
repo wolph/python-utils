@@ -387,21 +387,23 @@
   stays referenced until it ends, and an error it raises then is reported
   to the event loop instead of being lost.
 - Read each element in a task of its own in `aio_generator_timeout_detector`
-  and its decorator when the `timeout` is finite, and wait at most five
-  seconds for that task once the timeout fires or the consumer is
-  cancelled. A generator that caught the cancellation and kept waiting
-  held the timeout off forever in 4.2.2, through `asyncio.wait_for`. Such
-  a generator is now left running, its request stays referenced until it
-  ends, and an error it raises then is reported to the event loop. On
-  Python 3.12 and later `asyncio.wait_for` awaited the generator in the
-  task of the consumer, so a `contextvars.ContextVar` that the generator
-  set, or reset with its token, was set for the consumer as well. The
-  request runs in that same context, so that stays so. On 3.10 and 3.11
-  the request gets a copy of the context, as the task of
-  `asyncio.wait_for` did. A generator that is left running keeps that
-  context, and on 3.12 and later can still set a variable for the
-  consumer. Without a timeout, or with an infinite one, the generator
-  still runs in the task of the consumer.
+  and its decorator when the `timeout` is finite, on Python 3.10 and
+  3.11, and wait at most five seconds for that task once the timeout
+  fires or the consumer is cancelled. A generator that caught the
+  cancellation and kept waiting held the timeout off forever in 4.2.2,
+  through `asyncio.wait_for`. Such a generator is now left running there,
+  its request stays referenced until it ends, and an error it raises then
+  is reported to the event loop. The task gets a copy of the context, as
+  the task of `asyncio.wait_for` did. On Python 3.12 and later a positive
+  `timeout` reads the element in the task of the consumer under
+  `asyncio.timeout`, as `asyncio.wait_for` did there, so the detector is
+  as fast as in 4.2.2 and a `contextvars.ContextVar` that the generator
+  sets, or resets with its token, is set for the consumer as well. The
+  bound of five seconds does not hold on that path: a generator that
+  catches its cancellation keeps the consumer waiting, as in 4.2.2. A
+  timeout of zero or below still makes a task there, cancelled at once,
+  as `asyncio.wait_for` did. Without a timeout, or with an infinite one,
+  the generator still runs in the task of the consumer.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the
   fields its own sums use. A subclass whose `seconds` property said `7`

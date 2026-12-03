@@ -3497,6 +3497,31 @@ async def _detector_reports_late_failure(
     ]
 
 
+async def _detector_waits_for_the_source(
+    reading: 'asyncio.Task[object]',
+    source: _StubbornElements,
+    reported: types.List[types.Dict[str, types.Any]],
+) -> None:
+    """Wait with the consumer until the source ends, on 3.12 and later.
+
+    The read runs in the task of the consumer there (TIME-R13-01), so a
+    source that catches its cancellation keeps the consumer waiting, as
+    ``asyncio.wait_for`` of 4.2.2 did, and its error reaches the consumer.
+    Nothing is left running.
+    """
+    done: set[asyncio.Task[object]]
+    done, _ = await asyncio.wait({reading}, timeout=0.1)
+    assert done == set()
+    source.release.set()
+    done, _ = await asyncio.wait({reading}, timeout=1)
+    assert done == {reading}
+    with pytest.raises(RuntimeError, match='late failure'):
+        reading.result()
+    assert source.cancellations == 1
+    assert not _tasks.ABANDONED
+    assert reported == []
+
+
 @pytest.mark.asyncio
 async def test_aio_generator_timeout_detector_decorator_bounded_timeout(
     monkeypatch: pytest.MonkeyPatch,
@@ -3504,7 +3529,8 @@ async def test_aio_generator_timeout_detector_decorator_bounded_timeout(
     """Fire the timeout for a source that ignores cancellation (R9B-R5-01).
 
     The request stays referenced and its error is reported once the
-    source ends after all.
+    source ends after all. On Python 3.12 and later the read runs in the
+    task of the consumer, which waits for the source (TIME-R13-01).
     """
     monkeypatch.setattr(_tasks, 'CANCEL_TIMEOUT', 0.01)
     reported: types.List[types.Dict[str, types.Any]] = []
@@ -3524,6 +3550,9 @@ async def test_aio_generator_timeout_detector_decorator_bounded_timeout(
         reading: asyncio.Task[object] = asyncio.ensure_future(
             detector.__anext__()
         )
+        if sys.version_info >= (3, 12):
+            await _detector_waits_for_the_source(reading, source, reported)
+            return
         done, _ = await asyncio.wait({reading}, timeout=1)
         assert done == {reading}
         with pytest.raises(asyncio.TimeoutError):
@@ -3539,7 +3568,11 @@ async def test_aio_generator_timeout_detector_decorator_bounded_timeout(
 async def test_aio_generator_timeout_detector_decorator_bounded_cancel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cancel a consumer whose source ignores cancellation (R9B-R5-01)."""
+    """Cancel a consumer whose source ignores cancellation (R9B-R5-01).
+
+    On Python 3.12 and later the read runs in the task of the consumer,
+    which waits for the source (TIME-R13-01).
+    """
     monkeypatch.setattr(_tasks, 'CANCEL_TIMEOUT', 0.01)
     reported: types.List[types.Dict[str, types.Any]] = []
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
@@ -3558,6 +3591,9 @@ async def test_aio_generator_timeout_detector_decorator_bounded_cancel(
         )
         await source.holding.wait()
         reading.cancel()
+        if sys.version_info >= (3, 12):
+            await _detector_waits_for_the_source(reading, source, reported)
+            return
         done, _ = await asyncio.wait({reading}, timeout=1)
         assert done == {reading}
         assert reading.cancelled()
@@ -3678,7 +3714,9 @@ async def test_aio_generator_timeout_detector_outside_a_task(
 
     Without a task there is no context to share, so the read gets a copy
     of the current one, and the consumer does not see what the source
-    sets.
+    sets. On Python 3.12 and later a positive timeout reads in the task
+    of the consumer without asking for it (TIME-R13-01), so the consumer
+    sees it there.
     """
 
     async def source() -> types.AsyncGenerator[str, None]:
@@ -3704,7 +3742,7 @@ async def test_aio_generator_timeout_detector_outside_a_task(
     outcome: types.Any = await asyncio.ensure_future(consumer())
     assert outcome == (
         'before the call',
-        'before the call',
+        'inside' if sys.version_info >= (3, 12) else 'before the call',
     )
 
 
@@ -3884,7 +3922,12 @@ async def test_aio_generator_timeout_detector_element_after_a_wait() -> None:
 
 @pytest.mark.asyncio
 async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
-    """Make the task of a timed read with the task factory of the loop."""
+    """Make the task of a timed read with the task factory of the loop.
+
+    On Python 3.12 and later only a timeout of zero or below makes a task,
+    as ``asyncio.wait_for`` of 4.2.2 did, and a positive one reads in the
+    task of the consumer (TIME-R13-01).
+    """
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     made: types.List[str] = []
     contexts: types.List[types.Any] = []
@@ -3911,6 +3954,13 @@ async def test_aio_generator_timeout_detector_asks_the_task_factory() -> None:
         )
         outcome: types.Any = [element async for element in detector]
         assert outcome == [1, 2]
+        if sys.version_info >= (3, 12):
+            assert made == []
+            detector = python_utils.aio_generator_timeout_detector(
+                source(), timeout=-1, on_timeout=None
+            )
+            outcome = [element async for element in detector]
+            assert outcome == []
     finally:
         loop.set_task_factory(None)
 
@@ -4099,3 +4149,31 @@ async def test_aio_generator_timeout_detector_element_by_its_type() -> None:
         pretend.disarm(compared)
 
     assert elements == [2, 1]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_reads_in_the_consumer_task() -> (
+    None
+):
+    """Read with a finite timeout in the task of the consumer on 3.12+.
+
+    ``asyncio.wait_for`` of 4.2.2 awaited the element in the task of the
+    consumer under ``asyncio.timeout`` on Python 3.12 and later, and in a
+    task of its own before. The detector does the same (TIME-R13-01).
+    """
+
+    async def source() -> types.AsyncGenerator[object, None]:
+        yield asyncio.current_task()
+        await asyncio.sleep(0)
+        yield asyncio.current_task()
+
+    consumer: object = asyncio.current_task()
+    readers: list[object] = [
+        reader
+        async for reader in python_utils.aio_generator_timeout_detector(
+            source(), timeout=10
+        )
+    ]
+
+    same: list[bool] = [reader is consumer for reader in readers]
+    assert same == [sys.version_info >= (3, 12)] * 2

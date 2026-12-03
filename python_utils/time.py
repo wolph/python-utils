@@ -942,9 +942,12 @@ async def _next_within(
     """Return the next element, or raise ``TimeoutError`` after a timeout.
 
     The element is requested in a task of its own, which this function
-    owns, made by ``_read_task``. When ``timeout_s`` passes first, or is
-    below zero, the task is cancelled and waited for at most
-    ``_tasks.CANCEL_TIMEOUT`` seconds. An element or an error that the
+    owns, made by ``_read_task``, as ``asyncio.wait_for`` did before 3.12
+    and for a timeout of zero or below. On Python 3.12 and later the
+    detector reads with a positive timeout in the task of the consumer
+    itself (TIME-R13-01) and does not call this function. When ``timeout_s``
+    passes first, or is below zero, the task is cancelled and waited for
+    at most ``_tasks.CANCEL_TIMEOUT`` seconds. An element or an error that the
     generator still hands over in that time is returned or raised, as
     ``asyncio.wait_for`` does. A generator that
     delays or ignores its cancellation longer is left running, referenced
@@ -1022,19 +1025,25 @@ async def aio_generator_timeout_detector(
     ignores it keeps the consumer waiting: the bounded wait below does not
     cover that path.
 
-    With a finite `timeout`, each element is requested in a task of its own
-    that the detector owns, on every Python version. On Python 3.12 and
-    later that task runs in the `contextvars.Context` of the consumer, so a
-    `contextvars.ContextVar` that the generator sets, or resets with its
-    token, is set for the consumer as well, as with `asyncio.wait_for`. On
-    3.10 and 3.11 the task gets a copy of the context, as the task of
-    `asyncio.wait_for` did. When the timeout fires, or the consumer is
-    cancelled, that task is cancelled and waited for at most five seconds.
-    An element or an error that the generator still hands over in that
-    time is returned or raised, as `asyncio.wait_for` does. A generator
-    that delays or ignores its cancellation longer is left running,
-    referenced until it ends, and an error it raises then is reported to
-    the event loop.
+    On Python 3.12 and later a positive `timeout` is awaited in the task
+    of the consumer as well, under `asyncio.timeout`, as `asyncio.wait_for`
+    did there: a `contextvars.ContextVar` that the generator sets, or
+    resets with its token, is set for the consumer, and a generator that
+    catches its cancellation when the timeout fires keeps the consumer
+    waiting, as in 4.2.2. The bounded wait below does not cover that path
+    either.
+
+    On Python 3.10 and 3.11, and for a `timeout` below zero on every
+    version, each element is requested in a task of its own that the
+    detector owns, as `asyncio.wait_for` did. The task gets a copy of the
+    context on 3.10 and 3.11, as the task of `asyncio.wait_for` did, and
+    the `contextvars.Context` of the consumer on 3.12 and later. When the
+    timeout fires, or the consumer is cancelled, that task is cancelled and
+    waited for at most five seconds. An element or an error that the
+    generator still hands over in that time is returned or raised, as
+    `asyncio.wait_for` does. A generator that delays or ignores its
+    cancellation longer is left running, referenced until it ends, and an
+    error it raises then is reported to the event loop.
 
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
@@ -1066,10 +1075,17 @@ async def aio_generator_timeout_detector(
                 )
 
             # An infinite timeout never fires, so it needs no timer.
-            if timeout_s and timeout_s != _durations.INFINITY:
-                yield await _next_within(generator, timeout_s)
-            else:
+            if not timeout_s or timeout_s == _durations.INFINITY:
                 yield await generator.__anext__()
+            elif sys.version_info >= (3, 12) and timeout_s > 0:
+                # In the task of the consumer, as `asyncio.wait_for` of
+                # 4.2.2 did there (TIME-R13-01). The element is yielded
+                # outside the timeout, which covers the read alone.
+                async with asyncio.timeout(timeout_s):
+                    element: _T = await generator.__anext__()
+                yield element
+            else:
+                yield await _next_within(generator, timeout_s)
 
         except asyncio.TimeoutError as exception:  # noqa: PERF203
             if on_timeout is not None:
