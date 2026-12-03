@@ -488,3 +488,122 @@ def test_shown_class_names_of_a_str_subclass() -> None:
     assert _shown.shown(kind) == "<class 'eggs.Ham.Spam'>"
     assert _shown.shown(kind()) == '<Ham.Spam object>'
     assert calls == []
+
+
+def _recorded_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, int]]:
+    """Wrap the scalar writers of ``_shown`` to record what they write.
+
+    Returns:
+        One ``(type name, length)`` per value a writer was handed.
+    """
+    written: list[tuple[str, int]] = []
+
+    def recording(base: type, write: typing.Any) -> typing.Any:
+        def run(value: typing.Any) -> str:
+            sized: bool = base in (str, bytes, bytearray)
+            size: int = len(value) if sized else 0
+            written.append((base.__name__, size))
+            text: str = write(value)
+            return text
+
+        return run
+
+    scalars: tuple[tuple[type, typing.Any], ...] = vars(_shown)['_SCALARS']
+    monkeypatch.setattr(
+        _shown,
+        '_SCALARS',
+        tuple((base, recording(base, write)) for base, write in scalars),
+    )
+    return written
+
+
+def test_budget_reads_no_more_than_it_shows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Write no more of a value than the label shows (PR85-R9-LABEL-BUDGET).
+
+    The key used up the budget, and the bytearray behind it was still
+    written in full before its text was thrown away. A long key was
+    written in full before it was cut as well.
+    """
+    written: list[tuple[str, int]] = _recorded_writers(monkeypatch)
+    value: dict[str, bytearray] = {'x' * 1000: bytearray(10_000_000)}
+    assert shown(value) == "{'" + 'x' * 178 + '...: ...}'
+    assert written == [('str', 180)]
+
+
+#: The repeated start and the end of each long text below.
+TEXT_ENDS: list[tuple[str, str]] = [
+    ('a', "'"),
+    ('a', '"'),
+    ('a', '\'"'),
+    ("'", '"'),
+    ('"', "'"),
+    ("a'\\\n\x00\u20ac", ''),
+]
+BYTES_ENDS: list[tuple[bytes, bytes]] = [
+    (b'a', b"'"),
+    (b'a', b'"'),
+    (b'a', b'\'"'),
+    (b"'", b'"'),
+    (b'"', b"'"),
+    (b"a'\\\n\x00\xff", b''),
+]
+#: Long texts whose quotes differ between the shown start and the rest.
+LONG_TEXTS: list[object] = [
+    *(prefix * 300 + tail for prefix, tail in TEXT_ENDS),
+    *(bytes(prefix * 300 + tail) for prefix, tail in BYTES_ENDS),
+    *(bytearray(prefix * 300 + tail) for prefix, tail in BYTES_ENDS),
+]
+
+
+@pytest.mark.parametrize(
+    'value', LONG_TEXTS, ids=lambda value: repr(value)[-12:]
+)
+@pytest.mark.parametrize('before', [0, 1, 150], ids=['alone', 'list', 'late'])
+def test_cut_text_is_the_start_of_its_repr(value: object, before: int) -> None:
+    """Show the start of the ``repr`` of a long text (PR85-R9-LABEL-BUDGET).
+
+    Only the start of the value is written, and its quotes still follow
+    from the whole value.
+    """
+    full: str = repr(value)
+    if before == 0:
+        assert shown(value) == full[:180] + '...'
+    else:
+        prefix: str = 'p' * (before - 1)
+        label: str = shown([prefix, value]) if before > 1 else shown([value])
+        start: str = f'[{prefix!r}, ' if before > 1 else '['
+        left: int = 180 - len(start)
+        assert label == start + full[:left] + '...]'
+
+
+def test_cut_subclass_text_keeps_its_name(calls: Calls) -> None:
+    """Name a long bytearray subclass as its ``repr`` does (R1)."""
+    instance: object = hostile(bytearray, calls, 'Buffer')(b"'" * 500)
+    text: object = hostile(str, calls)('"' * 500 + "'")
+    calls.armed = True
+    assert shown(instance) == ('Buffer(b"' + "\\'" * 500)[:180] + '...'
+    assert shown(text) == ("'" + '"' * 500)[:180] + '...'
+    assert calls.names == []
+
+
+def test_int_beyond_the_default_digit_limit() -> None:
+    """Describe a huge int by its size, limit or not (PR85-R9-LABEL-BUDGET).
+
+    With the digit limit switched off, all its digits were written before
+    the label cut them.
+    """
+    limit: int = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        assert shown(10**4300) == '<int of 14285 bits>'
+        assert shown(-(10**4300)) == '<int of 14285 bits>'
+        assert shown(10**4300 - 1) == '9' * 180 + '...'
+        sys.set_int_max_str_digits(640)
+        assert shown(10**640) == '<int of 2127 bits>'
+        assert shown(10**640 - 1) == '9' * 180 + '...'
+    finally:
+        sys.set_int_max_str_digits(limit)
