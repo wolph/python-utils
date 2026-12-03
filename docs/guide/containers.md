@@ -179,8 +179,8 @@ inside a write: when the `set` cannot follow that nested write, the nested write
 is put back, and so is the write around it, whole. A base that catches the error
 of the nested write and returns keeps what it wrote, as any write does whose
 `set` follows the list. A removal through such a base, `pop`, `remove`, `del`
-and `clear`, keeps what the base did and returns its result, as without a base: the
-`set` follows what left and entered by identity, and when that raises, it is
+and `clear`, keeps what the base did and returns its result, as without a base:
+the `set` follows what left and entered by identity, and when that raises, it is
 built from the items the list keeps, or stays as it was when that fails too.
 Items that the `__new__` of such a base stores are members of a new list from
 the start. `copy` and `pickle` give the copy the items of the original in their
