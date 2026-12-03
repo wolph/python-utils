@@ -3,7 +3,8 @@ This module provides a base class `LoggerBase` and a derived class `Logged`
 for adding logging capabilities to classes. The `LoggerBase` class expects
 a `logger` attribute to be a `logging.Logger` or compatible instance and
 provides methods for logging at various levels. The `Logged` class
-automatically adds a named logger to the class.
+automatically adds a named logger to the class, which is created the first
+time the class or one of its instances uses it.
 
 Classes:
     LoggerBase:
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import abc
 import collections.abc
+import functools
 import logging
 import sys
 import types
@@ -38,6 +40,7 @@ if typing.TYPE_CHECKING:
     import typing_extensions
 
 from . import decorators
+from ._class_logger import DefaultLogger
 
 __all__ = ['Logged']
 
@@ -60,6 +63,27 @@ _ExcInfoType: typing.TypeAlias = (
 #: ``Logger.exception`` calls ``Logger.error``, and ``logging`` counts that
 #: frame against the ``stacklevel``. From Python 3.11 it skips its own frames.
 _EXCEPTION_FRAMES: int = int(sys.version_info < (3, 11))
+#: What the ``_python_utils_translate`` of a backend takes: the class, the
+#: name of the log method, the level of ``log`` as its only item (empty
+#: otherwise), the message, its positional arguments, ``exc_info``,
+#: ``extra``, the logger and the keywords from ``_log_kwargs``. It logs a
+#: call that needs translation and returns ``None``, or returns the leading
+#: arguments for a call of the logger that the log method makes itself, so
+#: that the logger sees the frame of the log method as in 4.2.2.
+_Translate: typing.TypeAlias = collections.abc.Callable[
+    [
+        typing.Any,
+        str,
+        tuple[object, ...],
+        object,
+        tuple[object, ...],
+        typing.Any,
+        typing.Any,
+        typing.Any,
+        dict[str, typing.Any],
+    ],
+    tuple[int | str, ...] | None,
+]
 #: Parameter specification capturing a wrapped logger method's arguments.
 _P = typing.ParamSpec('_P')
 #: Covariant return-type variable for wrapped logger methods.
@@ -153,6 +177,150 @@ class LoggerProtocol(typing.Protocol):
         """Log ``msg`` at the integer ``level``."""
 
 
+def _is_python_function(function: object) -> bool:
+    """Return whether ``function`` is written in Python.
+
+    A function with a code object of its own runs in a frame, which shows
+    in the traceback of an error that it raises. The slot wrappers of the
+    built-in types have none, and on PyPy they are functions too, so the
+    type of the function alone does not tell them apart.
+
+    Args:
+        function: The function, method or slot wrapper to look at.
+
+    Returns:
+        ``True`` for a function that is defined in Python.
+    """
+    # The types and their own descriptors decide, so neither a
+    # `__class__` nor a `__code__` that an object reports counts
+    # (PR4-R9-7). A bound method is judged by its function.
+    if issubclass(type(function), types.MethodType):
+        function = types.MethodType.__dict__['__func__'].__get__(function)
+
+    if not issubclass(type(function), types.FunctionType):
+        return False
+
+    code: object = types.FunctionType.__dict__['__code__'].__get__(function)
+    return issubclass(type(code), types.CodeType)
+
+
+def _class_attribute(kind: type, name: str) -> object:
+    """Return the attribute ``name`` as the namespace of a class holds it.
+
+    It is looked up along the method resolution order of ``kind``, as
+    Python looks up a special method, without binding it and without
+    asking the metaclass.
+
+    Args:
+        kind: The class.
+        name: The name of the attribute, such as ``__call__``.
+
+    Returns:
+        The attribute, or ``None`` when no class defines it.
+    """
+    order: tuple[type, ...] = type.__dict__['__mro__'].__get__(kind)
+    for owner in order:
+        namespace: types.MappingProxyType[str, object] = type.__dict__[
+            '__dict__'
+        ].__get__(owner)
+        if name in namespace:
+            return namespace[name]
+
+    return None
+
+
+def _runs_python_first(function: object) -> bool:
+    """Return whether calling ``function`` first runs a function in Python.
+
+    That is a function defined in Python, also behind one or more
+    ``functools.partial`` objects, a bound method of one, or an object
+    whose class has a ``__call__`` that is one, as the ``__call__`` of a
+    class written in Python is (PR4-R8-01). The type of each object
+    decides, read through the descriptors of ``functools.partial``,
+    ``staticmethod`` and ``classmethod``, not the ``__class__`` that it
+    reports (PR4-R9-7). Python checks the arguments of
+    such a function at the call, before its body runs. A native function
+    such as ``int.__new__`` checks them in native code, together with their
+    values.
+
+    Args:
+        function: The ``__new__`` or ``__init__`` that is called.
+
+    Returns:
+        ``True`` when the first code that the call runs is Python code.
+        ``False`` as well for a chain of ``__call__`` objects that comes
+        back to an object it passed, such as the ``__call__`` of a native
+        method, which is a native method itself.
+    """
+    seen: set[int] = set()
+    while id(function) not in seen:
+        seen.add(id(function))
+        if issubclass(type(function), functools.partial):
+            function = functools.partial.__dict__['func'].__get__(function)
+        elif _is_python_function(function):
+            return True
+        else:
+            function = _class_attribute(type(function), '__call__')
+            if issubclass(type(function), staticmethod):
+                function = staticmethod.__dict__['__func__'].__get__(function)
+            elif issubclass(type(function), classmethod):
+                function = classmethod.__dict__['__func__'].__get__(function)
+
+    return False
+
+
+def _arguments_can_be_for_init(
+    new: collections.abc.Callable[..., object],
+    cls: type,
+    error: TypeError,
+) -> bool:
+    """Return whether arguments that ``new`` rejected can be for ``__init__``.
+
+    They can when the class has an ``__init__`` that is written in Python,
+    ``new`` is a ``__new__`` written in Python, both as
+    ``_runs_python_first`` decides, and the ``TypeError``
+    itself shows that ``new`` did not take them. Python raises it at the
+    call when the arguments do not fit the parameters, before the function
+    runs, so the traceback ends at the caller. An error from the body of
+    the ``__new__``, or from Python code that it calls, has a frame below
+    the caller, and then ``__new__`` took the arguments. A native
+    allocator such as ``int.__new__``, ``float.__new__``, ``str.__new__``
+    or ``tuple.__new__`` rejects an argument that is too many and a value
+    that it cannot convert in the same way, without a frame, so its error
+    is never taken for arguments of ``__init__``. ``object.__new__`` does
+    not get here: it never gets the arguments. What ``inspect.signature``
+    reports is not used: a ``__signature__`` or a wrapped function can
+    advertise other parameters than the function has.
+
+    Args:
+        new: The ``__new__`` that raised ``error`` for the arguments.
+        cls: The class that is being instantiated.
+        error: The ``TypeError`` as it was caught in the frame that called
+            ``new``.
+
+    Returns:
+        ``True`` when ``new`` may be called again without the arguments.
+    """
+    # The first entry is the frame that caught the error, which is the
+    # frame that called `new`. It is read through the descriptor of
+    # `BaseException`, which a subclass of `TypeError` cannot override.
+    # An error from the body ends the decision before the `__init__` or
+    # `new` are looked at (PR85-R9-ALLOCATOR).
+    traceback: types.TracebackType | None = BaseException.__dict__[
+        '__traceback__'
+    ].__get__(error)
+    if traceback is None or traceback.tb_next is not None:
+        return False
+
+    # A class can make reading its `__init__` fail, and then the error of
+    # `new` is passed on instead of that failure.
+    try:
+        init: object = type.__getattribute__(cls, '__init__')
+        return _runs_python_first(init) and _runs_python_first(new)
+    except Exception:
+        return False
+
+
 def _create_instance(
     new: collections.abc.Callable[..., _T],
     cls: type[_T],
@@ -163,8 +331,15 @@ def _create_instance(
 
     The constructor arguments are passed on, so that a class which is created
     in ``__new__`` gets its value, as ``int`` and ``str`` do. A ``__new__``
-    that does not take them is called without, the way it always was. That
-    second call repeats whatever the first one did before it raised.
+    that does not take them is called without, the way it always was, but
+    only when the arguments can belong to an ``__init__``: the class has an
+    ``__init__`` that is written in Python, the ``__new__`` is written in
+    Python, where an object whose class has a ``__call__`` written in
+    Python counts as both, and it raised its ``TypeError`` at the call,
+    before any of its
+    code ran, so the second call repeats nothing. In every other case the
+    ``TypeError`` is the answer, so ``int`` keeps rejecting a list instead
+    of returning ``0``, also under a class with an ``__init__`` of its own.
 
     Args:
         new: The next ``__new__`` in the method resolution order.
@@ -176,8 +351,9 @@ def _create_instance(
         The new instance.
 
     Raises:
-        TypeError: When ``new`` accepts the arguments in neither form. The
-            error is the one for the call with the arguments.
+        TypeError: When ``new`` rejects the arguments and they cannot be for
+            ``__init__``, or when it accepts them in neither form. The error
+            is the one for the call with the arguments.
     """
     if new is object.__new__:
         # `object.__new__` takes no arguments, they are for `__init__`.
@@ -186,6 +362,9 @@ def _create_instance(
     try:
         return new(cls, *args, **kwargs)
     except TypeError as error:
+        if not _arguments_can_be_for_init(new, cls, error):
+            raise
+
         try:
             return new(cls)
         except TypeError:
@@ -219,12 +398,22 @@ class LoggerBase(abc.ABC):
     logger: typing.Any
     # logger: LoggerProtocol
 
+    #: The translation of a backend whose logger does not take the calls of
+    #: `logging` as they are, such as ``Logurud``. ``None`` calls the logger
+    #: as it is, as in 4.2.2 (PR85-R14-LOGGER-COOPERATIVE).
+    _python_utils_translate: typing.ClassVar[_Translate | None] = None
+
     @classmethod
     def __get_name(  # pyright: ignore[reportUnusedFunction]
-        cls, *name_parts: str
+        cls, *name_parts: object
     ) -> str:
-        """Join the non-empty, stripped ``name_parts`` into a dotted name."""
-        return '.'.join(n.strip() for n in name_parts if n.strip())
+        """Join the non-empty, stripped ``name_parts`` into a dotted name.
+
+        Every part goes through ``str()`` first, so a ``__module__`` that is
+        ``None`` gives the part ``'None'``.
+        """
+        parts: list[str] = [str(part).strip() for part in name_parts]
+        return '.'.join(part for part in parts if part)
 
     @classmethod
     def _log_kwargs(
@@ -269,6 +458,19 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls, 'debug', (), msg, args, exc_info, extra, target, keywords
+            )
+            if lead is not None:
+                target.debug(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.debug(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -287,6 +489,19 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls, 'info', (), msg, args, exc_info, extra, target, keywords
+            )
+            if lead is not None:
+                target.info(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.info(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -305,6 +520,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'warning',
+                (),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.warning(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.warning(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -323,6 +559,19 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls, 'error', (), msg, args, exc_info, extra, target, keywords
+            )
+            if lead is not None:
+                target.error(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.error(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -341,6 +590,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'critical',
+                (),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.critical(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.critical(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -359,6 +629,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel + _EXCEPTION_FRAMES, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'exception',
+                (),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.exception(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.exception(  # type: ignore[no-any-return]
             msg,
             *args,
@@ -383,6 +674,27 @@ class LoggerBase(abc.ABC):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at the integer ``level`` on the class logger."""
+        translate: _Translate | None = cls._python_utils_translate
+        if translate is not None:
+            target: typing.Any = cls.logger
+            keywords: dict[str, typing.Any] = cls._log_kwargs(
+                exc_info, stack_info, stacklevel, extra
+            )
+            lead: tuple[int | str, ...] | None = translate(
+                cls,
+                'log',
+                (level,),
+                msg,
+                args,
+                exc_info,
+                extra,
+                target,
+                keywords,
+            )
+            if lead is not None:
+                target.log(*lead, msg, *args, **keywords)
+            return None
+
         return cls.logger.log(  # type: ignore[no-any-return]
             level,
             msg,
@@ -391,7 +703,7 @@ class LoggerBase(abc.ABC):
         )
 
 
-class Logged(LoggerBase):
+class Logged(LoggerBase, DefaultLogger):
     """Class which automatically adds a named logger to your class when
     inheriting.
 
@@ -411,25 +723,67 @@ class Logged(LoggerBase):
 
     >>> my_class._Logged__get_name('spam')
     'spam'
+
+    The logger is named after the module and the class. It is created on the
+    first use of ``logger``, through the class or an instance, and every
+    subclass gets the logger of its own name. That name is the identity of
+    the logger, as logging configuration refers to it, so two classes with
+    the same module and name share one logger with its level and handlers,
+    also when one is a subclass of the other. A ``logger`` that is assigned
+    in a class body or on a class is used instead, by that class and its
+    subclasses, also when that class is a mixin listed after ``Logged``.
+    Deleting it again, also from ``Logged`` itself, brings the default
+    loggers back.
+
+    >>> class Child(MyClass):
+    ...     pass
+
+    >>> Child.logger.name.rpartition('.')[2]
+    'Child'
+    >>> MyClass.logger.name.rpartition('.')[2]
+    'MyClass'
     """
 
-    logger: logging.Logger  # pragma: no cover
+    if typing.TYPE_CHECKING:
+        logger: logging.Logger
 
     @classmethod
-    def __get_name(cls, *name_parts: str) -> str:
+    def __get_name(cls, *name_parts: object) -> str:
         """Build the dotted logger name via ``LoggerBase``'s joiner."""
         return typing.cast(
             str,
             LoggerBase._LoggerBase__get_name(*name_parts),  # type: ignore[attr-defined]  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType, reportAttributeAccessIssue]
         )
 
+    @classmethod
+    def _create_logger(cls) -> logging.Logger:
+        """Create the default logger, named after the module and the class.
+
+        ``logging.getLogger`` returns one logger per name, so classes with
+        the same module and name get the same logger. It returns the root
+        logger for an empty name and for the name of the root logger
+        itself. A class never gets that one:
+        such a name becomes ``python_utils.logged.<qualname>``, with
+        ``unnamed`` for a class without a usable qualified name.
+
+        Returns:
+            The logger for this class.
+        """
+        name: str = cls.__get_name(cls.__module__, cls.__name__)
+        if not name or name == logging.root.name:
+            qualname: str = cls.__get_name(cls.__qualname__) or 'unnamed'
+            name = f'python_utils.logged.{qualname}'
+
+        return logging.getLogger(name)
+
     def __new__(
         cls, *args: typing.Any, **kwargs: typing.Any
     ) -> typing_extensions.Self:
         """
-        Create a new instance of the class and initialize the logger.
+        Create a new instance of the class.
 
-        The logger is named using the module and class name.
+        The logger of the class exists after the first instance at the
+        latest. It is named using the module and class name.
 
         Args:
             *args: Variable length argument list.
@@ -438,7 +792,5 @@ class Logged(LoggerBase):
         Returns:
             An instance of the class.
         """
-        cls.logger = logging.getLogger(
-            cls.__get_name(cls.__module__, cls.__name__)
-        )
+        _: logging.Logger = cls.logger
         return _create_instance(super().__new__, cls, args, kwargs)
