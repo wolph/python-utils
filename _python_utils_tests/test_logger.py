@@ -120,11 +120,16 @@ def test_logurud_keeps_class_body_logger() -> None:
 
     Parent()
     Child()
-    assert Parent.logger is custom
-    assert Child.logger is custom
-    assert Other.logger is not custom
+    parent_logger: typing.Any = Parent.logger
+    assert parent_logger is custom
+    child_logger: typing.Any = Child.logger
+    assert child_logger is custom
+    other_logger: typing.Any = Other.logger
+    assert other_logger is not custom
     made: typing.Any = Other()
-    assert Other.logger is made.logger
+    other_logger = Other.logger
+    made_logger: typing.Any = made.logger
+    assert other_logger is made_logger
 
 
 @pytest.mark.parametrize('message', BRACE_MESSAGES)
@@ -626,7 +631,8 @@ def test_logurud_logger_of_a_mixin_after_it(
 
     child: typing.Any = Child
     other: typing.Any = Other
-    assert child.logger is custom
+    child_logger: typing.Any = child.logger
+    assert child_logger is custom
     child.info('before')
     child().info('after')
     other.info('ready')
@@ -639,7 +645,8 @@ def test_logurud_logger_of_a_mixin_after_it(
     ]
     assert '_python_utils_logger' not in vars(Child)
     del Configured.logger
-    assert child.logger is not custom
+    child_logger = child.logger
+    assert child_logger is not custom
 
 
 class LevelKeyword(loguru.Logurud):
@@ -1419,7 +1426,9 @@ def test_logurud_keeps_the_options_of_a_class_body_logger(
     MyClass.info(template)
     MyClass.info('{record[level].name} {}', 'spam')
     my_class: loguru.Logurud = MyClass()
-    assert MyClass.logger is my_class.logger
+    my_class_logger: typing.Any = MyClass.logger
+    my_class_instance_logger: typing.Any = my_class.logger
+    assert my_class_logger is my_class_instance_logger
     my_class.info(template)
     my_class.debug(template)
     my_class.warning(template)
@@ -2176,17 +2185,27 @@ def test_logurud_default_logger_after_an_assignment_is_deleted(
 
     custom: loguru_lib.Logger = loguru_lib.logger.bind(spam='eggs')
     loguru.Logurud.logger = custom
-    assert Child.logger is custom
+    child_logger: typing.Any = Child.logger
+    assert child_logger is custom
     made: typing.Any = Child()
-    assert made.logger is custom
+    made_logger: typing.Any = made.logger
+    assert made_logger is custom
     del loguru.Logurud.logger
-    assert Child.logger is not custom
-    assert isinstance(Child.logger, type(custom))
+    child_logger = Child.logger
+    assert child_logger is not custom
+    child_logger = Child.logger
+    assert isinstance(child_logger, type(custom))
     made = Child()
-    assert made.logger is Child.logger
-    assert loguru.Logurud.logger is not Child.logger
+    made_logger = made.logger
+    child_logger = Child.logger
+    assert made_logger is child_logger
+    logurud_logger: typing.Any = loguru.Logurud.logger
+    child_logger = Child.logger
+    assert logurud_logger is not child_logger
     made = loguru.Logurud()
-    assert made.logger is loguru.Logurud.logger
+    made_logger = made.logger
+    logurud_logger = loguru.Logurud.logger
+    assert made_logger is logurud_logger
 
 
 def test_logurud_messages_run_no_code_of_the_caller() -> None:
@@ -2724,7 +2743,8 @@ def test_class_with_both_mixins_keeps_an_explicit_logger(
     target: typing.Any = both() if when == 'instance' else both
     target.info('value: %s', 1)
 
-    assert both.logger is custom
+    both_logger: typing.Any = both.logger
+    assert both_logger is custom
     if bases[-1] is loguru.Logurud:
         assert [
             (record['message'], record['extra']) for record in records
