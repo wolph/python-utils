@@ -178,7 +178,8 @@ def test_new_falls_back_without_arguments() -> None:
 
     config: Config = Config('settings.ini')
     assert config.path == 'settings.ini'
-    assert Config('other.ini') is config
+    made: typing.Any = Config('other.ini')
+    assert made is config
 
 
 def test_new_reports_the_first_error() -> None:
@@ -235,7 +236,8 @@ def test_new_keeps_the_error_of_a_base_without_init() -> None:
     class Spam(logger.Logged, Sized):
         pass
 
-    assert Spam('eggs').size == 4
+    made: typing.Any = Spam('eggs')
+    assert made.size == 4
     with pytest.raises(TypeError, match='len'):
         Spam(5)
 
@@ -252,7 +254,8 @@ def test_new_keeps_the_error_from_the_body_of_new() -> None:
         def __init__(self, value: typing.Any = ()) -> None:
             """Accept the same value as ``Sized.__new__``."""
 
-    assert Spam('eggs').size == 4
+    made: typing.Any = Spam('eggs')
+    assert made.size == 4
     with pytest.raises(TypeError, match='len'):
         Spam(5)
 
@@ -296,7 +299,8 @@ def test_new_keeps_the_error_from_the_body_of_a_decorated_new() -> None:
         def __init__(self, value: typing.Any = ()) -> None:
             """Accept the same value as ``Decorated.__new__``."""
 
-    assert Spam('eggs').size == 4
+    made: typing.Any = Spam('eggs')
+    assert made.size == 4
     with pytest.raises(TypeError, match='len'):
         Spam(5)
 
@@ -326,8 +330,10 @@ def test_new_falls_back_when_the_signature_cannot_be_read() -> None:
             """Accept a value that ``Unreadable.__new__`` does not take."""
             self.value: int = value
 
-    assert Spam().value == 0
-    assert Spam(5).value == 5
+    made: typing.Any = Spam()
+    assert made.value == 0
+    made = Spam(5)
+    assert made.value == 5
 
 
 class Misadvertised:
@@ -374,7 +380,8 @@ def test_new_keeps_the_error_from_the_body_of_a_misadvertised_new() -> None:
         inspect.signature(Misadvertised.__new__).bind(Spam, 5)
 
     Misadvertised.calls = 0
-    assert Spam('eggs').size == 4
+    made: typing.Any = Spam('eggs')
+    assert made.size == 4
     assert Misadvertised.calls == 1
     with pytest.raises(TypeError, match='len'):
         Spam(5)
@@ -408,8 +415,10 @@ def test_new_keeps_the_error_of_a_builtin_for_init_arguments() -> None:
             """Store the name on the instance."""
             self.name: str = name
 
-    assert Named(5) == 5
-    assert Named(5).name == 'spam'
+    made: typing.Any = Named(5)
+    assert made == 5
+    made = Named(5)
+    assert made.name == 'spam'
     with pytest.raises(TypeError):
         Named(5, 'eggs')
 
@@ -465,7 +474,8 @@ def test_new_keeps_the_error_of_int_with_init() -> None:
         def __init__(self, value: object) -> None:
             """Accept the value that ``int`` gets."""
 
-    assert Number(5) == 5
+    made: typing.Any = Number(5)
+    assert made == 5
     with pytest.raises(TypeError):
         Number(None)
 
@@ -518,7 +528,8 @@ def test_new_keeps_the_error_from_a_partial_allocator() -> None:
             """Accept the value and a name that only this method takes."""
             self.name: str = name
 
-    assert Spam('eggs').size == 4
+    made: typing.Any = Spam('eggs')
+    assert made.size == 4
     with pytest.raises(TypeError, match='len'):
         Spam(5)
 
@@ -634,7 +645,8 @@ def test_subclass_gets_its_own_logger() -> None:
     Child()
     assert Parent.logger.name.endswith('.Parent')
     assert Child.logger.name.endswith('.Child')
-    assert Child().logger is Child.logger
+    made: typing.Any = Child()
+    assert made.logger is Child.logger
 
 
 def test_classes_with_one_name_share_a_logger() -> None:
@@ -663,13 +675,15 @@ def test_classes_with_one_name_share_a_logger() -> None:
     unrelated: type[logger.Logged] = other_twin()
     assert copy.logger is Twin.logger
     assert unrelated.logger is Twin.logger
-    assert Twin.logger is logging.getLogger(f'{Twin.__module__}.Twin')
+    found_logger: logging.Logger = logging.getLogger(f'{Twin.__module__}.Twin')
+    assert Twin.logger is found_logger
 
     level: int = Twin.logger.level
     try:
         copy.logger.setLevel(logging.ERROR)
         assert Twin.logger.level == logging.ERROR
-        assert unrelated().logger.level == logging.ERROR
+        made: typing.Any = unrelated()
+        assert made.logger.level == logging.ERROR
     finally:
         Twin.logger.setLevel(level)
 
@@ -722,7 +736,8 @@ def test_logger_assigned_on_class_wins() -> None:
         pass
 
     assert Late.logger is custom
-    assert Late().logger is custom
+    made: typing.Any = Late()
+    assert made.logger is custom
     assert Late.logger is custom
 
 
@@ -749,9 +764,11 @@ def test_logger_is_never_the_root_logger(
     odd: type[logger.Logged] = type(
         class_name, (logger.Logged,), {'__module__': module}
     )
-    assert odd.logger is not logging.getLogger()
+    found_logger: logging.Logger = logging.getLogger()
+    assert odd.logger is not found_logger
     assert odd.logger.name == expected
-    assert odd().logger is odd.logger
+    made: typing.Any = odd()
+    assert made.logger is odd.logger
 
 
 #: Marks a name that the namespace of a class does not hold.
@@ -791,12 +808,16 @@ def test_logged_default_logger_after_an_assignment_is_deleted(
     custom: logging.Logger = logging.getLogger('python_utils.tests.custom')
     logger.Logged.logger = custom
     assert Child.logger is custom
-    assert Child().logger is custom
+    made: typing.Any = Child()
+    assert made.logger is custom
     del logger.Logged.logger
-    assert Child.logger is logging.getLogger(f'{__name__}.Child')
-    assert Child().logger is Child.logger
+    found_logger: logging.Logger = logging.getLogger(f'{__name__}.Child')
+    assert Child.logger is found_logger
+    made = Child()
+    assert made.logger is Child.logger
     assert logger.Logged.logger.name == 'python_utils.logger.Logged'
-    assert logger.Logged().logger is logger.Logged.logger
+    made = logger.Logged()
+    assert made.logger is logger.Logged.logger
 
 
 class LoggerPerClass:
@@ -832,14 +853,17 @@ def test_logged_logger_of_a_mixin_after_it() -> None:
         pass
 
     assert Child.logger is custom
-    assert Child().logger is custom
+    made: typing.Any = Child()
+    assert made.logger is custom
     assert Child.logger is custom
     assert Other.logger.name == 'python_utils.tests.per.Other'
-    assert Other().logger is Other.logger
+    made = Other()
+    assert made.logger is Other.logger
     assert '_python_utils_logger' not in vars(Child)
     assert '_python_utils_logger' not in vars(Other)
     del Configured.logger
-    assert Child.logger is logging.getLogger(f'{__name__}.Child')
+    found_logger: logging.Logger = logging.getLogger(f'{__name__}.Child')
+    assert Child.logger is found_logger
 
 
 class Allocator:
@@ -929,7 +953,8 @@ def test_new_falls_back_for_an_allocator_object(allocator: object) -> None:
     instance and handed the value to ``__init__``.
     """
     child_class: typing.Any = logged_child(logger.Logged, allocator)
-    assert child_class(5).value == 5
+    made: typing.Any = child_class(5)
+    assert made.value == 5
 
 
 def test_new_keeps_the_error_from_the_body_of_an_allocator_object() -> None:
@@ -955,7 +980,8 @@ def test_new_falls_back_for_an_init_object() -> None:
         pass
 
     type.__setattr__(Child, '__init__', Initialiser())
-    assert isinstance(Child(5), Child)
+    made: typing.Any = Child(5)
+    assert isinstance(made, Child)
 
 
 class Inherited(Allocator):
