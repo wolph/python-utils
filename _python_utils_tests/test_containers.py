@@ -7918,3 +7918,18 @@ def test_deque_slice_step_zero_is_refused_as_by_a_list() -> None:
         operator.getitem(queue, slice(None, None, 0))
 
     assert str(refused.value) == str(expected.value)
+
+
+def test_text_of_long_numbers_is_cut_as_a_str_is() -> None:
+    """Cut the text of a long Decimal or Fraction like a long str (R1)."""
+    digits: str = '1' * 300
+    cut: str = text(digits)
+    assert len(cut) == 183
+    assert cut.endswith('...')
+    assert text(decimal.Decimal(digits)) == cut
+    assert text(fractions.Fraction(int(digits))) == cut
+    # An odd numerator, so the fraction stays as it is written.
+    long_fraction: str = text(fractions.Fraction(int(digits), 2))
+    assert long_fraction == cut
+    assert text(decimal.Decimal('1.50')) == '1.50'
+    assert text(fractions.Fraction(1, 3)) == '1/3'

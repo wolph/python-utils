@@ -659,10 +659,11 @@ def _text(value: object) -> str:
         if _is_subclass(kind, str):
             return _Labeller().take(_plain_text(typing.cast(str, value)))
 
+        # A number is cut like a str, so that no message grows with it.
         decimal_class: type | None = _loaded_class('decimal', 'Decimal')
         if _is_subclass(kind, decimal_class):
-            return _decimal_digits(
-                value, kind, typing.cast(type, decimal_class)
+            return _Labeller().take(
+                _decimal_digits(value, kind, typing.cast(type, decimal_class))
             )
 
         fraction_class: type | None = _loaded_class('fractions', 'Fraction')
@@ -672,7 +673,7 @@ def _text(value: object) -> str:
             numerator, denominator = _fraction_parts(
                 value, typing.cast(type, fraction_class)
             )
-            return (
+            return _Labeller().take(
                 numerator
                 if denominator == '1'
                 else (f'{numerator}/{denominator}')
@@ -2412,7 +2413,9 @@ class UniqueList(list[HT]):
     and a set of duplicates shows its first 8 items. Other builtin
     scalars, `Decimal`, `Fraction`, the `datetime` classes and classes
     read as their `repr`, containers item by item in at most 200
-    characters, and any other value by its type, as `<Spam object>`.
+    characters, and any other value by its type, as `<Spam object>`. A
+    `Decimal` subclass is written by its type as well where the `decimal`
+    module is written in Python, as on PyPy.
 
     >>> l = UniqueList(1, 2, 3)
     >>> l.append(4)
