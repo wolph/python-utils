@@ -834,7 +834,8 @@ def test_batcher_accepts_size_that_equals_an_integer(
     batch_size: typing.Any, expected: list[list[int]]
 ) -> None:
     """Batch by a size that equals an integer, whatever its type."""
-    assert list(python_utils.batcher(range(5), batch_size)) == expected
+    outcome: types.Any = list(python_utils.batcher(range(5), batch_size))
+    assert outcome == expected
 
 
 @pytest.mark.asyncio
@@ -958,7 +959,8 @@ async def test_batchers_read_the_stored_value_of_a_size(
     ]
 
     assert batches == expected
-    assert list(python_utils.batcher(range(5), batch_size)) == expected
+    outcome: types.Any = list(python_utils.batcher(range(5), batch_size))
+    assert outcome == expected
 
 
 class _DecimalWithIntOfOne(decimal.Decimal):
@@ -989,7 +991,8 @@ async def test_batchers_read_the_stored_value_of_a_decimal_size(
     ]
 
     assert batches == expected
-    assert list(python_utils.batcher(range(5), batch_size)) == expected
+    outcome: types.Any = list(python_utils.batcher(range(5), batch_size))
+    assert outcome == expected
 
 
 class _FractionWithIntOfOne(fractions.Fraction):
@@ -1024,7 +1027,8 @@ async def test_batchers_read_the_stored_value_of_a_fraction_size(
     ]
 
     assert batches == expected
-    assert list(python_utils.batcher(range(5), batch_size)) == expected
+    outcome: types.Any = list(python_utils.batcher(range(5), batch_size))
+    assert outcome == expected
 
 
 #: An int with more digits than the interpreter converts to text by default.
@@ -1033,7 +1037,8 @@ UNPRINTABLE: int = 10**5000
 
 def test_batcher_accepts_size_beyond_the_digit_limit() -> None:
     """Batch by a size that the interpreter refuses to print."""
-    assert list(python_utils.batcher([1], UNPRINTABLE)) == [[1]]
+    outcome: types.Any = list(python_utils.batcher([1], UNPRINTABLE))
+    assert outcome == [[1]]
 
 
 @pytest.mark.asyncio
@@ -1419,7 +1424,8 @@ def test_batcher_size_beyond_every_length_is_not_converted(
     # 4.2.2. The int of `1e999999999` has a billion digits.
     size: typing.Any = _NoInt(batch_size)
 
-    assert list(python_utils.batcher(range(5), size)) == [[0, 1, 2, 3, 4]]
+    outcome: types.Any = list(python_utils.batcher(range(5), size))
+    assert outcome == [[0, 1, 2, 3, 4]]
 
 
 @pytest.mark.usefixtures('_no_int_calls')
@@ -1617,7 +1623,8 @@ def test_batcher_reads_a_size_by_its_stored_value(
     calls: types.List[str] = []
     size: types.Any = lying_size(base, calls)(value)
 
-    assert list(python_utils.batcher(range(5), size)) == [[0, 1], [2, 3], [4]]
+    outcome: types.Any = list(python_utils.batcher(range(5), size))
+    assert outcome == [[0, 1], [2, 3], [4]]
     assert calls == []
 
 
@@ -1692,7 +1699,8 @@ def test_batcher_reads_an_int_only_size_once(
         with pytest.raises(ValueError, match='batch_size must be an integer'):
             list(python_utils.batcher(range(3), size))
     else:
-        assert list(python_utils.batcher(range(3), size)) == expected
+        outcome: types.Any = list(python_utils.batcher(range(3), size))
+        assert outcome == expected
 
 
 def test_batcher_judges_the_size_by_its_type() -> None:
