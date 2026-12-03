@@ -243,7 +243,9 @@
   (S18). `import_global('.x', None, ImportError, {}, {})`, a relative name
   in a scope that names no package, spec or module, raised `KeyError` in
   4.2.2 and now gives the `ImportError` that `exceptions=ImportError`
-  catches. `import_global(None)` raised `AttributeError` and now raises
+  catches. A relative name in a scope that is no `dict` still raises the
+  `TypeError: globals must be a dict` of 4.2.2 (PR4-R9-10).
+  `import_global(None)` raised `AttributeError` and now raises
   `TypeError`, as every name that is not a string does. A `level` above
   `2**31 - 1`, such as `sys.maxsize`, raised `OverflowError` and now raises
   `ValueError`. The same goes for such a level next to a relative name,
