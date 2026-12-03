@@ -407,10 +407,12 @@
   as fast as in 4.2.2 and a `contextvars.ContextVar` that the generator
   sets, or resets with its token, is set for the consumer as well. The
   bound of five seconds does not hold on that path: a generator that
-  catches its cancellation keeps the consumer waiting, as in 4.2.2. A
-  timeout below zero still makes a task there, with a copy of the
-  context, and cancels it at once unless it is done already, as
-  `asyncio.wait_for` did. Without a timeout, or with an infinite one, the
+  catches its cancellation keeps the consumer waiting, as in 4.2.2. The
+  timeout starts once `__anext__` has handed over its request, as it did
+  with `asyncio.wait_for`, so the time `__anext__` takes to make the
+  request does not count. A timeout below zero still makes a task there,
+  with a copy of the context, and cancels it at once unless it is done
+  already, as `asyncio.wait_for` did. Without a timeout, or with an infinite one, the
   generator still runs in the task of the consumer.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the

@@ -4284,6 +4284,77 @@ async def test_aio_generator_timeout_detector_negative_eager_factory() -> None:
         loop.set_task_factory(None)
 
 
+class _SlowRequests:
+    """An async iterator whose ``__anext__`` takes long to make a request.
+
+    ``__anext__`` moves the clock of the event loop forward by ``setup``
+    seconds before it returns, as a slow synchronous preparation would,
+    and hands over a loop Future that the loop resolves to 7 in its next
+    turn. The next request ends the iteration. The clock is moved instead
+    of slept, so no wall-clock time decides the outcome.
+    """
+
+    def __init__(self, setup: float) -> None:
+        self.setup: float = setup
+        self.offset: float = 0.0
+        self.requests: int = 0
+
+    def __aiter__(self) -> '_SlowRequests':
+        return self
+
+    def time(self, real: types.Callable[[], float]) -> float:
+        """Return the time of the loop, moved by every preparation."""
+        return real() + self.offset
+
+    def __anext__(self) -> 'asyncio.Future[int]':
+        """Prepare for ``setup`` seconds, then hand over the Future."""
+        self.offset += self.setup
+        self.requests += 1
+        loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+        future: asyncio.Future[int] = loop.create_future()
+        if self.requests > 1:
+            future.set_exception(StopAsyncIteration())
+        else:
+            loop.call_soon(future.set_result, 7)
+        return future
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', ['detector', 'decorator'])
+async def test_aio_generator_timeout_detector_times_the_request_only(
+    variant: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Start the timeout once ``__anext__`` has returned (TIME-R11-01).
+
+    ``asyncio.wait_for`` of 4.2.2 got the awaitable of ``__anext__`` as
+    its argument, so the time ``__anext__`` itself takes to prepare the
+    request does not count. Preparing takes 100 seconds on the clock of
+    the loop here, the request is then answered in the next turn, and a
+    timeout of 60 seconds does not fire.
+    """
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    real: types.Callable[[], float] = loop.time
+    source: _SlowRequests = _SlowRequests(setup=100)
+    monkeypatch.setattr(loop, 'time', lambda: source.time(real))
+    elements: types.Any = source
+
+    detector: types.AsyncIterator[int]
+    if variant == 'detector':
+        detector = python_utils.aio_generator_timeout_detector(
+            elements, timeout=60
+        )
+    else:
+        detector = python_utils.aio_generator_timeout_detector_decorator(
+            timeout=60
+        )(lambda: elements)()
+
+    # Not bounded by `asyncio.wait_for`, whose own timeout the moved clock
+    # would fire. The Future is resolved in the next turn of the loop.
+    outcome: list[int] = await _collect_ints(detector)
+    assert outcome == [7]
+    assert source.requests == 2
+
+
 class _NanoStamp(datetime.datetime):
     """A datetime that keeps nanoseconds, as ``pandas.Timestamp`` does.
 

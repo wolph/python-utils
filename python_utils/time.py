@@ -1045,10 +1045,13 @@ async def aio_generator_timeout_detector(
     This function is used to detect if an asyncio generator has not yielded
     an element for a set amount of time.
 
-    The `timeout` is the time a single element may take. The `total_timeout`
-    is the time all elements together may take. It is checked between
-    elements, so it does not end the wait for an element that does not
-    arrive. Only a finite `timeout` does that.
+    The `timeout` is the time a single element may take. It starts once
+    `__anext__` of the generator has handed over its request, as with
+    `asyncio.wait_for`, so the time that `__anext__` itself takes to make
+    the request does not count. The `total_timeout` is the time all
+    elements together may take. It is checked between elements, so it does
+    not end the wait for an element that does not arrive. Only a finite
+    `timeout` does that.
 
     For both, `None`, `0` and `timedelta(0)` mean that there is no such
     timeout, and nan raises `ValueError` when the first element is
@@ -1124,10 +1127,13 @@ async def aio_generator_timeout_detector(
                 yield await generator.__anext__()
             elif sys.version_info >= (3, 12) and timeout_s > 0:
                 # In the task of the consumer, as `asyncio.wait_for` of
-                # 4.2.2 did there (TIME-R13-01). The element is yielded
-                # outside the timeout, which covers the read alone.
+                # 4.2.2 did there (TIME-R13-01). The request is made
+                # before the timeout starts, as `wait_for` got it as its
+                # argument (TIME-R11-01), and the element is yielded
+                # outside the timeout, which covers the wait alone.
+                request: collections.abc.Awaitable[_T] = generator.__anext__()
                 async with asyncio.timeout(timeout_s):
-                    element: _T = await generator.__anext__()
+                    element: _T = await request
                 yield element
             else:
                 yield await _next_within(generator, timeout_s)
