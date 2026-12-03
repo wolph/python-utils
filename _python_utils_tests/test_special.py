@@ -991,6 +991,16 @@ def test_describe_pure_decimal_with_odd_fields_by_its_type(
     assert _Hooked.calls == []
 
 
+def test_describe_pure_decimal_without_its_fields(
+    pure_decimal: types.Any,
+) -> None:
+    """Show a pure ``Decimal`` whose slots were never set by its type."""
+    value: types.Any = object.__new__(pure_decimal.Decimal)
+
+    assert _special.describe(value) == '<Decimal object>'
+    assert _special.describe([value]) == '[<Decimal object>]'
+
+
 def test_describe_pure_decimal_special_with_an_int_exponent(
     pure_decimal: types.Any,
 ) -> None:
