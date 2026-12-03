@@ -90,9 +90,21 @@ converters.scale_1024(2048, 3.0)
 `n_prefixes` is the number of prefixes that you have, so it has to be an
 integer: a `float` or text raises `TypeError` instead of being rounded.
 
-A number too large for a `float` counts as infinity with its sign, and
-infinity takes the largest prefix. A number with `__index__` gets its sign
-from the int it stands for, anything else from `<=`. A subclass of `Decimal`
+A number that is no `numbers.Integral` and too large for a `float`, such
+as a `Decimal` or `Fraction` beyond the float range, counts as infinity
+with its sign, and infinity takes the largest prefix. A number with
+`__index__` gets its sign from the int it stands for, anything else from
+`<=`. An `int` or other `numbers.Integral` is divided by the power of 1024
+exactly before it becomes a `float`, so it scales without that rounding,
+and one whose quotient is still beyond the float range raises
+`OverflowError`, as in 4.2.2:
+
+```python
+converters.scale_1024(2**1024, 200)   # (16.0, 102)
+converters.scale_1024(2**2000, 9)
+# OverflowError: integer division result too large for a float
+```
+ A subclass of `Decimal`
 is read as the plain `Decimal` it holds, so its own `is_nan` and `__float__`
 are not called.
 
