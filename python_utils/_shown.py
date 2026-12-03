@@ -11,7 +11,10 @@ them, never through an attribute lookup on the value:
 - ``None``, ``bool``, ``int``, ``float``, ``complex``, ``str``, ``bytes`` and
   ``bytearray``, subclasses included, through the method of the builtin
   type, such as ``int.__repr__(value)``. An int with more digits than
-  ``sys.get_int_max_str_digits()`` allows is described by its size.
+  ``sys.get_int_max_str_digits()`` allows, or than its default of 4300
+  when it is switched off, is described by its size. Of a long ``str``,
+  ``bytes`` or ``bytearray`` only the start that the label can show is
+  written, with the quotes that the whole value gets.
 - ``decimal.Decimal`` through ``Decimal.__str__`` as ``Decimal('...')``.
   Where that method is written in Python, as on PyPy, only an instance of
   ``Decimal`` itself is shown that way.
@@ -64,6 +67,18 @@ _TYPE_MODULE: typing.Any = type.__dict__['__module__']
 
 #: A function that writes the stored value of one builtin type.
 _Writer = collections.abc.Callable[[typing.Any], str]
+
+#: The smallest int with more digits than the default limit of
+#: ``sys.get_int_max_str_digits()`` allows, 4300.
+_TOO_MANY_DIGITS: int = 10**4300
+
+#: The quotes of each text type whose presence decides how ``repr`` quotes
+#: the whole text.
+_QUOTES: dict[type, tuple[object, object]] = {
+    str: ("'", '"'),
+    bytes: (b"'", b'"'),
+    bytearray: (b"'", b'"'),
+}
 
 
 def _is_subclass(kind: type, base: type | None) -> bool:
@@ -169,10 +184,18 @@ def _int_text(value: int) -> str:
     Returns:
         The digits, or ``<int of N bits>``.
     """
-    try:
-        return int.__repr__(value)
-    except ValueError:
-        return f'<int of {int.bit_length(value)} bits>'
+    # The digits of an int without a limit take time that grows faster
+    # than the int, for a text that the label cuts (PR85-R9-LABEL-BUDGET).
+    # `int.__add__` copies the stored number, where `int.__abs__` calls the
+    # `__int__` of a subclass on PyPy.
+    number: int = int.__add__(value, 0)
+    if -_TOO_MANY_DIGITS < number < _TOO_MANY_DIGITS:
+        try:
+            return int.__repr__(value)
+        except ValueError:
+            pass
+
+    return f'<int of {int.bit_length(value)} bits>'
 
 
 #: The builtin scalar types and how each writes a value it stores, in the
@@ -186,6 +209,59 @@ _SCALARS: tuple[tuple[type, _Writer], ...] = (
     (bytes, bytes.__repr__),
     (bytearray, bytearray.__repr__),
 )
+
+
+def _start(base: type, value: object, limit: int) -> object:
+    """Return ``value``, or a copy of its start when it is longer.
+
+    The ``repr`` of every item has at least one character, so the ``repr``
+    of the first ``limit + 1`` items is longer than ``limit`` and starts as
+    the ``repr`` of the whole value does, as long as it is quoted in the
+    same way. The quotes of the whole value that the start lacks are added
+    at its end for that, where the label cuts them off.
+
+    Args:
+        base: ``str``, ``bytes`` or ``bytearray``.
+        value: An instance of ``base``, possibly of a subclass.
+        limit: The characters that are left for the label of ``value``.
+
+    Returns:
+        ``value``, or a new instance of ``base`` itself.
+    """
+    if base.__dict__['__len__'](value) <= limit + 1:
+        return value
+
+    contains: typing.Any = base.__dict__['__contains__']
+    start: object = base.__dict__['__getitem__'](value, slice(0, limit + 1))
+    for quote in _QUOTES[base]:
+        if contains(value, quote) and not contains(start, quote):
+            start = base.__dict__['__add__'](start, quote)
+
+    return start
+
+
+def _text(base: type, write: _Writer, value: object, limit: int) -> str:
+    """Return the ``repr`` of a text, written as far as the label shows it.
+
+    Args:
+        base: ``str``, ``bytes`` or ``bytearray``.
+        write: The ``repr`` of ``base``.
+        value: An instance of ``base``, possibly of a subclass.
+        limit: The characters that are left for the label of ``value``.
+
+    Returns:
+        The ``repr`` of ``value``, or a text that starts with its first
+        ``limit`` characters and is longer.
+    """
+    start: object = _start(base, value, limit)
+    text: str = write(start)
+    if start is not value and base is bytearray:
+        # The copy is a `bytearray`, and the `repr` of a subclass starts
+        # with the name of the subclass instead.
+        name: str = str.__add__(_TYPE_NAME.__get__(type(value)), '')
+        text = name + text[len('bytearray') :]
+
+    return text
 
 
 def _class_text(value: type) -> str:
@@ -467,6 +543,10 @@ class _Labeller:
         self.used: int = 0
         self.seen: set[int] = set()
 
+    def left(self) -> int:
+        """Return the characters that are left of the budget."""
+        return max(_MAX_LENGTH - _RESERVE - self.used, 0)
+
     def take(self, text: str) -> str:
         """Count ``text`` against the budget, cut to what is left of it.
 
@@ -476,7 +556,7 @@ class _Labeller:
         Returns:
             ``text``, or its start followed by ``...``.
         """
-        left: int = max(_MAX_LENGTH - _RESERVE - self.used, 0)
+        left: int = self.left()
         if len(text) > left:
             text = text[:left] + _MORE
 
@@ -493,20 +573,27 @@ class _Labeller:
         Returns:
             The label. A rule that fails gives the label by type.
         """
+        left: int = self.left()
+        if not left:
+            # Any label is cut to `...` now, so nothing is read or written
+            # for it (PR85-R9-LABEL-BUDGET).
+            return self.take(_MORE)
+
         try:
             text: str | None = self.container(value, depth)
             if text is not None:
                 return text
 
-            return self.take(self.scalar(value))
+            return self.take(self.scalar(value, left))
         except Exception:
             return self.take(type_label(value))
 
-    def scalar(self, value: object) -> str:
+    def scalar(self, value: object, limit: int) -> str:
         """Return the label of a value that is not a container.
 
         Args:
             value: Any value that is not a list, tuple or dict.
+            limit: The characters that are left for the label.
 
         Returns:
             The label, before the budget.
@@ -517,6 +604,9 @@ class _Labeller:
 
         for base, write in _SCALARS:
             if _is_subclass(kind, base):
+                if base in _QUOTES:
+                    return _text(base, write, value, limit)
+
                 return write(value)
 
         if _is_subclass(kind, type):
