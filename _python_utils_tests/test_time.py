@@ -3145,6 +3145,156 @@ def test_format_time_reads_the_wall_clock_from_stored_fields() -> None:
     assert result == '0001-01-01 00:00:00'
 
 
+class _AnyOtherWallClock(datetime.datetime):
+    """A datetime whose every ``replace`` gives the start of the epoch."""
+
+    def replace(self, *args: types.Any, **kwargs: types.Any) -> types.Any:
+        """Give the start of the epoch, whatever is asked."""
+        return datetime.datetime(1970, 1, 1)
+
+
+@pytest.mark.parametrize(
+    'tzinfo,expected',
+    [
+        (None, '2024-01-01 13:00:00'),
+        (datetime.timezone.utc, '2024-01-01 13:00:00+00:00'),
+        (
+            datetime.timezone(datetime.timedelta(hours=5)),
+            '2024-01-01 13:00:00+05:00',
+        ),
+    ],
+)
+def test_format_time_puts_the_fold_back_without_the_subclass_replace(
+    tzinfo: datetime.tzinfo | None, expected: str
+) -> None:
+    """Never ask a subclass for its ``replace`` (TIME-R9-6).
+
+    The result of the subtraction is of the subclass, and putting the
+    ``fold`` of the input back on it asked its own ``replace``, so a
+    ``replace`` that lies replaced the result. 4.2.2 wrote
+    ``2024-01-01 13:00:00`` for the naive one.
+    """
+    value: datetime.datetime = _AnyOtherWallClock(
+        2024, 1, 1, 13, 30, tzinfo=tzinfo
+    )
+
+    result: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert result == expected
+
+
+class _OwnConstructor(datetime.datetime):
+    """A datetime with its own constructor, subtraction and ``replace``.
+
+    Its constructor takes a datetime by keyword, so the ``replace`` and the
+    ``-`` of ``datetime.datetime``, which call the constructor of the class
+    with the fields, cannot make one. Its own methods can.
+    """
+
+    def __new__(cls, *, value: datetime.datetime) -> '_OwnConstructor':
+        """Make one with the fields of ``value``."""
+        made: _OwnConstructor = super().__new__(
+            cls,
+            value.year,
+            value.month,
+            value.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+            value.tzinfo,
+            fold=value.fold,
+        )
+        return made
+
+    def _plain(self) -> datetime.datetime:
+        """Return the plain datetime of the same fields."""
+        return datetime.datetime(
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+            self.microsecond,
+            self.tzinfo,
+            fold=self.fold,
+        )
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract on the plain datetime, then make one of the class."""
+        if isinstance(other, datetime.datetime):
+            return self._plain() - other
+        return _OwnConstructor(value=self._plain() - other)
+
+    def replace(self, *args: types.Any, **kwargs: types.Any) -> types.Any:
+        """Replace on the plain datetime, then make one of the class."""
+        return _OwnConstructor(value=self._plain().replace(*args, **kwargs))
+
+
+@pytest.mark.parametrize(
+    'tzinfo,expected',
+    [
+        (None, '2024-07-01 13:00:00'),
+        (datetime.timezone.utc, '2024-07-01 13:00:00+00:00'),
+    ],
+)
+def test_format_time_keeps_the_replace_of_a_subclass_with_its_own_subtraction(
+    tzinfo: datetime.tzinfo | None, expected: str
+) -> None:
+    """Ask the own ``replace`` where the own ``-`` ran (TIME-R9-6).
+
+    Only a result of the subtraction of ``datetime.datetime`` is put back
+    with its ``replace``. A subclass with a subtraction of its own, as
+    ``pandas.Timestamp`` has, makes its result itself, and its ``replace``
+    is the one that can make another.
+    """
+    value: datetime.datetime = _OwnConstructor(
+        value=datetime.datetime(2024, 7, 1, 13, 30, 15, tzinfo=tzinfo)
+    )
+
+    result: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert result == expected
+
+
+class _Replaced:
+    """A result of a subtraction that is no datetime but can be replaced."""
+
+    def replace(self, **changes: types.Any) -> str:
+        """Return the changes as text."""
+        return f'replaced with {sorted(changes)}'
+
+
+class _SubtractsToOther(datetime.datetime):
+    """A datetime whose own ``-`` gives something other than a datetime."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Return a ``_Replaced``."""
+        return _Replaced()
+
+
+@pytest.mark.parametrize(
+    'tzinfo,expected',
+    [
+        (None, "replaced with ['fold']"),
+        (datetime.timezone.utc, "replaced with ['fold', 'tzinfo']"),
+    ],
+)
+def test_format_time_replaces_another_result_by_its_own_replace(
+    tzinfo: datetime.tzinfo | None, expected: str
+) -> None:
+    """Ask a result that is no datetime for its own ``replace`` (TIME-R9-6).
+
+    Only a datetime is put back with the ``replace`` of the base class.
+    """
+    value: datetime.datetime = _SubtractsToOther(2024, 1, 1, tzinfo=tzinfo)
+
+    result: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert result == expected
+
+
 class _AmsterdamSpring2024(datetime.tzinfo):
     """Amsterdam in spring 2024, around the night of 31 March.
 

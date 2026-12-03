@@ -40,7 +40,11 @@
   first datetime: `datetime.datetime.min` is only returned where the
   subtraction of `datetime.datetime` itself would run. The wall clock is
   read from the fields the datetime stores, as that subtraction reads
-  them, and not from the `replace(tzinfo=None)` of a subclass.
+  them, and not from the `replace(tzinfo=None)` of a subclass. Where the
+  subtraction of `datetime.datetime` made the result, the zone and `fold`
+  of the input are put back with its `replace` as well. A subclass with a
+  subtraction of its own, such as `pandas.Timestamp`, is asked for its own
+  `replace`.
 - Reject a precision in `format_time` that is not a positive `timedelta`,
   before the timestamp is looked at. `format_time(1.234,
   datetime.timedelta(0))` raised `ZeroDivisionError` in 4.2.2 and now raises
