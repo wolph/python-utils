@@ -157,9 +157,12 @@
   checks that end in such an error read the class of the value and the
   namespaces of its bases, so a `__class__` property of the value or a
   `__getattr__` of its metaclass is not called either. A namespace is read
-  key by key and only keys of the exact type `str` count, so a key of a
-  `str` subclass with the hash of a name is never asked to compare itself
-  with it. A class that was put in `decimal` or `datetime` in place of the
+  key by key and its keys are compared as text with `str.__eq__`, so a key
+  of a `str` subclass with the hash of a name is never asked to compare
+  itself with it. Such a key counts only when its class keeps the
+  `__hash__` and `__eq__` of `str`, as only then does Python find the
+  method stored under it, so a key with a hash of its own does not make a
+  class a number. A class that was put in `decimal` or `datetime` in place of the
   class of the library is read only through the getters of a class
   written in C and through slots, never through a property or a method of
   Python. In 4.2.2 an error of

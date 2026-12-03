@@ -10,6 +10,7 @@ import importlib
 import importlib.util
 import math
 import numbers
+import operator
 import os
 import re
 import subprocess
@@ -4827,6 +4828,78 @@ def test_scale_1024_of_a_method_under_a_str_subclass_key() -> None:
         'Spam', (), {_PlainName('__float__'): _half, '__le__': _below}
     )
     assert converters.scale_1024(kind(), 3) == (0.5, 0)
+
+
+class _OwnHashName(str):
+    """A ``str`` subclass whose hash is not the hash of its text."""
+
+    def __hash__(self) -> int:
+        return str.__hash__(self) + 1
+
+
+def _float_overflow(self: object) -> float:
+    raise OverflowError('too large for a float')
+
+
+def _large_index(self: object) -> int:
+    return 10**400
+
+
+@pytest.mark.parametrize(
+    'name_class', [_OwnHashName, _PlainName], ids=['own hash', 'plain']
+)
+def test_scale_1024_overflow_with_an_index_key_of_a_str_subclass(
+    name_class: type[str],
+) -> None:
+    """Count an ``__index__`` key only when Python installs it (CVF-R21-03).
+
+    ``float()`` overflows and ``<=`` says the number is not above zero. A
+    key with a hash of its own is not found by the lookup with which Python
+    installs ``__index__``, so the sign comes from the comparison, as on
+    94a56d3. A key of a plain ``str`` subclass is found, and the int tells
+    the sign. PyPy stores either key as an exact ``str``, so the test asks
+    Python whether the class has ``__index__``.
+    """
+    kind: typing.Any = type(
+        'Spam',
+        (),
+        {
+            '__float__': _float_overflow,
+            '__le__': _below,
+            name_class('__index__'): _large_index,
+        },
+    )
+    has_index: bool
+    try:
+        operator.index(kind())
+    except TypeError:
+        has_index = False
+    else:
+        has_index = True
+    expected: tuple[float, int] = (math.inf if has_index else -math.inf, 2)
+    scaled: tuple[object, object] = converters.scale_1024(kind(), 3)
+    assert scaled == expected
+
+
+def test_scale_1024_with_a_key_of_a_str_subclass_with_odd_keys() -> None:
+    """Pass over a name key whose own class has a key of a subclass.
+
+    The hash and equality of the key are read from the namespaces of its
+    classes, which are not read when one of them holds a key that is no
+    exact ``str``, so the key does not count (review CVF-R21-03). PyPy
+    stores every key as an exact ``str``, so there the class is a number.
+    """
+    name_class: type = type('Name', (str,), {_PlainName('spam'): 1})
+    kind: typing.Any = type(
+        'Spam', (), {name_class('__float__'): _half, '__le__': _below}
+    )
+    keys: list[object] = list(vars(name_class))
+    if all(type(key) is str for key in keys):
+        scaled: tuple[object, object] = converters.scale_1024(kind(), 3)
+        assert scaled == (0.5, 0)
+    else:
+        with pytest.raises(TypeError, match=r'^x must be a number, got <Sp'):
+            converters.scale_1024(kind(), 3)
 
 
 def test_scale_1024_of_a_class_with_a_key_that_is_no_str() -> None:

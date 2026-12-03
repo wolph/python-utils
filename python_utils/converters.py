@@ -639,27 +639,62 @@ def _has_name(namespace: typing.Iterable[object], name: str) -> bool:
 
     A lookup would run the ``__eq__`` of a key of a ``str`` subclass with
     the hash of ``name`` (review CVF-FINAL-01). The keys are compared as
-    text instead, with ``str.__eq__``, which a subclass cannot override, so
-    a ``__float__`` stored under a ``str`` subclass key counts, as it does
-    for Python, which installs it by a lookup with that key (review
-    CVF-R20-02). A key that is no ``str`` at all is passed over. A loop
-    that stops at the first match takes half the time of ``any()``.
+    text instead, with ``str.__eq__``, which a subclass cannot override. A
+    key of a ``str`` subclass counts only when it hashes and compares as
+    ``str`` does (``_plain_text_key``), so a ``__float__`` stored under it
+    counts, as it does for Python, which installs it by a lookup with that
+    key (review CVF-R20-02). A key with a hash of its own is not found by
+    that lookup and does not count (review CVF-R21-03). A key that is no
+    ``str`` at all is passed over. A loop that stops at the first match
+    takes half the time of ``any()``.
     """
     found: bool = False
     key: object
     for key in namespace:
         if type(key) is str:
             found = key == name
-        else:
-            # ``str.__eq__`` refuses a key that is no ``str`` by its type.
-            try:
-                found = str.__eq__(typing.cast(str, key), name) is True
-            except TypeError:
-                found = False
+        elif issubclass(type(key), str):
+            found = str.__eq__(
+                typing.cast(str, key), name
+            ) is True and _plain_text_key(typing.cast(str, key))
         if found:
             break
 
     return found
+
+
+#: The hash and equality of ``str``, which a key of a ``str`` subclass has
+#: to keep to stand for its text in a class namespace.
+_STR_SLOTS: dict[str, object] = {
+    '__hash__': vars(str)['__hash__'],
+    '__eq__': vars(str)['__eq__'],
+}
+
+
+def _plain_text_key(key: str) -> bool:
+    """Tell whether a key of a ``str`` subclass hashes and compares as text.
+
+    Python finds a special method in a class namespace by a lookup with the
+    plain name, which matches such a key only with the hash of its text and
+    an equality that says so. The ``__hash__`` and ``__eq__`` that the
+    class of the key would use are read from the namespaces of its classes
+    in the order of its classes, without running anything of the key, and
+    both have to be those of ``str`` (review CVF-R21-03). When a class in
+    that order has a key that is not an exact ``str`` itself, the key does
+    not count.
+    """
+    used: dict[str, object] = {}
+    base: type[object]
+    for base in reversed(_type_mro(type(key))):
+        if not _exact_keys(base):
+            return False
+        namespace: typing.Mapping[str, object] = _type_namespace(base)
+        slot: str
+        for slot in _STR_SLOTS:
+            if slot in namespace:
+                used[slot] = namespace[slot]
+
+    return all(used[slot] is _STR_SLOTS[slot] for slot in _STR_SLOTS)
 
 
 def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
