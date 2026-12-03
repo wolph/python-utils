@@ -54,7 +54,9 @@
   in 4.2.2, where the branch raised `TypeError` before. The types of the
   objects decide, read through their own descriptors, so an object that
   only claims `functools.partial` or `staticmethod` as its `__class__`, or
-  reports a `__code__`, counts by what calling it runs.
+  reports a `__code__`, counts by what calling it runs (PR4-R9-7). Such an
+  object that runs `object.__new__` raises its `TypeError` like any native
+  allocator, where 4.2.2 created the instance without the value.
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
@@ -286,7 +288,7 @@
   `ModuleNotFoundError` with the stored message of the error, never its
   own `__str__`. Whether it is plain is decided by its type, so an
   `ImportError` that claims `ModuleNotFoundError` as its `__class__` is
-  raised again as well (PR4-R9-9).
+  raised again as well (PR4-R9-9), where 4.2.2 passed it on as it was.
 - Measure the terminal on standard input or standard error in
   `get_terminal_size` when standard output is redirected (S5). For
   `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2
