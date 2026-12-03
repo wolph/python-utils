@@ -179,15 +179,17 @@
   deque base after `SliceableDeque` whose `pop` takes the first item no longer
   makes `pop(2)` on `[10, 20, 30]` return 10: it returns 30. Item assignment
   and deletion, `insert` and `remove` write with the methods of
-  `collections.deque` itself as well: a deque base after `SliceableDeque`
-  whose `__setitem__` writes position 0 made `d[1] = 99` on `[10, 20]` give
-  `[99, 20]` in 4.2.2, and it now gives `[10, 99]`. Their positions count
-  the stored items too: on a subclass whose `__len__` reports 2 of 4 items,
-  `d[-1] = 99` wrote the second item in 4.2.2 and now writes the fourth,
-  and `d[3] = 99` raised `IndexError` on PyPy and now writes the fourth. The
-  results and errors of a plain deque are those of 4.2.2. Item assignment
-  and deletion are methods of `SliceableDeque` now, where 4.2.2 used the
-  slots of `collections.deque`, so they take about 90 ns instead of 8 ns.
+  `collections.deque` itself as well: a deque base after `SliceableDeque` whose
+  `__setitem__` writes position 0 made `d[1] = 99` on `[10, 20]` give `[99,
+  20]` in 4.2.2, and it now gives `[10, 99]`. Their positions count the stored
+  items too: on a subclass whose `__len__` reports 2 of 4 items, `d[-1] = 99`
+  wrote the second item in 4.2.2 and now writes the fourth, and `d[3] = 99`
+  raised `IndexError` on PyPy and now writes the fourth. The results and errors
+  of a plain deque are those of 4.2.2. Only a subclass that needs it gets these
+  writes as methods: `SliceableDeque` itself, and a subclass without such a
+  base or `__len__`, keeps the slots of `collections.deque`, as in 4.2.2, so
+  its writes cost what they cost there. This is decided when the class is
+  created, so a `__len__` or a write given to a class later is not seen.
 - Raise `IndexError` for an index beyond the index size in a
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the

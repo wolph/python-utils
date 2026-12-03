@@ -201,6 +201,7 @@ Item assignment and deletion, `insert` and `remove` write with the methods of
 `collections.deque` itself as well, and count positions in the items the deque
 stores, so neither a deque base after `SliceableDeque` nor a `__len__` that
 reports another length can make them write another position than the index
-names.
+names. A class that has neither keeps the writes of `collections.deque` itself,
+which is decided when the class is created.
 
 See the {doc}`API reference <../python_utils>` for every method and overload.
