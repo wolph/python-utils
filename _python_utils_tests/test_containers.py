@@ -10411,6 +10411,84 @@ def test_reduction_of_a_base_after_the_class_is_kept(
     assert restored == expected
 
 
+class NonNegativeDict(dict[typing.Any, typing.Any]):
+    """A dict base whose ``__setitem__`` refuses a negative value."""
+
+    def __setitem__(self, key: typing.Any, value: typing.Any) -> None:
+        """Refuse a negative value, store any other."""
+        if value is not None and value < 0:
+            raise ValueError(f'negative value {value!r}')
+        store: typing.Any = vars(dict)['__setitem__']
+        store(self, key, value)
+
+
+class CheckedCastedDict(
+    containers.CastedDict[typing.Any, typing.Any], NonNegativeDict
+):
+    """A CastedDict whose storage refuses a negative value."""
+
+
+def test_casted_dict_setdefault_stores_through_a_base() -> None:
+    """Store the default of ``setdefault`` with the setter of a base."""
+    # `dict.setdefault` stored -2 without the validator, where 4.2.2
+    # called the `__setitem__` of the base (CONT-R14-01, R13-G).
+    checked: CheckedCastedDict = CheckedCastedDict(int, int)
+    with pytest.raises(ValueError, match='negative value -2'):
+        checked.setdefault('1', '-2')
+    assert dict(checked) == {}
+
+    stored: object = checked.setdefault('1', '2')
+    again: object = checked.setdefault('1', '3')
+    empty: object = checked.setdefault('4')
+
+    assert stored == 2
+    assert again == 2
+    assert empty is None
+    assert dict(checked) == {1: 2, 4: None}
+
+
+def test_casted_dict_setdefault_keeps_what_a_cast_stored_in_a_base() -> None:
+    """Keep what a value cast stored under the key, through a base."""
+    checked: CheckedCastedDict
+
+    def storing_cast(value: typing.Any) -> int:
+        # Stored past the casts, as a cast that fills a cache would.
+        store: typing.Any = vars(dict)['__setitem__']
+        store(checked, 1, 7)
+        return int(value)
+
+    checked = CheckedCastedDict(int, storing_cast)
+    result: object = checked.setdefault('1', '2')
+
+    assert result == 7
+    assert dict(checked) == {1: 7}
+
+
+class SetdefaultRefusingDict(dict[typing.Any, typing.Any]):
+    """A dict base whose ``setdefault`` must not be called."""
+
+    def setdefault(self, key: typing.Any, default: typing.Any = None) -> None:
+        """Fail: 4.2.2 stored through ``__setitem__`` instead."""
+        raise AssertionError('setdefault of the base was called')
+
+
+class SetdefaultRefusingCastedDict(
+    containers.CastedDict[typing.Any, typing.Any], SetdefaultRefusingDict
+):
+    """A CastedDict with a dict base that defines ``setdefault``."""
+
+
+def test_casted_dict_setdefault_leaves_out_the_setdefault_of_a_base() -> None:
+    """Store through the storage methods, not a ``setdefault`` of a base."""
+    values: SetdefaultRefusingCastedDict = SetdefaultRefusingCastedDict(
+        int, int
+    )
+    stored: object = values.setdefault('1', '2')
+
+    assert stored == 2
+    assert dict(values) == {1: 2}
+
+
 class Position(enum.IntEnum):
     """Named positions, one of which a deque base maps by identity."""
 
