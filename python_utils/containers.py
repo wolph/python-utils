@@ -3207,6 +3207,11 @@ class UniqueList(list[HT]):
         read once, and decides which item leaves and what is returned,
         see `_through_base`.
 
+        A removal that the list made is kept and its result returned: no
+        `Exception` while the membership follows it reaches the caller,
+        and an interruption that is not an `Exception`, such as
+        `KeyboardInterrupt`, is raised once the membership is settled.
+
         Args:
             index (typing.SupportsIndex, optional): The index to pop.
                 Defaults to the last item.
@@ -3267,6 +3272,11 @@ class UniqueList(list[HT]):
         see `_remove_at`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
 
+        A removal that the list made is kept and its result returned: no
+        `Exception` while the membership follows it reaches the caller,
+        and an interruption that is not an `Exception`, such as
+        `KeyboardInterrupt`, is raised once the membership is settled.
+
         Args:
             value (HT): The value to remove.
 
@@ -3306,6 +3316,11 @@ class UniqueList(list[HT]):
 
         A list base after this class with a `clear` of its own decides
         what leaves, and the membership follows, see `_through_base`.
+
+        A removal that the list made is kept and its result returned: no
+        `Exception` while the membership follows it reaches the caller,
+        and an interruption that is not an `Exception`, such as
+        `KeyboardInterrupt`, is raised once the membership is settled.
         """
         if type(self) is not UniqueList and self._base_defines('clear'):
             self._base_call('clear', removal=True)
@@ -3706,6 +3721,11 @@ class UniqueList(list[HT]):
 
         The items leave the list first and the membership after that, see
         `_released`.
+
+        A removal that the list made is kept and its result returned: no
+        `Exception` while the membership follows it reaches the caller,
+        and an interruption that is not an `Exception`, such as
+        `KeyboardInterrupt`, is raised once the membership is settled.
 
         Args:
             index (typing.SupportsIndex | slice): The index or slice

@@ -293,9 +293,11 @@
   is written and taken out with those stored hashes, so a removal calls
   `__hash__` once per item, as in 4.2.2, and an interruption such as
   `KeyboardInterrupt` from that `__hash__` leaves the list as it was,
-  where 4.2.2 had removed the items. An interruption while the items are
-  taken out is passed on after the membership is built from the items
-  the list keeps. An item assignment is one write: the old item leaves the
+  where 4.2.2 had removed the items. No `Exception` while the membership
+  follows a removal reaches the caller, and an interruption that is not an
+  `Exception`, such as `KeyboardInterrupt`, is raised once the membership
+  is built from the items the list keeps, because swallowing it would be
+  worse than losing the removed value. An item assignment is one write: the old item leaves the
   membership first, by the hash it had before the list is written, the
   list is written next and the new value enters the membership after it.
   When the old item cannot leave nothing is written, and when the new
