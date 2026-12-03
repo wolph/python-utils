@@ -942,11 +942,14 @@
   reached through, so an `info` of `Child` that calls `super().info`
   reaches `Other.info` as in 4.2.2 too, and so does `Child.info` for a
   `Child` that has not been resolved yet (PR85-R20-LOGGER-COPIED-SUPER).
-  A log call of such a mixed class is a little slower for it. A data
-  descriptor, such as a property with a setter, is taken as one, so an
-  assignment and a deletion through an instance of `Both` reach the setter
-  and deleter of the property that the class of the instance finds, as in
-  4.2.2 (PR85-R21-LOGGER-DATA-DESCRIPTOR). A class for which that hook does not run, because a base
+  A log call of such a mixed class is a little slower for it. This holds
+  for a log method that is a function, `classmethod` or `staticmethod`. Any
+  other attribute, such as a property with a setter or a descriptor of its
+  own, is taken as it is, so an assignment, a deletion and a read through
+  an instance of `Both` go through it as in 4.2.2
+  (PR85-R21-LOGGER-DATA-DESCRIPTOR, PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+  `super()` and a subclass that is not resolved yet reach such an
+  attribute of the order of `Both`, not of their own. A class for which that hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping
   what was assigned to it (PR85-R13-LOGGER-INIT-SUBCLASS). A log method that such a class defines itself and
