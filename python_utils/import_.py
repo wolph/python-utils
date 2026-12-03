@@ -535,8 +535,12 @@ def import_global(  # noqa: C901
                 # 4.2.0. Python raises a plain ImportError for some of them,
                 # such as going above the top-level package, which
                 # `except ModuleNotFoundError` misses. The subclass is
-                # caught by both.
-                if not multi_dot or isinstance(error, ModuleNotFoundError):
+                # caught by both. The type of the error decides, as it does
+                # for `except`, not the `__class__` that it reports
+                # (PR4-R9-9).
+                if not multi_dot or issubclass(
+                    type(error), ModuleNotFoundError
+                ):
                     raise
                 raise ModuleNotFoundError(
                     _import_error_text(error), name=name

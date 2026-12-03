@@ -1999,6 +1999,40 @@ def test_import_global_multi_dot_error_without_the_error_class(
     assert calls == ['disarm']
 
 
+class _ClaimsNotFoundError(ImportError):
+    """An ``ImportError`` that claims ``ModuleNotFoundError`` as its class."""
+
+    __class__: typing.Any = ModuleNotFoundError
+
+
+def test_import_global_multi_dot_error_by_its_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Raise ``ModuleNotFoundError`` for a plain ``ImportError`` (PR4-R9-9).
+
+    Whether the error of a multi-dot name is a ``ModuleNotFoundError``
+    already was asked with ``isinstance``, which believes ``__class__``,
+    so this plain ``ImportError`` of an import hook was passed on as it
+    was.
+    """
+
+    def fail(*args: object, **kwargs: object) -> typing.NoReturn:
+        raise _ClaimsNotFoundError('beyond the top')
+
+    monkeypatch.setattr(builtins, '__import__', fail)
+    try:
+        with pytest.raises(ModuleNotFoundError) as caught:
+            import_.import_global(
+                '..spam', locals_={}, globals_={'__package__': 'spam.eggs'}
+            )
+    finally:
+        monkeypatch.undo()
+
+    assert type(caught.value) is ModuleNotFoundError
+    assert caught.value.msg == 'beyond the top'
+    assert type(caught.value.__cause__) is _ClaimsNotFoundError
+
+
 @pytest.mark.parametrize('names', [None, ['spam', 'eggs']])
 def test_import_global_lists_names_by_the_dir_of_a_module(
     monkeypatch: pytest.MonkeyPatch, names: list[str] | None
