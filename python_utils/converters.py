@@ -815,8 +815,11 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     try:
         return issubclass(type(value), class_)
     except TypeError:
+        # The bases are read with the descriptor of ``type``, not through the
+        # metaclass, whose attribute lookup is the caller's code (review
+        # CVF-R10-05).
         base: type[object]
-        for base in type(value).__mro__:
+        for base in _type_mro(type(value)):
             if _is_hashable_subclass(base, class_):
                 return True
 
