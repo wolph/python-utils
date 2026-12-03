@@ -5332,12 +5332,14 @@ def test_unique_list_index_assignment_with_a_late_comparison() -> None:
     assert member_ids(values) == sorted(map(id, (first, third, replacement)))
 
 
-def test_unique_list_index_assignment_rolls_back_a_failed_member() -> None:
-    """Put the list and the membership back when the new member fails."""
+def test_unique_list_index_assignment_adds_the_member_before_writing() -> None:
+    """Build the new membership aside, before the list is written."""
     # The replacement shares the hash of `first`, whose comparison raises
-    # once position 1 holds the replacement, so it cannot become a member.
-    # The replacement is one write: the old item goes back to its position
-    # and to the membership, and the error is raised (CONT-R9-REVIEW-01).
+    # once position 1 holds the replacement. The new membership is built
+    # before the write, while every comparison still returns, so the
+    # assignment succeeds with the membership of the stored items. Round 9
+    # added the member after the write and put the old item back when that
+    # raised (CONT-R9-REVIEW-01), which CONT-R10-01 replaces.
     first: CollidingTrap = CollidingTrap(1)
     second: CollidingTrap = CollidingTrap(1)
     third: CollidingTrap = CollidingTrap(1)
@@ -5347,49 +5349,79 @@ def test_unique_list_index_assignment_rolls_back_a_failed_member() -> None:
     )
     first.trap = lambda: values[1] is replacement
 
-    with pytest.raises(RuntimeError, match='after the write'):
-        values[1] = replacement
+    values[1] = replacement
 
     first.trap = lambda: False
-    assert list(values) == [first, second, third]
-    assert member_ids(values) == sorted(map(id, (first, second, third)))
+    assert list(values) == [first, replacement, third]
+    assert member_ids(values) == sorted(map(id, (first, replacement, third)))
     with pytest.raises(ValueError, match='Duplicate'):
-        values.append(second)
+        values.append(replacement)
 
 
-def test_unique_list_index_assignment_rebuilds_a_failed_put_back() -> None:
-    """Build the membership from the items when the old item cannot return."""
-    # The comparison with `first` raises for the new member and once more
-    # when the old item goes back. The list holds the old item again by
-    # then, so the membership is built from the items (CONT-R9-REVIEW-01).
-    first: CollidingTrap = CollidingTrap(1)
-    second: CollidingTrap = CollidingTrap(1)
-    replacement: CollidingTrap = CollidingTrap(1)
-    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
-        first, second
-    )
-    pending: list[int] = []
+class CountingTrap:
+    """A value with a fixed hash that raises on chosen comparisons.
 
-    def trap() -> bool:
-        """Raise for the new member and for the next comparison after it."""
-        if values[1] is replacement:
-            pending.append(1)
-            return True
+    `faults` holds, by the `id` of the other object, what each comparison
+    with it does in turn: None compares, an exception is raised. A
+    comparison past the end of the list compares.
+    """
 
+    def __init__(self, number: int) -> None:
+        """Store the hash and start without faults."""
+        self.number: int = number
+        self.faults: dict[int, list[BaseException | None]] = {}
+
+    def __hash__(self) -> int:
+        """Return the fixed hash."""
+        return self.number
+
+    def __eq__(self, other: object) -> bool:
+        """Raise the next fault for `other`, else compare by identity."""
+        pending: list[BaseException | None] = self.faults.get(id(other), [])
         if pending:
-            pending.pop()
-            return True
+            fault: BaseException | None = pending.pop(0)
+            if fault is not None:
+                raise fault
 
-        return False
+        return self is other
 
-    first.trap = trap
 
-    with pytest.raises(RuntimeError, match='after the write'):
+def test_unique_list_index_assignment_keeps_the_members_it_had() -> None:
+    """Keep the membership set of before when the new value cannot enter."""
+    # `first`, `second`, `third` and the replacement share a hash. The
+    # lookup of the replacement compares it with `first` once and returns,
+    # and the second comparison, which adds it, raises `added`. Any later
+    # comparison of `first` with `second`, which putting `second` back or
+    # building the membership again would make, raises `restored`, which
+    # used to replace `added` and leave `second` out of the membership.
+    # The new membership is built aside, so nothing is written, the
+    # membership set of before stays with its members, and `added` is the
+    # error raised (CONT-R10-01).
+    first: CountingTrap = CountingTrap(1)
+    second: CountingTrap = CountingTrap(1)
+    third: CountingTrap = CountingTrap(1)
+    replacement: CountingTrap = CountingTrap(1)
+    values: containers.UniqueList[CountingTrap] = containers.UniqueList(
+        first, second, third
+    )
+    members: set[CountingTrap] = vars(values)['_set']
+    before: list[int] = member_ids(values)
+    added: RuntimeError = RuntimeError('added')
+    restored: RuntimeError = RuntimeError('restored')
+    first.faults[id(replacement)] = [None, added]
+    first.faults[id(second)] = [None, restored, restored]
+
+    with pytest.raises(RuntimeError) as raised:
         values[1] = replacement
 
-    first.trap = lambda: False
-    assert list(values) == [first, second]
-    assert member_ids(values) == sorted(map(id, (first, second)))
+    assert raised.value is added
+    assert [id(item) for item in values] == [
+        id(first),
+        id(second),
+        id(third),
+    ]
+    assert vars(values)['_set'] is members
+    assert member_ids(values) == before
 
 
 def test_unique_list_index_assignment_refused_before_the_write() -> None:

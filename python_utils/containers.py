@@ -3865,15 +3865,17 @@ class UniqueList(list[HT]):
         Replaces a single item and keeps the membership in sync.
 
         A replacement is one write: when the membership cannot follow it,
-        the list and the membership of before are put back and the error
-        is raised. The old item leaves the membership first, by the hash
-        it got before anything is written, so a comparison that raises
-        there leaves both as they were. The list is written next and the
-        new value enters the membership after it, and when it cannot, the
-        old item goes back to its position and to the membership. When the
-        old item cannot be hashed or is not found, because its hash
-        changed, the membership is built from the stored items after the
-        write instead, and when that fails both are put back.
+        the list and the membership of before stay and the error is
+        raised. The new membership is built aside, in a copy of the set:
+        the old item leaves it, by the hash it got before anything is
+        written, and the new value enters it. Only then is the list
+        written and the copy installed, so a comparison that raises in
+        either step leaves the list and the membership set of before, with
+        its members, and nothing has to be put back. The copy costs the
+        length of the set and compares nothing. When the old item cannot
+        be hashed or is not found, because its hash changed, the
+        membership is built from the stored items after the write instead,
+        and when that fails the old item goes back to its position.
 
         Args:
             index (typing.SupportsIndex): The index to replace.
@@ -3928,42 +3930,21 @@ class UniqueList(list[HT]):
             return
 
         leaving: set[HT] | None = self._leaving([old_value])
-        members: set[HT] = self._set
         if leaving is not None and value is not old_value:
-            remaining: int = len(members) - 1
-            # Raises before anything is written, or takes it out.
-            members.difference_update(leaving)
-            if len(members) == remaining:
+            # The new membership is built aside, before the list is
+            # written, and installed after it. When the old item cannot
+            # leave it or the new value cannot enter it, nothing is written
+            # and the membership of before stays, with its members.
+            staged: set[HT] = self._set.copy()
+            remaining: int = len(staged) - 1
+            staged.difference_update(leaving)
+            if len(staged) == remaining:
+                staged.add(value)
                 assign(self, index, value)
-                try:
-                    members.add(value)
-                except BaseException:
-                    assign(self, position, old_value)
-                    # By the hash stored in `leaving`, see `_put_member`.
-                    self._put_member(members, leaving)
-                    raise
-
+                self._set = staged
                 return
 
         self._replace_and_rebuild(index, position, old_value, value)
-
-    def _put_member(self, members: set[HT], leaving: set[HT]) -> None:
-        """
-        Puts an item that left the membership back, by its stored hash.
-
-        The probe meets the items it met when the item left, which compared
-        unequal then. When one of them raises now, the membership is built
-        from the stored items, which hold the item again, see `_rebuild`.
-
-        Args:
-            members (set[HT]): The membership set.
-            leaving (set[HT]): The item that left, hashed.
-        """
-        try:
-            members.update(leaving)
-        except BaseException:
-            self._rebuild()
-            raise
 
     def _replace_and_rebuild(
         self, index: typing.SupportsIndex, position: int, old: HT, value: HT
