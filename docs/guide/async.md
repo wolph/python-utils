@@ -74,7 +74,8 @@ item is still on its way, `abatcher` cancels that request and waits at most
 five seconds for the source to take the cancellation. It is closed by
 `aclose()`, by a cancellation while it iterates, or by its finalisation once
 nothing refers to it. A `break` alone does not close a batcher that is still
-referenced: it stays suspended with its request running. Use
+referenced: it stays suspended, and a request that is still on its way keeps
+running. Use
 `contextlib.aclosing` when the cleanup has to happen at the end of the loop:
 
 ```python
@@ -82,7 +83,7 @@ import contextlib
 
 async with contextlib.aclosing(generators.abatcher(source(), interval=0.1)) as batches:
     async for batch in batches:
-        break             # closed, and its request cancelled, as the block ends
+        break             # closed as the block ends, a pending request cancelled
 ```
 
 A `batch_size` has to equal an integer of at least 1, so `2`, `2.0` and
