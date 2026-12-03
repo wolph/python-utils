@@ -8,11 +8,13 @@ hooks below record every call and the tests check that none was made.
 import datetime
 import decimal
 import fractions
+import gc
 import importlib
 import importlib.util
 import sys
 import types
 import typing
+import weakref
 
 import pytest
 
@@ -1088,11 +1090,11 @@ def test_fraction_classes_are_checked_once() -> None:
     costs more than the rest of the test. A class can only get exact
     ``str`` keys after it was made, so the verdict is kept for the class.
     """
-    recognised: dict[int, type] = vars(_messages)['_FRACTION_CLASSES']
+    recognised: dict[int, typing.Any] = vars(_messages)['_FRACTION_CLASSES']
     assert _messages.fraction_class_of(fractions.Fraction.__mro__) is (
         fractions.Fraction
     )
-    assert recognised[id(fractions.Fraction)] is fractions.Fraction
+    assert recognised[id(fractions.Fraction)]() is fractions.Fraction
     count: int = len(recognised)
     plain: type = type('Fraction', (), {'__module__': 'fractions'})
     assert _messages.fraction_class_of(plain.__mro__) is None
@@ -1101,6 +1103,55 @@ def test_fraction_classes_are_checked_once() -> None:
         fractions.Fraction
     )
     assert len(recognised) == count
+
+
+def _fraction_like() -> type:
+    """Return a new class that ``fraction_class_of`` recognises."""
+    return type(
+        'Fraction',
+        (),
+        {
+            '__module__': 'fractions',
+            '__slots__': ('_numerator', '_denominator'),
+        },
+    )
+
+
+def test_fraction_classes_are_not_kept_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let a recognised Fraction class go (CVF-R20-05).
+
+    The cache of recognised classes held every class strongly and never
+    let one go, one per load of ``fractions`` and any class made with the
+    same name, module and slots. It holds weak references now, an entry
+    goes with its class, and the cache is emptied at its limit.
+    """
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(_messages, '_FRACTION_CLASSES', recognised)
+    monkeypatch.setattr(_messages, '_FRACTION_CLASSES_LIMIT', 2)
+    first: type = _fraction_like()
+    found: type | None = _messages.fraction_class_of((first, object))
+    assert found is first
+    reference: weakref.ref[type] = weakref.ref(first)
+    key: int = id(first)
+    del first, found
+    gc.collect()
+    assert reference() is None
+    assert key not in recognised
+
+    second: type = _fraction_like()
+    third: type = _fraction_like()
+    fourth: type = _fraction_like()
+    for cls in (second, third, fourth):
+        found = _messages.fraction_class_of((cls, object))
+        assert found is cls
+    # The fourth class emptied the full cache, which holds it alone.
+    assert list(recognised) == [id(fourth)]
+    # A class that was emptied out leaves the entry of another class.
+    del second, cls
+    gc.collect()
+    assert list(recognised) == [id(fourth)]
 
 
 @pytest.mark.parametrize(
