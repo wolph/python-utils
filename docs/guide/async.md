@@ -21,6 +21,10 @@ async def main():
 asyncio.run(main())
 ```
 
+An argument of a built-in number type, a subclass included, is read once, as
+the plain value it stores, and the checks and the comparisons with `stop` use
+that value.
+
 ## `abatcher` — batch by size *or* time
 
 `abatcher` wraps an async generator and yields lists of items. Give it a
@@ -61,7 +65,9 @@ that there is no size limit. A negative or nan `interval` raises
 `ValueError` as well, and calling `abatcher` without a size and without an
 interval does too. An `interval` of `None`, `0` or `timedelta(0)` means
 no interval. Any other type than a `timedelta`, an int or a float raises
-`TypeError`, also an empty one such as `''` or `Decimal(0)`.
+`TypeError`, also an empty one such as `''` or `Decimal(0)`. The size is read
+once, as the number it stores, and that number is what the checks and the
+batches use.
 
 There's a synchronous counterpart too:
 
@@ -96,7 +102,9 @@ Both generators check their arguments when the first item is requested. A
 or `maximum_interval` and an `interval_multiplier` that is negative, nan or
 infinite raise `ValueError`. The multiplier is converted to a float, so a
 finite one that no float can hold, such as `Fraction(10**400)`, counts as
-infinite. A sleep of more than `2**31 - 1` seconds, which
+infinite. A multiplier that is not a real number, a complex one included,
+raises `TypeError`. It is read once, as the value it stores, and every check
+uses that value. A sleep of more than `2**31 - 1` seconds, which
 a growing interval can reach, becomes a sleep until the `timeout`. Without a
 finite `timeout` it raises `ValueError` when it is due. The sleep function is
 never asked for more than `2**22` seconds, about 48 days, in one request: a
