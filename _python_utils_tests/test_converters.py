@@ -3821,3 +3821,38 @@ def test_scale_1024_rejects_text_with_number_methods(
     ):
         _scale_1024(2048, value)
     assert _PROTOCOL_HOOKS == []
+
+
+def _posing_as(kind: type) -> object:
+    """Return an object whose ``__class__`` property answers ``kind``.
+
+    The class is built at run time, because a ``__class__`` property in a
+    class statement is refused by the type checkers.
+    """
+
+    def posed(self: object) -> type:
+        return kind
+
+    def text(self: object) -> str:
+        return 'spam'
+
+    namespace: dict[str, object] = {
+        '__class__': property(posed),
+        '__str__': text,
+    }
+    return type('Posing', (), namespace)()
+
+
+@pytest.mark.parametrize(
+    'kind', [memoryview, bytearray], ids=['memoryview', 'bytearray']
+)
+def test_text_of_an_object_posing_as_bytes(kind: type) -> None:
+    """Tell bytes-like input by its type, not its ``__class__`` (CVF-R11-06).
+
+    The bytes-like branch of C13 tested ``isinstance``, which asks the
+    ``__class__`` property, and then called ``bytes()`` of an object that
+    holds no bytes. 4.2.2 wrote such an object with ``str()``.
+    """
+    value: typing.Any = _posing_as(kind)
+    assert converters.to_unicode(value) == 'spam'
+    assert converters.to_str(value) == b'spam'

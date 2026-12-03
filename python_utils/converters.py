@@ -456,8 +456,11 @@ def to_unicode(
         return str(value)
     elif isinstance(input_, bytes):
         input_ = input_.decode(encoding, errors)
-    elif isinstance(input_, (bytearray, memoryview)):
-        input_ = bytes(input_).decode(encoding, errors)
+    elif issubclass(type(value), (bytearray, memoryview)):
+        # The bytes-like types of C13 are told by the type itself, so an
+        # object whose ``__class__`` claims one is written with ``str()``,
+        # as in 4.2.2 (review CVF-R11-06).
+        input_ = bytes(value).decode(encoding, errors)
     else:
         input_ = str(input_)
     return input_
@@ -500,8 +503,9 @@ def to_str(
         return input_.encode(encoding, errors)
     elif type(value) is int or type(value) is float:
         return str(value).encode(encoding, errors)
-    elif isinstance(input_, (bytearray, memoryview)):
-        return bytes(input_)
+    elif issubclass(type(value), (bytearray, memoryview)):
+        # Told by the type itself, as in ``to_unicode`` (review CVF-R11-06).
+        return bytes(value)
 
     if not isinstance(input_, bytes):
         if not hasattr(input_, 'encode'):
