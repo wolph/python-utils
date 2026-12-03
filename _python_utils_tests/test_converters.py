@@ -1063,18 +1063,23 @@ def test_remap_looks_fractions_up_only_for_a_rational(
         types.SimpleNamespace(modules=table, float_info=sys.float_info),
     )
 
-    assert converters.remap(0.5, 0.0, 1.0, 0.0, 100.0) == 50.0
-    assert converters.remap(
+    plain: float = converters.remap(0.5, 0.0, 1.0, 0.0, 100.0)
+    exact: decimal.Decimal = converters.remap(
         decimal.Decimal('0.5'), 0.0, 1.0, 0.0, decimal.Decimal(100)
-    ) == decimal.Decimal('50.0')
+    )
+    assert plain == 50.0
+    assert exact == decimal.Decimal('50.0')
     assert table.lookups == []
 
-    assert _remap(Fraction(1, 2), 0.0, 1.0, 0.0, 100.0) == 50.0
+    # The first Fraction fills the cache that the calls below rely on.
+    first: float = _remap(Fraction(1, 2), 0.0, 1.0, 0.0, 100.0)
+    assert first == 50.0
     assert table.lookups == []
 
-    assert _remap(Fraction(1, 4), 0, 1, 0, 100) == 25.0
-    assert converters.remap(5, 0, 10, 0, 100) == 50
-    assert converters.remap(0.5, 0, 1, 0, 100) == 50.0
+    cached: float = _remap(Fraction(1, 4), 0, 1, 0, 100)
+    whole: float = converters.remap(5, 0, 10, 0, 100)
+    half: float = converters.remap(0.5, 0, 1, 0, 100)
+    assert (cached, whole, half) == (25.0, 50, 50.0)
     assert table.lookups == []
 
 
@@ -1099,8 +1104,9 @@ def test_remap_with_a_stale_fraction_type() -> None:
     )
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(converters, '_fraction_parts', [stale])
-        assert _remap(Fraction(1, 2), 0, 1, 0, 100) == 50.0
-        assert _remap(0, Fraction(-1), 1, 0, 100) == 50.0
+        value: float = _remap(Fraction(1, 2), 0, 1, 0, 100)
+        bound: float = _remap(0, Fraction(-1), 1, 0, 100)
+        assert (value, bound) == (50.0, 50.0)
         parts: list[typing.Any] = vars(converters)['_fraction_parts']
         assert parts[0][0] is Fraction
 
