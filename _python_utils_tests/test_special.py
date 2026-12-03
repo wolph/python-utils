@@ -1075,6 +1075,24 @@ def test_describe_pure_decimal_over_the_digit_budget(
         )
 
 
+def test_describe_pure_decimal_without_the_setting(
+    pure_decimal: types.Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write a pure ``Decimal`` where the int string limit does not exist.
+
+    CPython 3.10.6 and older have no ``sys.get_int_max_str_digits``, and so
+    no limit: the value is written from its fields, all its digits included,
+    instead of being shown by its type (TIME-G11-06).
+    """
+    digits: str = '9' * TOO_MANY_DIGITS
+    long_value: types.Any = pure_decimal.Decimal('1')
+    object.__setattr__(long_value, '_int', digits)
+    int_digits.without_the_setting(monkeypatch)
+
+    assert _special.describe(pure_decimal.Decimal('1.5')) == "Decimal('1.5')"
+    assert _special.describe(long_value) == f"Decimal('{digits}')"
+
+
 def test_describe_pure_decimal_subclass_from_its_fields(
     pure_decimal: types.Any,
 ) -> None:

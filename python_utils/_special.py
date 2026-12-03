@@ -220,14 +220,23 @@ def _pure_decimal_text(value: typing.Any) -> str | None:
         payload: str = '' if fields[2] == 'F' else digits
         return f"Decimal('{sign}{_SPECIAL_DECIMALS[fields[2]]}{payload}')"
     exponent: int = fields[2]
-    limit: int = sys.get_int_max_str_digits()
     # The exponent is compared, not written: an int past the int string
     # limit cannot be written as text.
-    if (limit and str.__len__(digits) > limit) or not (
+    if not _within_int_digits(digits) or not (
         -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND
     ):
         return None
     return f"Decimal('{sign}{_decimal_digits_text(digits, exponent)}')"
+
+
+def _within_int_digits(digits: str) -> bool:
+    """Tell whether text of digits is within the int string limit, if any.
+
+    CPython 3.10.6 and older have no ``sys.get_int_max_str_digits`` and no
+    limit, as a limit of zero means (TIME-G11-06).
+    """
+    limit: typing.Any = getattr(sys, 'get_int_max_str_digits', None)
+    return limit is None or not limit() or str.__len__(digits) <= limit()
 
 
 def _decimal_digits_text(digits: str, exponent: int) -> str:
