@@ -33,7 +33,7 @@ def test_exception_logs_traceback(caplog: pytest.LogCaptureFixture) -> None:
             spam.exception('bacon')
 
     record: logging.LogRecord = records_of(caplog, name)[-1]
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert record.exc_info[0] is ValueError
 
 
