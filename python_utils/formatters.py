@@ -250,8 +250,11 @@ def _collision(
     comparing ``name`` with its own code, which could raise in place of
     this error (review CVF-R10-02): it holds the value object
     ``existing``. When more entries hold that object, the one whose key is
-    ``name`` itself, or the same plain ``str`` text, is taken. A key that
-    cannot be told that way is not named, and the generic message is used.
+    the same plain ``str`` text as ``name`` is taken, but only when every
+    key of those entries and ``name`` are plain ``str``: a key of another
+    type can equal ``name`` by its own code, and the lookup may have
+    matched that key instead (review CVF-R13-03). A key that cannot be
+    told that way is not named, and the generic message is used.
     """
     candidates: list[int] = [
         index
@@ -260,9 +263,12 @@ def _collision(
     ]
     if len(candidates) > 1:
         keys: list[object] = list(output)
-        candidates = [
-            index for index in candidates if _same_text(keys[index], name)
-        ]
+        candidates = (
+            [index for index in candidates if _same_text(keys[index], name)]
+            if type(name) is str
+            and all(type(keys[index]) is str for index in candidates)
+            else []
+        )
 
     if len(candidates) == 1:
         return ValueError(
@@ -284,7 +290,7 @@ def _same_text(first: object, second: object) -> bool:
     text than it holds, so equal text does not tell that the dict took it
     for the same key (review CVF-R12-04).
     """
-    return first is second or (
+    return (
         type(first) is str
         and type(second) is str
         and str.__eq__(first, second)
