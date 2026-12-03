@@ -12262,6 +12262,43 @@ def test_unique_list_caught_failure_leaves_a_later_error_alone() -> None:
     assert_membership_follows(values)
 
 
+def test_unique_list_second_caught_failure_keeps_the_first_put_back() -> None:
+    """Put a write back for the first caught error when it is raised."""
+    # The base stores 4, catches the errors of two extends that are put
+    # back, and then raises the first of them. Only the error of the last
+    # write that was put back was kept, so the first one was taken for an
+    # error of the base and the 4 stayed (CONT-R21-ROLLBACK-OVERWRITE).
+    # Every error of a write that was put back is kept now, so the append
+    # is put back whole.
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+            return
+
+        LIST_BASE.append(self, value)
+        if value == 4:
+            first: pytest.ExceptionInfo[ValueError]
+            with pytest.raises(ValueError) as first:
+                self.extend([7])
+            with pytest.raises(ValueError):
+                self.extend([7])
+            raise first.value
+
+    base: type[list[typing.Any]] = type(
+        'FirstErrorBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'FirstErrorList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.append(4)
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2]
+    assert_membership_follows(values)
+
+
 class ReducingListBase(list[typing.Any]):
     """A list base that describes itself with a two-part reduction."""
 
