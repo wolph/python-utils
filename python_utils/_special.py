@@ -62,7 +62,7 @@ def is_a(
     return issubclass(type(value), cls)
 
 
-def _copy(text: str) -> str:
+def copy_text(text: str) -> str:
     """Return a plain copy of a ``str``, of a subclass too, by ``str`` itself.
 
     A class name can be a ``str`` subclass. Formatting it runs its
@@ -83,7 +83,7 @@ def type_label(value: typing.Any) -> str:
     '<object object>'
     """
     try:
-        return f'<{_copy(_read_qualname(type(value)))} object>'
+        return f'<{copy_text(_read_qualname(type(value)))} object>'
     except Exception:
         return '<object>'
 
@@ -278,7 +278,7 @@ _read_name: typing.Any = type.__dict__['__name__'].__get__
 
 def _type_name(value: object) -> str:
     """Return the name of the type of a value, read past a metaclass."""
-    return _copy(_read_name(type(value)))
+    return copy_text(_read_name(type(value)))
 
 
 #: The built-in scalar types and the method that writes each, ``bool``
@@ -392,8 +392,8 @@ def _class_name(value: object) -> str:
     datetime: typing.Any = sys.modules['datetime']
     cls: type = type(value)
     if is_one_of(value, _date_classes(datetime)):
-        return f'datetime.{_copy(_read_qualname(cls))}'
-    return _copy(_read_qualname(cls))
+        return f'datetime.{copy_text(_read_qualname(cls))}'
+    return copy_text(_read_qualname(cls))
 
 
 #: The fields of a date and of a time, in the order ``repr`` writes them.

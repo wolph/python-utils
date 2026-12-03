@@ -4740,6 +4740,35 @@ class _FloatText(str):
         return 2.0
 
 
+#: The calls of ``__len__`` of ``_MeasuredText`` so far.
+_MEASURED: types.List[str] = []
+
+
+class _MeasuredText(str):
+    """Text whose ``__len__`` records the call and raises."""
+
+    def __len__(self) -> int:
+        """Record the call and refuse to measure."""
+        _MEASURED.append('len')
+        raise RuntimeError('len called')
+
+
+def test_format_time_copies_text_without_its_length() -> None:
+    """Copy the text of a ``str`` subclass by slicing (TIME-R20-03).
+
+    ``str.__str__`` of PyPy asks a subclass for its ``__len__``, which can
+    raise in place of the ``ValueError`` of text that is no number. The
+    copy runs no method of the subclass on any interpreter.
+    """
+    _MEASURED.clear()
+    with pytest.raises(ValueError, match='could not convert string'):
+        python_utils.format_time(_MeasuredText('invalid'))
+    seconds: str = python_utils.format_time(_MeasuredText('1.5'))
+
+    assert seconds == '0:00:01'
+    assert _MEASURED == []
+
+
 def test_format_time_reads_text_of_a_str_subclass_as_plain_text() -> None:
     """Parse the text of a ``str`` subclass, not the subclass (TIME-R10-05).
 
