@@ -1627,9 +1627,12 @@ def _remap_decimal_nonfinite_value(
 _EXACT_PER_DIGIT: int = 4
 _EXACT_SLACK: int = 100
 
-#: Every signal of ``decimal``: the exact recovery traps them all, so that
-#: any rounding, or a number beyond the widest exponent range, ends it.
-_ALL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
+#: The signals that end the exact recovery: any rounding, or a number
+#: beyond the widest exponent range. ``Subnormal`` is not one of them: a
+#: term below the smallest normal exponent that is still exact needs no
+#: rounding, and losing a digit there raises ``Rounded`` and ``Inexact``
+#: as well (review CVF-R11-01).
+_EXACT_TRAPS: tuple[type[decimal.DecimalException], ...] = (
     decimal.Clamped,
     decimal.DivisionByZero,
     decimal.FloatOperation,
@@ -1637,7 +1640,6 @@ _ALL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
     decimal.InvalidOperation,
     decimal.Overflow,
     decimal.Rounded,
-    decimal.Subnormal,
     decimal.Underflow,
 )
 
@@ -1771,7 +1773,7 @@ def _remap_decimal_exact(
         rounding=caller.rounding,
         Emax=decimal.MAX_EMAX,
         Emin=decimal.MIN_EMIN,
-        traps=list(_ALL_SIGNALS),
+        traps=list(_EXACT_TRAPS),
     )
     terms: _ExactTerms | None = _exact_terms(exact, numbers_)
     if terms is None:
