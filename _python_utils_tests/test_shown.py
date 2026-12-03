@@ -607,3 +607,177 @@ def test_int_beyond_the_default_digit_limit() -> None:
         assert shown(10**640 - 1) == '9' * 180 + '...'
     finally:
         sys.set_int_max_str_digits(limit)
+
+
+#: The length of the names and texts that no label may write in full.
+HUGE: int = 10_000_000
+
+
+def _recorded_takes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the length of every text that the labeller counts.
+
+    Returns:
+        One length per text handed to ``_Labeller.take``.
+    """
+    labeller: typing.Any = vars(_shown)['_Labeller']
+    take: typing.Any = labeller.take
+    lengths: list[int] = []
+
+    def recording(self: object, text: str) -> str:
+        lengths.append(len(text))
+        result: str = take(self, text)
+        return result
+
+    monkeypatch.setattr(labeller, 'take', recording)
+    return lengths
+
+
+def named(base: type, name: str, **namespace: object) -> type:
+    """Return a subclass of ``base`` named ``name``, qualified name too."""
+    return type(name, (base,), dict(namespace))
+
+
+def long_zone() -> datetime.timezone:
+    """Return a timezone with a name of ``HUGE`` characters."""
+    return datetime.timezone(datetime.timedelta(hours=1), 'z' * HUGE)
+
+
+def long_class() -> type:
+    """Return a class whose module and qualified name are ``HUGE`` long."""
+    kind: type = named(object, 'K' * HUGE)
+    kind.__module__ = 'm' * HUGE
+    return kind
+
+
+#: Values whose label held a fragment of ``HUGE`` characters, each built
+#: from a fresh name, with the start of the label that is expected.
+LONG_FRAGMENTS: dict[str, tuple[typing.Callable[[], object], str]] = {
+    'datetime': (
+        lambda: datetime.datetime(2000, 1, 2, tzinfo=long_zone()),
+        'datetime.datetime(2000, 1, 2, 0, 0, tzinfo=datetime.timezone(',
+    ),
+    'time': (
+        lambda: datetime.time(3, 4, tzinfo=long_zone()),
+        'datetime.time(3, 4, tzinfo=datetime.timezone(',
+    ),
+    'tzinfo class': (
+        lambda: datetime.time(
+            3, 4, tzinfo=named(datetime.tzinfo, 'T' * HUGE)()
+        ),
+        'datetime.time(3, 4, tzinfo=<TTT',
+    ),
+    'datetime subclass': (
+        lambda: named(datetime.date, 'D' * HUGE)(2000, 1, 2),
+        '',
+    ),
+    'class': (long_class, "<class 'mmm"),
+    'class name': (lambda: named(object, 'K' * HUGE), "<class '"),
+    'object': (lambda: named(object, 'O' * HUGE)(), '<OOO'),
+    'bytearray subclass': (
+        lambda: named(bytearray, 'B' * HUGE)(b'spam'),
+        'BBB',
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    'kind', list(LONG_FRAGMENTS), ids=list(LONG_FRAGMENTS)
+)
+def test_long_fragments_are_cut_before_they_are_written(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Write no more of a name than the label shows (PR4-R9-ERROR-05).
+
+    The budget of PR85-R9-LABEL-BUDGET reached the values of a dict and
+    the plain texts only. A timezone named ``'z' * 10_000_000`` in a list,
+    the name of a class, of its module, of a ``tzinfo`` class or of a
+    ``datetime`` or ``bytearray`` subclass was written in full, and the
+    label cut it after. Each now gets the characters that are left of the
+    label, and the label starts as before.
+    """
+    make, start = LONG_FRAGMENTS[kind]
+    value: object = make()
+    lengths: list[int] = _recorded_takes(monkeypatch)
+    label: str = shown([value])
+    assert label.startswith('[' + start)
+    assert label.endswith('...]')
+    assert len(label) == 184
+    assert max(lengths) < 1000
+
+
+def test_type_name_of_a_long_class() -> None:
+    """Cut the name of a class that ``type_name`` writes (PR4-R9-ERROR-05).
+
+    ``import_.py`` and ``loguru.py`` put it into a message of their own.
+    """
+    instance: object = named(object, 'N' * HUGE)()
+    assert _shown.type_name(instance) == 'N' * 200 + '...'
+    assert _shown.type_label(instance) == '<' + 'N' * 200 + '... object>'
+    assert _shown.type_name(5) == 'int'
+
+
+def test_decimal_with_more_digits_than_a_label() -> None:
+    """Show a Decimal that a label cannot hold by its type (PR4-R9-ERROR-05).
+
+    Its text was written in full and then cut, a million characters for
+    the 180 that the label shows. A Decimal is not written in part, so
+    one whose digits may run past the label is shown by its type, read
+    from its size without writing it. Shorter ones keep their text. The
+    module written in Python, as on PyPy, converts the digits of a text
+    through an int, under the digit limit of ``int``, so the million
+    digits come from a tuple there.
+    """
+    digits: tuple[int, ...] = (1,) * 1_000_000
+    huge: decimal.Decimal = decimal.Decimal((0, digits, 0))
+    assert shown(huge) == '<Decimal object>'
+    assert shown(decimal.Decimal('1' * 1000)) == '<Decimal object>'
+    short: decimal.Decimal = decimal.Decimal('1' * 150)
+    assert shown(short) == f"Decimal('{'1' * 150}')"
+    assert shown(decimal.Decimal('1E+999999')) == "Decimal('1E+999999')"
+
+
+def _raising_bool(calls: Calls) -> typing.Callable[[object], bool]:
+    """Return a ``__bool__`` that records and raises once armed."""
+
+    def run(self: object) -> bool:
+        if calls.armed:
+            calls.names.append('__bool__')
+            raise RuntimeError('hook __bool__ was called')
+        return int.__ne__(typing.cast(int, self), 0)
+
+    return run
+
+
+def test_fold_and_fields_are_not_truth_tested(calls: Calls) -> None:
+    """Read the fold of a datetime without its hooks (PR4-R9-ERROR-05).
+
+    The datetime module written in Python, as on PyPy, stores an int
+    subclass as the fold unchanged, and its ``__bool__`` was called to
+    decide whether ``fold=1`` is shown.
+    """
+    flag: type = hostile(int, calls, 'Flag', __bool__=_raising_bool(calls))
+    stamp: datetime.datetime = datetime.datetime(
+        2000, 1, 2, 3, 4, fold=flag(1)
+    )
+    moment: datetime.time = datetime.time(3, 4, fold=flag(1))
+    calls.armed = True
+    assert shown(stamp) == 'datetime.datetime(2000, 1, 2, 3, 4, fold=1)'
+    assert shown(moment) == 'datetime.time(3, 4, fold=1)'
+    assert calls.names == []
+
+
+def test_datetime_number_that_is_no_int() -> None:
+    """Refuse a field that is no int, as PyPy stores a fold of ``1.0``.
+
+    The module written in Python checks the fold with ``in (0, 1)``, which
+    ``1.0`` passes, and the label falls back to the type then.
+    """
+
+    class Fields:
+        """A stand-in for a ``datetime`` class with one field."""
+
+        fold: property = property(lambda self: 1.0)
+
+    number: typing.Any = vars(_shown)['_datetime_number']
+    with pytest.raises(TypeError, match='the fold of a datetime value'):
+        number(Fields, Fields(), 'fold')
