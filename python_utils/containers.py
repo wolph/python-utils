@@ -1642,6 +1642,9 @@ _CLASS_NAMESPACE: types.GetSetDescriptorType = vars(type)['__dict__']
 #: The descriptor that gives the method resolution order of a class, for
 #: the same reason.
 _CLASS_MRO: types.GetSetDescriptorType = vars(type)['__mro__']
+#: The classes whose methods are the built-in path of a package class, see
+#: `_base_methods`.
+_BUILTIN_OWNERS: tuple[type, ...] = (list, dict, collections.deque, object)
 #: The attribute lookup of `type` itself, which a metaclass cannot replace.
 _CLASS_ATTRIBUTE: typing.Any = vars(type)['__getattribute__']
 #: The methods of `list` itself, for the writes and reads of the storage of
@@ -1738,6 +1741,33 @@ def _defining_class(klass: type, name: str, after: type | None = None) -> type:
         base for base in chain[start:] if name in namespace(base, type)
     )
     return owner
+
+
+def _base_methods(
+    klass: type, package: type, names: collections.abc.Iterable[str]
+) -> frozenset[str]:
+    """
+    Returns which of the methods a base after a package class defines.
+
+    Such a base, a mixin between the package class and the builtin it is
+    built on, gets the calls of those methods with the arguments of the
+    caller, as it did in 4.2.2. A method that only the builtin or `object`
+    defines is not one of them.
+
+    Args:
+        klass (type): The class that is created.
+        package (type): The class of this module that `super()` starts
+            after.
+        names (Iterable[str]): The names of the methods to look up.
+
+    Returns:
+        frozenset[str]: The names that a class after `package` provides.
+    """
+    return frozenset(
+        name
+        for name in names
+        if _defining_class(klass, name, package) not in _BUILTIN_OWNERS
+    )
 
 
 def _dictionary_member(klass: type) -> object:
@@ -1906,6 +1936,13 @@ def _take_stored(
         base.__setitem__(target, key, value)
 
 
+#: The methods of a `CastedDictBase` that a dict base after it can take
+#: over, see `CastedDictBase.__init_subclass__`.
+_COOPERATIVE_DICT_METHODS: frozenset[str] = frozenset(
+    ('__reduce__', '__reduce_ex__')
+)
+
+
 class CastedDictBase(dict[KT, VT], abc.ABC):
     """
     Abstract base class for dictionaries that cast keys and values.
@@ -1946,6 +1983,25 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
     # created without calling `__init__` can already store items.
     _key_cast: KT_cast[KT] = None
     _value_cast: VT_cast[VT] = None
+    #: The methods that a dict base after this class provides, see
+    #: `__init_subclass__`.
+    _cooperative: typing.ClassVar[frozenset[str]] = frozenset()
+
+    def __init_subclass__(cls, **kwargs: typing.Any) -> None:
+        """
+        Records which methods a dict base after this class provides.
+
+        Such a base, a mixin between `CastedDictBase` and `dict`, gets the
+        calls of those methods through `super()`, see `_base_methods`. It
+        is decided once per class, as for `UniqueList`.
+
+        Args:
+            **kwargs (typing.Any): Passed on to the next class.
+        """
+        super().__init_subclass__(**kwargs)
+        cls._cooperative = _base_methods(
+            cls, CastedDictBase, _COOPERATIVE_DICT_METHODS
+        )
 
     def __init__(
         self,
@@ -2362,7 +2418,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         to avoid both.
 
         The default description is returned unchanged where it already
-        works or where other code relies on its form, see the comment below.
+        works or where other code relies on its form, see the comment below,
+        and so is the description of a dict base after this class with a
+        `__reduce__` or `__reduce_ex__` of its own.
 
         Args:
             protocol (typing.SupportsIndex): The pickle protocol.
@@ -2372,6 +2430,12 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
                 the state for protocol 2 and up.
         """
         reduced: typing.Any = super().__reduce_ex__(protocol)
+        cooperative: frozenset[str] = type(self)._cooperative
+        if '__reduce_ex__' in cooperative or '__reduce__' in cooperative:
+            # A reducer of a dict base after this class describes the
+            # dictionary itself, and its description is returned as it is.
+            return reduced
+
         if (
             operator.index(protocol) < 2
             or len(self) == 0
@@ -2894,6 +2958,8 @@ _COOPERATIVE_WRITES: frozenset[str] = frozenset(
         'clear',
         'sort',
         'reverse',
+        '__reduce__',
+        '__reduce_ex__',
     )
 )
 
@@ -3196,7 +3262,9 @@ class UniqueList(list[HT]):
         includes a class that replaces `__reduce__`, `__reduce_ex__` or
         `__setstate__`, which expects that description: its copy starts
         with what its `__new__` stores and the items of the original follow
-        it, in the order of 4.2.2.
+        it, in the order of 4.2.2. A list base after this class with a
+        `__reduce__` or `__reduce_ex__` of its own describes the list, and
+        its description is returned as it is.
 
         Args:
             protocol (typing.SupportsIndex): The pickle protocol.
@@ -3207,7 +3275,16 @@ class UniqueList(list[HT]):
                 allocated, for protocol 2 and up.
         """
         reduced: typing.Any = super().__reduce_ex__(protocol)
-        klass: typing.Any = type(self)
+        kind: type[UniqueList[HT]] = type(self)
+        if kind is not UniqueList and (
+            '__reduce_ex__' in kind._cooperative
+            or '__reduce__' in kind._cooperative
+        ):
+            # A reducer of a list base after this class describes the list
+            # as it did in 4.2.2.
+            return reduced
+
+        klass: typing.Any = kind
         if (
             operator.index(protocol) < 2
             or (
@@ -3428,11 +3505,7 @@ class UniqueList(list[HT]):
             **kwargs (typing.Any): Passed on to the next class.
         """
         super().__init_subclass__(**kwargs)
-        cls._cooperative = frozenset(
-            name
-            for name in _COOPERATIVE_WRITES
-            if _defining_class(cls, name, UniqueList) is not list
-        )
+        cls._cooperative = _base_methods(cls, UniqueList, _COOPERATIVE_WRITES)
 
     def _base_defines(self, name: str) -> bool:
         """

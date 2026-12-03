@@ -10297,6 +10297,79 @@ def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
     assert_membership_follows(values)
 
 
+class ReducingListBase(list[typing.Any]):
+    """A list base that describes itself with a two-part reduction."""
+
+    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Allocate through the next class."""
+        return super().__new__(cls)
+
+    def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
+        """Describe the list by its class and its items."""
+        return type(self), tuple(LIST_BASE.__iter__(self))
+
+
+class ReducingUniqueList(containers.UniqueList[typing.Any], ReducingListBase):
+    """A UniqueList with a reducing list base after it."""
+
+
+class OldReducingListBase(list[typing.Any]):
+    """A list base with a ``__reduce__``, reached through ``object``."""
+
+    def __reduce__(self) -> typing.Any:
+        """Describe the list by its class and its items."""
+        return type(self), tuple(LIST_BASE.__iter__(self))
+
+
+class OldReducingUniqueList(
+    containers.UniqueList[typing.Any], OldReducingListBase
+):
+    """A UniqueList with a list base that defines ``__reduce__``."""
+
+
+class ReducingDictBase(dict[typing.Any, typing.Any]):
+    """A dict base that describes itself with a two-part reduction."""
+
+    def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
+        """Describe the dict by its class, no casts and its items."""
+        return type(self), (None, None, dict(self))
+
+
+class ReducingCastedDict(
+    containers.CastedDict[typing.Any, typing.Any], ReducingDictBase
+):
+    """A CastedDict with a reducing dict base after it."""
+
+
+@pytest.mark.parametrize(
+    ('make', 'expected'),
+    [
+        (lambda: ReducingUniqueList(1, 2), [1, 2]),
+        (lambda: OldReducingUniqueList(1, 2), [1, 2]),
+        (lambda: ReducingCastedDict(int, int, {'1': '2'}), {1: 2}),
+    ],
+    ids=['list-reduce-ex', 'list-reduce', 'dict-reduce-ex'],
+)
+@pytest.mark.parametrize('how', ['copy', 'pickle'])
+def test_reduction_of_a_base_after_the_class_is_kept(
+    make: collections.abc.Callable[[], object], expected: object, how: str
+) -> None:
+    """Return the reduction of a base after the package class as it is."""
+    # The guard looked at the reducer of the class itself, so a base after
+    # `UniqueList` with a two-part reduction got the rewrite, which read a
+    # state that was not there and raised `IndexError`. 4.2.2 used the
+    # reduction of the base for a list (CONT-R14-02, R13-G).
+    original: object = make()
+    restored: object = (
+        copy.copy(original)
+        if how == 'copy'
+        else pickle.loads(pickle.dumps(original, protocol=4))
+    )
+
+    assert type(restored) is type(original)
+    assert restored == expected
+
+
 def init_clearing_then_appending(self: list[typing.Any]) -> None:
     """Empty the list with ``list.__init__``, then append 1."""
     LIST_BASE.__init__(self)

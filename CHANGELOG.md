@@ -427,7 +427,12 @@
   and up gave `[1, 1, 2, 3]` for `[1, 2, 3]` in 4.2.2. This holds for a class
   that keeps the `__reduce__`, `__reduce_ex__` and `__setstate__` of
   `UniqueList`: one that replaces any of them gets the description of 4.2.2 and
-  the order of 4.2.2. Every other list pickles as in 4.2.2, byte for byte.
+  the order of 4.2.2, and so does a class with a list base after `UniqueList`
+  that defines `__reduce__` or `__reduce_ex__`, whose description is returned
+  as it is. The same holds for a dict base after `CastedDict` or
+  `LazyCastedDict` with a reducer of its own, whose two-part description
+  raised `IndexError` in 4.2.2 as well. Every other list pickles as in 4.2.2,
+  byte for byte.
   `extend`, `+=` and the values of `__init__` are one write through such a
   base: when the membership cannot follow the write of one value, the list and
   the membership of before the first value are put back and the error is

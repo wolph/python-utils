@@ -186,7 +186,9 @@ order, in place of what that `__new__` stores, and so they do for a subclass
 whose own `__new__` stores items, as long as the class keeps the `__reduce__`,
 `__reduce_ex__` and `__setstate__` of `UniqueList`. A class that replaces one of
 them gets the description of 4.2.2, so its copy starts with what its `__new__`
-stores and the items of the original follow, as in 4.2.2.
+stores and the items of the original follow, as in 4.2.2. So does a class with a
+list base after `UniqueList` that defines `__reduce__` or `__reduce_ex__`: the
+description of that base is used as it is.
 
 ## `SliceableDeque` — a deque you can slice
 
