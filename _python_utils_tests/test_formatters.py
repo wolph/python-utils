@@ -714,6 +714,21 @@ def test_apply_recursive_equal_sequences_stay_separate() -> None:
     assert result['x'] is not result['y']
 
 
+@pytest.fixture
+def keep_tracer() -> typing.Iterator[None]:
+    """Put back a trace function that a ``RecursionError`` took away.
+
+    A ``RecursionError`` raised inside a trace function written in Python
+    makes the interpreter drop it. On PyPy that is the tracer of coverage,
+    which then stops measuring every later test of the run.
+    """
+    tracer: typing.Any = sys.gettrace()
+    yield
+    if sys.gettrace() is not tracer:
+        sys.settrace(tracer)
+
+
+@pytest.mark.usefixtures('keep_tracer')
 def test_apply_recursive_cyclic_sequence_ends_in_recursion_error() -> None:
     """Keep the documented ``RecursionError`` for a cycle (C18b, R2)."""
     cycle: list[typing.Any] = [{'AbC': 1}]
@@ -778,6 +793,7 @@ def test_apply_recursive_dict_chain_uses_one_frame_per_level() -> None:
     assert result == {'leaf_key': 1}
 
 
+@pytest.mark.usefixtures('keep_tracer')
 def test_apply_recursive_dict_that_contains_itself() -> None:
     """Keep the documented ``RecursionError`` for a dict cycle (CVF-04)."""
     scope: dict[str, typing.Any] = {'AbC': 1}
