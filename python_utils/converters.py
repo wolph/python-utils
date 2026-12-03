@@ -68,7 +68,8 @@ def _is_text(input_: object) -> bool:
     The converters annotate their input as ``str``, but other types reach
     them, so the test takes a plain ``object``.
     """
-    return issubclass(type(input_), (str, bytes))
+    # Plain text, the common case, skips the test of the class tree.
+    return type(input_) is str or issubclass(type(input_), (str, bytes))
 
 
 #: What ``to_int`` picks from text that the pattern does not match.
@@ -511,8 +512,15 @@ def to_str(
 
 #: The descriptors of ``type`` that read the method resolution order and the
 #: namespace of a class, which no metaclass can intercept.
-_TYPE_MRO: typing.Any = type.__dict__['__mro__']
-_TYPE_DICT: typing.Any = type.__dict__['__dict__']
+#: The getters of ``type.__mro__`` and ``type.__dict__``, bound once. They
+#: read the class itself, never through its metaclass.
+_type_mro: typing.Callable[[type[object]], tuple[type[object], ...]] = (
+    type.__dict__['__mro__'].__get__
+)
+_NamespaceOf: typing.TypeAlias = typing.Callable[
+    [type[object]], typing.Mapping[str, object]
+]
+_type_namespace: _NamespaceOf = type.__dict__['__dict__'].__get__
 
 
 def _type_defines(kind: type[object], name: str) -> bool:
@@ -523,12 +531,15 @@ def _type_defines(kind: type[object], name: str) -> bool:
     test. ``hasattr`` on the class would run a ``__getattr__`` or
     ``__getattribute__`` of the caller's metaclass (review R9-ERROR-03).
     """
+    # A loop that stops at the first match is faster here than ``any()``.
+    found: bool = False
     base: type[object]
-    for base in _TYPE_MRO.__get__(kind):
-        if name in _TYPE_DICT.__get__(base):
-            return True
+    for base in _type_mro(kind):
+        if name in _type_namespace(base):
+            found = True
+            break
 
-    return False
+    return found
 
 
 def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
@@ -549,12 +560,14 @@ def _overflow_sign(number: typing.Any, kind: type[object]) -> float:
 _INFINITY: float = math.inf
 
 
-def _scale_float(x: typing.Any, kind: type[object]) -> float:
+def _scale_float(x: typing.Any, kind: type[object], has_float: bool) -> float:
     """Convert a number that is no ``numbers.Integral`` for ``scale_1024``.
 
     The number is converted to ``float`` once, as 4.1.4 did, so a numeric
     type without ``__lt__`` keeps working. A number too large for a float
     counts as infinity with its own sign, and nan raises ``ValueError``.
+    ``has_float`` tells whether the class of the number defines
+    ``__float__``, which ``scale_1024`` has looked up already.
     """
     number: typing.Any
     if issubclass(kind, decimal.Decimal):
@@ -565,7 +578,7 @@ def _scale_float(x: typing.Any, kind: type[object]) -> float:
         number = decimal.Decimal(x)
         if number.is_nan():
             raise ValueError('cannot scale nan')
-    elif _type_defines(kind, '__float__'):
+    elif has_float:
         number = x
     else:
         # A number that only knows ``__index__`` has no comparison, so it
@@ -630,9 +643,20 @@ def _scale_magnitude(
 def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
     """Scale any number, with every check that ``scale_1024`` makes."""
     kind: type[object] = typing.cast('type[object]', type(x))
-    if not (
-        _type_defines(kind, '__float__') or _type_defines(kind, '__index__')
-    ):
+    # The exact number types of the standard library skip the walk over the
+    # namespaces of their classes, which costs more than the scaling itself.
+    # ``Fraction`` is looked up as ``_is_fraction`` does, never imported.
+    fraction: type[object] | None = getattr(
+        sys.modules.get('fractions'), 'Fraction', None
+    )
+    quick: bool = (
+        kind is int
+        or kind is float
+        or kind is decimal.Decimal
+        or kind is fraction
+    )
+    has_float: bool = quick or _type_defines(kind, '__float__')
+    if not (has_float or _type_defines(kind, '__index__')):
         raise TypeError(f'x must be a number, got {_messages.shown(x)}')
 
     count: int = _prefix_count(n_prefixes)
@@ -645,12 +669,12 @@ def _scale_checked(x: typing.Any, n_prefixes: typing.Any) -> tuple[float, int]:
             raise ValueError('cannot scale nan')
 
         exact = x
-    elif _is_instance(x, numbers.Integral):
+    elif not quick and _is_instance(x, numbers.Integral):
         # An integer type that is not an ``int``, such as ``numpy.int64``,
         # is as exact as an ``int`` and takes the same path.
         exact = operator.index(x)
     else:
-        exact = _scale_float(x, kind)
+        exact = _scale_float(x, kind, has_float)
 
     # The size of the number picks the prefix, and the sign goes back on the
     # scaled value, so a negative number scales like its positive twin.
