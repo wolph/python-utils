@@ -94,9 +94,13 @@
   A dict that is compared with itself is read once, so `d == d` stays `True`
   for `d = LazyCastedDict(None, float)` holding `'x': 'nan'`, where two
   reads give two NaN values that are not equal to each other.
-  For a `CastedDict` the stored values are the cast values, so its results
-  do not change. `==` and `!=` compare it through the comparison of `dict`
-  itself, as in 4.2.2, which reads the storage and not an `__iter__` or
+  For a `CastedDict` the stored values are the cast values, so the results
+  of a class that keeps the comparison it inherits do not change. `!=` is now
+  the opposite of `==`, also on a subclass that overrides `__eq__`: with an
+  `__eq__` that returns `False` and `1: 2` stored, `d != {1: 2}` is `True`,
+  where 4.2.2 compared the stored pairs with the `__ne__` of `dict` and gave
+  `False`. The inherited `==` and `!=` compare it through the comparison of
+  `dict` itself, as in 4.2.2, which reads the storage and not an `__iter__` or
   `__getitem__` of a subclass. On CPython that comparison finds every
   stored key by the hash it was stored with, so a key whose `__hash__`
   raises by now compares like any other, as it does between two plain

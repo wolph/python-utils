@@ -10243,6 +10243,28 @@ def setstate_appending_one(self: list[typing.Any], state: object) -> None:
     LIST_BASE.append(self, 1)
 
 
+def equal_to_nothing(self: object, other: object) -> bool:
+    """Compare unequal to anything."""
+    return False
+
+
+def test_casted_dict_ne_follows_an_overridden_eq() -> None:
+    """Let the inherited ``!=`` follow the ``==`` of a subclass."""
+    # The changelog claimed unchanged results for every `CastedDict`. 4.2.2
+    # compared the stored pairs with `dict.__ne__` here (CONT-R13-07).
+    kind: type[containers.CastedDict[int, int]] = type(
+        'NeverEqualDict',
+        (containers.CastedDict,),
+        {'__eq__': equal_to_nothing},
+    )
+    values: containers.CastedDict[int, int] = kind(int, int)
+    values[1] = 2
+
+    stored: type[dict[int, int]] = dict
+    assert values != {1: 2}
+    assert not stored.__ne__(values, {1: 2})
+
+
 def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
     """Refuse a duplicate that a nested ``__setstate__`` of a base stores."""
     # A write of a base that runs another compound write, `__setstate__`
