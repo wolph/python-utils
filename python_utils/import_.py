@@ -576,10 +576,16 @@ def import_global(  # noqa: C901
             for requested in modules_set:
                 # The type decides, not the `__class__` that `isinstance`
                 # would ask for, and the stored text is used (PR4-R9-5).
-                if not issubclass(type(requested), str):
+                # A plain `str`, which every name of a module is, needs no
+                # copy, so it skips the call.
+                k: str
+                if type(requested) is str:
+                    k = requested
+                elif issubclass(type(requested), str):
+                    k = str.__add__(typing.cast(str, requested), '')
+                else:
                     continue
 
-                k: str = str.__add__(typing.cast(str, requested), '')
                 if not k or k[0] == '_':
                     continue
                 if k in listed:
