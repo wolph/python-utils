@@ -9563,3 +9563,87 @@ def test_sliceable_deque_releases_a_written_item_after_the_write(
     gc.collect()
 
     assert list(DEQUE_BASE.__iter__(queue)) == kept
+
+
+class NeverUnequal:
+    """An item of identity equality whose ``!=`` always answers False."""
+
+    def __ne__(self, other: object) -> bool:
+        """Claim to equal everything."""
+        return False
+
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize('policy', ['raise', 'ignore'])
+def test_unique_list_assignment_of_a_stored_item_ignores_ne(
+    policy: containers.OnDuplicate,
+) -> None:
+    """Treat a value stored at another position as a duplicate."""
+    # `b != a` answered False, so assigning `b` over `a` counted as the
+    # same item, stored `b` twice and left `a` a member (CONT-R11-02).
+    # Whether the value stands for the item is now asked as the membership
+    # asks it, by hash and `==` with the item on the left.
+    first: NeverUnequal = NeverUnequal()
+    second: NeverUnequal = NeverUnequal()
+    values: containers.UniqueList[NeverUnequal] = containers.UniqueList(
+        first, second, on_duplicate=policy
+    )
+    if policy == 'raise':
+        with pytest.raises(ValueError, match='Duplicate value'):
+            values[0] = second
+    else:
+        values[0] = second
+
+    assert LIST_BASE.__iter__(values).__next__() is first
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(first),
+        id(second),
+    ]
+    assert member_ids(values) == sorted((id(first), id(second)))
+
+
+class ArmedKey:
+    """An item equal by key whose hash raises once it is armed."""
+
+    def __init__(self, key: int) -> None:
+        """Store the key, unarmed."""
+        self.key: int = key
+        self.armed: bool = False
+
+    def __hash__(self) -> int:
+        """Hash the key, or raise once armed."""
+        if self.armed:
+            raise TypeError('armed')
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the keys."""
+        return isinstance(other, ArmedKey) and other.key == self.key
+
+
+@pytest.mark.parametrize(('key', 'stands'), [(1, True), (2, False)])
+def test_unique_list_assignment_compares_an_unhashable_item(
+    key: int, stands: bool
+) -> None:
+    """Compare with ``==`` when the replaced item cannot be hashed now."""
+    old: ArmedKey = ArmedKey(1)
+    stored: ArmedKey = ArmedKey(2)
+    equal: ArmedKey = ArmedKey(1)
+    values: containers.UniqueList[ArmedKey] = containers.UniqueList(
+        old, stored, on_duplicate='raise'
+    )
+    old.armed = True
+    value: ArmedKey = equal if key == 1 else stored
+    if stands:
+        values[0] = value
+    else:
+        with pytest.raises(ValueError, match='Duplicate value'):
+            values[0] = value
+
+    kept: ArmedKey = value if stands else old
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(kept),
+        id(stored),
+    ]
+    assert member_ids(values) == sorted((id(kept), id(stored)))
