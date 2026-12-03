@@ -2692,3 +2692,37 @@ def test_import_global_dir_names_are_sorted_as_in_4_2_2(
     )
     with pytest.raises(RuntimeError, match='ordering of a dir'):
         import_.import_global(module_name, modules, locals_={}, globals_={})
+
+
+class _IncomparableParent(str):
+    """A spec parent whose comparisons raise."""
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError('comparison of the spec parent')
+
+    def __ne__(self, other: object) -> bool:
+        raise RuntimeError('comparison of the spec parent')
+
+    __hash__ = str.__hash__
+
+
+def test_import_global_spec_parent_is_compared_as_in_4_2_2() -> None:
+    """Compare the spec parent as 4.2.2 did (PR85-R11-IMPORT-PARENT).
+
+    With ``__package__`` set, the import system compares it with
+    ``__spec__.parent``, through the comparison of a ``str`` subclass
+    parent, as it did in 4.2.2. The package that ``import_global``
+    resolves counts by the stored text, but the parent that the import
+    system reads is the one of the spec.
+    """
+    scope: dict[str, typing.Any] = {
+        '__name__': 'python_utils.spam',
+        '__package__': 'python_utils',
+        '__spec__': SimpleNamespace(
+            parent=_IncomparableParent('python_utils')
+        ),
+    }
+    with pytest.raises(RuntimeError, match='comparison of the spec parent'):
+        import_.import_global(
+            '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
+        )

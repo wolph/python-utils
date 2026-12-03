@@ -282,8 +282,12 @@
   otherwise, which 4.2.2 asked in `max(level, 0)`. In the same way a
   name, a requested name and the `__package__`, `__spec__.parent` or
   `__name__` of the scope that is a `str` subclass count by the text they
-  store: 4.2.2 called the `split` of a name, so one whose `split` lies
-  imported another module. A requested name that only claims `str` as its
+  store when `import_global` resolves the package: 4.2.2 called the
+  `split` of a name, so one whose `split` lies imported another module.
+  The import system itself still compares `__package__` with
+  `__spec__.parent`, and does so for a `str` subclass parent through the
+  `__eq__` or `__ne__` of that subclass, as in 4.2.2
+  (PR85-R11-IMPORT-PARENT). A requested name that only claims `str` as its
   `__class__` is skipped like any other name that is not a string, where
   4.2.2 passed it to `getattr`, which raised `TypeError`. The names of
   `modules` and `__all__` are copied to their stored text before they are
