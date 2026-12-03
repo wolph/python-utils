@@ -4518,6 +4518,43 @@ def test_lazy_casted_dict_lookups_follow_a_class_switch(
     assert found == outcome
 
 
+class OtherPlainLazyCastedDict(
+    containers.LazyCastedDict[typing.Any, typing.Any]
+):
+    """A second subclass without overrides, for a switch between two."""
+
+
+def index_after_a_switch_to(target: LazyClass) -> object:
+    """Read ``'k'`` while the key cast switches a subclass to ``target``."""
+    # Typed as `Any`, because the type checkers refuse the assignment of
+    # another class to `__class__`.
+    values: typing.Any = PlainLazyCastedDict(None, str, {'k': 1})
+
+    def cast(key: object) -> object:
+        values.__class__ = target
+        return key
+
+    def mark(value: object) -> object:
+        return ('instance', value)
+
+    PlainLazyCastedDict.__init__(values, cast, str)
+    vars(values)['_cast_read_value'] = mark
+    return read_outcome(lambda: values['k'])
+
+
+def test_lazy_casted_dict_index_follows_a_switch_to_the_class() -> None:
+    """Keep the general path for a read that started on a subclass."""
+    # A read that started on a subclass reaches `_cast_read_value` after
+    # the key cast, through the instance hook. The check after the cast
+    # alone sent a switch to `LazyCastedDict` inline, which skipped that
+    # hook (CONT-G12-01). 9535f63 took the general path here.
+    expected: object = index_after_a_switch_to(OtherPlainLazyCastedDict)
+    found: object = index_after_a_switch_to(containers.LazyCastedDict)
+
+    assert found == expected
+    assert found == ('value', ('instance', 1))
+
+
 def iterate_after_a_switch(
     klass: LazyClass, view: str, switch: str
 ) -> list[object]:

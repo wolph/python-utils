@@ -2765,24 +2765,32 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Returns:
             VT: The value from the dictionary.
         """
-        if self._key_cast is not None:
-            key = self._key_cast(key)
-
-        # The key cast can change the class of the dictionary, so the class
-        # is checked where the general path binds `_cast_read_value` and
-        # resolves `super()`: after the key cast and before the lookup.
         if type(self) is LazyCastedDict:
-            # `super()` would reach the method of `dict` itself, so the item
-            # is read there directly and cast as `_cast_read_value` does.
-            # The casts are read from the attributes for each call and never
-            # kept in a local, so a cast is released when its call returns,
-            # as on the general path.
-            stored: typing.Any = _DICT_GETITEM(self, key)
-            read: VT = stored
-            if stored is not None and self._value_cast is not None:
-                read = self._value_cast(stored)
+            if self._key_cast is not None:
+                key = self._key_cast(key)
 
-            return read
+            # The key cast can change the class of the dictionary, so the
+            # class is checked again where the general path binds
+            # `_cast_read_value` and resolves `super()`: after the key cast
+            # and before the lookup.
+            if type(self) is LazyCastedDict:
+                # `super()` would reach the method of `dict` itself, so the
+                # item is read there directly and cast as `_cast_read_value`
+                # does. The casts are read from the attributes for each call
+                # and never kept in a local, so a cast is released when its
+                # call returns, as on the general path.
+                stored: typing.Any = _DICT_GETITEM(self, key)
+                read: VT = stored
+                if stored is not None and self._value_cast is not None:
+                    read = self._value_cast(stored)
+
+                return read
+        elif self._key_cast is not None:
+            # A read that started on a subclass stays on the general path,
+            # also when the key cast makes the dictionary a
+            # `LazyCastedDict`, as its instance can carry a
+            # `_cast_read_value` of its own.
+            key = self._key_cast(key)
 
         value: VT = self._cast_read_value(super().__getitem__(key))
         return value
