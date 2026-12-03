@@ -22,6 +22,8 @@ import logging
 import random
 import typing
 
+from python_utils import _special
+
 _T = typing.TypeVar('_T')
 _P = typing.ParamSpec('_P')
 
@@ -80,8 +82,10 @@ def listify(
     """
     Convert any generator to a list or other type of collection.
 
-    A function that returns `None` counts as empty. With `allow_empty` that
-    gives an empty collection, and with `allow_empty=False` it raises a
+    A function that returns `None` counts as empty. With `allow_empty` the
+    `collection` is then called with an empty tuple, so `list` or `set`
+    gives an empty collection and a `collection` that writes its argument,
+    such as `str`, gives `'()'`. With `allow_empty=False` it raises a
     `TypeError`. The `None` is all that `allow_empty` looks at: a generator
     that yields nothing gives an empty collection either way.
 
@@ -152,11 +156,13 @@ def listify(
             )
             if result is None:
                 if allow_empty:
-                    return collection(iter(()))
+                    # An empty tuple and not an iterator over one: a
+                    # factory such as `str` or `len` wants the real thing.
+                    return collection(())
                 else:
                     raise TypeError(
-                        f'{function} returned `None` and `allow_empty` '
-                        'is `False`'
+                        f'{_special.describe(function)} returned `None` and '
+                        '`allow_empty` is `False`'
                     )
             else:
                 return collection(result)
@@ -164,6 +170,29 @@ def listify(
         return __listify
 
     return _listify
+
+
+def _rate_type_error(sample_rate: object) -> TypeError:
+    """Return the error for a sample rate that is not a real number."""
+    return TypeError(
+        'sample_rate must be a number between 0 and 1, not '
+        f'{_special.describe_class(sample_rate)}: '
+        f'{_special.describe(sample_rate)}'
+    )
+
+
+def _snapshot_rate(sample_rate: object) -> typing.Any:
+    """Read a sample rate once, as the plain number it stands for.
+
+    Raises:
+        TypeError: If the rate is not a number.
+    """
+    # An object that is no number can still order itself between 0 and 1,
+    # so its type is asked before the range.
+    if _special.converts_as_number(sample_rate):
+        with contextlib.suppress(TypeError, ValueError):
+            return _special.snapshot(sample_rate)
+    raise _rate_type_error(sample_rate)
 
 
 def sample(
@@ -174,8 +203,8 @@ def sample(
 ]:
     """
     Limit calls to a function based on given sample rate.
-    Number of calls to the function will be roughly equal to
-    sample_rate percentage.
+    The share of calls that reach the function will be roughly equal to
+    sample_rate, which is a fraction between 0 and 1.
 
     Usage:
 
@@ -184,7 +213,41 @@ def sample(
     ...     return 1
 
     Calls to *demo_function* will be limited to 50% approximately.
+
+    The rate is checked when the decorator is created. A number outside 0
+    to 1, such as a percentage, raises ``ValueError`` and so does nan.
+    Anything that is not a number raises ``TypeError``. The rate is read
+    once, as the plain number it stores, or as the float that its
+    ``__float__`` gives for a number of another type, and that number is
+    what each call is compared with. The comparisons of the rate itself are
+    never asked.
+
+    >>> sample(50)
+    Traceback (most recent call last):
+        ...
+    ValueError: sample_rate must be a fraction between 0 and 1: 50
     """
+    # An object that is no number can still order itself between 0 and 1,
+    # so its type is asked before the range. The rate is then read once, as
+    # the plain number it stores or converts to, and the range check and
+    # every call compare that number: the ordering of the rate itself is
+    # never asked.
+    rate: typing.Any
+    if type(sample_rate) is float or type(sample_rate) is int:
+        # A plain number is its own snapshot, and nan fails the range check
+        # by itself.
+        rate = sample_rate
+        in_range: bool = 0 <= rate <= 1
+    else:
+        rate = _snapshot_rate(sample_rate)
+        # A nan is asked for first: comparing a `Decimal` nan raises
+        # `decimal.InvalidOperation` in the default context.
+        in_range = not _special.is_nan(rate) and 0 <= rate <= 1
+    if not in_range:
+        raise ValueError(
+            'sample_rate must be a fraction between 0 and 1: '
+            f'{_special.describe(sample_rate)}'
+        )
 
     def _sample(
         function: collections.abc.Callable[_P, _T],
@@ -194,7 +257,7 @@ def sample(
         @functools.wraps(function)
         def __sample(*args: _P.args, **kwargs: _P.kwargs) -> _T | None:
             """Run ``function`` with probability ``sample_rate``, else skip."""
-            if random.random() < sample_rate:
+            if random.random() < rate:
                 return function(*args, **kwargs)
             else:
                 _logger.debug(
