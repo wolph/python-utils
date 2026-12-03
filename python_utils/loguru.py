@@ -820,7 +820,16 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         # A record that `loguru` drops before it builds one needs no
         # `bind()` and no `opt()`, which cost more than the rest of the
         # call. The checks above still run, so the same errors are raised.
-        if _rejected(target, level[0] if level else _METHOD_LEVELS[method]):
+        # Only a call that nothing can change is dropped here. Keywords go
+        # to `loguru`, which binds them and can fail on a duplicate
+        # argument first (PR85-R16-LOGURU-KEYWORD).
+        if (
+            type(keywords) is dict
+            and not keywords
+            and _rejected(
+                target, level[0] if level else _METHOD_LEVELS[method]
+            )
+        ):
             # The truth value of `exc_info` is read on every path.
             _: object = exc_info or None
             return
