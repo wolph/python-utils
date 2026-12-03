@@ -8617,3 +8617,104 @@ def test_unique_list_removal_through_a_base_that_repeats_an_item() -> None:
     assert values.pop() == 3
     assert list(LIST_BASE.__iter__(values)) == [1, 2, 1]
     assert member_ids(values) == sorted([id(1), id(2)])
+
+
+def seeded_with(
+    policy: containers.OnDuplicate, *steps: str
+) -> containers.UniqueList[typing.Any]:
+    """Create a seeded list with a policy and change it step by step."""
+    values: containers.UniqueList[typing.Any] = SeededUniqueList(
+        on_duplicate=policy
+    )
+    step: str
+    for step in steps:
+        if step == 'append':
+            values.append(2)
+        elif step == 'reverse':
+            values.reverse()
+        else:
+            values.remove(1)
+    return values
+
+
+def pickled(
+    protocol: int,
+) -> collections.abc.Callable[
+    [containers.UniqueList[typing.Any]], containers.UniqueList[typing.Any]
+]:
+    """Return a copier that pickles with the protocol and loads again."""
+
+    def copier(
+        values: containers.UniqueList[typing.Any],
+    ) -> containers.UniqueList[typing.Any]:
+        """Pickle the list and load it."""
+        loaded: containers.UniqueList[typing.Any] = pickle.loads(
+            pickle.dumps(values, protocol)
+        )
+        return loaded
+
+    return copier
+
+
+@pytest.mark.parametrize(
+    'copier',
+    [copy.copy, copy.deepcopy, *map(pickled, range(6))],
+    ids=['copy', 'deepcopy', *(f'pickle{p}' for p in range(6))],
+)
+@pytest.mark.parametrize('policy', ['ignore', 'raise'])
+@pytest.mark.parametrize(
+    ('steps', 'expected'),
+    [((), [1]), (('append', 'reverse'), [2, 1]), (('remove', 'append'), [2])],
+    ids=['seed', 'reordered', 'removed seed'],
+)
+def test_unique_list_copy_of_a_seeded_list_keeps_its_items(
+    copier: collections.abc.Callable[
+        [containers.UniqueList[typing.Any]], containers.UniqueList[typing.Any]
+    ],
+    policy: containers.OnDuplicate,
+    steps: tuple[str, ...],
+    expected: list[int],
+) -> None:
+    """Restore the saved items in order, not after a seed (CONT-R10-04)."""
+    # The `__new__` of the base stores 1 in the copy before the items are
+    # restored. The copy holds the items of the original in their order,
+    # without the seed when the original had removed it, and the policy
+    # 'raise' does not refuse the 1 of the original as a duplicate.
+    values: containers.UniqueList[typing.Any] = seeded_with(policy, *steps)
+    assert list(values) == expected
+
+    restored: containers.UniqueList[typing.Any] = copier(values)
+
+    assert type(restored) is SeededUniqueList
+    assert list(restored) == expected
+    assert restored.on_duplicate == policy
+    assert_membership_follows(restored)
+
+
+def restore_as_the_list_does(self: typing.Any, state: typing.Any) -> None:
+    """Restore the state through ``UniqueList.__setstate__``."""
+    containers.UniqueList[typing.Any].__setstate__(self, state)
+
+
+#: A seeded list with a ``__setstate__`` of its own.
+OwnStateSeededList: type[containers.UniqueList[typing.Any]] = type(
+    'OwnStateSeededList',
+    (SeededUniqueList,),
+    {'__setstate__': restore_as_the_list_does},
+)
+
+
+def test_unique_list_reduce_keeps_the_default_description() -> None:
+    """Describe a list with the default state where nothing is seeded."""
+    # Only a list base that stores items when it is allocated moves the
+    # items into the state, for protocol 2 and up, and only when the class
+    # did not replace `__setstate__`, which expects the default state
+    # (CONT-R10-04).
+    plain: containers.UniqueList[int] = containers.UniqueList(1, 2)
+    seeded: containers.UniqueList[typing.Any] = SeededUniqueList()
+    own: containers.UniqueList[typing.Any] = OwnStateSeededList()
+
+    assert plain.__reduce_ex__(4)[3] is not None
+    assert seeded.__reduce_ex__(1) == object.__reduce_ex__(seeded, 1)
+    assert own.__reduce_ex__(4)[3] is not None
+    assert seeded.__reduce_ex__(4)[3] is None
