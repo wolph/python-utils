@@ -52,6 +52,7 @@ loaded has no instances to show.
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import itertools
 import operator
 import sys
@@ -244,6 +245,123 @@ def _genuine(found: type, class_name: str) -> bool:
 
     _GENUINE[id(found)] = found, order
     return True
+
+
+#: The modules whose functions write the values of ``datetime`` and
+#: ``decimal`` where they are written in Python, as on PyPy.
+_DATETIME_MODULES: tuple[str, ...] = ('datetime', '_pydatetime')
+_DECIMAL_MODULES: tuple[str, ...] = ('_pydecimal', 'decimal')
+#: The native descriptors, with the descriptor of their ``__objclass__``,
+#: the class whose objects they read. On PyPy the method and slot
+#: descriptors of the builtin types are functions, which are judged by
+#: their globals instead.
+_NATIVE_KINDS: tuple[type, ...] = (
+    types.GetSetDescriptorType,
+    types.MemberDescriptorType,
+    types.MethodDescriptorType,
+    types.WrapperDescriptorType,
+)
+_FUNCTION_KIND: type = types.FunctionType
+_NATIVE_OWNERS: tuple[tuple[type, typing.Any], ...] = tuple(
+    (kind, kind.__dict__['__objclass__'])
+    for kind in _NATIVE_KINDS
+    if kind is not _FUNCTION_KIND
+)
+_PROPERTY_GETTER: typing.Any = property.__dict__['fget']
+_FUNCTION_GLOBALS: typing.Any = types.FunctionType.__dict__['__globals__']
+
+
+def _standard(found: object, owner: type, modules: tuple[str, ...]) -> bool:
+    """Return whether ``found`` of ``owner`` is code of a standard module.
+
+    A class of the right name can still be an unrelated class put in its
+    place, whose field or method is code of the caller
+    (PR85-R20-LABEL-CLASS-IDENTITY). An attribute counts when it is a
+    native descriptor of ``owner`` itself, which reads the stored value,
+    or a function, or the getter of a property, whose globals are the
+    namespace of one of ``modules``. The types are compared by identity,
+    so no hook of a metaclass runs.
+
+    Args:
+        found: An attribute, as the namespace of ``owner`` holds it.
+        owner: The class whose namespace holds ``found``.
+        modules: The names of the modules that may define it.
+
+    Returns:
+        Whether ``found`` can be read or called for a label.
+    """
+    kind: type = type(found)
+    for native, objclass in _NATIVE_OWNERS:
+        if kind is native:
+            return objclass.__get__(found) is owner
+
+    if kind is property:
+        found = _PROPERTY_GETTER.__get__(found)
+    if type(found) is not types.FunctionType:
+        return False
+
+    namespace: object = _FUNCTION_GLOBALS.__get__(found)
+    for name in modules:
+        module: object = sys.modules.get(name)
+        if type(module) is types.ModuleType and (
+            types.ModuleType.__getattribute__(module, '__dict__') is namespace
+        ):
+            return True
+
+    return False
+
+
+#: The attributes that ``_standard_attribute`` found, by the ``id`` of the
+#: class and the name, with the class and its order, which are compared by
+#: identity, so the answer stands as long as both are the same objects.
+_STANDARD_ATTRIBUTES: dict[
+    tuple[int, str], tuple[type, tuple[type, ...], object]
+] = {}
+
+
+def _standard_attribute(
+    base: type, name: str, modules: tuple[str, ...]
+) -> typing.Any:
+    """Return the attribute ``name`` of ``base`` when it is standard code.
+
+    Only a namespace of exact ``str`` keys is asked, so no key of a ``str``
+    subclass compares itself with ``name`` (CVF-FINAL-01).
+
+    Args:
+        base: A class of ``datetime`` or ``decimal``.
+        name: The name of the attribute, such as ``year``.
+        modules: The names of the modules that may define it.
+
+    Returns:
+        The attribute, from the first class in the order of ``base`` whose
+        namespace holds it.
+
+    Raises:
+        TypeError: When no class holds it, or it is no code of the
+            standard module, so the value is shown by its type.
+    """
+    order: tuple[type, ...] = _TYPE_MRO.__get__(base)
+    key: tuple[int, str] = id(base), name
+    known: tuple[type, tuple[type, ...], object] | None = (
+        _STANDARD_ATTRIBUTES.get(key)
+    )
+    if known is not None and known[0] is base and known[1] is order:
+        return known[2]
+
+    for owner in order:
+        namespace: collections.abc.Mapping[str, object] = _TYPE_DICT.__get__(
+            owner
+        )
+        if not all(type(each) is str for each in namespace):
+            break
+        if name in namespace:
+            found: object = namespace[name]
+            if not _standard(found, owner, modules):
+                break
+            _STANDARD_ATTRIBUTES[key] = base, order, found
+            return found
+
+    raise TypeError(f'the {name} of a {_TYPE_NAME.__get__(base)} is unknown')
 
 
 def _cut(text: str, limit: int) -> str:
@@ -462,7 +580,9 @@ def _native_decimal_digits(
     Returns:
         An upper bound of the number of digits.
     """
-    size: int = decimal_class.__dict__['__sizeof__'](value)
+    size: int = _standard_attribute(
+        decimal_class, '__sizeof__', _DECIMAL_MODULES
+    )(value)
     extra: int = size - type.__dict__['__basicsize__'].__get__(kind)
     if extra <= 0:
         return _INLINE_DECIMAL_DIGITS
@@ -497,11 +617,12 @@ def _python_decimal_fields(
             when the digits or the exponent are too long for a label
             (PR4-R9-ERROR-05).
     """
-    slots: collections.abc.Mapping[str, typing.Any] = decimal_class.__dict__
-    sign: object = slots['_sign'].__get__(value)
-    digits: object = slots['_int'].__get__(value)
-    exponent: object = slots['_exp'].__get__(value)
-    special: object = slots['_is_special'].__get__(value)
+    sign, digits, exponent, special = (
+        _standard_attribute(decimal_class, name, _DECIMAL_MODULES).__get__(
+            value
+        )
+        for name in ('_sign', '_int', '_exp', '_is_special')
+    )
     if type(sign) is not int or type(digits) is not str:
         raise TypeError('a Decimal with a sign or digits of another type')
     if type(special) is not bool or sign not in (0, 1):
@@ -578,12 +699,19 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
             part, and its whole text could be far longer than the label
             (PR4-R9-ERROR-05).
     """
-    write: typing.Any = decimal_class.__dict__['__str__']
-    if not issubclass(type(write), types.FunctionType):
+    # Only a native `__str__` of the class itself is called. Any other one,
+    # a function of the module written in Python as well as one that is
+    # no code of the module, leaves the stored fields, which are read only
+    # through descriptors of the module (PR85-R20-LABEL-CLASS-IDENTITY).
+    write: object = None
+    with contextlib.suppress(TypeError):
+        write = _standard_attribute(decimal_class, '__str__', _DECIMAL_MODULES)
+    if write is not None and type(write) is not types.FunctionType:
         if _native_decimal_digits(value, kind, decimal_class) > _MAX_LENGTH:
             raise TypeError('a Decimal with more digits than a label')
 
-        return f"Decimal('{write(value)}')"
+        native: typing.Any = write
+        return f"Decimal('{native(value)}')"
 
     # The module written in Python: no method of it runs and no context is
     # read or made, the label is written from the stored fields (R13-A).
@@ -685,12 +813,12 @@ def _datetime_descriptor(base: type, name: str) -> typing.Any:
     Returns:
         The descriptor, from the first class in the order of ``base`` that
         defines it.
+
+    Raises:
+        TypeError: When it is no code of the module (PR85-R20-LABEL-CLASS-
+            IDENTITY).
     """
-    return next(
-        owner.__dict__[name]
-        for owner in base.__mro__
-        if name in owner.__dict__
-    )
+    return _standard_attribute(base, name, _DATETIME_MODULES)
 
 
 def _datetime_field(base: type, value: object, name: str) -> object:
@@ -770,7 +898,13 @@ def _tzinfo_text(tzinfo: object, limit: int) -> str:
     # The offset and the name as they were given, of which the name is
     # left out when there was none. The exact class asks no subclass.
     exact: type = typing.cast(type, timezone_class)
-    stored: tuple[object, ...] = exact.__dict__['__getinitargs__'](tzinfo)
+    try:
+        arguments: typing.Any = _standard_attribute(
+            exact, '__getinitargs__', _DATETIME_MODULES
+        )
+    except TypeError:
+        return type_label(tzinfo, limit)
+    stored: tuple[object, ...] = arguments(tzinfo)
     offset: object = stored[0]
     texts: list[str] = [type_label(offset, limit)]
     if type(offset) is _loaded_class('datetime', 'timedelta'):

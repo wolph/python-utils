@@ -306,6 +306,139 @@ def test_rebound_datetime_class_is_not_trusted(
     assert years == []
 
 
+def _unrelated_class(
+    module: types.ModuleType,
+    name: str,
+    field: str,
+    reads: list[str],
+    bases: tuple[type, ...] = (),
+) -> type:
+    """Return a class named ``name`` that is not the one of ``module``.
+
+    Its ``field`` and its ``__str__`` and ``__getinitargs__`` record the
+    read and exit, as a hook of the caller could. For ``__repr__`` the
+    ``__str__`` and ``__sizeof__`` are the native ones of ``object``, and
+    the ``__str__`` calls the ``__repr__``.
+    """
+
+    def exits(self: object, *args: object) -> str:
+        reads.append(field)
+        # Only the first read exits, so a report that shows the value
+        # after a failure can still write it.
+        if len(reads) > 1:
+            return name
+        raise SystemExit(f'{field} of an unrelated {name}')
+
+    namespace: dict[str, object] = {
+        '__module__': module.__name__,
+        '__slots__': (),
+        '__str__': exits,
+        '__getinitargs__': exits,
+    }
+    # A ``time`` reads its ``hour`` before its ``second``.
+    for each in ('hour', field) if field == 'second' else (field,):
+        namespace[each] = property(exits)
+    if field == '__repr__':
+        namespace['__str__'] = object.__dict__['__str__']
+        if '__sizeof__' in vars(object):
+            namespace['__sizeof__'] = vars(object)['__sizeof__']
+        namespace['__repr__'] = exits
+    return type(name, bases, namespace)
+
+
+@pytest.mark.parametrize(
+    ('module', 'name', 'field'),
+    [
+        (datetime, 'date', 'year'),
+        (datetime, 'datetime', 'year'),
+        (datetime, 'time', 'second'),
+        (datetime, 'timedelta', 'days'),
+        (decimal, 'Decimal', '_sign'),
+        (decimal, 'Decimal', '__repr__'),
+    ],
+)
+def test_unrelated_class_under_a_standard_name_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+    module: types.ModuleType,
+    name: str,
+    field: str,
+) -> None:
+    """Show a value of an unrelated class put in place of a standard one.
+
+    ``datetime.date`` rebound to a class of its own named ``date``, with a
+    ``year`` property, passed the check by names, and the label read the
+    property while ``raise_exception`` prepared its ``TypeError``, whose
+    ``SystemExit`` replaced it (PR85-R20-LABEL-CLASS-IDENTITY). A field and
+    a method are read now only when they are the native ones of the class
+    or functions of the standard module, so the value is shown by its
+    type.
+    """
+    reads: list[str] = []
+    unrelated: type = _unrelated_class(module, name, field, reads)
+    monkeypatch.setattr(module, name, unrelated)
+    value: object = unrelated()
+    assert shown(value) == f'<{name} object>'
+    with pytest.raises(TypeError, match=f'<{name} object>'):
+        exceptions.raise_exception(typing.cast(type[BaseException], value))
+    assert reads == []
+
+
+def test_class_with_a_colliding_key_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ask no namespace that holds a key of a ``str`` subclass.
+
+    The lookup of ``year`` in it would run the ``__eq__`` of such a key
+    with the hash of ``year`` (CVF-FINAL-01, PR85-R20-LABEL-CLASS-IDENTITY).
+    """
+    reads: list[str] = []
+    calls: list[str] = []
+    namespace: dict[str, object] = dict(
+        vars(_unrelated_class(datetime, 'date', 'year', reads))
+    )
+    unrelated: type = colliding.make_class(
+        'date', (), namespace, 'year', calls
+    )
+    monkeypatch.setattr(datetime, 'date', unrelated)
+    assert shown(unrelated()) == '<date object>'
+    assert reads == []
+    if colliding.has_colliding_key(unrelated):
+        assert calls == []
+
+
+def test_attribute_that_no_class_defines() -> None:
+    """Refuse an attribute that no class in the order defines."""
+    find: typing.Any = vars(_shown)['_standard_attribute']
+    with pytest.raises(TypeError, match='the year of a int is unknown'):
+        find(int, 'year', ())
+
+
+def test_attribute_that_is_no_function_or_descriptor() -> None:
+    """Refuse an attribute that is no function, property or native one."""
+    standard: typing.Any = vars(_shown)['_standard']
+    assert standard(staticmethod(len), int, ('builtins',)) is False
+
+
+def test_unrelated_timezone_is_not_asked() -> None:
+    """Show a ``tzinfo`` of an unrelated ``timezone`` class by its type.
+
+    The arguments of a ``datetime.timezone`` are read through its
+    ``__getinitargs__``, which an unrelated class of that name defines as
+    it likes (PR85-R20-LABEL-CLASS-IDENTITY).
+    """
+    reads: list[str] = []
+    unrelated: type = _unrelated_class(
+        datetime, 'timezone', 'utc', reads, (datetime.tzinfo,)
+    )
+    zone: typing.Any = unrelated()
+    value: datetime.time = datetime.time(1, 2, tzinfo=zone)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(datetime, 'timezone', unrelated)
+        text: str = shown(value)
+    assert text == 'datetime.time(1, 2, tzinfo=<timezone object>)'
+    assert reads == []
+
+
 @pytest.mark.parametrize('kind', ['no class', 'subclass name'])
 def test_datetime_name_that_holds_no_trusted_class(
     monkeypatch: pytest.MonkeyPatch, kind: str
@@ -839,11 +972,20 @@ def test_datetime_number_that_is_no_int() -> None:
     The module written in Python checks the fold with ``in (0, 1)``, which
     ``1.0`` passes, and the label falls back to the type then.
     """
+    # A function of the namespace of `datetime`, as the getter of the
+    # module written in Python is.
+
+    def one(self: object) -> float:
+        return 1.0
+
+    getter: types.FunctionType = types.FunctionType(
+        one.__code__, datetime.__dict__
+    )
 
     class Fields:
         """A stand-in for a ``datetime`` class with one field."""
 
-        fold: property = property(lambda self: 1.0)
+        fold: property = property(getter)
 
     number: typing.Any = vars(_shown)['_datetime_number']
     with pytest.raises(TypeError, match='the fold of a datetime value'):
