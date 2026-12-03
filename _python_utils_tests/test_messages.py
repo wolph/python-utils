@@ -1083,26 +1083,37 @@ def test_label_of_a_fraction_with_a_colliding_key(target: str) -> None:
     assert calls == []
 
 
-def test_fraction_classes_are_checked_once() -> None:
+def test_fraction_classes_are_checked_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Scan the namespace of a Fraction class once (CVF-FINAL-01).
 
     The check for keys of another type than ``str`` reads every key, which
     costs more than the rest of the test. A class can only get exact
     ``str`` keys after it was made, so the verdict is kept for the class.
+    The test starts from an empty cache, so earlier tests decide nothing,
+    and each result is bound before the cache is looked at, because the
+    call writes the cache (review CVF-R20-06).
     """
-    recognised: dict[int, typing.Any] = vars(_messages)['_FRACTION_CLASSES']
-    assert _messages.fraction_class_of(fractions.Fraction.__mro__) is (
-        fractions.Fraction
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(_messages, '_FRACTION_CLASSES', recognised)
+    first: type | None = _messages.fraction_class_of(
+        fractions.Fraction.__mro__
     )
+    assert first is fractions.Fraction
+    assert list(recognised) == [id(fractions.Fraction)]
     assert recognised[id(fractions.Fraction)]() is fractions.Fraction
-    count: int = len(recognised)
+
     plain: type = type('Fraction', (), {'__module__': 'fractions'})
-    assert _messages.fraction_class_of(plain.__mro__) is None
-    assert id(plain) not in recognised
-    assert _messages.fraction_class_of(fractions.Fraction.__mro__) is (
-        fractions.Fraction
+    rejected: type | None = _messages.fraction_class_of(plain.__mro__)
+    assert rejected is None
+    assert list(recognised) == [id(fractions.Fraction)]
+
+    again: type | None = _messages.fraction_class_of(
+        fractions.Fraction.__mro__
     )
-    assert len(recognised) == count
+    assert again is fractions.Fraction
+    assert list(recognised) == [id(fractions.Fraction)]
 
 
 def _fraction_like() -> type:
