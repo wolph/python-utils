@@ -10095,7 +10095,11 @@ RecordingContains: type[dict[typing.Any, typing.Any]] = type(
 
 
 def test_lazy_casted_dict_in_reaches_a_dict_base_with_the_cast_key() -> None:
-    """Ask a dict base after the class with the cast key, as 4.2.2 did."""
+    """Ask a dict base after the class with the cast key."""
+    # 4.2.2 handed `in` the key as it was given, `'1'` here, and answered
+    # False. 5.0 casts the key, as the setter of 4.2.2 already did for
+    # that base, so the base sees keys the same way everywhere (host
+    # ruling on R13-G).
     # A `LazyCastedDict` itself looks the key up in `dict` directly, and
     # an `int` key with an `int` cast is not cast again (host perf
     # ruling, round 11). A subclass still reaches its dict base.

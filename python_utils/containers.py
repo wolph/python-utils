@@ -3996,7 +3996,9 @@ class UniqueList(list[HT]):
         first, which hashes the value and compares it with a stored item
         of the same hash. When that raises, `_position_of` searches in
         list order, and the error of a comparison there is passed on as it
-        is, with the list untouched. The item
+        is, with the list untouched. A comparison can then run twice for the
+        same pair, so an `__eq__` that answers otherwise the second time is
+        not supported, as for the writes. The item
         that matches leaves the list first and the membership after that,
         see `_released`. A value that is not in the list raises the error
         of `list.remove`, without another comparison.
