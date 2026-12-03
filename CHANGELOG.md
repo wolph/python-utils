@@ -413,22 +413,25 @@
   came back as `[1, 2]`, a copy with the policy `'raise'` raised `ValueError`
   for the 1, and a copy of a list that had removed the 1 got it back. The same
   holds for a subclass whose own `__new__` appends 1: `pickle` with protocol 2
-  and up gave `[1, 1, 2, 3]` for `[1, 2, 3]` in 4.2.2. Every other list pickles
-  as in 4.2.2, byte for byte. `extend`, `+=` and the values of `__init__` are
-  one write through such a base: when the membership cannot follow the write of
-  one value, the list and the membership of before the first value are put back
-  and the error is raised, also when that write is part of an `extend` that the
-  base itself runs from its `append`. With a base whose `append` stores 4
-  twice, `l.extend([3, 4])` on `UniqueList(1, 2)` now raises with `[1, 2]`
-  left, where the write of 4 alone was taken back and `[1, 2, 3]` stayed. 4.2.2
-  did not notice the duplicate and stored `[1, 2, 3, 4, 4]`. `UniqueList` now
-  defines `reverse`, which calls `list.reverse` without such a base.
-  `__setstate__`, which `pickle` and `copy` call, builds the membership from
-  the stored items when the `__setstate__` of such a base raises as well, where
-  an item that base stored before it raised stayed out of the membership. When
-  the stored items hold a duplicate or an item that cannot be hashed, the items
-  and the membership of before the call are put back and the error is raised,
-  where a duplicate used to stay in the list with one member for both.
+  and up gave `[1, 1, 2, 3]` for `[1, 2, 3]` in 4.2.2. This holds for a class
+  that keeps the `__reduce__`, `__reduce_ex__` and `__setstate__` of
+  `UniqueList`: one that replaces any of them gets the description of 4.2.2 and
+  the order of 4.2.2. Every other list pickles as in 4.2.2, byte for byte.
+  `extend`, `+=` and the values of `__init__` are one write through such a
+  base: when the membership cannot follow the write of one value, the list and
+  the membership of before the first value are put back and the error is
+  raised, also when that write is part of an `extend` that the base itself runs
+  from its `append`. With a base whose `append` stores 4 twice,
+  `l.extend([3, 4])` on `UniqueList(1, 2)` now raises with `[1, 2]` left, where
+  the write of 4 alone was taken back and `[1, 2, 3]` stayed. 4.2.2 did not
+  notice the duplicate and stored `[1, 2, 3, 4, 4]`. `UniqueList` now defines
+  `reverse`, which calls `list.reverse` without such a base. `__setstate__`,
+  which `pickle` and `copy` call, builds the membership from the stored items
+  when the `__setstate__` of such a base raises as well, where an item that
+  base stored before it raised stayed out of the membership. When the stored
+  items hold a duplicate or an item that cannot be hashed, the items and the
+  membership of before the call are put back and the error is raised, where a
+  duplicate used to stay in the list with one member for both.
 - Write the value in an error message of `UniqueList`, `CastedDict` and
   `LazyCastedDict` without calling a method of the value. The duplicate
   messages called `str` on the value, or `repr` on the set of duplicates, and

@@ -9972,3 +9972,36 @@ def test_unique_list_nested_write_takes_the_outer_write_back() -> None:
 
     assert list(values) == [1, 2]
     assert_membership_follows(values)
+
+
+def pickled_copy(
+    values: containers.UniqueList[typing.Any],
+) -> containers.UniqueList[typing.Any]:
+    """Copy a list through ``pickle`` with protocol 4."""
+    restored: containers.UniqueList[typing.Any] = pickle.loads(
+        pickle.dumps(values, 4)
+    )
+    return restored
+
+
+@pytest.mark.parametrize(
+    'copier', [copy.copy, pickled_copy], ids=['copy', 'pickle']
+)
+def test_unique_list_copy_with_its_own_state_keeps_the_order_of_4_2_2(
+    copier: collections.abc.Callable[
+        [containers.UniqueList[typing.Any]], containers.UniqueList[typing.Any]
+    ],
+) -> None:
+    """Restore a list with its own ``__setstate__`` in the order of 4.2.2."""
+    # The items travel in the state only for a class with the hooks of
+    # `UniqueList`. One with its own `__setstate__` gets the description
+    # of 4.2.2, so its copy starts with the seed 1 and appends 2, the 1
+    # after it being a duplicate (CONT-R12-05).
+    values: containers.UniqueList[typing.Any] = seeded_with(
+        'ignore', 'append', 'reverse', kind=OwnStateSeededList
+    )
+    restored: containers.UniqueList[typing.Any] = copier(values)
+
+    assert list(values) == [2, 1]
+    assert list(restored) == [1, 2]
+    assert_membership_follows(restored)
