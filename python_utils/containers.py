@@ -88,6 +88,10 @@ _MISSING: typing.Final[object] = object()
 #: The `__contains__` of `dict` itself, for a `LazyCastedDict` without a
 #: subclass.
 _DICT_CONTAINS: typing.Any = vars(dict)['__contains__']
+#: The `__getitem__` and `get` of `dict` itself, for a `LazyCastedDict`
+#: without a subclass.
+_DICT_GETITEM: typing.Any = vars(dict)['__getitem__']
+_DICT_GET: typing.Any = vars(dict)['get']
 
 
 #: The keywords that `list.sort` takes, see `UniqueList.sort`.
@@ -2734,6 +2738,21 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Returns:
             VT: The value from the dictionary.
         """
+        if type(self) is LazyCastedDict:
+            # `super()` would reach the method of `dict` itself, so the item
+            # is read there directly and cast as `_cast_read_value` does.
+            key_cast: typing.Any = self._key_cast
+            if key_cast is not None:
+                key = key_cast(key)
+
+            stored: typing.Any = _DICT_GETITEM(self, key)
+            read: VT = stored
+            value_cast: typing.Any = self._value_cast
+            if stored is not None and value_cast is not None:
+                read = value_cast(stored)
+
+            return read
+
         if self._key_cast is not None:
             key = self._key_cast(key)
 
@@ -2989,6 +3008,27 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         ``__missing__`` is not called, as with ``dict.get``. A stored ``None``
         is returned as it is.
         """
+        if type(self) is LazyCastedDict:
+            # `super()` would reach the method of `dict` itself, so the key
+            # is cast as `_cast_lookup_key` does, the item is read from
+            # `dict` directly and cast as `_cast_read_value` does.
+            key_cast: typing.Any = self._key_cast
+            if key_cast is not None:
+                try:
+                    key = key_cast(key)
+                except (TypeError, ValueError, ArithmeticError):
+                    return default
+
+            stored: typing.Any = _DICT_GET(self, key, _MISSING)
+            if stored is _MISSING:
+                return default
+
+            value_cast: typing.Any = self._value_cast
+            if stored is not None and value_cast is not None:
+                stored = value_cast(stored)
+
+            return stored
+
         lookup: typing.Any = self._cast_lookup_key(key)
         if lookup is _MISSING:
             return default
