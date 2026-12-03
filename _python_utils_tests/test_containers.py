@@ -9725,3 +9725,35 @@ def test_unique_list_sort_shows_the_defaults_of_a_list() -> None:
     }
 
     assert shown == {'key': 'None', 'reverse': 'False'}
+
+
+class EqualToTwo:
+    """A value of its own hash that equals 2."""
+
+    def __eq__(self, other: object) -> bool:
+        """Equal 2 and nothing else."""
+        return type(other) is int and other == 2
+
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize('kind', ['unhashable', 'other hash'])
+def test_unique_list_remove_finds_a_value_the_membership_misses(
+    kind: str,
+) -> None:
+    """Search the items as ``list.remove`` when the membership misses."""
+    # `remove` asks the membership first and lets `list.index` search a
+    # value it holds (host perf ruling, round 11). A value that cannot be
+    # hashed, or that equals an item of another hash, is still found by
+    # the search of `list.remove`, with the item on the left.
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(1, 2, 3)
+    if kind == 'unhashable':
+        armed: ArmedKey = ArmedKey(2)
+        armed.armed = True
+        values = containers.UniqueList(1, ArmedKey(2), 3)
+        values.remove(armed)
+    else:
+        values.remove(EqualToTwo())
+
+    assert list(values) == [1, 3]
+    assert_membership_follows(values)
