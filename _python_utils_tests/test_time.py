@@ -4961,3 +4961,83 @@ async def test_aio_generator_timeout_detector_reads_generator_coroutines(
     )
 
     assert elements == ([] if timeout < 0 else [1, 2])
+
+
+#: The pure Python Future of asyncio, which is no ``asyncio.Future``.
+_PY_FUTURE: types.Any = vars(asyncio.futures)['_PyFuture']
+
+
+class _DuckFuture:
+    """Only what ``asyncio.isfuture`` asks for, and a done result of 7."""
+
+    _asyncio_future_blocking: bool = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+
+class _OneFutureElements:
+    """An async iterator whose ``__anext__`` hands over one future-like."""
+
+    def __init__(self, future: object) -> None:
+        self.future: object = future
+        self.taken: bool = False
+
+    def __aiter__(self) -> '_OneFutureElements':
+        return self
+
+    def __anext__(self) -> types.Any:
+        """Hand over the future once, then end."""
+        if self.taken:
+            raise StopAsyncIteration
+        self.taken = True
+        return self.future
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['python_future', 'duck'])
+async def test_aio_generator_timeout_detector_takes_a_future_like_as_is(
+    kind: str,
+) -> None:
+    """Wait for a future that is no ``asyncio.Future`` itself (TIME-R14-30).
+
+    ``asyncio.ensure_future`` handed such a future to ``wait_for`` of 4.2.2
+    as it was, as ``asyncio.isfuture`` tells it. The detector tells it by
+    the ``_asyncio_future_blocking`` its class defines, without asking the
+    future, so a done one gives its result at a negative timeout.
+    """
+    future: types.Any
+    if kind == 'duck':
+        future = _DuckFuture()
+    else:
+        future = _PY_FUTURE(loop=asyncio.get_running_loop())
+        future.set_result(7)
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(future)), timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(detector), timeout=5
+    )
+
+    assert elements == [7]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_cancels_pending_py_future() -> (
+    None
+):
+    """Cancel a pending pure Python Future itself (TIME-R14-30)."""
+    future: types.Any = _PY_FUTURE(loop=asyncio.get_running_loop())
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(future)), timeout=-1
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert future.cancelled()

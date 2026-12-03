@@ -965,8 +965,11 @@ def _read_task(
     A future of asyncio, such as a task, that ``__anext__`` hands over is
     the future that is waited for, as `asyncio.ensure_future` returned it
     as it is to `asyncio.wait_for` in 4.2.2: a done one gives its result
-    at once and a pending one is cancelled itself (TIME-FINAL-01). Its
-    class is told by its MRO, so no ``__class__`` of the caller runs. Any
+    at once and a pending one is cancelled itself (TIME-FINAL-01). So is
+    any other future, whose class defines ``_asyncio_future_blocking``
+    (TIME-R14-30). Its class is told by its MRO and the namespaces in it,
+    so no ``__class__`` of the caller runs. A request that is neither a
+    future nor can be awaited raises ``TypeError`` (TIME-R11-03). Any
     other element of a class defined in Python is awaited in a coroutine for
     the task, without asking what it is: `asyncio.iscoroutine` would hash
     its class and ask `collections.abc.Coroutine`, which can run a
@@ -984,7 +987,14 @@ def _read_task(
     import asyncio
 
     cls: type = type(awaitable)
-    if _special.has_base(cls, asyncio.Future):
+    # A future that is no `asyncio.Future`, such as the pure Python one or
+    # one of another library, is told by the `_asyncio_future_blocking`
+    # its class defines, as `asyncio.isfuture` tells it, but read from the
+    # namespaces of the classes, so neither the future nor its
+    # `__class__` is asked (TIME-R14-30).
+    if _special.has_base(cls, asyncio.Future) or (
+        _special.class_attribute(cls, '_asyncio_future_blocking') is not None
+    ):
         return typing.cast('asyncio.Future[_T]', awaitable)
     built_in: bool = not _read_flags(cls) & _HEAP_TYPE
     coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T]
@@ -1132,14 +1142,16 @@ async def aio_generator_timeout_detector(
     detector owns, as `asyncio.wait_for` did. The task gets a copy of the
     context, as the task of `asyncio.wait_for` did, and an element that is
     done when its task is made, as with an eager task factory, is returned
-    even for a negative timeout. A future of asyncio that `__anext__`
-    hands over is waited for itself, without a task. When the timeout
-    fires, or the consumer is cancelled, the task or that future is
-    cancelled and waited for at most five seconds. An element or an error
-    that the generator still hands over in that time is returned or
-    raised, as `asyncio.wait_for` does. A generator that delays or ignores its
-    cancellation longer is left running, referenced until it ends, and an
-    error it raises then is reported to the event loop.
+    even for a negative timeout. A future that `__anext__` hands over, an
+    `asyncio.Future` or another one that `asyncio.isfuture` takes, is
+    waited for itself, without a task, and something that can be neither
+    waited for nor awaited raises `TypeError`, as with `asyncio.wait_for`.
+    When the timeout fires, or the consumer is cancelled, the task or that
+    future is cancelled and waited for at most five seconds. An element or
+    an error that the generator still hands over in that time is returned
+    or raised, as `asyncio.wait_for` does. A generator that delays or
+    ignores its cancellation longer is left running, referenced until it
+    ends, and an error it raises then is reported to the event loop.
 
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
