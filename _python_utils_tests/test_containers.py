@@ -9471,3 +9471,51 @@ def test_sliceable_deque_plain_class_writes_with_the_slots() -> None:
         assert getattr(containers.SliceableDeque, name) is getattr(
             DEQUE_BASE, name
         )
+
+
+def test_sliceable_deque_keeps_the_writes_of_a_parent_and_a_mixin() -> None:
+    """Leave a write of a class before ``SliceableDeque`` in the bases."""
+    # A subclass that needs the guarded writes gets them only for the
+    # writes that come from after `SliceableDeque`: an override in a parent
+    # or a mixin before it is used, as when the writes were methods of
+    # `SliceableDeque` (host perf ruling, round 10).
+    calls: list[str] = []
+
+    def stored(self: containers.SliceableDeque[int]) -> int:
+        """Report the number of stored items."""
+        return DEQUE_BASE.__len__(self)
+
+    class RecordingParent(containers.SliceableDeque[int]):
+        """A parent with an item assignment of its own."""
+
+        def __setitem__(self, index: typing.Any, value: typing.Any) -> None:
+            """Record the write and pass it on."""
+            calls.append('parent')
+            super().__setitem__(index, value)
+
+    class RecordingMixin:
+        """A mixin with an ``insert`` of its own."""
+
+        def insert(self, index: int, value: int) -> None:
+            """Record the write and pass it on."""
+            calls.append('mixin')
+            next_insert: typing.Any = super()
+            next_insert.insert(index, value)
+
+    below: type[containers.SliceableDeque[int]] = type(
+        'BelowParent', (RecordingParent,), {'__len__': stored}
+    )
+    mixed: type[containers.SliceableDeque[int]] = type(
+        'MixedDeque',
+        (RecordingMixin, containers.SliceableDeque),
+        {'__len__': stored},
+    )
+    first: containers.SliceableDeque[int] = below([1, 2, 3])
+    first[1] = 9
+    second: containers.SliceableDeque[int] = mixed([1, 2, 3])
+    second.insert(1, 9)
+
+    assert calls == ['parent', 'mixin']
+    assert list(DEQUE_BASE.__iter__(first)) == [1, 9, 3]
+    assert list(DEQUE_BASE.__iter__(second)) == [1, 9, 2, 3]
+    assert vars(below)['__delitem__'] is vars(containers)['_guarded_delitem']
