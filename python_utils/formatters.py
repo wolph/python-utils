@@ -250,8 +250,8 @@ def _collision(
     comparing ``name`` with its own code, which could raise in place of
     this error (review CVF-R10-02): it holds the value object
     ``existing``. When more entries hold that object, the one whose key is
-    ``name`` itself, or equal text by ``str.__eq__``, is taken. A key that
-    cannot be told that way is not named.
+    ``name`` itself, or the same plain ``str`` text, is taken. A key that
+    cannot be told that way is not named, and the generic message is used.
     """
     candidates: list[int] = [
         index
@@ -277,11 +277,17 @@ def _collision(
 
 
 def _same_text(first: object, second: object) -> bool:
-    """Tell whether two keys are the same text, without their own code."""
+    """Tell whether two keys are the same key of a dict, without their code.
+
+    Only for two plain ``str`` does the dict compare the text, which
+    ``str.__eq__`` repeats. A str subclass can hash and compare as other
+    text than it holds, so equal text does not tell that the dict took it
+    for the same key (review CVF-R12-04).
+    """
     return first is second or (
-        issubclass(type(first), str)
-        and issubclass(type(second), str)
-        and str.__eq__(typing.cast(str, first), typing.cast(str, second))
+        type(first) is str
+        and type(second) is str
+        and str.__eq__(first, second)
     )
 
 
