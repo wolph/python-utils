@@ -331,7 +331,8 @@ async def test_acount_zero_step_without_stop(
     start: float, step: float, expected: types.List[float]
 ) -> None:
     """Repeat the start forever without a ``stop``, as ``count`` does."""
-    assert await count(start, step, limit=3) == expected
+    outcome: types.Any = await count(start, step, limit=3)
+    assert outcome == expected
 
 
 @pytest.mark.asyncio
@@ -414,7 +415,8 @@ async def test_acount_number_without_a_float_counts() -> None:
     """Count a number that the float check cannot ask, as before."""
     # `math.isfinite` raises `TypeError` for it, which is no reason to
     # refuse what `itertools.count` takes.
-    assert await count(_Whole(1), 1, limit=3) == [
+    outcome: types.Any = await count(_Whole(1), 1, limit=3)
+    assert outcome == [
         _Whole(1),
         _Whole(2),
         _Whole(3),
@@ -424,7 +426,8 @@ async def test_acount_number_without_a_float_counts() -> None:
 @pytest.mark.asyncio
 async def test_acount_finite_complex_counts() -> None:
     """Keep counting a complex start and step whose parts are finite."""
-    assert await count(1 + 1j, 0.5 - 1j, limit=3) == [
+    outcome: types.Any = await count(1 + 1j, 0.5 - 1j, limit=3)
+    assert outcome == [
         1 + 1j,
         1.5 + 0j,
         2 - 1j,
@@ -799,22 +802,38 @@ async def test_acontainer() -> None:
         if False:
             yield 1
 
-    assert await aio.acontainer(async_gen) == [1, 2, 3]
-    assert await aio.acontainer(async_gen()) == [1, 2, 3]
-    assert await aio.acontainer(async_gen, set) == {1, 2, 3}
-    assert await aio.acontainer(async_gen(), set) == {1, 2, 3}
-    assert await aio.acontainer(async_gen, list) == [1, 2, 3]
-    assert await aio.acontainer(async_gen(), list) == [1, 2, 3]
-    assert await aio.acontainer(async_gen, tuple) == (1, 2, 3)
-    assert await aio.acontainer(async_gen(), tuple) == (1, 2, 3)
-    assert await aio.acontainer(empty_gen) == []
-    assert await aio.acontainer(empty_gen()) == []
-    assert await aio.acontainer(empty_gen, set) == set()
-    assert await aio.acontainer(empty_gen(), set) == set()
-    assert await aio.acontainer(empty_gen, list) == list()
-    assert await aio.acontainer(empty_gen(), list) == list()
-    assert await aio.acontainer(empty_gen, tuple) == tuple()
-    assert await aio.acontainer(empty_gen(), tuple) == tuple()
+    outcome: types.Any = await aio.acontainer(async_gen)
+    assert outcome == [1, 2, 3]
+    outcome = await aio.acontainer(async_gen())
+    assert outcome == [1, 2, 3]
+    outcome = await aio.acontainer(async_gen, set)
+    assert outcome == {1, 2, 3}
+    outcome = await aio.acontainer(async_gen(), set)
+    assert outcome == {1, 2, 3}
+    outcome = await aio.acontainer(async_gen, list)
+    assert outcome == [1, 2, 3]
+    outcome = await aio.acontainer(async_gen(), list)
+    assert outcome == [1, 2, 3]
+    outcome = await aio.acontainer(async_gen, tuple)
+    assert outcome == (1, 2, 3)
+    outcome = await aio.acontainer(async_gen(), tuple)
+    assert outcome == (1, 2, 3)
+    outcome = await aio.acontainer(empty_gen)
+    assert outcome == []
+    outcome = await aio.acontainer(empty_gen())
+    assert outcome == []
+    outcome = await aio.acontainer(empty_gen, set)
+    assert outcome == set()
+    outcome = await aio.acontainer(empty_gen(), set)
+    assert outcome == set()
+    outcome = await aio.acontainer(empty_gen, list)
+    assert outcome == list()
+    outcome = await aio.acontainer(empty_gen(), list)
+    assert outcome == list()
+    outcome = await aio.acontainer(empty_gen, tuple)
+    assert outcome == tuple()
+    outcome = await aio.acontainer(empty_gen(), tuple)
+    assert outcome == tuple()
 
 
 @pytest.mark.asyncio
@@ -832,10 +851,14 @@ async def test_adict() -> None:
         if False:
             yield 1, 2
 
-    assert await aio.adict(async_gen) == {1: 2, 3: 4, 5: 6}
-    assert await aio.adict(async_gen()) == {1: 2, 3: 4, 5: 6}
-    assert await aio.adict(empty_gen) == {}
-    assert await aio.adict(empty_gen()) == {}
+    outcome: types.Any = await aio.adict(async_gen)
+    assert outcome == {1: 2, 3: 4, 5: 6}
+    outcome = await aio.adict(async_gen())
+    assert outcome == {1: 2, 3: 4, 5: 6}
+    outcome = await aio.adict(empty_gen)
+    assert outcome == {}
+    outcome = await aio.adict(empty_gen())
+    assert outcome == {}
 
 
 @pytest.mark.asyncio
@@ -1243,7 +1266,8 @@ async def test_acount_decimal_beyond_the_exact_digits_overflows_as_the_caller(
             with pytest.raises(decimal.Overflow):
                 await count(start, step, stop, limit=4)
         else:
-            assert await count(start, step, stop, limit=4) == [start]
+            outcome: types.Any = await count(start, step, stop, limit=4)
+            assert outcome == [start]
 
 
 @pytest.mark.asyncio
@@ -1279,7 +1303,8 @@ async def test_acount_decimal_start_beyond_the_exact_digits_past_stop() -> (
     start: decimal.Decimal = decimal.Decimal('1.' + '0' * 198 + '1')
     stop: decimal.Decimal = decimal.Decimal('1.' + '0' * 199 + '5')
     with decimal.localcontext(decimal.Context(prec=3)):
-        assert await count(start, decimal.Decimal(1), stop) == []
+        outcome: types.Any = await count(start, decimal.Decimal(1), stop)
+        assert outcome == []
 
 
 @pytest.mark.asyncio
@@ -1727,7 +1752,8 @@ async def test_acount_reads_nan_of_stop_from_its_value(
     """Count to a stop of two whose ``!=`` says that it is nan."""
     stop: _UnequalToItself = _UnequalToItself(2.0)
 
-    assert await count(start, step, stop, limit=10) == [0, 1]
+    outcome: types.Any = await count(start, step, stop, limit=10)
+    assert outcome == [0, 1]
 
 
 @pytest.mark.asyncio
@@ -1750,7 +1776,8 @@ async def test_acount_float_count_moves_by_the_value_of_the_step(
     step: types.Any,
 ) -> None:
     """Count up for a step of one, whatever it says of itself."""
-    assert await count(0.0, step, 2.0, limit=10) == [0.0, 1.0]
+    outcome: types.Any = await count(0.0, step, 2.0, limit=10)
+    assert outcome == [0.0, 1.0]
 
 
 class _FalsyOneFraction(fractions.Fraction):
@@ -1775,7 +1802,8 @@ async def test_acount_float_count_takes_a_fraction_step_by_its_ratio(
 ) -> None:
     """Count by a ``Fraction`` step of one that says it is false."""
     # Its ratio is one, and the exact float count goes by the ratio.
-    assert await count(0.0, step, stop, limit=10) == expected
+    outcome: types.Any = await count(0.0, step, stop, limit=10)
+    assert outcome == expected
 
 
 class _FalsyOneDecimal(decimal.Decimal):
@@ -1851,7 +1879,8 @@ async def test_acount_takes_a_step_by_the_value_it_stores(
     expected: types.List[types.Any],
 ) -> None:
     """Count by a step of one that says it is false, as 4.2.2 did."""
-    assert await count(start, step, stop, limit=10) == expected
+    outcome: types.Any = await count(start, step, stop, limit=10)
+    assert outcome == expected
 
 
 @pytest.mark.asyncio
@@ -1893,7 +1922,8 @@ async def test_acount_fraction_count_keeps_a_step_it_stores() -> None:
     start: fractions.Fraction = fractions.Fraction(0)
     step: fractions.Fraction = _RatioOfZeroFraction(1, 2)
 
-    assert await first_value(start, step, 2) == 0
+    outcome: types.Any = await first_value(start, step, 2)
+    assert outcome == 0
 
 
 class _PlainFloat(float):
@@ -1934,7 +1964,8 @@ async def test_acount_subclass_with_inherited_arithmetic_uses_the_formula(
     # Adding 1 to the float 1e16 changes nothing, so only the formula ends
     # this count. A subclass that inherits `__add__`, `__radd__`, `__mul__`
     # and `__rmul__` of its base counts the way its base does.
-    assert await count(start, step, stop, limit=5) == expected
+    outcome: types.Any = await count(start, step, stop, limit=5)
+    assert outcome == expected
 
 
 @pytest.mark.asyncio
@@ -2105,7 +2136,8 @@ async def test_acount_start_at_or_past_stop_yields_nothing(
     start: types.Any, step: types.Any, stop: types.Any
 ) -> None:
     """Check the first value against ``stop`` as before it is yielded."""
-    assert await count(start, step, stop) == []
+    outcome: types.Any = await count(start, step, stop)
+    assert outcome == []
 
 
 @pytest.mark.asyncio
@@ -2132,7 +2164,8 @@ async def test_acount_decimal_start_past_stop_before_rounding(
     # With a precision of 3 the formula gives 1.23, which is short of the
     # stop, while the start that would be yielded is past it.
     with decimal.localcontext(decimal.Context(prec=3)):
-        assert await count(start, step, stop) == []
+        outcome: types.Any = await count(start, step, stop)
+        assert outcome == []
 
 
 class _Bound:
@@ -2196,8 +2229,10 @@ async def test_acount_float_start_past_other_stop_before_rounding(
     # The float of the start is short of the stop, the start itself, which
     # would be yielded, is past it. As a `Fraction` the stop is compared
     # exactly, behind `_Bound` only the float is.
-    assert await count(start, step, stop) == []
-    assert await count(start, step, _Bound(stop)) == []
+    outcome: types.Any = await count(start, step, stop)
+    assert outcome == []
+    outcome = await count(start, step, _Bound(stop))
+    assert outcome == []
 
 
 class _PastEverythingFraction(fractions.Fraction):
@@ -2261,7 +2296,8 @@ async def test_acount_first_decimal_is_not_rounded_in_the_context() -> None:
 
     context.traps[decimal.Inexact] = True
     with decimal.localcontext(context):
-        assert await count(LONG, 1, limit=1) == [LONG]
+        outcome: types.Any = await count(LONG, 1, limit=1)
+        assert outcome == [LONG]
         with pytest.raises(decimal.Inexact):
             await count(LONG, 1, limit=2)
 
@@ -2432,10 +2468,14 @@ async def test_acount_compares_classes_by_identity() -> None:
     whole: types.Any = pretend.compared(int)
     real: types.Any = pretend.compared(float)
 
-    assert [i async for i in aio.acount(whole(0), 1, stop=3)] == [0, 1, 2]
-    assert [i async for i in aio.acount(0, whole(1), stop=3)] == [0, 1, 2]
-    assert [i async for i in aio.acount(real(0.5), 1, stop=2)] == [0.5, 1.5]
-    assert [i async for i in aio.acount(0, real(1.0), stop=2)] == [0, 1.0]
+    outcome: types.Any = [i async for i in aio.acount(whole(0), 1, stop=3)]
+    assert outcome == [0, 1, 2]
+    outcome = [i async for i in aio.acount(0, whole(1), stop=3)]
+    assert outcome == [0, 1, 2]
+    outcome = [i async for i in aio.acount(real(0.5), 1, stop=2)]
+    assert outcome == [0.5, 1.5]
+    outcome = [i async for i in aio.acount(0, real(1.0), stop=2)]
+    assert outcome == [0, 1.0]
 
 
 @pytest.mark.parametrize(
@@ -2448,16 +2488,19 @@ async def test_acount_fraction_of_any_load(make: types.Any) -> None:
     """Count with a ``Fraction`` of any load, by its slots (R13-B)."""
     half: types.Any = make(1, 2)
 
-    assert [i async for i in aio.acount(half, 1, stop=2)] == [
+    outcome: types.Any = [i async for i in aio.acount(half, 1, stop=2)]
+    assert outcome == [
         fractions.Fraction(1, 2),
         fractions.Fraction(3, 2),
     ]
-    assert [i async for i in aio.acount(0, 0.5, stop=make(3, 2))] == [
+    outcome = [i async for i in aio.acount(0, 0.5, stop=make(3, 2))]
+    assert outcome == [
         0,
         0.5,
         1.0,
     ]
-    assert [i async for i in aio.acount(half, 0.5, stop=2)] == [
+    outcome = [i async for i in aio.acount(half, 0.5, stop=2)]
+    assert outcome == [
         half,
         1.0,
         1.5,
@@ -2470,5 +2513,7 @@ async def test_acount_reads_the_arithmetic_past_the_metaclass() -> None:
     whole: types.Any = pretend.scanned(int)
     ratio: types.Any = pretend.scanned(fractions.Fraction)
 
-    assert [i async for i in aio.acount(whole(0), 1, stop=3)] == [0, 1, 2]
-    assert [i async for i in aio.acount(ratio(0), 1, stop=2)] == [0, 1]
+    outcome: types.Any = [i async for i in aio.acount(whole(0), 1, stop=3)]
+    assert outcome == [0, 1, 2]
+    outcome = [i async for i in aio.acount(ratio(0), 1, stop=2)]
+    assert outcome == [0, 1]

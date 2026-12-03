@@ -94,8 +94,10 @@ async def test_abatcher_timed_with_timeout() -> None:
         yield 4
 
     batcher = python_utils.abatcher(generator(), interval=0.1)
-    assert await batcher.__anext__() == [0, 1]
-    assert await batcher.__anext__() == [2, 3]
+    outcome: types.Any = await batcher.__anext__()
+    assert outcome == [0, 1]
+    outcome = await batcher.__anext__()
+    assert outcome == [2, 3]
 
     with pytest.raises(asyncio.TimeoutError):
         await batcher.__anext__()
@@ -821,7 +823,8 @@ def test_batcher_rejects_size_of_wrong_type(batch_size: typing.Any) -> None:
     with pytest.raises(TypeError, match='batch_size must be an integer'):
         next(batcher)
 
-    assert list(source) == [0, 1, 2]
+    outcome: types.Any = list(source)
+    assert outcome == [0, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -1130,7 +1133,8 @@ def test_batcher_rejects_decimal_nan_size(batch_size: str) -> None:
     with pytest.raises(ValueError, match='batch_size must be an integer'):
         next(batcher)
 
-    assert list(source) == [0, 1, 2]
+    outcome: types.Any = list(source)
+    assert outcome == [0, 1, 2]
 
 
 #: Sizes that are as false as a missing one, and no number.
@@ -1233,8 +1237,10 @@ def test_batcher_positive_size_is_lazy() -> None:
     """Positive sizes issue no warning and consume only the first batch."""
     source = iter(range(3))
     batcher = python_utils.batcher(source, 1)
-    assert next(batcher) == [0]
-    assert list(source) == [1, 2]
+    outcome: types.Any = next(batcher)
+    assert outcome == [0]
+    outcome = list(source)
+    assert outcome == [1, 2]
 
 
 @pytest.mark.asyncio
@@ -1248,7 +1254,8 @@ async def test_abatcher_zero_size_with_interval_yields_empty_batch() -> None:
 
     batcher = python_utils.abatcher(generator(), batch_size=0, interval=0.01)
     try:
-        assert await asyncio.wait_for(batcher.__anext__(), 5) == []
+        outcome: types.Any = await asyncio.wait_for(batcher.__anext__(), 5)
+        assert outcome == []
     finally:
         await batcher.aclose()
 
@@ -1276,7 +1283,8 @@ async def test_abatcher_complex_zero_size_with_interval_yields_empty_batch(
     # An empty batch has a length of 0, which equals `0j` as it equals 0.
     batcher = python_utils.abatcher(IdleIterator(), batch_size, 0.01)
     try:
-        assert await asyncio.wait_for(batcher.__anext__(), 5) == []
+        outcome: types.Any = await asyncio.wait_for(batcher.__anext__(), 5)
+        assert outcome == []
     finally:
         await batcher.aclose()
 
@@ -1461,7 +1469,8 @@ def test_batcher_rejects_decimal_size_without_converting_it(
     with pytest.raises(ValueError, match='batch_size must be an integer'):
         next(batcher)
 
-    assert list(source) == [0, 1, 2]
+    outcome: types.Any = list(source)
+    assert outcome == [0, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -1511,7 +1520,8 @@ def test_batcher_rejects_size_that_int_refuses() -> None:
     with pytest.raises(TypeError, match='batch_size must be an integer'):
         next(batcher)
 
-    assert list(source) == [0, 1, 2]
+    outcome: types.Any = list(source)
+    assert outcome == [0, 1, 2]
 
 
 def test_batch_size_type_error_writes_no_value_with_its_own_hooks() -> None:
