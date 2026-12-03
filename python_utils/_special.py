@@ -809,6 +809,8 @@ def class_attribute(cls: type, name: str) -> object:
 
     >>> class_attribute(bool, '__add__') is int.__dict__['__add__']
     True
+    >>> class_attribute(int, 'spam') is None
+    True
     """
     base: type
     for base in _read_mro(cls):
