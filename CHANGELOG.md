@@ -171,7 +171,11 @@
   the value it holds, as CPython read it: on PyPy its own `__int__`,
   `__float__`, `__len__`, `__getitem__` or `__iter__` was called, so a
   subclass that overrides them gave another result there. The parts of a
-  `(sign, digits, exponent)` tuple or list are read the same way.
+  `(sign, digits, exponent)` tuple or list are read the same way. A part
+  that `Decimal()` does not take there is rejected without its code
+  running, with the `ValueError` that CPython gives: on PyPy digits given
+  as a dict, set, range or str were iterated and taken, and a sign or
+  exponent of your own class was compared with its `__eq__`.
 - Raise `ValueError` in `remap` for an argument of the Decimal path that is
   no number. `remap(decimal.Decimal('1'), 0, 'abc', 0, 1)` raised
   `decimal.InvalidOperation` in 4.2.2 and now raises
