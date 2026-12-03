@@ -360,7 +360,12 @@
   counts as no answer, where 4.2.2 waited for it without a limit. So is a
   `tput` whose wait is interrupted, by a `KeyboardInterrupt` for one,
   before the interruption is passed on, and a kill that fails does not
-  replace the error of the wait (PR85-R9-PIPE-INTERRUPT). Its
+  replace the error of the wait (PR85-R9-PIPE-INTERRUPT). Neither does
+  an error of the cleanup after the wait, such as the `OSError` of the
+  `os.dup` that writes the end token on a shared pipe when the descriptor
+  table is full: the reader is finished and the write end closed each on
+  its own, and such an error is raised only when the call would
+  otherwise have succeeded (PR85-R10-PIPE-01). Its
   output goes to a pipe that a thread reads, and standard input and error
   to `os.devnull`. 4.2.2 read its pipes until their end, so a `tput` that
   leaves a process behind with those pipes open, such as `sleep 5 &` in a
