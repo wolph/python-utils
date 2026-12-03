@@ -638,9 +638,11 @@ def _recorded_scalars(
     written: list[object] = []
     scalar: typing.Any = vars(_messages)['_scalar']
 
-    def recording(value: object, mro: tuple[type, ...]) -> str:
+    def recording(
+        value: object, mro: tuple[type, ...], room: int = sys.maxsize
+    ) -> str:
         written.append(value)
-        return typing.cast(str, scalar(value, mro))
+        return typing.cast(str, scalar(value, mro, room))
 
     monkeypatch.setattr(_messages, '_scalar', recording)
     return written
@@ -721,3 +723,144 @@ def test_label_of_an_item_that_cannot_be_measured() -> None:
     slot: typing.Any = fractions.Fraction.__dict__['_numerator']
     slot.__set__(value, 'spam')
     assert _messages.shown([value]) == '[<Fraction object>]'
+
+
+#: A name far longer than the budget of a label.
+_LONG_NAME: str = 'x' * 10_000
+
+
+def _rendered_lengths(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record the length of every class or zone label that is written."""
+    lengths: list[int] = []
+    name: str
+    for name in ('type_label', 'type_name', '_tzinfo'):
+        writer: typing.Any = vars(_messages)[name]
+
+        def recording(*arguments: object, writer: typing.Any = writer) -> str:
+            text: str = writer(*arguments)
+            lengths.append(len(text))
+            return text
+
+        monkeypatch.setattr(_messages, name, recording)
+    return lengths
+
+
+class _LongZoneClass(datetime.tzinfo):
+    """A tzinfo whose class gets a long qualified name below."""
+
+    def utcoffset(self, dt: datetime.datetime | None) -> datetime.timedelta:
+        return datetime.timedelta(0)
+
+    def dst(self, dt: datetime.datetime | None) -> datetime.timedelta:
+        return datetime.timedelta(0)
+
+    def tzname(self, dt: datetime.datetime | None) -> str:
+        return 'spam'
+
+
+_LongZoneClass.__qualname__ = _LONG_NAME
+_LONG_ZONE: datetime.timezone = datetime.timezone(
+    datetime.timedelta(hours=1), _LONG_NAME
+)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        pytest.param(
+            datetime.datetime(2000, 1, 2, tzinfo=_LONG_ZONE),
+            id='datetime with a long zone name',
+        ),
+        pytest.param(
+            datetime.time(1, 2, tzinfo=_LONG_ZONE),
+            id='time with a long zone name',
+        ),
+        pytest.param(
+            datetime.datetime(2000, 1, 2, tzinfo=_LongZoneClass()),
+            id='tzinfo of a long class name',
+        ),
+        pytest.param(
+            type('Spam', (), {'__qualname__': _LONG_NAME})(),
+            id='object of a long class name',
+        ),
+        pytest.param(
+            type(_LONG_NAME, (datetime.date,), {})(2000, 1, 2),
+            id='date subclass of a long name',
+        ),
+        pytest.param(
+            type(_LONG_NAME, (datetime.time,), {})(1, 2),
+            id='time subclass of a long name',
+        ),
+        pytest.param(
+            type(_LONG_NAME, (fractions.Fraction,), {})(1, 3),
+            id='Fraction subclass of a long name',
+        ),
+    ],
+)
+def test_label_skips_a_long_fragment_without_writing_it(
+    monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """Measure every fragment of an item before writing it (R9-ERROR-05).
+
+    A zone name and a class name are parts of a label that can be of any
+    length. Inside a container each one is measured against the room that
+    is left before it is written, so an item that is cut costs no work in
+    proportion to its size.
+    """
+    lengths: list[int] = _rendered_lengths(monkeypatch)
+    assert _messages.shown([value]) == '[...]'
+    assert _messages.shown({'spam': value}) == '{...}'
+    assert all(length <= 200 for length in lengths)
+
+
+#: The hooks of ``_Fold`` that were called, in order.
+_FOLD_HOOKS: list[str] = []
+
+
+class _Fold(int):
+    """A fold whose own methods record that they were called."""
+
+    def __bool__(self) -> bool:
+        _FOLD_HOOKS.append('__bool__')
+        return False
+
+    def __repr__(self) -> str:
+        _FOLD_HOOKS.append('__repr__')
+        return '0'
+
+
+def _datetime_with_fold(fold: int) -> datetime.datetime:
+    return datetime.datetime(2000, 1, 2, fold=fold)
+
+
+def _time_with_fold(fold: int) -> datetime.time:
+    return datetime.time(1, 2, fold=fold)
+
+
+@pytest.mark.parametrize(
+    ('make', 'label'),
+    [
+        pytest.param(
+            _datetime_with_fold,
+            'datetime.datetime(2000, 1, 2, 0, 0, fold=1)',
+            id='datetime',
+        ),
+        pytest.param(
+            _time_with_fold, 'datetime.time(1, 2, fold=1)', id='time'
+        ),
+    ],
+)
+def test_label_writes_a_fold_without_testing_it(
+    make: typing.Callable[[int], object], label: str
+) -> None:
+    """Write the fold with ``int.__repr__``, never by its truth.
+
+    The pure Python ``datetime`` of PyPy keeps an int subclass given as the
+    fold, with its own ``__bool__`` and ``__repr__``. The C ``datetime``
+    stores a plain int.
+    """
+    value: object = make(_Fold(1))
+    _FOLD_HOOKS.clear()
+    assert _messages.shown(value) == label
+    assert _messages.shown([value]) == f'[{label}]'
+    assert _FOLD_HOOKS == []

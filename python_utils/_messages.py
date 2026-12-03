@@ -84,6 +84,8 @@ _MORE: str = '...'
 _MORE_ROOM: int = len(', ' + _MORE)
 #: The shortest container label: ``[...]``.
 _SHORTEST: int = len('[' + _MORE + ']')
+#: The room of a label outside any container, which is written in full.
+_UNBOUNDED: int = sys.maxsize
 
 #: The fields of the datetime classes: the class whose descriptor reads a
 #: field, by the name of the field.
@@ -207,6 +209,38 @@ def type_label(value: object) -> str:
         return '<object>'
 
     return f'<{name} object>'
+
+
+class _NoRoomError(Exception):
+    """A fragment of a label is longer than the room left for the label."""
+
+
+def _fit(length: int, room: int) -> None:
+    """Raise ``_NoRoomError`` for a fragment that cannot fit in ``room``.
+
+    The length is measured before the fragment is written, so a fragment
+    that is cut costs no work in proportion to its size (review
+    R9-ERROR-05).
+    """
+    if length > room:
+        raise _NoRoomError
+
+
+def _name_length(value: object) -> int:
+    """Return the length of the name of the type of a value."""
+    return str.__len__(_NAME.__get__(type(value)))
+
+
+def _type_label_within(value: object, room: int) -> str:
+    """Return ``type_label`` of a value if its qualified name fits."""
+    length: int
+    try:
+        length = str.__len__(_QUALNAME.__get__(type(value)))
+    except Exception:
+        # ``type_label`` writes ``<object>`` then.
+        length = 0
+    _fit(length + len('< object>'), room)
+    return type_label(value)
 
 
 def _has(mro: tuple[type, ...], base: type) -> bool:
@@ -353,7 +387,12 @@ def _within(
     if _surely_longer(value, mro, room):
         return None
 
-    text: str = _scalar(value, mro)
+    text: str
+    try:
+        text = _scalar(value, mro, room)
+    except _NoRoomError:
+        return None
+
     return text if len(text) <= room else None
 
 
@@ -393,7 +432,7 @@ def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
         if fraction_class is not None and _has(mro, fraction_class):
             slots: typing.Any = fraction_class.__dict__
             return (
-                len(type_name(value))
+                _name_length(value)
                 + len('(, )')
                 + _least_digits(slots['_numerator'].__get__(value))
                 + _least_digits(slots['_denominator'].__get__(value))
@@ -436,20 +475,27 @@ def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
     return _WORD[1] * (words - 1) + 1
 
 
-def _scalar(value: typing.Any, mro: tuple[type, ...]) -> str:
-    """Label a value that is no container, whatever the length of the label.
+def _scalar(
+    value: typing.Any, mro: tuple[type, ...], room: int = _UNBOUNDED
+) -> str:
+    """Label a value that is no container.
 
-    A recipe that raises gives the label of the type instead.
+    A recipe that raises gives the label of the type instead. Inside a
+    container ``room`` is what is left of the budget: a class name, a zone
+    name or another fragment that is longer raises ``_NoRoomError`` before
+    it is written (review R9-ERROR-05).
     """
     try:
         label: str | None = _builtin(value, mro)
         if label is None:
-            label = _library(value, mro)
+            label = _library(value, mro, room)
+    except _NoRoomError:
+        raise
     except Exception:
-        return type_label(value)
+        return _type_label_within(value, room)
 
     if label is None:
-        return type_label(value)
+        return _type_label_within(value, room)
 
     return label
 
@@ -481,7 +527,9 @@ def _builtin(value: typing.Any, mro: tuple[type, ...]) -> str | None:
     return None
 
 
-def _library(value: typing.Any, mro: tuple[type, ...]) -> str | None:
+def _library(
+    value: typing.Any, mro: tuple[type, ...], room: int
+) -> str | None:
     """Label a number or a datetime of the standard library, or ``None``."""
     decimal_class: type | None = _loaded('decimal', 'Decimal')
     if decimal_class is not None and _has(mro, decimal_class):
@@ -489,6 +537,7 @@ def _library(value: typing.Any, mro: tuple[type, ...]) -> str | None:
 
     fraction_class: type | None = _loaded('fractions', 'Fraction')
     if fraction_class is not None and _has(mro, fraction_class):
+        _fit(_name_length(value) + len('(, )'), room)
         parts: tuple[str, str] | None = _fraction_parts(value, fraction_class)
         if parts is None:
             return _too_many_digits(value)
@@ -499,7 +548,7 @@ def _library(value: typing.Any, mro: tuple[type, ...]) -> str | None:
     if module is None:
         return None
 
-    return _datetime(value, mro, module)
+    return _datetime(value, mro, module, room)
 
 
 def _decimal_text(value: typing.Any, decimal_class: type) -> str:
@@ -546,7 +595,7 @@ def _too_many_digits(value: object) -> str:
 
 
 def _datetime(
-    value: typing.Any, mro: tuple[type, ...], module: typing.Any
+    value: typing.Any, mro: tuple[type, ...], module: typing.Any, room: int
 ) -> str | None:
     """Label a date, time, datetime or timedelta, or return ``None``."""
     fields: tuple[tuple[str, str], ...]
@@ -559,10 +608,11 @@ def _datetime(
         kind: type = getattr(module, name)
         if _has(mro, kind):
             stored: list[typing.Any] = _fields(value, kind, fields, module)
-            prefix: str = (
-                f'datetime.{name}' if type(value) is kind else type_name(value)
-            )
-            return _DATETIME_WRITERS[name](prefix, stored, module)
+            prefix: str = f'datetime.{name}'
+            if type(value) is not kind:
+                _fit(_name_length(value), room)
+                prefix = type_name(value)
+            return _DATETIME_WRITERS[name](prefix, stored, module, room)
 
     return None
 
@@ -616,7 +666,7 @@ def _clock(numbers: list[str]) -> list[str]:
     return [hour, minute]
 
 
-def _keywords(tzinfo: object, fold: str, module: typing.Any) -> str:
+def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
     """Write the ``fold`` and ``tzinfo`` keywords in the order of ``repr``.
 
     The C module writes ``fold`` first, the pure Python module ``tzinfo``.
@@ -625,7 +675,7 @@ def _keywords(tzinfo: object, fold: str, module: typing.Any) -> str:
     if fold != '0':
         words.append(f'fold={fold}')
     if tzinfo is not None:
-        zone: str = f'tzinfo={_tzinfo(tzinfo, module)}'
+        zone: str = f'tzinfo={_tzinfo(tzinfo, module, room)}'
         if _reads_stored_fields(module):
             words.append(zone)
         else:
@@ -634,20 +684,21 @@ def _keywords(tzinfo: object, fold: str, module: typing.Any) -> str:
     return ''.join(f', {word}' for word in words)
 
 
-def _tzinfo(tzinfo: object, module: typing.Any) -> str:
+def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
     """Label a ``tzinfo`` without asking it anything.
 
     ``datetime.timezone.utc`` and other exact ``datetime.timezone`` objects
     are written from the offset and the name they were made with, as their
     ``repr`` does, without calling it: on PyPy that ``repr`` writes the name
     and the offset with their own ``repr``. Any other ``tzinfo`` is
-    labelled by its type.
+    labelled by its type. A name or a class name longer than ``room`` is
+    not written.
     """
     zone: typing.Any = module.timezone
     if tzinfo is zone.utc:
         return 'datetime.timezone.utc'
     if type(tzinfo) is not zone:
-        return type_label(tzinfo)
+        return _type_label_within(tzinfo, room)
 
     # The arguments that the timezone was made with: its offset, and its
     # name if it was given one.
@@ -655,43 +706,54 @@ def _tzinfo(tzinfo: object, module: typing.Any) -> str:
     arguments: tuple[typing.Any, ...] = made_with(tzinfo)
     offset: typing.Any = arguments[0]
     written: list[str] = [
-        _scalar(offset, _MRO.__get__(type(offset)))
+        _scalar(offset, _MRO.__get__(type(offset)), room)
         if type(offset) is module.timedelta
-        else type_label(offset)
+        else _type_label_within(offset, room)
     ]
     if len(arguments) > 1:
-        # The name of a ``timezone`` is always text, of any subclass.
-        written.append(str.__repr__(arguments[1]))
+        # The name of a ``timezone`` is always text, of any subclass, and
+        # its ``repr`` is at least two characters longer. The copy keeps a
+        # ``__len__`` of a subclass out on PyPy.
+        name: str = arguments[1]
+        _fit(str.__len__(name) + len("''"), room)
+        written.append(str.__repr__(str.__add__(name, '')))
 
     return f'datetime.timezone({", ".join(written)})'
 
 
-def _write_date(prefix: str, stored: list[typing.Any], module: object) -> str:
+def _write_date(
+    prefix: str, stored: list[typing.Any], module: object, room: int
+) -> str:
     """Write a date as its ``repr`` does."""
     return f'{prefix}({", ".join(_numbers(stored))})'
 
 
 def _write_datetime(
-    prefix: str, stored: list[typing.Any], module: typing.Any
+    prefix: str, stored: list[typing.Any], module: typing.Any, room: int
 ) -> str:
-    """Write a datetime as its ``repr`` does."""
+    """Write a datetime as its ``repr`` does.
+
+    The fold is written with ``int.__repr__``, never tested for truth: the
+    pure Python ``datetime`` of PyPy keeps an int subclass as it was given,
+    with its own ``__bool__``.
+    """
     numbers: list[str] = _numbers(stored[:7])
     written: list[str] = numbers[:3] + _clock(numbers[3:])
-    keywords: str = _keywords(stored[7], int.__repr__(stored[8]), module)
+    keywords: str = _keywords(stored[7], int.__repr__(stored[8]), module, room)
     return f'{prefix}({", ".join(written)}{keywords})'
 
 
 def _write_time(
-    prefix: str, stored: list[typing.Any], module: typing.Any
+    prefix: str, stored: list[typing.Any], module: typing.Any, room: int
 ) -> str:
-    """Write a time as its ``repr`` does."""
+    """Write a time as its ``repr`` does, with the fold as a datetime."""
     written: list[str] = _clock(_numbers(stored[:4]))
-    keywords: str = _keywords(stored[4], int.__repr__(stored[5]), module)
+    keywords: str = _keywords(stored[4], int.__repr__(stored[5]), module, room)
     return f'{prefix}({", ".join(written)}{keywords})'
 
 
 def _write_timedelta(
-    prefix: str, stored: list[typing.Any], module: object
+    prefix: str, stored: list[typing.Any], module: object, room: int
 ) -> str:
     """Write a timedelta as its ``repr`` does, ``0`` for a zero one."""
     words: list[str] = [
@@ -706,7 +768,7 @@ def _write_timedelta(
 
 #: The writer of every datetime class, by its name in ``datetime``.
 _DATETIME_WRITERS: dict[
-    str, typing.Callable[[str, list[typing.Any], typing.Any], str]
+    str, typing.Callable[[str, list[typing.Any], typing.Any, int], str]
 ] = {
     'date': _write_date,
     'datetime': _write_datetime,
