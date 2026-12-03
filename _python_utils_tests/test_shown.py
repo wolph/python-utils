@@ -5,6 +5,7 @@ The hostile values below record every hook that is called on them and
 raise from it, and each test checks that the record stays empty.
 """
 
+import _pydecimal
 import datetime
 import decimal
 import fractions
@@ -823,3 +824,148 @@ def test_int_is_sized_before_it_is_copied(
     finally:
         sys.set_int_max_str_digits(limit)
     assert [bits for bits in copies if bits > 14285] == []
+
+
+class _RecordingExponent(int):
+    """An exponent whose arithmetic and comparisons record their calls."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __add__(self, other: object) -> int:
+        self.calls.append('__add__')
+        return int.__add__(self, typing.cast(int, other))
+
+    def __le__(self, other: object) -> bool:
+        self.calls.append('__le__')
+        return int.__le__(self, typing.cast(int, other))
+
+    def __index__(self) -> int:
+        self.calls.append('__index__')
+        return int.__add__(self, 0)
+
+
+class _RecordingText(str):
+    """A text whose comparison and length record their calls."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __eq__(self, other: object) -> bool:
+        self.calls.append('__eq__')
+        return str.__eq__(self, typing.cast(str, other))
+
+    def __ne__(self, other: object) -> bool:
+        self.calls.append('__ne__')
+        return str.__ne__(self, typing.cast(str, other))
+
+    def __len__(self) -> int:
+        self.calls.append('__len__')
+        return str.__len__(self)
+
+    __hash__ = str.__hash__
+
+
+class _RecordingFlag:
+    """A flag whose truth test records its calls."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __bool__(self) -> bool:
+        self.calls.append('__bool__')
+        return False
+
+
+def _python_decimal(slots: dict[str, object]) -> object:
+    """Return ``Decimal('1.5')`` of the module written in Python.
+
+    Args:
+        slots: Values to store in its slots after construction, by name.
+
+    Returns:
+        The value.
+    """
+    value: object = _pydecimal.Decimal('1.5')
+    for name, slot_value in slots.items():
+        _pydecimal.Decimal.__dict__[name].__set__(value, slot_value)
+    return value
+
+
+@pytest.mark.parametrize(
+    'make',
+    [
+        pytest.param(
+            lambda: _pydecimal.Decimal((_RecordingExponent(0), (1,), 0)),
+            id='sign of a tuple',
+        ),
+        pytest.param(
+            lambda: _pydecimal.Decimal((0, (1,), _RecordingExponent(0))),
+            id='exponent of a tuple',
+        ),
+        pytest.param(
+            # The stubs of `Decimal` take no text for the exponent of a
+            # tuple, which the module itself takes for a special value.
+            lambda: _pydecimal.Decimal(
+                typing.cast(typing.Any, (0, (), _RecordingText('F')))
+            ),
+            id='special exponent of a tuple',
+        ),
+        pytest.param(
+            lambda: _pydecimal.Decimal((0, (1,), 2**8000)),
+            id='exponent longer than a label',
+        ),
+        pytest.param(
+            lambda: _python_decimal({'_int': _RecordingText('15')}),
+            id='digits',
+        ),
+        pytest.param(
+            lambda: _python_decimal({'_is_special': _RecordingFlag()}),
+            id='special flag',
+        ),
+        pytest.param(
+            lambda: _python_decimal({'_int': '1' * 201}),
+            id='digits longer than a label',
+        ),
+        pytest.param(lambda: _python_decimal({'_sign': 2}), id='sign of 2'),
+        pytest.param(
+            lambda: _python_decimal({'_is_special': True}),
+            id='special with a number exponent',
+        ),
+        pytest.param(
+            lambda: _python_decimal({'_exp': 'F'}),
+            id='number with a special exponent',
+        ),
+        pytest.param(
+            lambda: _python_decimal({'_is_special': True, '_exp': 'x'}),
+            id='special with an unknown exponent',
+        ),
+    ],
+)
+def test_python_decimal_slots_are_checked_before_writing(
+    monkeypatch: pytest.MonkeyPatch, make: typing.Callable[[], object]
+) -> None:
+    """Check every slot of a Python Decimal first (PR85-R10-DECIMAL-01).
+
+    The module written in Python, as on PyPy, keeps the sign and the
+    exponent of a tuple as they are given, so an int subclass there ran
+    its ``__add__`` while ``Decimal.__str__`` wrote the label. Every slot
+    that it reads must hold the exact type and range that the module
+    stores itself, or the value is shown by its type.
+    """
+    monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
+    value: object = make()
+    calls: list[str] = []
+    for recorder in (_RecordingExponent, _RecordingText, _RecordingFlag):
+        monkeypatch.setattr(recorder, 'calls', calls)
+
+    assert (shown(value), calls) == ('<Decimal object>', [])
+
+
+@pytest.mark.parametrize(
+    'text', ['1.50', '-0', '-sNaN', 'NaN123', '-Infinity', '1E+999999']
+)
+def test_python_decimal_keeps_its_label(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """Show an ordinary Python Decimal by ``repr`` (PR85-R10-DECIMAL-01)."""
+    monkeypatch.setitem(sys.modules, 'decimal', _pydecimal)
+    value: object = _pydecimal.Decimal(text)
+    assert shown(value) == repr(value)

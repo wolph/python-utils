@@ -83,6 +83,13 @@ _TOO_MANY_DIGITS_BITS: int = _TOO_MANY_DIGITS.bit_length()
 #: The digits that a ``Decimal`` of the module written in C holds in the
 #: object itself: four words of 19 digits.
 _INLINE_DECIMAL_DIGITS: int = 4 * 19
+#: The exponents that the ``Decimal`` written in Python stores for its
+#: special values: infinity, a quiet NaN and a signalling NaN.
+_SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
+#: The bits of the largest exponent of a ``Decimal`` written in Python that
+#: is written: three bits for every character of a label, so the exponent
+#: has fewer digits than a label has characters.
+_MAX_EXPONENT_BITS: int = 3 * _MAX_LENGTH
 
 #: The quotes of each text type whose presence decides how ``repr`` quotes
 #: the whole text.
@@ -357,6 +364,48 @@ def _native_decimal_digits(
     return (extra * 19 + 7) // 8
 
 
+def _check_python_decimal(value: object, decimal_class: type) -> None:
+    """Check the slots that ``Decimal.__str__`` written in Python reads.
+
+    The constructor of that module keeps the sign and the exponent of a
+    tuple as they are given, so an int or str subclass there ran its own
+    ``__add__``, ``__le__`` or ``__eq__`` while the text was written, and
+    a slot that is set directly can hold anything (PR85-R10-DECIMAL-01).
+    Every slot must hold the exact type that the module stores itself, in
+    the range that it stores, before ``__str__`` runs. The slots are read
+    through their descriptors, which run no code of the value.
+
+    Args:
+        value: A ``Decimal`` of the module written in Python, of the exact
+            class.
+        decimal_class: ``decimal.Decimal`` of that module.
+
+    Raises:
+        TypeError: When a slot holds another type or an unknown value,
+            when the exponent has more bits than a label could write, or
+            when the digits may not fit in a label (PR4-R9-ERROR-05).
+    """
+    slots: collections.abc.Mapping[str, typing.Any] = decimal_class.__dict__
+    sign: object = slots['_sign'].__get__(value)
+    digits: object = slots['_int'].__get__(value)
+    exponent: object = slots['_exp'].__get__(value)
+    special: object = slots['_is_special'].__get__(value)
+    if type(sign) is not int or type(digits) is not str:
+        raise TypeError('a Decimal with a sign or digits of another type')
+    if type(special) is not bool or sign not in (0, 1):
+        raise TypeError('a Decimal with an unknown sign or flag')
+    if special:
+        if type(exponent) is not str or exponent not in _SPECIAL_EXPONENTS:
+            raise TypeError('a special Decimal with an unknown exponent')
+    elif type(exponent) is not int or (
+        int.bit_length(exponent) > _MAX_EXPONENT_BITS
+    ):
+        raise TypeError('a Decimal with an exponent that is no small int')
+
+    if str.__len__(digits) > _MAX_LENGTH:
+        raise TypeError('a Decimal with more digits than a label')
+
+
 def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
     """Return ``Decimal('...')`` for a ``Decimal``.
 
@@ -387,10 +436,7 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
-    digits: str = decimal_class.__dict__['_int'].__get__(value)
-    if str.__len__(digits) > _MAX_LENGTH:
-        raise TypeError('a Decimal with more digits than a label')
-
+    _check_python_decimal(value, decimal_class)
     context_class: type = typing.cast(
         type, _loaded_class('decimal', 'Context')
     )
