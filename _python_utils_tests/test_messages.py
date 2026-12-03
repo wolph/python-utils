@@ -1098,3 +1098,34 @@ def test_fraction_classes_are_checked_once() -> None:
         fractions.Fraction
     )
     assert len(recognised) == count
+
+
+@pytest.mark.parametrize(
+    'digits',
+    [
+        pytest.param('1' * 5000, id='digits'),
+        pytest.param('x' * 5000, id='no digits'),
+    ],
+)
+def test_label_of_a_pure_decimal_beyond_the_digit_limit(
+    monkeypatch: pytest.MonkeyPatch, digits: str
+) -> None:
+    """Tell a long coefficient by its length before reading it (CVF-FINAL-02).
+
+    The digits of a pure Python Decimal were scanned for ASCII digits
+    before the int string limit turned them away, so a coefficient of a
+    million digits was read in full only to be refused. The length is
+    checked first now, so a coefficient beyond the limit is never read:
+    in a container it is cut by its length, whatever it holds, and on its
+    own it gets the label of its type, as before. The limit is set here,
+    so CPython 3.10.6, which has none, runs the same test.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    monkeypatch.setattr(
+        sys, 'get_int_max_str_digits', lambda: 4300, raising=False
+    )
+    value: typing.Any = pure.Decimal(1)
+    pure.Decimal._int.__set__(value, digits)
+    assert _messages.shown(value) == '<Decimal object>'
+    assert _messages.shown([value]) == '[...]'

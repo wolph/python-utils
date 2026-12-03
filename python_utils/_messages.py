@@ -558,6 +558,15 @@ def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
     """
     namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
     if hasattr(namespace['__str__'], '__code__'):
+        if type(value) is not decimal_class:
+            return 0
+        # Digits beyond the int string limit are never written, so their
+        # length alone tells that they do not fit, without reading them
+        # (review CVF-FINAL-02).
+        digits: object = namespace['_int'].__get__(value)
+        if type(digits) is str and not _within_int_digits(digits):
+            return str.__len__(digits)
+
         fields: _DecimalFields | None = _decimal_fields(
             value, decimal_class, namespace
         )
@@ -667,7 +676,7 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     fields: _DecimalFields | None = _decimal_fields(
         value, decimal_class, namespace
     )
-    if fields is None or not _within_int_digits(fields[1]):
+    if fields is None:
         raise TypeError('a pure Python Decimal that cannot be written')
 
     return _decimal_fields_text(fields)
@@ -692,7 +701,9 @@ def _decimal_fields(
     fields are plain builtins qualifies (review CVF-R11-03), with a sign
     of 0 or 1, ASCII digits and an exponent of at most six digits, or one
     of the three exponent letters of a special value (HOST-R13-CLASSES A).
-    Anything else gives ``None``.
+    The digits must be within the int string limit, which their length
+    tells before they are read (review CVF-FINAL-02). Anything else gives
+    ``None``.
     """
     if type(value) is not decimal_class:
         return None
@@ -711,6 +722,7 @@ def _decimal_fields(
         or type(digits) is not str
         or type(special) is not bool
         or not (sign == 0 or sign == 1)
+        or not _within_int_digits(digits)
         or not str.isascii(digits)
         or not (str.isdecimal(digits) or not digits)
     ):
