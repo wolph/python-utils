@@ -1491,6 +1491,114 @@ def test_kept_init_decisions_go_with_their_classes() -> None:
     assert keys.isdisjoint(decisions)
 
 
+def _fresh_init() -> types.FunctionType:
+    """Return a copy of ``init_with_a_fixed_value`` that nothing else holds."""
+    return types.FunctionType(
+        init_with_a_fixed_value.__code__,
+        init_with_a_fixed_value.__globals__,
+    )
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_kept_init_decision_is_not_used_once_the_init_is_gone(
+    mixin: type,
+) -> None:
+    """Decide again once the own ``__init__`` of a class is deleted.
+
+    Nothing else holds the function, so the kept entry has gone with it,
+    and the class now has no ``__init__`` of its own either
+    (PR85-R22-LOGGER-RETRY-PERFORMANCE).
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': _fresh_init()}
+    )
+    first: typing.Any = child_class(1, 2)
+    assert first.seen == (1, 2)
+    type.__delattr__(child_class, '__init__')
+    gc.collect()
+    with pytest.raises(TypeError, match='takes 1 positional argument'):
+        child_class(1, 2)
+
+
+@pytest.mark.parametrize('slots', [False, True], ids=['dict', 'slots'])
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_kept_init_decision_adds_nothing_to_the_class(
+    mixin: type, slots: bool
+) -> None:
+    """Keep the decision outside the class, which gains no name for it.
+
+    ``Logged`` stores its logger on the class at the first construction,
+    as at a8cac35, and those two names are all that it gains
+    (PR85-R22-LOGGER-RETRY-PERFORMANCE).
+    """
+    base: type = type('Base', (), {'__slots__': ('seen',)} if slots else {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    namespace: dict[str, object] = {'__init__': init_with_a_fixed_value}
+    if slots:
+        namespace['__slots__'] = ()
+    child_class: type = type('Child', (mixin, base), namespace)
+    names: set[str] = set(vars(child_class))
+    listed: list[str] = dir(child_class)
+    first: typing.Any = child_class(1, 2)
+    second: typing.Any = child_class(3, 4)
+    assert (first.seen, second.seen) == ((1, 2), (3, 4))
+    gained: set[str] = set(vars(child_class)) - names
+    if mixin is logger.Logged:
+        assert gained == {'_python_utils_logger', '_python_utils_logger_later'}
+    else:
+        assert gained == set()
+    assert dir(child_class) == listed
+
+
+def _class_with_super(mixin: type) -> typing.Any:
+    """Return a class whose ``__init__`` holds it in a closure cell.
+
+    A method that calls ``super()`` holds its class in the same way, in
+    its ``__class__`` cell.
+    """
+    base: typing.Any = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+
+    child_class: type = type('Child', (mixin, base), {})
+
+    def init_with_super(
+        self: typing.Any, fixed: object, value: object
+    ) -> None:
+        self.seen = (fixed, value)
+        assert isinstance(self, child_class)
+
+    type.__setattr__(child_class, '__init__', init_with_super)
+    return child_class
+
+
+def test_kept_init_decision_lets_a_class_with_super_go() -> None:
+    """Let a class go whose ``__init__`` holds it, as with ``super()``.
+
+    The kept entry is held weakly as well, as it would keep the class
+    alive (PR85-R22-LOGGER-RETRY-PERFORMANCE).
+    """
+    decisions: dict[int, object] = vars(logger)['_INIT_DECISIONS']
+    child_class: typing.Any = _class_with_super(logger.Logged)
+    first: typing.Any = child_class(1, 2)
+    assert first.seen == (1, 2)
+    key: int = id(child_class)
+    assert key in decisions
+    reference: weakref.ref[type] = weakref.ref(child_class)
+    del child_class, first
+    for _ in range(3):
+        gc.collect()
+    assert reference() is None
+    assert key not in decisions
+
+
 class _SubclassedPartialmethod(functools.partialmethod[typing.Any]):
     """A ``functools.partialmethod`` of a class of its own."""
 
