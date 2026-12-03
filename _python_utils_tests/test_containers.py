@@ -8540,3 +8540,27 @@ def test_label_reads_no_class_of_a_replaced_module_class(
 
     assert label(Calls()).startswith('<')
     assert calls.names == []
+
+
+def test_unique_list_slice_deletion_keeps_the_membership_whole() -> None:
+    """Keep the members of before when a release and its rebuild fail."""
+    # `b` hashes to 0, the others to 1. Taking `b` and `c` out of the
+    # membership discards `b` and then compares `c` with `a`, which raises
+    # once armed, and building the membership of `[a, d]` again compares
+    # `d` with `a` and raises as well. The deletion stands, and the
+    # membership is the one of before, with `b` (CONT-R10-02).
+    a: CollidingTrap = CollidingTrap(1)
+    b: CollidingTrap = CollidingTrap(0)
+    c: CollidingTrap = CollidingTrap(1)
+    d: CollidingTrap = CollidingTrap(1)
+    values: containers.UniqueList[CollidingTrap] = containers.UniqueList(
+        a, b, c, d
+    )
+    members: list[int] = member_ids(values)
+    a.trap = lambda: True
+
+    del values[1:3]
+
+    a.trap = lambda: False
+    assert list(values) == [a, d]
+    assert member_ids(values) == members

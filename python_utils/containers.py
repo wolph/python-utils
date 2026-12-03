@@ -2795,19 +2795,28 @@ class UniqueList(list[HT]):
         again from the items that the list stores, see `_rebuild`. An error
         that is not an `Exception` is passed on after that.
 
+        Several items leave a copy of the set, which is installed only when
+        all of them left it, because taking them out of the set itself can
+        take some of them and raise for the next. When the build fails as
+        well, the membership of before stays whole. A single item leaves
+        the set itself, which it does or does not, so the copy, which
+        costs the length of the set, is not taken for it.
+
         Args:
             leaving (set[HT] | None): The items, hashed before the write.
         """
-        members: set[HT] = self._set
         if leaving is not None:
-            remaining: int = len(members) - len(leaving)
+            members: set[HT] = self._set
+            staged: set[HT] = members if len(leaving) <= 1 else members.copy()
+            remaining: int = len(staged) - len(leaving)
             try:
-                members.difference_update(leaving)
+                staged.difference_update(leaving)
             except BaseException as error:
                 self._release_failed(error)
                 return
 
-            if len(members) == remaining:
+            if len(staged) == remaining:
+                self._set = staged
                 return
 
         self._rebuild()
