@@ -280,27 +280,30 @@ class _PipeReader:
     inherited the pipe can block on it or make the parent hold more. When
     more than ``limit`` bytes arrive, the child is killed.
 
-    The parent keeps the write end of the pipe open and ends the reading
-    with a signal once the child has ended. No end of file is awaited,
-    which a descendant that holds the write end could put off for as long
-    as it runs. Where ``shared`` is false, the signal is the closing of a
-    separate control pipe. The thread waits for both pipes at once and,
-    once the signal arrives, reads what the output pipe already holds
-    without waiting for more, so every byte that the child wrote before it
-    ended counts, and every byte of the output pipe is output: the limit
-    holds to the byte. Where ``shared`` is true, as on Windows, the signal
-    is a token of random bytes in the output pipe itself. The token is new
-    for every reader, so no output contains it by chance. The longest end
-    of the output that is a start of the token waits for the next bytes,
-    so the overflow check can lag by ``len(token) - 1`` bytes at most.
+    The parent keeps the write end of the pipe open and ends the reading with a
+    signal once the child has ended. No end of file is awaited, which a
+    descendant that holds the write end could put off for as long as it runs.
+    Where ``shared`` is false, the signal is a byte on a separate control pipe,
+    which is closed after it, so a process that holds a copy of the write end
+    of the control pipe cannot keep the signal away (PR85-R12-PIPE-FORK). The
+    thread waits for both pipes at once and, once the signal arrives, reads
+    what the output pipe already holds without waiting for more, so every byte
+    that the child wrote before it ended counts, and every byte of the output
+    pipe is output: the limit holds to the byte. Where ``shared`` is true, as
+    on Windows, the signal is a token of random bytes in the output pipe
+    itself. The token is new for every reader, so no output contains it by
+    chance. The longest end of the output that is a start of the token waits
+    for the next bytes, so the overflow check can lag by ``len(token) - 1``
+    bytes at most.
 
     The descriptors of the read ends are closed by the parent once the
     thread has ended, or by the thread itself when the parent gave up on
     it, never while the thread may still read them: a descriptor that is
     closed under a read can be reused for another file. Where a selector
-    can wait for a pipe, a thread on a shared pipe stops within
-    ``_POLL_INTERVAL`` seconds of the parent giving up on it, also when
-    the token never came because ``os.dup`` failed. On Windows, where no
+    can wait for a pipe, the thread stops within ``_POLL_INTERVAL``
+    seconds of the parent giving up on it, on a control pipe that no
+    signal reached and on a shared pipe whose token never came because
+    ``os.dup`` failed (PR85-R12-PIPE-FORK). On Windows, where no
     selector can wait for a pipe, such a thread and its read end stay
     until the end of the pipe, which a descendant that holds a write end
     can put off for as long as it runs (PR85-R11-PIPE-ABANDON).
