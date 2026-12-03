@@ -43,6 +43,8 @@ import typing
 _QUALNAME: typing.Any = type.__dict__['__qualname__']
 _NAME: typing.Any = type.__dict__['__name__']
 _MRO: typing.Any = type.__dict__['__mro__']
+#: The namespace of a class, read without its metaclass (review CVF-R10-05).
+_NAMESPACE: typing.Any = type.__dict__['__dict__']
 #: The bytes and the decimal digits of one word of the C ``decimal``. Its
 #: ``Decimal.__sizeof__`` adds the words it allocated for the digits.
 _WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
@@ -430,7 +432,7 @@ def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
     try:
         fraction_class: type | None = _loaded('fractions', 'Fraction')
         if fraction_class is not None and _has(mro, fraction_class):
-            slots: typing.Any = fraction_class.__dict__
+            slots: typing.Any = _NAMESPACE.__get__(fraction_class)
             return (
                 _name_length(value)
                 + len('(, )')
@@ -461,12 +463,13 @@ def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
     pure Python ``decimal`` keeps them as text, read from its slot of an
     exact ``Decimal``. A subclass there is labelled by its type.
     """
-    if hasattr(decimal_class.__dict__['__str__'], '__code__'):
+    namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
+    if hasattr(namespace['__str__'], '__code__'):
         if type(value) is not decimal_class:
             return 0
-        return str.__len__(decimal_class.__dict__['_int'].__get__(value))
+        return str.__len__(namespace['_int'].__get__(value))
 
-    size: int = decimal_class.__dict__['__sizeof__'](value)
+    size: int = namespace['__sizeof__'](value)
     # ``object.__sizeof__`` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _WORD[0]
     if words <= _LEAST_WORDS:
@@ -559,7 +562,7 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     the value, which a subclass can intercept, so there a subclass raises
     ``TypeError`` and gets the label of its type.
     """
-    writer: typing.Any = decimal_class.__dict__['__str__']
+    writer: typing.Any = _NAMESPACE.__get__(decimal_class)['__str__']
     if hasattr(writer, '__code__') and type(value) is not decimal_class:
         raise TypeError('a subclass of the pure Python Decimal')
 
@@ -576,7 +579,7 @@ def _fraction_parts(
     ``None`` means a part with more digits than
     ``sys.get_int_max_str_digits()`` allows.
     """
-    slots: typing.Any = fraction_class.__dict__
+    slots: typing.Any = _NAMESPACE.__get__(fraction_class)
     try:
         return (
             int.__repr__(slots['_numerator'].__get__(value)),
@@ -623,7 +626,8 @@ def _reads_stored_fields(module: typing.Any) -> bool:
     The C module of CPython reads the stored fields. The pure Python module
     of PyPy has properties that read attributes of the value.
     """
-    return type(module.date.__dict__['year']).__name__ in _C_DESCRIPTORS
+    year: object = _NAMESPACE.__get__(module.date)['year']
+    return _NAME.__get__(type(year)) in _C_DESCRIPTORS
 
 
 def _fields(
@@ -641,7 +645,7 @@ def _fields(
     """
     if _reads_stored_fields(module):
         return [
-            getattr(module, owner).__dict__[field].__get__(value)
+            _NAMESPACE.__get__(getattr(module, owner))[field].__get__(value)
             for owner, field in fields
         ]
 
