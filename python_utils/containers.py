@@ -1883,7 +1883,19 @@ def _take_stored(
 #: The methods of a `CastedDictBase` that a dict base after it can take
 #: over, see `CastedDictBase.__init_subclass__`.
 _COOPERATIVE_DICT_METHODS: frozenset[str] = frozenset(
-    ('__reduce__', '__reduce_ex__')
+    (
+        '__reduce__',
+        '__reduce_ex__',
+        '__contains__',
+        '__getitem__',
+        '__setitem__',
+        'setdefault',
+    )
+)
+#: The storage methods that `CastedDictBase.setdefault` called in 4.2.2,
+#: and `setdefault` itself, which it did not call.
+_DICT_STORAGE_METHODS: frozenset[str] = frozenset(
+    ('__contains__', '__getitem__', '__setitem__', 'setdefault')
 )
 
 
@@ -1930,6 +1942,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
     #: The methods that a dict base after this class provides, see
     #: `__init_subclass__`.
     _cooperative: typing.ClassVar[frozenset[str]] = frozenset()
+    #: Whether such a base provides a storage method that `setdefault`
+    #: calls, see `_DICT_STORAGE_METHODS`.
+    _stores_through_base: typing.ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: typing.Any) -> None:
         """
@@ -1945,6 +1960,9 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         super().__init_subclass__(**kwargs)
         cls._cooperative = _base_methods(
             cls, CastedDictBase, _COOPERATIVE_DICT_METHODS
+        )
+        cls._stores_through_base = not cls._cooperative.isdisjoint(
+            _DICT_STORAGE_METHODS
         )
 
     def __init__(
@@ -2023,6 +2041,12 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         A cast is free to store a value under the missing key itself. That
         value stays, and it is the one that is returned.
 
+        A dict base after this class with a `__contains__`, `__getitem__`,
+        `__setitem__` or `setdefault` of its own gets the calls of 4.2.2
+        with the cast key, see `_setdefault_through_base`, so that a base
+        that checks what it stores checks the default as well. Its
+        `setdefault` is not called, as in 4.2.2.
+
         Args:
             key (typing.Any): The key to look up, before casting.
             default (typing.Any, optional): The value to store when the key
@@ -2033,6 +2057,10 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         """
         if self._key_cast is not None:
             key = self._key_cast(key)
+
+        if self._stores_through_base:
+            through: VT = self._setdefault_through_base(key, default)
+            return through
 
         if super().__contains__(key):
             found: VT = self._cast_read_value(super().__getitem__(key))
@@ -2048,6 +2076,42 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         won: typing.Any = super().setdefault(key, stored)
         if won is not stored:
             value = self._cast_read_value(won)
+
+        return value
+
+    def _setdefault_through_base(self, key: typing.Any, default: object) -> VT:
+        """
+        Looks up and stores a default with the storage methods of a base.
+
+        The base gets `__contains__`, `__setitem__` and `__getitem__` with
+        the cast key, as in 4.2.2. The casts of the default run before the
+        store, as on the path of `dict` itself, and a cast that stored the
+        key in the meantime is seen by asking the base again, so that what
+        it stored stays. What the base reads back is returned.
+
+        Args:
+            key (typing.Any): The cast key.
+            default (object): The value to store when the key is missing.
+
+        Returns:
+            VT: The value under the key, as indexing returns it.
+        """
+        parent: typing.Any = super()
+        if parent.__contains__(key):
+            found: VT = self._cast_read_value(parent.__getitem__(key))
+            return found
+
+        stored: typing.Any = default
+        if default is not None:
+            stored = self._cast_stored_value(default)
+
+        value: VT = self._cast_read_value(stored)
+        if not parent.__contains__(key):
+            parent.__setitem__(key, stored)
+
+        read: typing.Any = parent.__getitem__(key)
+        if read is not stored:
+            value = self._cast_read_value(read)
 
         return value
 

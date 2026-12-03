@@ -56,7 +56,11 @@
   `LazyCastedDict(int, int).setdefault('1', 'bad')` stored `'bad'` and
   returned it. It now raises the `ValueError` of the value cast and stores
   nothing. A value that a cast stores under the missing key itself is kept
-  and returned by `setdefault`, for a `CastedDict` as well.
+  and returned by `setdefault`, for a `CastedDict` as well. A dict base after
+  the class with a `__contains__`, `__getitem__`, `__setitem__` or
+  `setdefault` of its own gets the calls of 4.2.2 with the cast key, and not
+  its `setdefault`, so a base whose `__setitem__` refuses a negative value
+  still refuses `setdefault('1', '-2')` on a `CastedDict(int, int)`.
 - Return a casted dict from `copy()` and `|` on a `CastedDict` and a
   `LazyCastedDict`. `d.copy()` and `d | other` returned a plain `dict` in
   4.2.2, which no longer cast what was stored in it afterwards. Both now
