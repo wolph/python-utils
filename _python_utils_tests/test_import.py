@@ -2413,7 +2413,7 @@ def _lazy_eggs(name: str) -> str:
     [
         pytest.param(
             {'eggs': 1},
-            [_UnhashableName('eggs'), 'eggs', ['not', 'a', 'name']],
+            [_UnhashableName('eggs'), 'eggs', 5],
             {'eggs': 1},
             id='requested',
         ),
@@ -2461,7 +2461,7 @@ def test_import_global_names_are_copied_before_they_are_hashed(
     was copied to its stored text, so a subclass without a hash raised
     ``TypeError`` and one whose hash records ran caller code. The names of
     ``__all__`` and ``dir()`` went the same way. Every name is copied to a
-    plain ``str`` first, and anything that is no string is skipped before
+    plain ``str`` first, and anything else that is no string is skipped,
     it is hashed.
     """
     calls: list[str] = []
@@ -2571,3 +2571,29 @@ def test_import_global_name_without_a_hash(
     import_.import_global('os', requested, locals_={}, globals_=scope)
     import_.import_global(module_name, locals_={}, globals_=scope)
     assert scope == {'sep': os.sep, 'eggs': 1}
+
+
+@pytest.mark.parametrize('where', ['requested', '__all__'])
+def test_import_global_unhashable_name_that_is_no_string(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Raise ``TypeError`` for an unhashable list name (IMPORT-NONSTR).
+
+    4.2.2 hashed the requested names and the entries of ``__all__`` in
+    ``set()``, so a list among them raised ``TypeError``. PR85-R10-IMPORT-01
+    skipped it, which the host ruling takes back: only a ``str`` subclass
+    counts by its stored text.
+    """
+    module_name: str = _names_module(
+        monkeypatch, {'eggs': 1, '__all__': ['eggs', ['x']]}
+    )
+    requested: list[typing.Any] | None = None
+    if where == 'requested':
+        module_name = 'os'
+        requested = ['sep', ['x']]
+    scope: dict[str, typing.Any] = {}
+    with pytest.raises(TypeError, match="unhashable type: 'list'"):
+        import_.import_global(
+            module_name, requested, locals_={}, globals_=scope
+        )
+    assert scope == {}
