@@ -333,14 +333,31 @@
   their `repr` writes them, from their stored fields, with a `tzinfo` that
   is never asked for its `repr` or its offset. A list, a tuple or a dict is
   written item by item, two levels deep, eight items and 200 characters at
-  most, and a container that contains itself is written once. Any other
-  value is written by its class, `<Name object>`, so `listify(allow_empty=
-  False)` on a function that returns `None` now says `<function object>
-  returned None` where 4.2.2 wrote `<function name at 0x...>`. An int too
-  long to write is written as `<int of 16610 bits>`. `abatcher(source, 2,
+  most, and a container that contains itself is written once. Each item
+  is measured by its type before it is written, so an item too long for
+  the rest of the 200 characters, a long int or `Decimal` included, is
+  never written: the items from there on are left out, as `[1, ...]`. Any
+  other value is written by its class, `<Name object>`, so
+  `listify(allow_empty=False)` on a function that returns `None` now says
+  `<function object> returned None` where 4.2.2 wrote `<function name at
+  0x...>`. The name of a class is copied as a plain `str`, so a name of a
+  `str` subclass runs none of its methods. An int too long to write is
+  written as `<int of 16610 bits>`, and a `Fraction` with such a part as
+  `<Fraction with too many digits to show>`. `abatcher(source, 2,
   interval=value)` with a list subclass whose `__repr__` raises now raises
   the `TypeError` for the type of the interval, where 4.2.2 raised the
   error of that `__repr__`.
+- Check the type of an argument of `time`, `generators`, `aio` and
+  `decorators` by its class alone. `isinstance` asks a value for its
+  `__class__` and believes the answer, so in 4.2.2 a proxy whose
+  `__class__` named a number or `datetime.timedelta` passed the checks:
+  `delta_to_seconds(unittest.mock.Mock(spec=int))` returned the mock, and
+  `format_time` of a `Mock(spec=datetime.timedelta)` failed in its
+  arithmetic. Both now raise the `TypeError` of the check, and a
+  `__class__` that raises is never asked. The classes are compared by
+  identity, so the `__eq__` and `__hash__` of a metaclass are not asked
+  either, except by `issubclass` against an abstract class such as
+  `Fraction`, which hashes the class for its cache.
 - Tell an item from an error by the state of the cancelled request when
   `abatcher` cleans up. A source that returns an exception object as its
   item while it is cancelled, such as `ValueError('an item')`, was reported
