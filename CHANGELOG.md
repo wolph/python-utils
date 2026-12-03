@@ -1755,7 +1755,12 @@
   `fractions` counts as one as well. An element that
   `aio_generator_timeout_detector` reads with a timeout is told by its
   class as well: one of a class defined in Python is awaited without
-  asking `asyncio.iscoroutine`. The nan check of a `stop` of `acount`
+  asking `asyncio.iscoroutine`, and an `asyncio.Future` or a future whose
+  marker is a slot or a plain value is told without asking `__class__`.
+  A future whose marker is a descriptor or a property is told by
+  `asyncio.isfuture`, as in 4.2.2: it reads `__class__`, looks the marker
+  up on that class first, and asks the instance only when the class
+  lookup succeeds. The nan check of a `stop` of `acount`
   and of the other numbers no longer asks `numbers.Rational`: an int and
   a `Fraction` are told by their class, and a rational of another class,
   one registered with `numbers.Rational` included, by the float it
@@ -1813,8 +1818,9 @@
   Python 3.12 on a done future of another loop gives its result at a
   negative timeout, as `asyncio.wait_for` gave it there, and a pending one
   raises the `ValueError` where 4.2.2 waited for it without end. A future
-  is told by the marker of the instance, as `asyncio.isfuture` tells it,
-  its loop is read as asyncio reads it, by `get_loop()` or else `_loop`,
+  is told by the marker of the instance, as `asyncio.isfuture` tells it
+  (by `asyncio.isfuture` itself when that marker is a descriptor), its
+  loop is read as asyncio reads it, by `get_loop()` or else `_loop`,
   and a request whose `__await__` is None is refused like one without.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the

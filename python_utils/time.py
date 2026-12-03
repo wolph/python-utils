@@ -969,9 +969,14 @@ def _read_task(
     as it is to `asyncio.wait_for` in 4.2.2: a done one gives its result
     at once and a pending one is cancelled itself (TIME-FINAL-01). So is
     any other future, whose class defines ``_asyncio_future_blocking`` and
-    whose own value of it is not None (TIME-R14-30, TIME-R20-05). Its
-    class is told by its MRO and the namespaces in it, so no ``__class__``
-    of the caller runs. A future of another loop than
+    whose own value of it is not None (TIME-R14-30, TIME-R20-05). For an
+    `asyncio.Future`, a marker in a slot and a plain marker, the class is
+    told by its MRO and the namespaces in it, so no ``__class__`` or other
+    hook of the caller runs. A marker that is a descriptor or a property
+    is told by ``asyncio.isfuture``, as in 4.2.2, which reads
+    ``__class__``, looks the marker up on that class first and asks the
+    value only when the class lookup succeeds, so the hooks of the caller
+    run there (TIME-R22-01, TIME-R23-01). A future of another loop than
     the running one raises ``ValueError`` and is left alone, as
     `asyncio.ensure_future` refused it, except a done one from 3.12 on,
     which gives its result, as ``wait_for`` gave it there (TIME-R11-02,
@@ -998,9 +1003,9 @@ def _read_task(
     # A future that is no `asyncio.Future`, such as the pure Python one or
     # one of another library, is told by its `_asyncio_future_blocking`, as
     # `asyncio.isfuture` tells it. A plain marker is read from the
-    # namespaces, so neither a hook of the future nor its `__class__` runs,
-    # and for a descriptor `asyncio.isfuture` itself tells it (TIME-R14-30,
-    # TIME-R20-05, TIME-R22-01, TIME-R23-01).
+    # namespaces, so neither a hook of the future nor its `__class__` runs.
+    # For a descriptor `asyncio.isfuture` itself tells it, and runs both
+    # (TIME-R14-30, TIME-R20-05, TIME-R22-01, TIME-R23-01).
     future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
     if _special.has_base(cls, asyncio.Future):
         # The state and the loop the Future stores, past a `done` or a
@@ -1073,8 +1078,10 @@ def _future_marker(value: object, cls: type) -> bool:
     so no code of the caller runs for them. For a marker of the class that
     is a descriptor of another kind, such as a property or a method,
     ``asyncio.isfuture`` itself tells it, as it told it for
-    ``asyncio.wait_for`` in 4.2.2: it asks the class, then the value, and
-    runs the descriptor for both (TIME-R22-01, TIME-R23-01).
+    ``asyncio.wait_for`` in 4.2.2: it reads ``__class__`` of the value,
+    looks the marker up on that class first, and asks the value only when
+    the class lookup succeeds. That path runs the ``__class__`` and the
+    descriptor of the caller (TIME-R22-01, TIME-R23-01, TIME-R24-01).
     """
     import asyncio
     import types
