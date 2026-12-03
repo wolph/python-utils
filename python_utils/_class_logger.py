@@ -1,0 +1,335 @@
+"""The default ``logger`` of ``Logged`` and ``Logurud``, created on first use.
+
+This module is private. ``python_utils.logger`` and ``python_utils.loguru``
+put ``DefaultLogger`` after ``LoggerBase`` among the bases of their classes,
+so the default lookup lives on a class of its own: a ``logger`` that is
+assigned to ``Logged`` or ``Logurud`` itself, or to any subclass, is found
+first, and deleting it uncovers the default again. The lookup gives way to
+a ``logger`` of a class after it as well, such as a mixin.
+"""
+
+from __future__ import annotations
+
+import abc
+import collections.abc
+import types
+import typing
+
+__all__ = ['ClassLogger', 'DefaultLogger', 'backend', 'marker']
+
+#: Name of the class attribute that caches the default logger of a class,
+#: with the class that it belongs to.
+LOGGER_CACHE: str = '_python_utils_logger'
+#: Name of the class attribute that caches the namespaces of the classes
+#: after the holder of the lookup, with the method resolution order that
+#: they were taken from. The namespaces are live views, so a ``logger``
+#: that is assigned to such a class later is still seen.
+LATER_CACHE: str = '_python_utils_logger_later'
+#: Name of the class attribute that holds the ``Marker`` of a class.
+BACKEND: str = '_python_utils_backend'
+
+#: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
+#: of the classes after the holder of the lookup in it.
+_Later = tuple[
+    tuple[type, ...] | None,
+    tuple[collections.abc.Mapping[str, object], ...],
+]
+#: What ``LOGGER_CACHE`` holds: the class that the logger was created for
+#: and the logger.
+_Cached = tuple[type | None, typing.Any]
+#: The cache entries that belong to no class: no method resolution order
+#: with no namespaces, and no class with no logger.
+_NO_LATER: _Later = (None, ())
+_NO_LOGGER: _Cached = (None, None)
+#: What ``BACKEND`` holds: the method resolution order that a class was
+#: resolved for, the logging mixin that comes last in it, ``Logged`` or
+#: ``Logurud``, whose logger and methods the class uses, and the live
+#: namespaces of the classes between that mixin and its own next base,
+#: whose overrides come before the methods of that base. A subclass
+#: inherits the attribute and a class whose bases change gets a new
+#: order, so the order in it tells whether the class was resolved
+#: itself, as it is now.
+Marker = tuple[
+    tuple[type, ...], type, tuple[collections.abc.Mapping[str, object], ...]
+]
+
+
+class ClassLogger:
+    """Descriptor that creates the default logger of a class on first use.
+
+    It is a non-data descriptor, so a ``logger`` that is assigned in a class
+    body or on a class is found first, for that class and its subclasses.
+    Without one, every class asks its ``_create_logger`` classmethod for its
+    logger. The answer is cached on the class itself, under a private name
+    that is read from the namespace of the class, so a subclass never reads
+    the cache of its parent.
+
+    A ``logger`` of a class that comes after the holder of the descriptor
+    in the method resolution order, such as a mixin listed after
+    ``Logged``, would be hidden by it. The descriptor looks those classes
+    up first and returns their ``logger``, bound as an attribute lookup
+    binds it, so such a mixin's logger is used as it was in 4.2.2.
+
+    Nothing is created when a class is defined. A logger that exists at
+    import time is disabled by a later ``logging.config.dictConfig``.
+    """
+
+    def __get__(self, instance: object, owner: type[typing.Any]) -> typing.Any:
+        """Return the logger of ``owner``, creating it on the first call.
+
+        The classes after the holder of this descriptor are found once per
+        method resolution order of ``owner`` and kept on ``owner``, because
+        every log call asks for the logger, and walking the whole order
+        each time made a disabled ``Logged.info`` twice as slow as in
+        4.2.2.
+        """
+        # Both caches are read as class attributes, which is several times
+        # faster than a read of the namespace. A subclass inherits them, so
+        # each entry names what it belongs to: the method resolution order
+        # of `owner`, which no other class has, and `owner` itself.
+        # `DefaultLogger` holds entries that belong to no class, so the
+        # lookup never misses and never reaches a `__getattr__` of a
+        # metaclass. The names are those of `LATER_CACHE` and
+        # `LOGGER_CACHE`. Another metaclass could see or refuse a class
+        # attribute lookup in its `__getattribute__`, so its classes are
+        # read from their namespace instead (PR85-R16-CLASS-CACHE-LOOKUP).
+        kind: type = type(owner)
+        namespace: collections.abc.Mapping[str, typing.Any] | None = None
+        order: tuple[type, ...]
+        later: _Later
+        if kind is abc.ABCMeta or kind is type:
+            order = owner.__mro__
+            later = owner._python_utils_logger_later
+        else:
+            namespace = vars(owner)
+            order = owner.__mro__
+            later = namespace.get(LATER_CACHE, _NO_LATER)
+
+        if later[0] is not order:
+            later = (order, self._later_namespaces(order))
+            setattr(owner, LATER_CACHE, later)
+
+        for space in later[1]:
+            if 'logger' in space:
+                value: object = space['logger']
+                binder: typing.Any = getattr(type(value), '__get__', None)
+                return (
+                    value if binder is None else binder(value, instance, owner)
+                )
+
+        cached: _Cached = (
+            owner._python_utils_logger
+            if namespace is None
+            else namespace.get(LOGGER_CACHE, _NO_LOGGER)
+        )
+        if cached[0] is not owner:
+            # A class whose hook was bypassed is resolved first, so that
+            # `_create_logger` is the one of its backend.
+            backend(owner)
+            cached = (owner, owner._create_logger())
+            setattr(owner, LOGGER_CACHE, cached)
+
+        return cached[1]
+
+    def _later_namespaces(
+        self, order: tuple[type, ...]
+    ) -> tuple[collections.abc.Mapping[str, object], ...]:
+        """Return the namespaces after the holder of this descriptor.
+
+        A ``logger`` in one of them is not hidden by this descriptor, as it
+        was not in 4.2.2. The namespace of ``object`` is left out, since
+        nothing can be assigned to it.
+
+        Args:
+            order: The method resolution order of the class that is asked.
+
+        Returns:
+            The namespaces of the classes after the first one whose
+            ``logger`` is this descriptor, in order.
+        """
+        spaces: list[collections.abc.Mapping[str, object]] = []
+        later: bool = False
+        for klass in order:
+            space: collections.abc.Mapping[str, object] = vars(klass)
+            if later:
+                if klass is not object:
+                    spaces.append(space)
+            else:
+                later = space.get('logger') is self
+
+        return tuple(spaces)
+
+
+class DefaultLogger:
+    """The class that holds the default ``logger`` lookup.
+
+    A class that has it among its bases, after ``LoggerBase``, gets the
+    logger of its ``_create_logger`` classmethod unless another class in
+    its method resolution order, before or after this one, has a
+    ``logger`` of its own.
+    """
+
+    if typing.TYPE_CHECKING:
+        logger: typing.Any
+    else:
+        logger = ClassLogger()
+
+    #: The cache entries that belong to no class, which every subclass
+    #: finds until it has its own (``LATER_CACHE``, ``LOGGER_CACHE``).
+    _python_utils_logger_later: typing.ClassVar[_Later] = _NO_LATER
+    _python_utils_logger: typing.ClassVar[_Cached] = _NO_LOGGER
+
+    def __init_subclass__(cls, **kwargs: typing.Any) -> None:
+        """Take the logger and its methods from the last logging mixin.
+
+        ``Logged`` and ``Logurud`` each name this class as a base. A class
+        that inherits both got the default logger of the first and the
+        methods of whichever defines them first, so a ``Logurud`` method
+        could get a ``logging`` logger. In 4.2.2 each constructor assigned
+        its logger and then called the next, so the mixin that comes last
+        in the method resolution order won: ``loguru`` for
+        ``(Logged, Logurud)`` and ``logging`` for ``(Logurud, Logged)``.
+        Every method that an earlier mixin defines, and that the class
+        would find there, is taken from the classes after that mixin
+        instead (PR85-R10-LOGGER-01). An attribute of the class itself or
+        of a class before the mixins is kept, and so is an explicit
+        ``logger``.
+
+        A base before this one whose ``__init_subclass__`` does not call
+        ``super()`` keeps this from running. ``backend`` then does the
+        same on first use (PR85-R13-LOGGER-INIT-SUBCLASS).
+
+        Args:
+            **kwargs: Passed on to the next ``__init_subclass__``.
+        """
+        super().__init_subclass__(**kwargs)
+        _resolve(cls)
+
+
+def backend(cls: type) -> type:
+    """Return the logging mixin whose logger and methods ``cls`` uses.
+
+    A method of an earlier mixin that is reached anyway, through a
+    ``super()`` call of a method that the class defines itself, asks this
+    whether to hand the call on to the next class in the method resolution
+    order (PR85-R11-LOGGER-SUPER, PR85-R12-LOGGER-MRO).
+
+    A class that ``DefaultLogger.__init_subclass__`` did not run for, as a
+    framework base that skips ``super()`` causes, would inherit the marker
+    of its first mixin. It is resolved here instead, from its own method
+    resolution order, on the first call (PR85-R13-LOGGER-INIT-SUBCLASS).
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+
+    Returns:
+        The last of ``Logged`` and ``Logurud`` in the method resolution
+        order of ``cls``.
+    """
+    return marker(cls)[1]
+
+
+def marker(cls: type) -> Marker:
+    """Return the ``Marker`` of ``cls``, resolving the class if needed.
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+
+    Returns:
+        The marker for the current method resolution order of ``cls``.
+    """
+    found: Marker = getattr(cls, BACKEND)
+    if found[0] is cls.__mro__:
+        return found
+
+    return _resolve(cls)
+
+
+def _resolve(cls: type) -> Marker:
+    """Take the logger and methods of ``cls`` from its last logging mixin.
+
+    Every method that an earlier mixin defines, and that ``cls`` would
+    find there, is assigned to ``cls`` from the classes after that mixin.
+    An attribute of ``cls`` itself or of a class before the mixins is
+    kept, and so is an explicit ``logger``. The marker is set last, so a
+    thread that finds it finds the methods as well.
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+
+    Returns:
+        The new marker of ``cls``.
+    """
+    order: tuple[type, ...] = cls.__mro__
+    mixins: list[type] = [
+        klass for klass in order if DefaultLogger in klass.__bases__
+    ]
+    for mixin in mixins[:-1]:
+        for name, value in list(vars(mixin).items()):
+            # The methods only: no special names and no state, such as
+            # the `_abc_impl` that `abc.ABCMeta` sets after this. The
+            # type decides, never the `__class__` that the value reports
+            # (R13-C).
+            if name.startswith('__') or not issubclass(
+                type(value),
+                (classmethod, staticmethod, types.FunctionType),
+            ):
+                continue
+            if _definer(order, name) is not mixin:
+                continue
+            later: type | None = _definer(
+                order[order.index(mixin) + 1 :], name
+            )
+            if later is not None:
+                setattr(cls, name, vars(later)[name])
+
+    last: type = mixins[-1]
+    found: Marker = (order, last, _between(order, last))
+    setattr(cls, BACKEND, found)
+    return found
+
+
+def _between(
+    order: tuple[type, ...], mixin: type
+) -> tuple[collections.abc.Mapping[str, object], ...]:
+    """Return the namespaces between ``mixin`` and its next own base.
+
+    A method that one of these classes defines comes before the one of
+    the base of ``mixin`` in ``order``, as an override that ``super()``
+    reaches first (PR85-R14-LOGGER-COOPERATIVE). The namespaces are live
+    views, so a method assigned to such a class later is seen.
+
+    Args:
+        order: A method resolution order with ``mixin`` in it.
+        mixin: The logging mixin of the class.
+
+    Returns:
+        The namespaces of the classes after ``mixin`` in ``order`` and
+        before the first class that ``mixin`` itself inherits.
+    """
+    own: tuple[type, ...] = mixin.__mro__
+    # The next base of `mixin` always follows it in `order`, mostly right
+    # after it, and `object` is one of them, so the search ends there.
+    start: int = order.index(mixin) + 1
+    end: int = start
+    while order[end] not in own:
+        end += 1
+
+    return tuple(map(vars, order[start:end]))
+
+
+def _definer(order: tuple[type, ...], name: str) -> type | None:
+    """Return the first class in ``order`` whose namespace holds ``name``.
+
+    Args:
+        order: Classes, in the order in which they are searched.
+        name: An attribute name.
+
+    Returns:
+        The class, or ``None`` when none holds it.
+    """
+    for klass in order:
+        if name in vars(klass):
+            return klass
+
+    return None

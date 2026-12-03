@@ -14,6 +14,7 @@ Each decorator is designed to enhance the functionality of Python
 functions and methods in a simple and reusable manner.
 """
 
+import abc
 import collections.abc
 import contextlib
 import functools
@@ -209,19 +210,47 @@ def sample(
     return _sample
 
 
+#: Covariant return type of a wrapped classmethod.
+_T_co = typing.TypeVar('_T_co', covariant=True)
+
+
+class _ClassMethod(typing.Protocol[_P, _T_co]):
+    """What ``wraps_classmethod`` returns, as the type checkers see it.
+
+    To a type checker a classmethod under another decorator is a function
+    with ``cls`` as its first parameter. This type can still be called
+    that way, and as an attribute of a class it binds ``cls`` for a call
+    on the class and for a call on an instance.
+    """
+
+    @abc.abstractmethod
+    def __call__(
+        self, cls: typing.Any, /, *args: _P.args, **kwargs: _P.kwargs
+    ) -> _T_co:
+        """Call the wrapped function with ``cls`` and the arguments."""
+
+    @abc.abstractmethod
+    def __get__(
+        self, instance: object, owner: type | None = None, /
+    ) -> collections.abc.Callable[_P, _T_co]:
+        """Return the wrapped function with the class bound to it."""
+
+
 def wraps_classmethod(
     wrapped: collections.abc.Callable[typing.Concatenate[typing.Any, _P], _T],
 ) -> collections.abc.Callable[
     [
         collections.abc.Callable[typing.Concatenate[typing.Any, _P], _T],
     ],
-    collections.abc.Callable[typing.Concatenate[typing.Any, _P], _T],
+    _ClassMethod[_P, _T],
 ]:
     """Like ``functools.wraps``, but for wrapping classmethods.
 
     Copies the wrapped method's metadata (name, docstring and annotations) onto
     the wrapper, so a classmethod wrapper carries the type information of the
-    regular method it stands in for.
+    regular method it stands in for. The type checkers see the result as a
+    method that takes the parameters of ``wrapped`` without its ``self``,
+    whether it is called on the class or on an instance.
 
     Args:
         wrapped: The method whose metadata should be copied onto the wrapper.
@@ -234,12 +263,12 @@ def wraps_classmethod(
         wrapper: collections.abc.Callable[
             typing.Concatenate[typing.Any, _P], _T
         ],
-    ) -> collections.abc.Callable[typing.Concatenate[typing.Any, _P], _T]:
+    ) -> _ClassMethod[_P, _T]:
         """Copy ``wrapped``'s metadata onto ``wrapper`` and return it."""
         # For some reason `functools.update_wrapper` fails on some test
         # runs but not while running actual code
         with contextlib.suppress(AttributeError):
-            wrapper = functools.update_wrapper(
+            functools.update_wrapper(
                 wrapper,
                 wrapped,
                 # The annotations are handled below. Python 3.14 lists
