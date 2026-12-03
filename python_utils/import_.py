@@ -618,17 +618,24 @@ def import_global(  # noqa: C901
 
                 if not k or k[0] == '_':
                     continue
+                # Only the lookup is guarded, so an error of the write to the
+                # scope propagates, as in 4.2.2 (PR85-R9-IMPORT-WRITE).
+                value: object
                 if k in listed:
                     try:
-                        globals_[k] = getattr(module, k)
+                        value = getattr(module, k)
                     except AttributeError:
                         continue
                 elif k in exported:
                     try:
-                        globals_[k] = getattr(module, k)
+                        value = getattr(module, k)
                     except Exception:
                         # A failing lazy export was never imported before.
                         continue
+                else:
+                    continue
+
+                globals_[k] = value
         except exceptions as e:
             return e
     finally:
