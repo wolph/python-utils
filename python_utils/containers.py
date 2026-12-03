@@ -3442,7 +3442,10 @@ class UniqueList(list[HT]):
         # The position of the old item, for taking the write back. It is
         # taken right after the lookup, before any method of an item runs.
         # The lookup accepted the index, so it is an int within the list.
-        position: int = index if index >= 0 else index + _LIST_LEN(self)
+        accepted: typing.Any = index
+        position: int = (
+            accepted if accepted >= 0 else accepted + _LIST_LEN(self)
+        )
         known: bool = value in self._set
         if known and value is not old_value and value != old_value:
             policy: object = self.on_duplicate
