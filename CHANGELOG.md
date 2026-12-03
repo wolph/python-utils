@@ -186,7 +186,9 @@
   error, as the int path raises `ValueError` for the same argument. That
   holds for `value` and for every bound, and it does not depend on the traps
   of the current decimal context: with `InvalidOperation` untrapped the same
-  call returned `Decimal('NaN')` in 4.2.2. The docstring now states that the
+  call returned `Decimal('NaN')` in 4.2.2. An argument of a type that is no
+  number and no text, such as `None`, still raises `TypeError` on every path,
+  as in 4.2.2. The docstring now states that the
   Decimal path rounds every step to the precision of the current decimal
   context.
 - Take the float path in `remap` for every real number that is not an
