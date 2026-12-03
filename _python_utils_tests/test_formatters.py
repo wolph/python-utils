@@ -880,3 +880,65 @@ def test_apply_recursive_names_a_collision_from_one_lookup() -> None:
         ValueError, match=r"^keys 'a' and 'b' both convert to 'same'$"
     ):
         formatters.apply_recursive(convert, {'a': 1, 'b': 2})
+
+
+def test_apply_recursive_hashes_a_new_key_once() -> None:
+    """Hash a converted key once when it collides with nothing (CVF-R11-02).
+
+    The collision check hashed every key in a dict of sources and then
+    again in the result. The dict comprehension of 4.2.2 hashed it once.
+    """
+    name: _HashedOnce = _HashedOnce('same')
+
+    def convert(key: str) -> str:
+        return name
+
+    # Comparing the result with a dict would hash the key again on PyPy.
+    result: typing.Any = formatters.apply_recursive(convert, {'a': 1})
+    assert list(result.items()) == [(name, 1)]
+
+
+class _TwiceItems(dict[str, int]):
+    """A dict whose ``items`` gives the same key twice."""
+
+    def items(self) -> typing.Any:
+        return iter([('a', 1), ('a', 2)])
+
+
+def test_apply_recursive_counts_a_key_given_twice() -> None:
+    """Report a key that ``items`` gives twice (CVF-R11-02).
+
+    The collision check compared the source keys by identity, so the same
+    key given twice overwrote its first value without an error, as in
+    4.2.2, where C18a asks for a ``ValueError``.
+    """
+    with pytest.raises(
+        ValueError, match=r"^keys 'a' and 'a' both convert to 'a'$"
+    ):
+        formatters.apply_recursive(str.lower, _TwiceItems(a=0))
+
+
+def test_apply_recursive_names_a_collision_among_equal_values() -> None:
+    """Name the first key when earlier keys share the same value object."""
+    with pytest.raises(
+        ValueError, match=r"^keys 'A' and 'a' both convert to 'a'$"
+    ):
+        formatters.apply_recursive(str.lower, {'A': 1, 'B': 1, 'a': 1})
+
+
+def test_apply_recursive_collision_whose_first_key_is_unknown() -> None:
+    """Report a collision whose first key cannot be told without its code.
+
+    The converted keys are numbers, which can only be matched with their
+    own comparison, and the earlier keys share one value object.
+    """
+    numbers: dict[str, float] = {'a': 1, 'b': 2, 'c': 1.0}
+
+    def convert(key: str) -> typing.Any:
+        return numbers[key]
+
+    with pytest.raises(
+        ValueError,
+        match=r"^key 'c' converts to 1\.0, as an earlier key does$",
+    ):
+        formatters.apply_recursive(convert, {'a': None, 'b': None, 'c': None})
