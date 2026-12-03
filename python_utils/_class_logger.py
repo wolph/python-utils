@@ -11,7 +11,6 @@ a ``logger`` of a class after it as well, such as a mixin.
 from __future__ import annotations
 
 import collections.abc
-import itertools
 import types
 import typing
 
@@ -288,11 +287,14 @@ def _between(
         before the first class that ``mixin`` itself inherits.
     """
     own: tuple[type, ...] = mixin.__mro__
-    # The next base of `mixin` always follows it in `order`.
-    between: collections.abc.Iterator[type] = itertools.takewhile(
-        lambda klass: klass not in own, order[order.index(mixin) + 1 :]
-    )
-    return tuple(vars(klass) for klass in between)
+    # The next base of `mixin` always follows it in `order`, mostly right
+    # after it, and `object` is one of them, so the search ends there.
+    start: int = order.index(mixin) + 1
+    end: int = start
+    while order[end] not in own:
+        end += 1
+
+    return tuple(map(vars, order[start:end]))
 
 
 def _definer(order: tuple[type, ...], name: str) -> type | None:
