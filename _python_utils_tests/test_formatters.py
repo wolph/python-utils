@@ -850,3 +850,33 @@ def test_timesince_caps_months_inside_a_year(days: int, expected: str) -> None:
     """Never report twelve months for less than a year (C18e)."""
     delta: datetime.timedelta = datetime.timedelta(days=days)
     assert formatters.timesince(delta) == expected
+
+
+class _HashedOnce(str):
+    """Text that can be hashed once: the second hash raises."""
+
+    hashes: int = 0
+
+    def __hash__(self) -> int:
+        self.hashes += 1
+        if self.hashes > 1:
+            raise RuntimeError('hashed twice')
+        return hash('same')
+
+
+def test_apply_recursive_names_a_collision_from_one_lookup() -> None:
+    """Find the colliding key and its source in one lookup (CVF-R10-02).
+
+    The collision was found with ``name in output`` and its source read
+    with ``sources[name]``, a second hash of the converted key that could
+    raise in place of the ``ValueError`` of C18a.
+    """
+    names: dict[str, str] = {'a': 'same', 'b': _HashedOnce('same')}
+
+    def convert(key: str) -> str:
+        return names[key]
+
+    with pytest.raises(
+        ValueError, match=r"^keys 'a' and 'b' both convert to 'same'$"
+    ):
+        formatters.apply_recursive(convert, {'a': 1, 'b': 2})
