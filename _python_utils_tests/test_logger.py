@@ -4134,6 +4134,44 @@ def test_copied_log_descriptor_calls_its_methods_as_python_does(
     assert _uses_of(both) == _uses_of(plain)
 
 
+_refused: list[str] = []
+
+
+def _refuse(self: object, *arguments: object) -> typing.NoReturn:
+    """Note a call of ``get`` and refuse it."""
+    _refused.append('get')
+    raise LookupError(arguments)
+
+
+#: A ``dict`` whose ``get`` notes the call and raises ``LookupError``.
+#: Built by `type`, as the type checkers reject an override of ``get``
+#: with another signature.
+_RefusingDict: type[dict[str, object]] = type(
+    '_RefusingDict', (dict,), {'get': _refuse}
+)
+
+
+def test_copied_log_descriptor_reads_the_dictionary_as_python_does() -> None:
+    """Read the instance dictionary without its ``get``.
+
+    An instance can be given a ``dict`` subclass as its ``__dict__``.
+    Python reads the entry for a data descriptor without ``__get__``
+    without calling a ``get`` of that subclass, as in 4.2.2
+    (PR85-R24-INSTANCE-DICT-GET-HOOK).
+    """
+    _refused.clear()
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _SetsTheDictionary()}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both: typing.Any = type('Both', (loguru.Logurud, mid), {})()
+    both.__dict__ = _RefusingDict()
+    both.info = 'spam'
+    found: object = both.info
+    assert found == 'spam'
+    assert _refused == []
+
+
 def test_unresolved_subclass_reads_its_instance_before_a_callable() -> None:
     """Read the value that an unresolved subclass stored for ``info``.
 

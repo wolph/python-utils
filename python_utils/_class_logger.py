@@ -219,6 +219,12 @@ class DefaultLogger:
         _resolve(cls)
 
 
+#: ``dict.get`` itself, which a subclass of ``dict`` that an instance
+#: dictionary can be does not replace.
+_dict_get: collections.abc.Callable[
+    [dict[str, object], str, object], object
+] = dict.__dict__['get']
+
 #: The ``__dict__`` slot of ``DefaultLogger``, which gives the dictionary of
 #: an instance of any subclass.
 _instance_dictionary: collections.abc.Callable[[object], dict[str, object]] = (
@@ -751,7 +757,10 @@ def _instance_value(instance: object, name: str) -> object:
         The value, or ``_ABSENT`` when the dictionary has no such key.
     """
     dictionary: dict[str, object] = _instance_dictionary(instance)
-    return dictionary.get(name, _ABSENT)
+    # `dict.get` itself, as Python reads the entry, and not a `get` of a
+    # `dict` subclass that the instance was given as its `__dict__`
+    # (PR85-R24-INSTANCE-DICT-GET-HOOK).
+    return _dict_get(dictionary, name, _ABSENT)
 
 
 def _bound(
