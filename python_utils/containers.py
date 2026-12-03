@@ -4421,7 +4421,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             _DEQUE_POPLEFT(self)
             _DEQUE_ROTATE(self, position)
 
-    def insert(self, index: int, value: T) -> None:
+    def insert(self, index: typing.SupportsIndex, value: T, /) -> None:
         """
         Inserts a value before the position the index names.
 
@@ -4431,7 +4431,8 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         subclass reports.
 
         Args:
-            index (int): The position to insert before.
+            index (typing.SupportsIndex): The position to insert before,
+                read once.
             value (T): The value to insert.
 
         Raises:
