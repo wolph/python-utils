@@ -942,3 +942,38 @@ def test_apply_recursive_collision_whose_first_key_is_unknown() -> None:
         match=r"^key 'c' converts to 1\.0, as an earlier key does$",
     ):
         formatters.apply_recursive(convert, {'a': None, 'b': None, 'c': None})
+
+
+class _Alias(str):
+    """Text that hashes and compares as ``'a'``, whatever it holds."""
+
+    def __hash__(self) -> int:
+        return hash('a')
+
+    def __eq__(self, other: object) -> bool:
+        return str.__eq__('a', other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+
+def test_apply_recursive_collision_with_a_key_of_other_text() -> None:
+    """Name no key that is told only by equal text (CVF-R12-04).
+
+    ``_Alias('b')`` collides with ``'a'`` in the dict, but holds the text
+    ``'b'``, so equal text named the key ``second``, which did not collide.
+    A converted key that is no plain ``str`` cannot be told by its text,
+    and the generic message is used.
+    """
+    names: dict[str, str] = {'first': 'a', 'second': 'b', 'third': _Alias('b')}
+
+    def convert(key: str) -> str:
+        return names[key]
+
+    with pytest.raises(
+        ValueError,
+        match=r"^key 'third' converts to 'b', as an earlier key does$",
+    ):
+        formatters.apply_recursive(
+            convert, {'first': None, 'second': None, 'third': None}
+        )
