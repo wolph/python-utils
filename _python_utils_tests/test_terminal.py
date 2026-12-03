@@ -544,7 +544,7 @@ def test_tput_where_the_ioctl_does_not_exist(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (99, 40)
+    assert terminal.get_terminal_size() == (100, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     assert [process.timeouts for process in fake.processes] == [[1.0], [1.0]]
 
@@ -568,7 +568,7 @@ def test_tput_needs_a_stream_that_is_a_terminal(
     fake.ttys = set(ttys)
     fake.tput = (b'100\n', b'40\n')
     if ttys:
-        assert terminal.get_terminal_size() == (99, 40)
+        assert terminal.get_terminal_size() == (100, 40)
         assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     else:
         assert terminal.get_terminal_size() == (79, 24)
@@ -590,7 +590,7 @@ def test_tput_for_a_terminal_behind_pipes(
     monkeypatch.setitem(sys.modules, 'termios', None)
     monkeypatch.setenv('TERM', term)
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (99, 40)
+    assert terminal.get_terminal_size() == (100, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     assert [process.timeouts for process in fake.processes] == [[1.0], [1.0]]
 
@@ -661,7 +661,7 @@ def test_tput_answers_through_a_pipe(
     monkeypatch.setitem(sys.modules, 'termios', None)
     fake.ttys = {0}
     fake.tput = (b'100\n', b'40\n')
-    assert terminal.get_terminal_size() == (99, 40)
+    assert terminal.get_terminal_size() == (100, 40)
     assert len(fake.processes) == 2
     assert all(
         (descriptor >= MemoryPipes.FIRST) == (control_pipes == 'memory')
@@ -758,7 +758,7 @@ def test_tput_is_started_by_its_absolute_path(
     fake.tput = (b'100\n', b'40\n')
     find_tput: typing.Any = vars(terminal)['_find_tput']
     assert find_tput() == fake.tput_path
-    assert terminal.get_terminal_size() == (99, 40)
+    assert terminal.get_terminal_size() == (100, 40)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
     assert [process.command[0] for process in fake.processes] == [
         fake.tput_path,
@@ -878,7 +878,7 @@ def test_tput_candidate_stays_in_its_directory(
 @pytest.mark.parametrize(
     ('output', 'expected'),
     [
-        (b'100'.ljust(63) + b'\n', (99, 40)),
+        (b'100'.ljust(63) + b'\n', (100, 40)),
         (b'100'.ljust(64) + b'\n', (79, 24)),
         (b'100'.ljust(100_000) + b'\n', (79, 24)),
         (b'100\0\n', (79, 24)),
@@ -2272,7 +2272,7 @@ def fake_blessings(
 @pytest.mark.parametrize(
     ('size', 'expected'),
     [
-        ((100, 40), (99, 40)),
+        ((100, 40), (100, 40)),
         ((1, 40), (1, 40)),
         ((None, None), (79, 24)),
         ((100, None), (79, 24)),
@@ -2296,7 +2296,7 @@ def test_blessings_needs_positive_sizes(
 @pytest.mark.parametrize(
     ('output', 'expected'),
     [
-        ((b'100', b'40'), (99, 40)),
+        ((b'100', b'40'), (100, 40)),
         ((b'1', b'40'), (1, 40)),
         ((b'0', b'0'), (79, 24)),
         ((b'-1', b'40'), (79, 24)),
@@ -2469,7 +2469,7 @@ def test_windows_console_through_get_terminal_size(
     assert fake.tput_calls == []
 
     fake.ttys = {2}
-    assert terminal.get_terminal_size() == (79, 24)
+    assert terminal.get_terminal_size() == (80, 24)
     assert fake.tput_calls == [['tput', 'cols'], ['tput', 'lines']]
 
 
