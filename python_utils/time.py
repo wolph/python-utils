@@ -973,7 +973,9 @@ def _read_task(
     class is told by its MRO and the namespaces in it, so no ``__class__``
     of the caller runs. A future of another loop than
     the running one raises ``ValueError`` and is left alone, as
-    `asyncio.ensure_future` refused it (TIME-R11-02). A request that is
+    `asyncio.ensure_future` refused it, except a done one from 3.12 on,
+    which gives its result, as ``wait_for`` gave it there (TIME-R11-02,
+    TIME-R20-04). A request that is
     neither a future nor can be awaited raises ``TypeError``
     (TIME-R11-03). Any
     other element of a class defined in Python is awaited in a coroutine for
@@ -1000,16 +1002,18 @@ def _read_task(
     # TIME-R20-05).
     future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
     if _special.has_base(cls, asyncio.Future):
-        # The loop the Future stores, past a `get_loop` of a subclass.
-        get_loop: typing.Any = vars(asyncio.Future)['get_loop']
-        _check_loop(get_loop(future))
-        return future
+        # The state and the loop the Future stores, past a `done` or a
+        # `get_loop` of a subclass.
+        native: typing.Any = vars(asyncio.Future)
+        return _checked_future(
+            future,
+            lambda: native['done'](future),
+            lambda: native['get_loop'](future),
+        )
     if _future_marker(awaitable, cls):
-        if sys.version_info < (3, 12):
-            # Asked as `asyncio.ensure_future` asked it for `wait_for`
-            # there, with the running loop.
-            _check_loop(future.get_loop())
-        return future
+        # Its loop as asyncio reads it: `get_loop()`, or else `_loop`.
+        loop_of: typing.Any = vars(asyncio.futures)['_get_loop']
+        return _checked_future(future, future.done, lambda: loop_of(future))
     built_in: bool = not _read_flags(cls) & _HEAP_TYPE
     coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T]
     if built_in and asyncio.iscoroutine(awaitable):
@@ -1029,6 +1033,32 @@ def _read_task(
             'An asyncio.Future, a coroutine or an awaitable is required'
         )
     return asyncio.ensure_future(coroutine)
+
+
+def _checked_future(
+    future: 'asyncio.Future[_T]',
+    done: collections.abc.Callable[[], bool],
+    loop: collections.abc.Callable[[], object],
+) -> 'asyncio.Future[_T]':
+    """Return a future to wait for, after the loop checks of ``wait_for``.
+
+    Before 3.12 ``asyncio.wait_for`` handed the future to
+    ``asyncio.ensure_future`` with the running loop, which refused one of
+    another loop before anything else, done or not. From 3.12 on it passed
+    no loop, so a done future gave its result at once, whatever its loop,
+    and a pending one was cancelled on its own loop, which a stopped loop
+    never runs. Such a pending future is refused here instead, before it
+    is cancelled (TIME-R11-02, TIME-R20-04). The same rules hold for an
+    ``asyncio.Future`` and for any other future.
+
+    Raises:
+        ValueError: If the future belongs to another loop than the running
+            one and is to be waited for.
+    """
+    if sys.version_info >= (3, 12) and done():
+        return future
+    _check_loop(loop())
+    return future
 
 
 def _future_marker(value: object, cls: type) -> bool:

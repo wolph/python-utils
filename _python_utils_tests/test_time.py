@@ -5314,6 +5314,94 @@ async def test_aio_generator_timeout_detector_refuses_a_future_of_another_loop(
         other.close()
 
 
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_done_foreign_future() -> None:
+    """Give the result of a done Future of another loop from 3.12 on.
+
+    ``asyncio.wait_for`` of 3.12 and later gave the result of a done
+    future at a negative timeout, whatever its loop, where before 3.12
+    ``asyncio.ensure_future`` refused it with ``ValueError``
+    (TIME-R20-04).
+    """
+    other: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+    try:
+        future: asyncio.Future[int] = other.create_future()
+        future.set_result(7)
+        detector: types.Any = python_utils.aio_generator_timeout_detector(
+            _as_any(_OneFutureElements(future)), timeout=-1
+        )
+        collected: types.Any = asyncio.wait_for(
+            _collect_ints(detector), timeout=5
+        )
+
+        if sys.version_info >= (3, 12):
+            assert await collected == [7]
+        else:
+            with pytest.raises(ValueError, match='different loop'):
+                await collected
+    finally:
+        other.close()
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_foreign_py_future() -> None:
+    """Refuse a pending pure Python Future of another loop (TIME-R20-04).
+
+    It is told by its marker, not as an ``asyncio.Future``, and the loop
+    it belongs to is checked all the same, before it is cancelled.
+    """
+    other: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+    try:
+        future: types.Any = _PY_FUTURE(loop=other)
+        detector: types.Any = python_utils.aio_generator_timeout_detector(
+            _as_any(_OneFutureElements(future)), timeout=-1
+        )
+
+        with pytest.raises(ValueError, match='different loop'):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+        assert not future.done()
+    finally:
+        other.close()
+
+
+class _LoopAttributeFuture:
+    """A done future of 7 that has a ``_loop`` and no ``get_loop``."""
+
+    _asyncio_future_blocking: bool = False
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop: asyncio.AbstractEventLoop = loop
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_loop_attribute() -> None:
+    """Read the loop of a future without ``get_loop`` from ``_loop``.
+
+    ``asyncio.ensure_future`` fell back to ``_loop`` before 3.12, as the
+    detector does (TIME-R20-04).
+    """
+    future: _LoopAttributeFuture = _LoopAttributeFuture(
+        asyncio.get_running_loop()
+    )
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(future)), timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(detector), timeout=5
+    )
+
+    assert elements == [7]
+
+
 class _Element:
     """An element that a weak reference can follow."""
 

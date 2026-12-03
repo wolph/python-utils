@@ -1805,7 +1805,13 @@
   waited for and cancelled itself and never hashed, a Future of another
   loop raises `ValueError` and is left alone, and a request that cannot
   be awaited raises `TypeError` without calling `on_timeout`, as
-  `asyncio.ensure_future` had `asyncio.wait_for` do in 4.2.2.
+  `asyncio.ensure_future` had `asyncio.wait_for` do in 4.2.2. From
+  Python 3.12 on a done future of another loop gives its result at a
+  negative timeout, as `asyncio.wait_for` gave it there, and a pending one
+  raises the `ValueError` where 4.2.2 waited for it without end. A future
+  is told by the marker of the instance, as `asyncio.isfuture` tells it,
+  its loop is read as asyncio reads it, by `get_loop()` or else `_loop`,
+  and a request whose `__await__` is None is refused like one without.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the
   fields its own sums use. A subclass whose `seconds` property said `7`
