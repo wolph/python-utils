@@ -3315,9 +3315,10 @@ class UniqueList(list[HT]):
 
         When the membership set is still in place and the list holds as
         many items as before, `list.sort` left the same objects in it, and
-        the set gets the members of before back if a key function changed
-        them. The comparison with the copy finds every member by identity
-        first, so it calls no `__eq__` of an item that did not change.
+        the set gets the member objects of before back if a key function
+        changed them. They are compared by identity, see `_reinstate`, so
+        an equal object that a key function stored in their place does
+        not stay the member, and no `__eq__` of an item is called.
         Otherwise the membership follows the change of the storage, see
         `_settle_base`.
 
@@ -3328,9 +3329,7 @@ class UniqueList(list[HT]):
             error (BaseException | None): The error of the sort, if any.
         """
         if self._set is members and _LIST_LEN(self) == len(before):
-            if len(members) != len(saved) or members != saved:
-                members.clear()
-                members.update(saved)
+            self._reinstate(members, saved)
             return
 
         self._settle_base(before, members, saved, False, error)

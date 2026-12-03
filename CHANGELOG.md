@@ -213,10 +213,12 @@
   as a member, and they now stay members. The members of that moment are
   put back from a copy and not built again from the items, so a subclass
   with its own `__iter__` and items that can no longer be hashed do not
-  change them. A key function still sees the membership of before the sort
-  while the list is sorted, as in 4.2.2. A list base after `UniqueList` whose own `sort` changes the items,
-  by appending after the sort for example, leaves other objects in the
-  list. The membership then follows what left and entered the list,
+  change them. They are put back by identity, so an equal object of its
+  own that a key function stored in their place does not stay the member,
+  as it did in 4.2.2. A key function still sees the membership of before
+  the sort while the list is sorted, as in 4.2.2. A list base after
+  `UniqueList` whose own `sort` changes the items, by appending after the
+  sort for example, leaves other objects in the list. The membership then follows what left and entered the list,
   compared by identity, so only the items that entered are hashed. When
   one of them cannot be a member, `sort` puts back the list and the
   membership of before the sort and raises the error.
