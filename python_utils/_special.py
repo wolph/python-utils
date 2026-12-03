@@ -351,7 +351,7 @@ class _Shower:
                 parts.append('...')
                 break
             part: str = (
-                f'{self._item(item[0], depth)}: {self._item(item[1], depth)}'
+                self._pair(item, depth)
                 if kind is dict
                 else self._item(item, depth)
             )
@@ -370,25 +370,98 @@ class _Shower:
             return f'({text})'
         return f'({text},)'
 
+    def _pair(self, pair: typing.Any, depth: int) -> str:
+        """Return the text of a dict item, with the budget checked twice.
+
+        The key takes its room before the value is measured, so a value
+        that no longer fits is never written.
+        """
+        key: str = self._item(pair[0], depth)
+        room: int = self.room
+        self.room -= len(key) + 2
+        value: str = self._item(pair[1], depth)
+        if self.room > 0:
+            # The caller takes the room of the whole item.
+            self.room = room
+        return f'{key}: {value}'
+
     def _item(self, value: typing.Any, depth: int) -> str:
         """Return the text of an item, or ``...`` once the budget is gone."""
-        if self.room <= 0 or _text_length(value) > self.room:
-            # Not written at all: the text of a long string is long.
+        if self.room <= 0 or _least_length(value) > self.room:
+            # Not written at all: measuring is enough to know that the text
+            # does not fit, and writing it could take as long as the value.
             self.room = 0
             return '...'
         return self.show(value, depth + 1)
 
 
-def _text_length(value: typing.Any) -> int:
-    """Return the length of a string by its built-in type, else zero.
+#: Digits per bit of an int, a little below ``log10(2)``, so that the
+#: digits it gives never exceed those of the int.
+_DIGITS_PER_BIT: tuple[int, int] = (30102, 100000)
 
-    The ``__len__`` of a subclass is not asked.
+
+def _int_digits(value: int) -> int:
+    """Return at most the number of digits of an int, from its bits."""
+    bits: int = int.bit_length(value)
+    if not bits:
+        return 1
+    return (bits - 1) * _DIGITS_PER_BIT[0] // _DIGITS_PER_BIT[1] + 1
+
+
+#: The bytes and the digits of one word of the C ``decimal``.
+_DECIMAL_WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
+#: The words the C ``decimal`` allocates at least. Above it the allocation
+#: is resized to fit the digits after every operation.
+_DECIMAL_LEAST_WORDS: int = 4
+
+
+def _decimal_digits(value: typing.Any) -> int:
+    """Return at most the number of digits a ``Decimal`` stores.
+
+    The C ``decimal`` allocates words for the digits, at least
+    ``_DECIMAL_LEAST_WORDS`` and above that exactly as many as the digits
+    need, and ``Decimal.__sizeof__`` adds them to the size of the object. The
+    pure Python one of PyPy keeps its digits as text, and only an instance
+    of ``Decimal`` itself is written there.
+    """
+    if not _native(decimal.Decimal.__str__):
+        if type(value) is not decimal.Decimal:
+            return 0
+        digits: typing.Any = _field(decimal.Decimal, '_int', value)
+        return str.__len__(digits) if _is(digits, str) else 0
+    # The size of the class, read past a metaclass. Only CPython, whose
+    # ``decimal`` is C, has the descriptor.
+    basicsize: int = type.__dict__['__basicsize__'].__get__(type(value))
+    extra: int = decimal.Decimal.__sizeof__(value) - basicsize
+    words: int = extra // _DECIMAL_WORD[0]
+    if words <= _DECIMAL_LEAST_WORDS:
+        # At most this many words can hold fewer digits than they fit.
+        return 0
+    return (words - 1) * _DECIMAL_WORD[1] + 1
+
+
+def _least_length(value: typing.Any) -> int:
+    """Return at most the length of the text of a value, without writing it.
+
+    A string, an int, a ``Decimal`` and a ``Fraction`` are measured by
+    their built-in type, so the ``__len__`` of a subclass is not asked.
+    Every other value counts as zero, which only means that it is written
+    before it is measured.
     """
     kind: typing.Any
     for kind in (str, bytes, bytearray):
         if _is(value, kind):
             length: int = kind.__len__(value)
             return length
+    if _is(value, int):
+        return _int_digits(value)
+    if _is(value, decimal.Decimal):
+        return _decimal_digits(value)
+    fractions: typing.Any = sys.modules.get('fractions')
+    if fractions is not None and _is(value, fractions.Fraction):
+        return _int_digits(
+            _field(fractions.Fraction, '_numerator', value)
+        ) + _int_digits(_field(fractions.Fraction, '_denominator', value))
     return 0
 
 

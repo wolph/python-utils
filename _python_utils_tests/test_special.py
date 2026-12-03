@@ -373,7 +373,10 @@ def test_describe_container_within_its_budget() -> None:
     long: str = 'a' * 150
     assert _special.describe([long, 'b' * 60]) == f"['{long}', ...]"
     assert _special.describe(('a' * 500,)) == '(...)'
-    text: str = _special.describe([10**300, 1])
+    # An int of 301 digits is measured by its bits and never written.
+    assert _special.describe([10**300, 1]) == '[...]'
+    # A float is written before it is measured, and the text is cut.
+    text: str = _special.describe(['a' * 190, 0.1 + 0.2])
     assert len(text) == 200
     assert text.endswith('...')
 
@@ -538,3 +541,94 @@ def test_type_has_skips_the_metaclass() -> None:
     assert hasattr(Plain, '__float__')
     assert not _special.type_has(Plain, '__float__')
     assert not _special.converts_as_number(Plain())
+
+
+def test_describe_rechecks_the_budget_between_key_and_value() -> None:
+    """Leave out a dict item whose value no longer fits after its key."""
+    # The key leaves too little room for the value, so the item does not
+    # fit, and a container whose first item does not fit is its brackets.
+    assert _special.describe({'k' * 190: 'v' * 150}) == '{...}'
+    assert _special.describe({1: 2, 'k' * 180: 'v' * 30}) == '{1: 2, ...}'
+
+
+def _written(monkeypatch: pytest.MonkeyPatch) -> types.List[object]:
+    """Record every scalar that ``describe`` writes, as a list."""
+    written: types.List[object] = []
+    write: types.Callable[[object], types.Optional[str]] = vars(_special)[
+        '_builtin_text'
+    ]
+
+    def recorded(value: object) -> types.Optional[str]:
+        """Record the value, then write it as usual."""
+        written.append(value)
+        return write(value)
+
+    monkeypatch.setattr(_special, '_builtin_text', recorded)
+    return written
+
+
+def _nines(count: int, exponent: types.Union[int, str]) -> decimal.Decimal:
+    """Return a ``Decimal`` of ``count`` nines, ``'n'`` for a nan payload.
+
+    It is made from its digits, because the pure Python ``decimal`` of PyPy
+    converts text through an int, under the int string limit.
+    """
+    digits: types.Tuple[int, ...] = (9,) * count
+    parts: types.Any = (0, digits, exponent)
+    return decimal.Decimal(parts)
+
+
+#: A digit count far beyond any label, and below the int string limit.
+_MANY_DIGITS: int = 4000
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        10**_MANY_DIGITS,
+        -(10**_MANY_DIGITS),
+        _nines(1_000_000, 0),
+        _nines(1_000_000, 'n'),
+        fractions.Fraction(10**_MANY_DIGITS, 3),
+        fractions.Fraction(3, 10**_MANY_DIGITS),
+        'x' * 1_000_000,
+        b'x' * 1_000_000,
+    ],
+    ids=[
+        'int',
+        'negative int',
+        'Decimal',
+        'Decimal nan payload',
+        'Fraction numerator',
+        'Fraction denominator',
+        'str',
+        'bytes',
+    ],
+)
+def test_describe_leaves_out_a_long_scalar_unwritten(
+    value: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measure a scalar in a container before it is written at all."""
+    written: types.List[object] = _written(monkeypatch)
+    text: str = "['" + 'a' * 150 + "', ...]"
+
+    assert _special.describe(['a' * 150, value]) == text
+    assert _special.describe({1: 2, 'a': value}) == '{1: 2, ...}'
+    assert _special.describe([value]) == '[...]'
+    # Writing the scalar would take as long as its digits.
+    assert all(item is not value for item in written)
+
+
+@pytest.mark.parametrize(
+    'value,expected',
+    [
+        (12345, '[12345]'),
+        (decimal.Decimal('1.5E+999'), "[Decimal('1.5E+999')]"),
+        (fractions.Fraction(10**40, 3), f'[Fraction({10**40}, 3)]'),
+    ],
+)
+def test_describe_writes_a_short_scalar_in_a_container(
+    value: object, expected: str
+) -> None:
+    """Write a scalar that fits in full, as before."""
+    assert _special.describe([value]) == expected
