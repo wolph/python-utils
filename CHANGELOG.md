@@ -351,7 +351,8 @@
   size that the optional `blessings` library or `tput` reports is
   returned as it is, as in 4.2.2: `blessings` reporting `(100, 40)` gives
   `(100, 40)`, without a column taken off or `COLUMNS` and `LINES` put in
-  its place (PR85-R10-DOCS-01). `COLUMNS`
+  its place, since both read those variables themselves
+  (PR85-R10-DOCS-01). `COLUMNS`
   and `LINES` replace the dimension they give, so `COLUMNS=100` with a
   redirected standard output gives `(99, 50)` in that terminal, where
   4.2.2 gave `(99, 24)`. Without any terminal the result stays `(79, 24)`,

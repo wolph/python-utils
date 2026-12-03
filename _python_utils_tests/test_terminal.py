@@ -2702,3 +2702,32 @@ def test_capture_keeps_its_error_when_the_reader_cannot_be_signalled(
         time.sleep(0.01)
 
     assert_pipes_closed(fake)
+
+
+@pytest.mark.parametrize('source', ['blessings', 'tput'])
+@pytest.mark.parametrize(
+    ('variable', 'value'), [('COLUMNS', '120'), ('LINES', '30')]
+)
+def test_blessings_and_tput_sizes_are_returned_as_they_are(
+    fake: FakeTerminal,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    variable: str,
+    value: str,
+) -> None:
+    """Return what ``blessings`` or ``tput`` reports (PR85-R10-DOCS-01).
+
+    4.2.2 returned the size of these sources as they report it, and both
+    read ``COLUMNS`` and ``LINES`` themselves. The branch took a column
+    off and put ``COLUMNS`` or ``LINES`` in place of what they report, so
+    ``COLUMNS=120`` gave ``(119, 40)`` for a report of ``(100, 40)``.
+    """
+    monkeypatch.setenv(variable, value)
+    if source == 'blessings':
+        monkeypatch.setitem(sys.modules, 'blessings', fake_blessings(100, 40))
+    else:
+        monkeypatch.setitem(sys.modules, 'fcntl', None)
+        monkeypatch.setitem(sys.modules, 'termios', None)
+        fake.ttys = {0}
+        fake.tput = (b'100', b'40')
+    assert terminal.get_terminal_size() == (100, 40)
