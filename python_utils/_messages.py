@@ -225,7 +225,7 @@ def _loaded(module: str, name: str) -> type | None:
     module that nobody imported needs no import here either.
     """
     found: object = getattr(sys.modules.get(module), name, None)
-    return found if isinstance(found, type) else None
+    return typing.cast(type, found) if issubclass(type(found), type) else None
 
 
 def _brackets(mro: tuple[type, ...]) -> tuple[type, str, str] | None:

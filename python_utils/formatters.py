@@ -45,7 +45,9 @@ def camel_to_underscore(name: str) -> str:
     ...
     TypeError: expected str, got bytes
     """
-    if not isinstance(name, str):
+    # The type is tested without ``isinstance``, which would ask the value
+    # for its ``__class__`` (review R9-ERROR-03).
+    if not issubclass(type(name), str):
         raise TypeError(f'expected str, got {_messages.type_name(name)}')
 
     output: list[str] = []

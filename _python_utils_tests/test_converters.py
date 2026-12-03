@@ -3172,3 +3172,88 @@ def test_remap_decimal_refuses_a_type_without_running_its_code(
     ):
         _remap(*arguments)
     assert spam.calls == []
+
+
+#: What the caller's code of ``_SPY`` was asked, in order.
+_SPY_HOOKS: list[str] = []
+
+
+class _RecordingMeta(type):
+    """A metaclass that records every attribute its classes lack."""
+
+    def __getattr__(cls, name: str) -> object:
+        _SPY_HOOKS.append(f'metaclass {name}')
+        raise AttributeError(name)
+
+
+def _spy_class(value: object) -> type:
+    """Record a request for the ``__class__`` of a spy."""
+    _SPY_HOOKS.append('__class__')
+    return type(value)
+
+
+#: An object that records when it is asked for its ``__class__``, and whose
+#: metaclass records every attribute its class lacks. The class is built at
+#: run time, because a ``__class__`` property in a class body is refused by
+#: the type checkers.
+_SPY: typing.Any = _RecordingMeta(
+    '_Spy', (), {'__class__': property(_spy_class)}
+)()
+
+
+@pytest.mark.parametrize(
+    ('call', 'error'),
+    [
+        pytest.param(
+            lambda: converters.to_int('5', regexp=_SPY),
+            'unknown argument for regexp parameter: <_Spy object>',
+            id='to_int regexp',
+        ),
+        pytest.param(
+            lambda: converters.to_float('5', regexp=_SPY),
+            'unknown argument for regexp parameter',
+            id='to_float regexp',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_SPY, 3),
+            'x must be a number, got <_Spy object>',
+            id='scale_1024',
+        ),
+        pytest.param(
+            lambda: _remap(_SPY, 0, 1, 0, 1),
+            None,
+            id='remap int path',
+        ),
+        pytest.param(
+            lambda: _remap(0.5, 0, _SPY, 0, 1),
+            None,
+            id='remap float path',
+        ),
+        pytest.param(
+            lambda: _remap(_SPY, decimal.Decimal(0), 1, 0, 1),
+            'conversion from _Spy to Decimal is not supported',
+            id='remap Decimal path',
+        ),
+        pytest.param(
+            lambda: formatters.camel_to_underscore(_SPY),
+            'expected str, got _Spy',
+            id='camel_to_underscore',
+        ),
+    ],
+)
+def test_argument_checks_run_no_caller_code(
+    call: typing.Callable[[], object], error: str | None
+) -> None:
+    """Test the type of an argument without its ``__class__`` (R9-ERROR-03).
+
+    ``isinstance`` asks the value for its ``__class__``, and ``hasattr`` on
+    its class runs the ``__getattr__`` of the metaclass. The checks that
+    end in an error read the type and the namespaces of its classes only.
+    The errors of ``int()`` and ``float()`` keep their own text.
+    """
+    _SPY_HOOKS.clear()
+    with pytest.raises(TypeError) as exc_info:
+        call()
+    if error is not None:
+        assert str(exc_info.value) == error
+    assert _SPY_HOOKS == []
