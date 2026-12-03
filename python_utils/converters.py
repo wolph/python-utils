@@ -601,13 +601,13 @@ def _scale_float(
         )
         if number.is_nan():
             raise ValueError('cannot scale nan')
-    elif not quick and _is_fraction(x):
-        # The conversion and the sign of a number beyond the float range
-        # come from one snapshot, never from the caller's ``<=`` (review
-        # CVF-R10-01). An exact Fraction runs only the code of ``fractions``
-        # and is read before ``n_prefixes``, so it needs no copy.
-        number = _fraction_snapshot(x)
-        kind = typing.cast('type[object]', type(number))
+    elif quick or _is_fraction(x):
+        # Past the Decimal, the one quick type left is ``Fraction``. Its
+        # float and the sign of a number beyond the float range come from
+        # its two parts, never from the caller's ``<=`` (review CVF-R10-01)
+        # or the ``__int__`` of an int subclass in a slot of an exact
+        # Fraction (review CVF-R13-02).
+        return _fraction_float(x)
     elif has_float:
         number = x
     else:
@@ -629,6 +629,42 @@ def _scale_float(
         raise ValueError('cannot scale nan')
 
     return exact
+
+
+def _fraction_float(number: typing.Any) -> float:
+    """Return the float of a Fraction, read from its two parts.
+
+    ``Fraction.__float__`` divides ``int(numerator)`` by
+    ``int(denominator)``. The parts are read once and copied into plain
+    ints, and the same division of them gives the same float without the
+    methods of an int subclass. A quotient beyond the float range is
+    infinity with the sign of the numerator.
+    """
+    parts: _FractionParts = _fraction_slots(number)
+    numerator: typing.Any
+    denominator: typing.Any
+    try:
+        numerator = parts[1](number)
+        denominator = parts[2](number)
+    except AttributeError:
+        # A subclass whose ``__new__`` never stored the parts is copied as
+        # ``_fraction_copy`` copies it, into a plain Fraction of the current
+        # load, whose properties read its parts.
+        copy: numbers.Rational = _fraction_copy(number, parts)
+        numerator = copy.numerator
+        denominator = copy.denominator
+
+    # A plain int, the usual part, is kept without a call to ``_plain_int``.
+    if type(numerator) is not int:
+        numerator = _plain_int(numerator)
+    if type(denominator) is not int:
+        denominator = _plain_int(denominator)
+    quotient: float
+    try:
+        quotient = numerator / denominator
+    except OverflowError:
+        quotient = -_INFINITY if numerator < 0 else _INFINITY
+    return quotient
 
 
 def _prefix_count(n_prefixes: typing.Any) -> int:
