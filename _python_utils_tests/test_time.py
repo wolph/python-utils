@@ -4177,3 +4177,74 @@ async def test_aio_generator_timeout_detector_reads_in_the_consumer_task() -> (
 
     same: list[bool] = [reader is consumer for reader in readers]
     assert same == [sys.version_info >= (3, 12)] * 2
+
+
+class _FutureElements:
+    """An async iterator whose ``__anext__`` hands over a loop Future.
+
+    The first Future holds 7 when ``resolved`` is set and stays pending
+    otherwise. The next one ends the iteration.
+    """
+
+    def __init__(self, resolved: bool) -> None:
+        self.resolved: bool = resolved
+        self.made: list[asyncio.Future[int]] = []
+
+    def __aiter__(self) -> '_FutureElements':
+        return self
+
+    def __anext__(self) -> 'asyncio.Future[int]':
+        """Hand over the next Future."""
+        future: asyncio.Future[int] = (
+            asyncio.get_running_loop().create_future()
+        )
+        if self.made:
+            future.set_exception(StopAsyncIteration())
+            return future
+        if self.resolved:
+            future.set_result(7)
+        self.made.append(future)
+        return future
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_negative_done_future() -> None:
+    """Return a Future that is done at once, as ``wait_for`` did.
+
+    A timeout below zero takes the Future itself, and returns its result
+    when it is done already (TIME-FINAL-01).
+    """
+    source: types.Any = _FutureElements(resolved=True)
+    reading: types.Any = python_utils.aio_generator_timeout_detector(
+        source, timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(reading), timeout=5
+    )
+
+    assert elements == [7]
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_negative_pending_future() -> (
+    None
+):
+    """Cancel a pending Future itself, as ``wait_for`` did (TIME-FINAL-01)."""
+    source: _FutureElements = _FutureElements(resolved=False)
+    # An async iterator, not a generator, as the done test passes it too.
+    elements: types.Any = source
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        elements, timeout=-1
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert [future.cancelled() for future in source.made] == [True]
+
+
+async def _collect_ints(
+    detector: types.AsyncIterator[int],
+) -> list[int]:
+    """Read every element of a detector."""
+    return [element async for element in detector]
