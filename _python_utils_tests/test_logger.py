@@ -2,6 +2,7 @@
 """Tests for the loguru mixin in ``python_utils.loguru``."""
 
 import collections.abc
+import copy
 import decimal
 import fractions
 import functools
@@ -1012,6 +1013,58 @@ def disabled_module_scenario() -> None:
 def test_logurud_leaves_a_disabled_module_alone() -> None:
     """Convert nothing for a module that loguru has disabled (R4-03)."""
     run_alone('disabled_module_scenario')
+
+
+def _independent_logger() -> typing.Any:
+    """Return a loguru logger with a core of its own and no sink.
+
+    The shared core keeps its sinks, and a sink added to this logger
+    reaches only the records of this logger.
+    """
+    shared: typing.Any = loguru_lib.logger
+    independent: typing.Any = copy.copy(shared)
+    core: typing.Any = shared._core
+    independent._core = core.__class__()
+    return independent
+
+
+def test_logurud_translates_nothing_for_a_record_that_loguru_drops() -> None:
+    """Skip ``bind`` and ``opt`` for a record that loguru drops unseen.
+
+    Without a sink, or below the level of every sink, loguru returns
+    before it looks at the record. The checks of the log method still run
+    and raise as before, and a level that loguru has not seen yet is left
+    to loguru, which logs it.
+    """
+    independent: typing.Any = _independent_logger()
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    my_class: typing.Any = MyClass
+    my_class.info('%s', Explosive())
+    my_class.info('spam', extra={'eggs': Explosive()})
+    my_class.error('spam', exc_info=True)
+    my_class.log(33, '%s', Explosive())
+    with pytest.raises(TypeError, match='_Logger__self'):
+        my_class.info('spam %s', 1, extra={BIND_PARAMETERS[0]: 1})
+    with pytest.raises(TypeError, match='extra must be a mapping'):
+        my_class.info('spam %s', 1, extra=[])
+    with pytest.raises(TypeError, match='level must be an int or a str'):
+        my_class.log(20.0, 'spam %s', 1)
+
+    collected: list[str] = []
+    independent.add(collected.append, format='{level} {message}', level=20)
+    my_class.debug('%s', Explosive())
+    my_class.debug('spam', extra={'eggs': 1})
+    my_class.log(37, 'spam %s', 'eggs')
+    my_class.log(37, 'spam %s', 'ham')
+    my_class.info('spam %s', 'eggs', extra={'eggs': 1})
+    assert collected == [
+        'Level 37 spam eggs\n',
+        'Level 37 spam ham\n',
+        'INFO spam eggs\n',
+    ]
 
 
 def no_sink_scenario() -> None:
