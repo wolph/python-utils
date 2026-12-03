@@ -782,13 +782,14 @@
   items hold a duplicate or an item that cannot be hashed, the items and the
   membership of before the call are put back and the error is raised, where a
   duplicate used to stay in the list with one member for both. Putting back the
-  list and the membership covers a write of such a base that does not run
-  another compound write, `__setstate__` or `__init__` of the same list from
-  inside it. A write that does keeps the check for duplicates but not the
-  putting back: with a base whose `append` calls `__setstate__` for 4 and whose
-  `__setstate__` appends a second 1, `l.extend([3, 4])` on `UniqueList(1, 2)`
-  raises `ValueError` for the 1, and the list and its membership hold no
-  duplicate, but the 3 can stay. 4.2.2 did not notice that duplicate. `sort`
+  list and the membership covers a write of such a base that runs another
+  compound write, `__setstate__` or `__init__` of the same list from inside it
+  as well: when the membership cannot follow the nested write, it is put back,
+  and so is the write around it, whole. With a base whose `append` calls
+  `__setstate__` for 4 and whose `__setstate__` appends a second 1,
+  `l.extend([3, 4])` on `UniqueList(1, 2)` raises `ValueError` for the 1 with
+  `[1, 2]` left. 4.2.2 did not notice that duplicate. A base that catches the
+  error of the nested write and returns keeps what it wrote. `sort`
   hands such a base the positional and keyword arguments of the caller
   unchanged. A write by index or slice and `pop` hand it the index or slice as
   it was given, and `remove` hands it the value, as in 4.2.2.

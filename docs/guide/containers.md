@@ -173,12 +173,13 @@ list and the `set` of before the write are put back and the error is raised.
 `extend`, `+=` and the values of `__init__` are one write through such a base:
 when the `set` cannot follow the write of one value, the list and the `set` of
 before the first value are put back, also when that write is part of an `extend`
-that the base runs from its own `append`. Putting back covers a write of the
-base that does not run another compound write, `__setstate__` or `__init__` of
-the same list from inside it. A write that does keeps the check for duplicates,
-so the list and the `set` agree and hold no duplicate, but what it wrote before
-the error can stay. A removal through such a base, `pop`, `remove`, `del` and
-`clear`, keeps what the base did and returns its result, as without a base: the
+that the base runs from its own `append`. The same holds when the base runs
+another compound write, `__setstate__` or `__init__` of the same list from
+inside a write: when the `set` cannot follow that nested write, the nested write
+is put back, and so is the write around it, whole. A base that catches the error
+of the nested write and returns keeps what it wrote, as any write does whose
+`set` follows the list. A removal through such a base, `pop`, `remove`, `del`
+and `clear`, keeps what the base did and returns its result, as without a base: the
 `set` follows what left and entered by identity, and when that raises, it is
 built from the items the list keeps, or stays as it was when that fails too.
 Items that the `__new__` of such a base stores are members of a new list from

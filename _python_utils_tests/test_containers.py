@@ -11167,9 +11167,9 @@ def test_casted_dict_ne_follows_an_overridden_eq() -> None:
 def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
     """Refuse a duplicate that a nested ``__setstate__`` of a base stores."""
     # A write of a base that runs another compound write, `__setstate__`
-    # or `__init__` of the same list keeps the check for duplicates but
-    # not the putting back of the whole write (CONT-R13-01, R13-F). 4.2.2
-    # did not notice the duplicate.
+    # or `__init__` of the same list keeps the check for duplicates
+    # (CONT-R13-01). It kept the 3 as well, where the whole write is put
+    # back now (R13-F). 4.2.2 did not notice the duplicate.
     base: type[list[typing.Any]] = type(
         'RestoringBase',
         (list,),
@@ -11183,8 +11183,115 @@ def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
         values.extend([3, 4])
 
     stored: list[int] = list(LIST_BASE.__iter__(values))
-    assert stored[:2] == [1, 2]
-    assert len(set(stored)) == len(stored)
+    assert stored == [1, 2]
+    assert_membership_follows(values)
+
+
+def store_twice(self: list[typing.Any], value: object) -> None:
+    """Store a value twice, which no membership can follow."""
+    LIST_BASE.append(self, value)
+    LIST_BASE.append(self, value)
+
+
+def nested_write(inner: str) -> collections.abc.Callable[..., None]:
+    """Return a list ``append`` that runs a nested write for 4.
+
+    For 4 it stores 4 and then runs the nested write, which fails because
+    the base stores 7 twice, or with ``__setstate__`` because the base
+    stores a second 1. A 5 is refused without a write, and every other
+    value is stored once.
+    """
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+        elif value == 5:
+            raise RuntimeError('refused')
+        elif value == 4:
+            LIST_BASE.append(self, 4)
+            if inner == 'setstate':
+                self.__setstate__({})
+            elif inner == 'init':
+                self.__init__(7)
+            else:
+                self.extend([7])
+        else:
+            LIST_BASE.append(self, value)
+
+    return append
+
+
+def nested_writing_list(inner: str) -> type[containers.UniqueList[int]]:
+    """Create a UniqueList whose list base runs a nested write for 4."""
+    base: type[list[typing.Any]] = type(
+        f'Nested{inner.title()}Base',
+        (list,),
+        {
+            'append': nested_write(inner),
+            '__setstate__': setstate_appending_one,
+        },
+    )
+    return type(
+        f'Nested{inner.title()}List', (containers.UniqueList, base), {}
+    )
+
+
+@pytest.mark.parametrize('inner', ['setstate', 'init', 'extend'])
+@pytest.mark.parametrize('outer', ['extend', 'append'])
+def test_unique_list_reentrant_base_write_is_put_back_whole(
+    outer: str, inner: str
+) -> None:
+    """Put the whole write back when a nested write of the base fails."""
+    # A write of a list base that runs `__setstate__`, `__init__` or
+    # another compound write of the same list from inside it kept the
+    # check for duplicates but not the putting back of the whole write:
+    # the 3 and the 4 that the base stored before the nested write stayed
+    # (R13-F). The nested write puts itself back and makes the write
+    # around it do the same.
+    kind: type[containers.UniqueList[int]] = nested_writing_list(inner)
+    values: containers.UniqueList[int] = kind(1, 2)
+    members: set[int] = vars(values)['_set']
+    with pytest.raises(ValueError, match='Duplicate value'):
+        if outer == 'extend':
+            values.extend([3, 4])
+        else:
+            values.append(4)
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert_membership_follows(values)
+
+
+def test_unique_list_reentrant_failure_that_the_base_catches() -> None:
+    """Keep the steps of a write when the base caught a nested failure."""
+    # The nested write is put back and its error caught by the base, which
+    # stores the 4 and returns. A later step that the base refuses without
+    # a write keeps the steps before it, as for any write whose membership
+    # follows the list.
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 4:
+            with contextlib.suppress(ValueError):
+                self.extend([7])
+        elif value == 7:
+            store_twice(self, value)
+            return
+        elif value == 5:
+            raise RuntimeError('refused')
+
+        LIST_BASE.append(self, value)
+
+    base: type[list[typing.Any]] = type(
+        'CatchingBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'CatchingList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(RuntimeError, match='refused'):
+        values.extend([3, 4, 5])
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 3, 4]
     assert_membership_follows(values)
 
 

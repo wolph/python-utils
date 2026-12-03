@@ -3289,13 +3289,12 @@ class UniqueList(list[HT]):
     unchanged. A write by index or slice and `pop` hand it the index or
     the slice as the caller gave it, and `remove` the value, as in 4.2.2.
 
-    Putting back the list and the membership of before the write covers a
-    write of such a base that does not run another compound write,
-    `__setstate__` or `__init__` of the same list from inside it. A write
-    that does, such as an `append` of the base that calls `__setstate__`
-    during an `extend`, keeps the check for duplicates, so the list and
-    its membership agree and hold no duplicate, but what it wrote before
-    the error can stay.
+    This covers a write of such a base that runs another compound write,
+    `__setstate__` or `__init__` of the same list from inside it as well:
+    when the membership cannot follow that nested write, it is put back,
+    and so is the write around it, whole, see `_put_back`. A base that
+    catches the error of the nested write and returns keeps what it
+    wrote, as any write does whose membership follows the list.
 
     A `__hash__` or `__eq__` method of an item that
     changes the list while one of them writes it, or that answers
@@ -3494,22 +3493,41 @@ class UniqueList(list[HT]):
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
         undone: set[int] = set()
-        outer: set[int] | None = _UNDONE.get()
         token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
         try:
             write(values)
         except BaseException:
+            _UNDONE.reset(token)
             if id(self) in undone:
-                _LIST_SETITEM(self, slice(None), before)
-                self._reinstate(members, saved)
-                if outer is not None:
-                    # A write of several steps around this one, reached
-                    # through a list base, takes its own write back too.
-                    outer.add(id(self))
+                self._put_back(before, members, saved)
 
             raise
-        finally:
-            _UNDONE.reset(token)
+
+        _UNDONE.reset(token)
+
+    def _put_back(
+        self, before: list[HT], members: set[HT], saved: set[HT]
+    ) -> None:
+        """
+        Puts the list and the membership of before a write back.
+
+        The list is written by position with the methods of `list`, and
+        the membership set of before is reinstated, see `_reinstate`. A
+        write around this one, a write of several steps or a write of a
+        list base that ran this one from inside it, is told, so that it
+        puts its own write back as well, see `_as_one_write` and
+        `_through_base`.
+
+        Args:
+            before (list[HT]): The stored items before the write.
+            members (set[HT]): The membership set before the write.
+            saved (set[HT]): A copy of its members before the write.
+        """
+        _LIST_SETITEM(self, slice(None), before)
+        self._reinstate(members, saved)
+        undone: set[int] | None = _UNDONE.get()
+        if undone is not None:
+            undone.add(id(self))
 
     def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
         """
@@ -3663,8 +3681,7 @@ class UniqueList(list[HT]):
         try:
             self._set = _strict_members(_LIST_COPY(self))
         except BaseException as failure:
-            _LIST_SETITEM(self, slice(None), before)
-            self._reinstate(members, saved)
+            self._put_back(before, members, saved)
             if error is None:
                 raise
 
@@ -3854,12 +3871,22 @@ class UniqueList(list[HT]):
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
+        undone: set[int] = set()
+        token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
         try:
             result: _T1 = call()
         except BaseException as error:
+            _UNDONE.reset(token)
+            if not removal and id(self) in undone:
+                # A write of this list that the base ran from inside this
+                # one was put back, so this one is put back whole as well.
+                self._put_back(before, members, saved)
+                raise
+
             self._settle_base(before, members, saved, removal, error)
             raise
 
+        _UNDONE.reset(token)
         self._settle_base(before, members, saved, removal, None)
         return result
 
@@ -3911,14 +3938,9 @@ class UniqueList(list[HT]):
                 saved, left, entered, after, removal
             )
         except BaseException as failure:
-            _LIST_SETITEM(self, slice(None), before)
-            self._reinstate(members, saved)
-            undone: set[int] | None = _UNDONE.get()
-            if undone is not None:
-                # The write was taken back, and so is the rest of a write
-                # of several steps around it, see `_as_one_write`.
-                undone.add(id(self))
-
+            # The rest of a write around this one is taken back as well,
+            # see `_put_back`.
+            self._put_back(before, members, saved)
             if error is None:
                 raise
 
