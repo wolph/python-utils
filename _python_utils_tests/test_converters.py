@@ -4,7 +4,6 @@ import abc
 import array
 import contextlib
 import decimal
-import enum
 import gc
 import importlib
 import importlib.util
@@ -19,7 +18,6 @@ import time
 import types
 import typing
 import warnings
-import weakref
 from fractions import Fraction
 
 import pytest
@@ -4787,19 +4785,21 @@ def test_exact_digits_of_ordinary_decimals(text: str) -> None:
 
 @pytest.mark.parametrize('target', ['__float__', '__index__'])
 def test_scale_1024_of_a_class_with_a_colliding_key(target: str) -> None:
-    """Find a special method without comparing other keys (CVF-FINAL-01).
+    """Ask a namespace as Python asks it, a known limit (CVF-FINAL-01).
 
-    ``scale_1024`` asked the namespace of each class of the number whether
-    it has ``__float__`` or ``__index__``, and that lookup compared a key of
-    a ``str`` subclass with the same hash through the key's ``__eq__``.
-    The namespace is scanned for the exact name now. The class has neither
-    method, so the number is refused.
+    ``scale_1024`` asks the namespace of each class of the number whether
+    it has ``__float__`` or ``__index__``, and that lookup compares a key
+    of a ``str`` subclass with the same hash through the key's ``__eq__``,
+    as Python does when it makes the class. Scanning the keys instead cost
+    up to 1.4 times on ordinary numbers, so the lookup of 4.2.2 stays. The
+    class has neither method, so the number is refused. PyPy stores the
+    key as an exact ``str``, so there nothing compares itself.
     """
     calls: list[str] = []
     kind: typing.Any = colliding.make_class('Spam', (), {}, target, calls)
     with pytest.raises(TypeError, match=r'^x must be a number, got <Spam'):
         converters.scale_1024(kind(), 3)
-    assert calls == []
+    assert bool(calls) is colliding.has_colliding_key(kind)
 
 
 class _PlainName(str):
@@ -4881,27 +4881,6 @@ def test_scale_1024_overflow_with_an_index_key_of_a_str_subclass(
     assert scaled == expected
 
 
-def test_scale_1024_with_a_key_of_a_str_subclass_with_odd_keys() -> None:
-    """Pass over a name key whose own class has a key of a subclass.
-
-    The hash and equality of the key are read from the namespaces of its
-    classes, which are not read when one of them holds a key that is no
-    exact ``str``, so the key does not count (review CVF-R21-03). PyPy
-    stores every key as an exact ``str``, so there the class is a number.
-    """
-    name_class: type = type('Name', (str,), {_PlainName('spam'): 1})
-    kind: typing.Any = type(
-        'Spam', (), {name_class('__float__'): _half, '__le__': _below}
-    )
-    keys: list[object] = list(vars(name_class))
-    if all(type(key) is str for key in keys):
-        scaled: tuple[object, object] = converters.scale_1024(kind(), 3)
-        assert scaled == (0.5, 0)
-    else:
-        with pytest.raises(TypeError, match=r'^x must be a number, got <Sp'):
-            converters.scale_1024(kind(), 3)
-
-
 def test_scale_1024_of_a_class_with_a_key_that_is_no_str() -> None:
     """Pass over a key of a class namespace that is no ``str``.
 
@@ -4921,78 +4900,6 @@ def test_scale_1024_of_a_class_with_a_key_that_is_no_str() -> None:
         except TypeError:
             kind = type('Spam', (), namespace)
     assert converters.scale_1024(kind(), 3) == (0.5, 0)
-
-
-class _Colour(enum.IntEnum):
-    """An ``int`` subclass of ordinary use."""
-
-    RED = 2048
-
-
-class _Sized(int):
-    """A plain ``int`` subclass."""
-
-
-@pytest.mark.parametrize(
-    'value',
-    [_Colour.RED, _Sized(2048), True],
-    ids=['IntEnum', 'int subclass', 'bool'],
-)
-def test_scale_1024_without_the_type_flags(
-    monkeypatch: pytest.MonkeyPatch, value: int
-) -> None:
-    """Scan every class where ``type.__flags__`` is missing (CVF-R20-02).
-
-    The flags only tell which namespaces are looked up directly, so an
-    interpreter without them gives the same results.
-    """
-    expected: object = converters.scale_1024(value, 9)
-    monkeypatch.setattr(converters, '_TYPE_FLAGS', None)
-    assert converters.scale_1024(value, 9) == expected
-    calls: list[str] = []
-    kind: typing.Any = colliding.make_class('Spam', (), {}, '__float__', calls)
-    with pytest.raises(TypeError, match=r'^x must be a number, got <Spam'):
-        converters.scale_1024(kind(), 3)
-    assert calls == []
-
-
-@pytest.mark.parametrize(
-    ('kind', 'name', 'expected'),
-    [
-        (complex, '__neg__', True),
-        (range, '__len__', True),
-        (complex, '__index__', False),
-        (str, '__float__', False),
-        (bool, '__float__', True),
-    ],
-    ids=['complex', 'range', 'complex index', 'str', 'bool'],
-)
-def test_type_defines_of_a_built_in_class(
-    monkeypatch: pytest.MonkeyPatch,
-    kind: type[object],
-    name: str,
-    expected: bool,
-) -> None:
-    """Look the order of a built-in class up directly once it is known.
-
-    A class built into the interpreter or an extension cannot change its
-    order, so the verdict that its classes hold exact keys only is kept,
-    and from then on its namespaces are looked up directly, as on 4.2.2.
-    That made ``numpy.int64`` 1.4 times slower before. The cache is emptied
-    at its limit.
-    """
-    type_defines: typing.Any = vars(converters)['_type_defines']
-    orders: dict[int, type[object]] = {}
-    monkeypatch.setattr(converters, '_EXACT_ORDERS', orders)
-    monkeypatch.setattr(converters, '_EXACT_ORDERS_LIMIT', 1)
-    first: bool = type_defines(kind, name)
-    second: bool = type_defines(kind, name)
-    assert (first, second) == (expected, expected)
-    if kind is not bool:
-        assert orders == {id(kind): kind}
-    other: bool = type_defines(bytes, '__float__')
-    assert other is False
-    assert orders == {id(bytes): bytes}
 
 
 class _HookRecordingMeta(type):
@@ -5022,11 +4929,11 @@ class _HookRecordingMeta(type):
 
 
 def test_type_defines_asks_nothing_of_the_metaclass() -> None:
-    """Find the methods of ``int`` with ``issubclass``, without any hook.
+    """Find special methods without asking the metaclass anything.
 
-    ``issubclass`` with ``int`` or a tuple of exact classes walks the order
-    in C by identity, so a metaclass of the caller that records every hook
-    sees none of them asked.
+    The order and the namespaces are read with the descriptors of
+    ``type``, so a metaclass of the caller that records every hook sees
+    none of them asked (review R9-ERROR-03).
     """
     counted: typing.Any = _HookRecordingMeta('Counted', (int,), {})
     other: typing.Any = _HookRecordingMeta('Other', (), {'__float__': _half})
@@ -5042,57 +4949,21 @@ def test_type_defines_asks_nothing_of_the_metaclass() -> None:
     assert _HookRecordingMeta.calls == []
 
 
-def test_exact_key_verdicts_are_weak_and_bounded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Keep the verdict on the keys of a class only while it lives.
-
-    The namespace of a class made at run time is read key by key once, and
-    the verdict is kept by a weak reference, so a class that goes takes
-    its entry along, and the cache is emptied at its limit (review
-    CVF-R20-02 and CVF-R20-05).
-    """
-    verdicts: dict[int, typing.Any] = {}
-    monkeypatch.setattr(converters, '_EXACT_KEYS', verdicts)
-    monkeypatch.setattr(converters, '_EXACT_KEYS_LIMIT', 2)
-    first: typing.Any = type(
-        'Spam', (), {'__float__': _half, '__le__': _below}
-    )
-    scaled: tuple[object, object] = converters.scale_1024(first(), 3)
-    assert scaled == (0.5, 0)
-    assert id(first) in verdicts
-    reference: weakref.ref[type] = weakref.ref(first)
-    key: int = id(first)
-    del first
-    gc.collect()
-    assert reference() is None
-    assert key not in verdicts
-
-    classes: list[typing.Any] = [
-        type('Spam', (), {'__float__': _half, '__le__': _below})
-        for _ in range(3)
-    ]
-    results: list[tuple[object, object]] = [
-        converters.scale_1024(kind(), 3) for kind in classes
-    ]
-    assert results == [(0.5, 0)] * 3
-    assert list(verdicts) == [id(classes[2])]
-
-
 @pytest.mark.parametrize(
     'target', ['__hash__', '__eq__', '__getattribute__', '__getattr__']
 )
 def test_remap_of_a_class_whose_metaclass_has_a_colliding_key(
     target: str,
 ) -> None:
-    """Read the namespace of a metaclass without comparing keys (CVF-FINAL-01).
+    """Look the hooks of a metaclass up, a known limit (CVF-FINAL-01).
 
-    The test for the hooks of a metaclass looked each hook up in the
-    namespaces of the metaclass, which ran the ``__eq__`` of a ``str``
-    subclass key with the same hash. Such a key counts as a hook now,
-    because Python fills the slots of a class with lookups that compare it,
-    so the class is asked only through its bases, as for any other hook.
-    The value is no number then, and ``int()`` refuses it as in 4.2.2.
+    The test for the hooks of a metaclass looks each hook up in the
+    namespaces of the metaclass, which runs the ``__eq__`` of a ``str``
+    subclass key with the same hash, as Python does when it fills the
+    slots of the metaclass. Scanning the keys instead cost up to 9% on
+    ``remap`` of an ``IntEnum``, so the lookup of 4.2.2 stays. The key
+    compares unequal, the value is no number, and ``int()`` refuses it as
+    in 4.2.2. PyPy stores the key as an exact ``str``.
     """
     calls: list[str] = []
     meta: typing.Any = colliding.make_class('Meta', (type,), {}, target, calls)
@@ -5102,4 +4973,4 @@ def test_remap_of_a_class_whose_metaclass_has_a_colliding_key(
     calls.clear()
     with pytest.raises(TypeError):
         converters.remap(value, 0, 1, 0, 1)
-    assert calls == []
+    assert bool(calls) is colliding.has_colliding_key(meta)

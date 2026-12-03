@@ -156,14 +156,15 @@
   its `__repr__`, and a str subclass is written with `str.__repr__`. The
   checks that end in such an error read the class of the value and the
   namespaces of its bases, so a `__class__` property of the value or a
-  `__getattr__` of its metaclass is not called either. A namespace is read
-  key by key and its keys are compared as text with `str.__eq__`, so a key
-  of a `str` subclass with the hash of a name is never asked to compare
-  itself with it. Such a key counts only when its class keeps the
-  `__hash__` and `__eq__` of `str`, as only then does Python find the
-  method stored under it, so a key with a hash of its own does not make a
-  class a number. A class that was put in `decimal` or `datetime` in place of the
-  class of the library is read only through the getters of a class
+  `__getattr__` of its metaclass is not called either. Those namespaces
+  are asked with a lookup, as Python asks them when it makes the class, so
+  a key of a `str` subclass with the hash of a method name still compares
+  itself with that name there, as in 4.2.2. Reading the keys one by one
+  made `scale_1024` and `remap` of a `numpy.int64` or of a plain class with
+  `__float__` up to 1.4 times slower. The label of the value reads a
+  namespace key by key, so a key of a `str` subclass is never asked to
+  compare itself while the error is written. A class that was put in
+  `decimal` or `datetime` in place of the class of the library is read only through the getters of a class
   written in C and through slots, never through a property or a method of
   Python. In 4.2.2 an error of
   the `__repr__` of the value took the place of the error being reported.
