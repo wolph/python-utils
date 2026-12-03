@@ -201,42 +201,88 @@ def _apply_to_dict(
             return result
 
     output: _aliases.Scope = {}
-    #: The original key behind every converted key, to name a collision.
-    sources: dict[str, typing.Any] = {}
+    insert: typing.Callable[[str, typing.Any], typing.Any] = output.setdefault
+    #: The source key of every entry of ``output``, in the same order.
+    sources: list[typing.Any] = []
     for key, value in data.items():
         name: str = function(key, **kwargs)
-        # One lookup finds a collision and the key that converted first, so
-        # the error is built without hashing the converted key again, which
-        # runs the ``__hash__`` of a str subclass (review CVF-R10-02).
-        source: typing.Any = sources.setdefault(name, key)
-        if source is not key:
-            raise ValueError(
-                f'keys {_messages.shown(source)} and '
-                f'{_messages.shown(key)} both convert to '
-                f'{_messages.shown(name)}'
-            )
-
         # A dict value is walked from here and any other value that is no
         # list or tuple is kept, without a frame in between, so a chain of
         # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
+        item: typing.Any
         if issubclass(type(value), dict):
-            output[name] = _apply_to_dict(
-                function, value, kwargs, converted, shared
-            )
+            item = _apply_to_dict(function, value, kwargs, converted, shared)
         elif type(value) is list or type(value) is tuple:
             # The cast keeps the value untyped after the narrowing above,
             # and runs only for a list or tuple, not for every key.
-            output[name] = _apply_to_sequence(
+            item = _apply_to_sequence(
                 function, typing.cast(typing.Any, value), kwargs, converted
             )
         else:
-            output[name] = value
+            item = value
+
+        # The insertion itself finds a collision: the result does not grow.
+        # So every key is hashed once, as in 4.2.2, and a key that
+        # ``items`` gives twice counts twice (review CVF-R11-02).
+        size: int = len(output)
+        existing: typing.Any = insert(name, item)
+        if len(output) == size:
+            raise _collision(output, sources, existing, name, key)
+        sources.append(key)
 
     # Kept only once the walk is complete, so a dict that contains itself
     # still ends in ``RecursionError``.
     if shared:
         converted[id(data)] = (data, output)
     return output
+
+
+def _collision(
+    output: _aliases.Scope,
+    sources: list[typing.Any],
+    existing: object,
+    name: object,
+    key: object,
+) -> ValueError:
+    """Return the error for ``key``, which converts to a key in ``output``.
+
+    The entry that ``name`` collided with is found without hashing or
+    comparing ``name`` with its own code, which could raise in place of
+    this error (review CVF-R10-02): it holds the value object
+    ``existing``. When more entries hold that object, the one whose key is
+    ``name`` itself, or equal text by ``str.__eq__``, is taken. A key that
+    cannot be told that way is not named.
+    """
+    candidates: list[int] = [
+        index
+        for index, stored in enumerate(output.values())
+        if stored is existing
+    ]
+    if len(candidates) > 1:
+        keys: list[object] = list(output)
+        candidates = [
+            index for index in candidates if _same_text(keys[index], name)
+        ]
+
+    if len(candidates) == 1:
+        return ValueError(
+            f'keys {_messages.shown(sources[candidates[0]])} and '
+            f'{_messages.shown(key)} both convert to '
+            f'{_messages.shown(name)}'
+        )
+    return ValueError(
+        f'key {_messages.shown(key)} converts to {_messages.shown(name)}, '
+        'as an earlier key does'
+    )
+
+
+def _same_text(first: object, second: object) -> bool:
+    """Tell whether two keys are the same text, without their own code."""
+    return first is second or (
+        issubclass(type(first), str)
+        and issubclass(type(second), str)
+        and str.__eq__(typing.cast(str, first), typing.cast(str, second))
+    )
 
 
 def _apply_to_sequence(
