@@ -407,26 +407,29 @@ def _wall_clock() -> _WallClock:
     ``datetime`` module, or of the C module ``_datetime`` where the
     ``datetime`` module holds no class by that name.
     """
-    if not _WALL_CLOCK:
-        _WALL_CLOCK.append(_new_wall_clock())
-    return _WALL_CLOCK[0]
+    return _WALL_CLOCK[0] if _WALL_CLOCK else _new_wall_clock()
 
 
 def _new_wall_clock() -> _WallClock:
-    """Resolve the class that defines the fields, and make its readers."""
+    """Resolve the class that defines the fields, and make its readers.
+
+    The record is kept in ``_WALL_CLOCK`` and returned.
+    """
     module_name: str
     for module_name in ('datetime', '_datetime'):
         base: typing.Any = _special.field_class(
             module_name, 'datetime', 'hour'
         )
         if base is not None:
-            return _WallClock(
+            clock: _WallClock = _WallClock(
                 base,
                 _special.wall_clock_reader(base),
                 typing.cast(
                     typing.Any, _special.class_attribute(base, 'tzinfo')
                 ).__get__,
             )
+            _WALL_CLOCK.append(clock)
+            return clock
     raise TypeError(
         'datetime.datetime is no class with the fields of a datetime'
     )
@@ -466,17 +469,28 @@ def _truncate_wall_clock(
     has one at the truncated time (TIME-FINAL-03). The ``fold`` of the
     input is put back on the result either way.
     """
-    # The record is read from the list here, without a call, on the path
-    # of every truncation.
-    clock: _WallClock = _WALL_CLOCK[0] if _WALL_CLOCK else _wall_clock()
-    base: type[datetime.datetime] = clock.base
-    # Read from the fields the datetime stores: the `replace` of a subclass
-    # can give another wall clock than the one its own sums use.
-    wall_clock: datetime.datetime = (
-        timestamp.replace(tzinfo=None)
-        if type(timestamp) is base
-        else clock.read(timestamp)
-    )
+    clock: _WallClock | None = None
+    base: type[datetime.datetime]
+    wall_clock: datetime.datetime
+    if type(timestamp) is datetime.datetime:
+        # The class of the module, read now, as `a8cac35` did: the wall
+        # clock, the subtraction check and the range arithmetic all use
+        # the class of the input. A mock or a replacement in the module
+        # that the input is no instance of does not match, and takes the
+        # record below (TIME-R13-PERF-02).
+        base = datetime.datetime
+        wall_clock = timestamp.replace(tzinfo=None)
+    else:
+        clock = _WALL_CLOCK[0] if _WALL_CLOCK else _new_wall_clock()
+        base = clock.base
+        # Read from the fields the datetime stores: the `replace` of a
+        # subclass can give another wall clock than the one its own sums
+        # use.
+        wall_clock = (
+            timestamp.replace(tzinfo=None)
+            if type(timestamp) is base
+            else clock.read(timestamp)
+        )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
     by_base: bool = _special.is_a(
@@ -522,7 +536,8 @@ def _truncate_wall_clock(
         zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
         return result.replace(tzinfo=zone, fold=timestamp.fold)
     # The `tzinfo` the input stores, read past a property of a subclass.
-    zoned: bool = clock.read_tzinfo(timestamp) is not None
+    reader: _WallClock = _wall_clock() if clock is None else clock
+    zoned: bool = reader.read_tzinfo(timestamp) is not None
     return _put_back(base, result, offset, timestamp.fold, by_base, zoned)
 
 
