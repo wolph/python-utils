@@ -10,7 +10,12 @@ import typing
 
 import pytest
 
-from _python_utils_tests import int_digits, pretend
+import python_utils
+from _python_utils_tests import (
+    frozen as frozen_classes,
+    int_digits,
+    pretend,
+)
 from python_utils import _special, types
 
 #: The pure Python ``datetime`` and ``decimal`` of PyPy read the instance,
@@ -390,10 +395,10 @@ def test_describe_container_within_its_budget() -> None:
     assert _special.describe(('a' * 500,)) == '(...)'
     # An int of 301 digits is measured by its bits and never written.
     assert _special.describe([10**300, 1]) == '[...]'
-    # A float is written before it is measured, and the text is cut.
+    # A float is written before it is measured, and left out whole when its
+    # text does not fit, instead of being cut in its middle (TIME-R20-08).
     text: str = _special.describe(['a' * 190, 0.1 + 0.2])
-    assert len(text) == 200
-    assert text.endswith('...')
+    assert text == "['" + 'a' * 190 + "', ...]"
 
 
 def test_describe_shows_a_value_by_type_when_its_recipe_fails(
@@ -1075,6 +1080,27 @@ def test_describe_pure_decimal_over_the_digit_budget(
         )
 
 
+@pytest.mark.parametrize('limit', int_digits.LIMITS, ids=int_digits.LIMIT_IDS)
+@pytest.mark.parametrize('kind', ['NaN', 'sNaN'])
+def test_describe_pure_decimal_nan_over_the_digit_budget(
+    pure_decimal: types.Any, limit: int, kind: str
+) -> None:
+    """Show a pure ``Decimal`` nan with a long payload by its type.
+
+    The digit budget holds for the payload of a quiet and a signalling nan
+    as it does for a finite coefficient: past the limit the value is shown
+    by its type and its payload is never written (TIME-FINAL-06).
+    """
+    digits: str = '9' * TOO_MANY_DIGITS
+    value: types.Any = pure_decimal.Decimal(kind)
+    object.__setattr__(value, '_int', digits)
+
+    with int_digits.int_digit_limit(limit) as limited:
+        assert _special.describe(value) == (
+            '<Decimal object>' if limited else f"Decimal('{kind}{digits}')"
+        )
+
+
 def test_describe_pure_decimal_without_the_setting(
     pure_decimal: types.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1153,3 +1179,371 @@ def test_fraction_lookalike(namespace: dict[str, object]) -> None:
     lookalike: type = type('Fraction', (), dict(namespace))
 
     assert _special.describe(lookalike()) == '<Fraction object>'
+
+
+class _RecordingSlot:
+    """A descriptor that records every read, to replace a slot with."""
+
+    def __init__(self) -> None:
+        """Start without reads."""
+        self.reads: list[object] = []
+
+    def __get__(self, instance: object, owner: typing.Any = None) -> int:
+        """Record the read and give a number."""
+        self.reads.append(instance)
+        return 1
+
+
+def test_fraction_class_keeps_the_slots_it_recognised() -> None:
+    """Read a recognised ``Fraction`` through the slots it was checked by.
+
+    The class is recognised once, by the slot descriptors in its namespace.
+    A descriptor that replaces one later is never called: the value is read
+    through the slot descriptors that were checked, in a label as well as
+    in a snapshot (TIME-FINAL-05).
+    """
+    spec: typing.Any = importlib.util.find_spec('fractions')
+    module: typing.Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    value: typing.Any = module.Fraction(1, 3)
+    with pytest.raises(TypeError):
+        python_utils.format_time(1, value)
+    recording: _RecordingSlot = _RecordingSlot()
+    module.Fraction._numerator = recording
+
+    with pytest.raises(TypeError, match=r'Fraction\(1, 3\)'):
+        python_utils.format_time(1, value)
+    copy: object = _special.snapshot(value)
+
+    assert copy == fractions.Fraction(1, 3)
+    assert recording.reads == []
+
+
+def test_snapshot_makes_a_fraction_past_replaced_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Make a ``Fraction`` copy through the slots it was recognised by.
+
+    A descriptor that replaces a slot of ``fractions.Fraction`` itself,
+    after the class was recognised, is never run, nor does it refuse the
+    copy: the copy is stored through the slot descriptors, and the label
+    and the seconds of a public caller read them there (TIME-R20-07).
+    """
+    value: fractions.Fraction = fractions.Fraction(1, 4)
+    assert _special.fraction_class(value) is fractions.Fraction
+    recording: _RecordingSlot = _RecordingSlot()
+    monkeypatch.setattr(fractions.Fraction, '_numerator', recording)
+    try:
+        copy: object = _special.snapshot(value)
+        label: str = _special.describe(copy)
+        sampled: typing.Callable[[], object] = python_utils.decorators.sample(
+            typing.cast(typing.Any, value)
+        )(lambda: 'spam')
+    finally:
+        monkeypatch.undo()
+
+    assert label == 'Fraction(1, 4)'
+    assert _special.fraction_parts(copy) == (1, 4)
+    assert callable(sampled)
+    assert recording.reads == []
+
+
+def test_new_fraction_stores_lowest_terms() -> None:
+    """Store a ``Fraction`` as its constructor does (TIME-R20-07)."""
+    assert _special.fraction_parts(_special.new_fraction(6, -4)) == (-3, 2)
+    assert _special.new_fraction(True, 2) == fractions.Fraction(1, 2)
+    # Parts that are no ints go through the constructor.
+    assert _special.new_fraction(
+        fractions.Fraction(1, 2), 3
+    ) == fractions.Fraction(1, 6)
+    with pytest.raises(ZeroDivisionError):
+        _special.new_fraction(1, 0)
+
+
+@pytest.mark.parametrize(
+    ('value', 'label'),
+    [
+        (['\x00' * 60, 1], '[...]'),
+        (['a', '\x00' * 60], "['a', ...]"),
+        (['\x00' * 49, 1], '[...]'),
+        (['\x00' * 49], repr(['\x00' * 49])),
+        ({'\x00' * 60: 1}, '{...}'),
+        ({'\x00' * 45: 1}, repr({'\x00' * 45: 1})),
+        ({'a': 1, 'b' * 3: '\x00' * 60}, "{'a': 1, ...}"),
+    ],
+    ids=[
+        'escaped',
+        'escaped_after',
+        'boundary',
+        'boundary_alone',
+        'key',
+        'key_fits',
+        'value',
+    ],
+)
+def test_describe_leaves_out_escaped_text_whole(
+    value: object, label: str
+) -> None:
+    """Leave out an item whose escaped text does not fit (TIME-R20-08).
+
+    The length of text is measured by its characters, and the text of a
+    character such as NUL takes four. An item whose written text turns out
+    longer than its room is left out whole, as ``...``, and a label that is
+    too long for its brackets is written again with less room, so no text
+    is cut in its middle.
+    """
+    text: str = _special.describe(value)
+
+    assert text == label
+    assert len(text) <= 200
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        [['a' * 100], 'b' * 80],
+        (('a' * 100,), 'b' * 80),
+        {('a' * 100,): 'b' * 80},
+        {'k': ['a' * 100], 'l': 'b' * 70},
+    ],
+    ids=['list', 'tuple', 'tuple_key', 'dict_of_list'],
+)
+def test_describe_charges_a_nested_container_once(value: object) -> None:
+    """Write a nested label of up to 200 characters in full (TIME-R10-06).
+
+    Every character counts once against the budget, those of a nested
+    container included, so a label that fits is written as its ``repr``.
+    """
+    assert len(repr(value)) <= 200
+    assert _special.describe(value) == repr(value)
+
+
+def test_describe_omits_what_a_nested_label_has_no_room_for() -> None:
+    """Leave out the item that takes a nested label past 200 characters."""
+    value: list[object] = [['a' * 100], 'b' * 100]
+
+    assert _special.describe(value) == f"[['{'a' * 100}'], ...]"
+
+
+def test_describe_leaves_out_a_key_that_has_no_room() -> None:
+    """Leave out a dict item whose key alone takes the whole budget."""
+    assert _special.describe({'a' * 300: 1}) == '{...}'
+    assert _special.describe({'k': 1, 'a' * 300: 1}) == "{'k': 1, ...}"
+
+
+#: The replacements of ``datetime.date`` and ``datetime.datetime``.
+_FrozenDate, _FrozenDatetime = frozen_classes.classes()
+
+
+def _freeze(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the date classes of ``datetime``, as ``freeze_time`` does."""
+    monkeypatch.setattr(datetime, 'datetime', _FrozenDatetime)
+    monkeypatch.setattr(datetime, 'date', _FrozenDate)
+
+
+def test_date_fields_are_read_while_datetime_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the fields past a replacement in the ``datetime`` module.
+
+    The namespace of a replacement holds no field, so each descriptor
+    comes from the class in the MRO that defines it (TIME-R13-FG-02).
+    """
+    real: datetime.datetime = datetime.datetime(
+        2000, 1, 2, 3, 4, 5, 6, tzinfo=datetime.timezone.utc
+    )
+    frozen: datetime.datetime = _FrozenDatetime(2000, 1, 2, 3, 4, fold=1)
+    _freeze(monkeypatch)
+
+    wall_clock: datetime.datetime = _special.stored_wall_clock(real)
+    text: str = _special.describe(frozen)
+    listed: str = _special.describe([frozen])
+
+    # Where the fields are properties, as on PyPy, a subclass is shown by
+    # its type instead.
+    label: str = _special.type_label(frozen)
+    assert wall_clock == real.replace(tzinfo=None)
+    assert text.endswith('(2000, 1, 2, 3, 4, fold=1)') or text == label
+    assert listed.endswith('(2000, 1, 2, 3, 4, fold=1)]') or (
+        listed == f'[{label}]'
+    )
+
+
+def test_date_labels_are_kept_while_datetime_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label the classes of ``datetime`` past a replacement in the module.
+
+    A date of the class that defines the fields is written as its ``repr``
+    writes it, an instance of the replacement is one of a subclass, and
+    the wall clock is a plain ``datetime`` (TIME-R13-FG-03).
+    """
+    real_datetime: type[datetime.datetime] = datetime.datetime
+    real: datetime.datetime = datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
+    day: datetime.date = datetime.date(2000, 1, 2)
+    frozen: datetime.datetime = _FrozenDatetime(2000, 1, 2, 3, 4, 5)
+    _freeze(monkeypatch)
+
+    texts: list[str] = [_special.describe(value) for value in (real, day)]
+    frozen_text: str = _special.describe(frozen)
+    wall_clock: object = _special.stored_wall_clock(frozen)
+
+    assert texts == [
+        'datetime.datetime(2000, 1, 2, 3, 4, 5, 6)',
+        'datetime.date(2000, 1, 2)',
+    ]
+    # Where the fields are properties, as on PyPy, a subclass is shown by
+    # its type instead.
+    assert frozen_text in (
+        'FrozenDatetime(2000, 1, 2, 3, 4, 5)',
+        _special.type_label(frozen),
+    )
+    assert type(wall_clock) is real_datetime
+
+
+@pytest.mark.parametrize('c_module', [False, True], ids=['module', 'c_module'])
+def test_date_labels_verify_a_replacement_before_its_fields(
+    monkeypatch: pytest.MonkeyPatch, c_module: bool
+) -> None:
+    """Show a value by its type when the date classes cannot be verified.
+
+    A replacement of ``datetime.date`` that holds the descriptor of
+    ``year`` of the built-in class, inherits ``month`` and has a ``day``
+    property of its own counts as the class that defines the fields. Its
+    fields are not read while an error message is built, so the property
+    does not run, also where it replaced the class in the C module
+    ``_datetime`` as well, as ``freezegun.freeze_time`` does (TIME-R25-02).
+    """
+    reads: list[str] = []
+
+    def read_day(self: object) -> int:
+        """Record a read of the field."""
+        reads.append('day')
+        return 2
+
+    real_date: types.Any = datetime.date
+    namespace: dict[str, object] = {
+        'year': vars(real_date)['year'],
+        'day': property(read_day),
+    }
+    recording: types.Any = type('Recording', (real_date,), namespace)
+    value: types.Any = recording(2000, 1, 2)
+    monkeypatch.setattr(datetime, 'date', recording)
+    # PyPy has no C module, and there the module itself is patched again.
+    patched: object = (
+        sys.modules.get('_datetime', datetime) if c_module else datetime
+    )
+    monkeypatch.setattr(patched, 'date', recording)
+
+    text: str = _special.describe(value)
+    listed: str = _special.describe([value, 'a' * 300])
+    with pytest.raises(TypeError) as raised:
+        python_utils.delta_to_seconds(value)
+    # A label that reads no field of the replacement keeps its text.
+    with pytest.raises(ValueError) as zero:
+        python_utils.format_time(1, datetime.timedelta(0))
+
+    label: str = _special.type_label(value)
+    assert str(zero.value) == (
+        'precision must be positive, not datetime.timedelta(0)'
+    )
+    assert reads == []
+    assert text == label
+    assert listed.startswith(f'[{label}, ')
+    assert label in str(raised.value)
+
+
+def test_date_labels_read_the_datetime_modules_without_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the date classes from the namespaces of the modules.
+
+    A module ``__getattr__`` runs for a name its namespace lacks. The
+    classes of ``_datetime``, or of ``datetime`` where there is no C
+    module, as on PyPy, are read from the namespace, so the hook does not
+    run while an error message is built (TIME-R26-04). A missing class
+    leaves the others verified, so a genuine date and a zero timedelta
+    keep their labels (TIME-R27-02).
+    """
+    calls: list[str] = []
+    module: types.Any = sys.modules.get('_datetime', datetime)
+    saved: type = module.time
+
+    def module_getattr(name: str) -> object:
+        """Record a lookup of a missing name, and answer it."""
+        calls.append(name)
+        return saved
+
+    day: types.Any = datetime.date(2000, 1, 2)
+    monkeypatch.delattr(module, 'time')
+    monkeypatch.setattr(module, '__getattr__', module_getattr, raising=False)
+
+    with pytest.raises(TypeError) as raised:
+        python_utils.delta_to_seconds(day)
+    listed: str = _special.describe([day, 'a' * 300])
+    with pytest.raises(ValueError) as zero:
+        python_utils.format_time(1, datetime.timedelta(0))
+
+    assert calls == []
+    assert str(raised.value).endswith('datetime.date(2000, 1, 2)')
+    assert listed.startswith('[datetime.date(2000, 1, 2), ')
+    assert str(zero.value) == (
+        'precision must be positive, not datetime.timedelta(0)'
+    )
+
+
+def test_stored_wall_clock_needs_the_date_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse to read a wall clock without the classes of ``datetime``.
+
+    The class of the wall clock is read from the namespace of the
+    ``datetime`` module, and with no class by that name there is none to
+    make it with (TIME-R26-04).
+    """
+    real: datetime.datetime = datetime.datetime(2000, 1, 2, 3, 4)
+    monkeypatch.setattr(datetime, 'datetime', 0)
+
+    with pytest.raises(TypeError, match='no date classes'):
+        _special.stored_wall_clock(real)
+
+
+def test_date_labels_verify_a_pure_class_by_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read properties only of the pure Python date class of the stdlib.
+
+    An unrelated class that took the place of ``datetime.date`` and holds
+    ``year``, ``month`` and ``day`` as properties of its own has the shape
+    of a pure Python date class, but no stdlib module defines it, so its
+    getters do not run while an error message is built (TIME-R27-01).
+    """
+    reads: list[str] = []
+
+    def reader(name: str) -> object:
+        """Return a property that records a read of the field."""
+
+        def read(self: object) -> int:
+            """Record the read."""
+            reads.append(name)
+            return 1
+
+        return property(read)
+
+    namespace: dict[str, object] = {
+        name: reader(name) for name in ('year', 'month', 'day')
+    }
+    unrelated: types.Any = type('Unrelated', (), namespace)
+    value: types.Any = unrelated()
+    monkeypatch.setattr(datetime, 'date', unrelated)
+
+    text: str = _special.describe(value)
+    listed: str = _special.describe([value, 'a' * 300])
+    with pytest.raises(TypeError) as raised:
+        python_utils.delta_to_seconds(value)
+
+    label: str = _special.type_label(value)
+    assert reads == []
+    assert text == label
+    assert listed.startswith(f'[{label}, ')
+    assert label in str(raised.value)

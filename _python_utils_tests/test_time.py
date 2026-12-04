@@ -8,17 +8,27 @@ import datetime
 import decimal
 import fractions
 import gc
+import importlib.util
 import itertools
 import os
+import subprocess
 import sys
 import time
+import types as types_module
 import weakref
 
 import pytest
 
 import python_utils
-from _python_utils_tests import clock, int_digits, loud, pretend, tasks
-from python_utils import _tasks, types
+from _python_utils_tests import (
+    clock,
+    frozen as frozen_classes,
+    int_digits,
+    loud,
+    pretend,
+    tasks,
+)
+from python_utils import _durations, _special, _tasks, types
 
 #: Far longer than every timeout in this module, so a generator that sleeps
 #: this long is always interrupted first.
@@ -3054,6 +3064,42 @@ async def test_timeout_generators_refuse_complex_multiplier_by_type(
     assert source.taken == []
 
 
+class _FloatingComplex(complex):
+    """A complex number that also converts itself to a float."""
+
+    def __float__(self) -> float:
+        """Give a float that has nothing to do with the stored value."""
+        return 0.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variant', VARIANTS)
+@pytest.mark.parametrize(
+    'interval_multiplier',
+    [_FloatingComplex(float('nan'), 0), _FloatingComplex(2, 0)],
+    ids=['nan', 'finite'],
+)
+async def test_timeout_generators_refuse_complex_subclass_with_float(
+    variant: str,
+    fake_clock: clock.FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    interval_multiplier: complex,
+) -> None:
+    """Raise ``TypeError`` for a complex subclass with ``__float__``.
+
+    A complex number is no real number, whatever its class adds, so its
+    type is refused before its nan is looked at (TIME-R10-04).
+    """
+    source: RecordingSource = RecordingSource()
+    message: str = 'interval_multiplier must be a number'
+    with pytest.raises(TypeError, match=message):
+        await request_first_item(
+            variant, fake_clock, monkeypatch, source, 1, 1, interval_multiplier
+        )
+
+    assert source.taken == []
+
+
 #: The names of every comparison and conversion that a lying number below
 #: answers wrongly.
 LYING_METHODS: types.Tuple[str, ...] = (
@@ -4685,3 +4731,1176 @@ def test_format_time_keeps_a_subclass_that_gives_itself_back(
     value: datetime.datetime = _NotATime(1, 1, 1)
 
     assert python_utils.format_time(value, precision) == 'NaT'
+
+
+class _UnprintableText(str):
+    """Text whose ``repr`` raises."""
+
+    def __repr__(self) -> str:
+        """Refuse to be written."""
+        raise RuntimeError('repr called')
+
+
+class _FloatText(str):
+    """Text that converts itself to a number of its own."""
+
+    def __float__(self) -> float:
+        """Give two seconds, whatever the text says."""
+        return 2.0
+
+
+#: The calls of ``__len__`` of ``_MeasuredText`` so far.
+_MEASURED: types.List[str] = []
+
+
+class _MeasuredText(str):
+    """Text whose ``__len__`` records the call and raises."""
+
+    def __len__(self) -> int:
+        """Record the call and refuse to measure."""
+        _MEASURED.append('len')
+        raise RuntimeError('len called')
+
+
+def test_format_time_copies_text_without_its_length() -> None:
+    """Copy the text of a ``str`` subclass by slicing (TIME-R20-03).
+
+    ``str.__str__`` of PyPy asks a subclass for its ``__len__``, which can
+    raise in place of the ``ValueError`` of text that is no number. The
+    copy runs no method of the subclass on any interpreter.
+    """
+    _MEASURED.clear()
+    with pytest.raises(ValueError, match='could not convert string'):
+        python_utils.format_time(_MeasuredText('invalid'))
+    seconds: str = python_utils.format_time(_MeasuredText('1.5'))
+
+    assert seconds == '0:00:01'
+    assert _MEASURED == []
+
+
+def test_format_time_reads_text_of_a_str_subclass_as_plain_text() -> None:
+    """Parse the text of a ``str`` subclass, not the subclass (TIME-R10-05).
+
+    The error of text that is no number is the ``ValueError`` of the plain
+    text, and the ``repr`` of the subclass is never asked for it. A
+    subclass with a ``__float__`` of its own is still converted by it, as
+    in 4.2.2.
+    """
+    with pytest.raises(ValueError, match='could not convert string'):
+        python_utils.format_time(_UnprintableText('invalid'))
+
+    assert python_utils.format_time(_UnprintableText('1.5')) == '0:00:01'
+    assert python_utils.format_time(_FloatText('invalid')) == '0:00:02'
+
+
+class _OffsetOnTheHour(datetime.tzinfo):
+    """A zone with an offset on the hour only, and none at other times."""
+
+    def utcoffset(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell one hour on the hour, and no offset otherwise."""
+        if dt is not None and dt.minute == 0:
+            return datetime.timedelta(hours=1)
+        return None
+
+    def dst(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[datetime.timedelta]:
+        """Tell nothing about daylight saving time."""
+        return None
+
+    def tzname(
+        self, dt: types.Optional[datetime.datetime]
+    ) -> types.Optional[str]:
+        """Tell no name."""
+        return None
+
+
+class _PlainSubclass(datetime.datetime):
+    """A datetime subclass with the arithmetic of the base class."""
+
+
+class _OwnSubtraction(datetime.datetime):
+    """A datetime subclass with a subtraction of its own."""
+
+    def __sub__(self, other: types.Any) -> types.Any:
+        """Subtract as the base class does, as a method of this class."""
+        return datetime.datetime.__sub__(
+            self, types.cast(datetime.timedelta, other)
+        )
+
+
+@pytest.mark.parametrize(
+    'cls',
+    [datetime.datetime, _PlainSubclass, _OwnSubtraction],
+    ids=['plain', 'subclass', 'own_subtraction'],
+)
+def test_format_time_writes_no_offset_for_an_offsetless_input(
+    cls: types.Type[datetime.datetime],
+) -> None:
+    """Write no offset for an input without one (TIME-FINAL-03).
+
+    The zone of the input has no offset at 03:45, but one at 03:00, where
+    the truncation lands. The input is written without an offset, so the
+    result is as well.
+    """
+    value: datetime.datetime = cls(
+        2000, 1, 2, 3, 45, tzinfo=_OffsetOnTheHour()
+    )
+    hour: datetime.timedelta = datetime.timedelta(hours=1)
+
+    assert python_utils.format_time(value, hour) == '2000-01-02 03:00:00'
+
+
+#: A loop Future that cannot be hashed.
+_UnhashableFuture: type = type(
+    '_UnhashableFuture', (asyncio.Future,), {'__hash__': None}
+)
+
+
+class _UnhashableElements:
+    """An async iterator whose ``__anext__`` hands over unhashable Futures.
+
+    The first Future holds 7 when ``resolved`` is set and stays pending
+    otherwise. The next one ends the iteration.
+    """
+
+    def __init__(self, resolved: bool) -> None:
+        self.resolved: bool = resolved
+        self.made: list[types.Any] = []
+
+    def __aiter__(self) -> '_UnhashableElements':
+        return self
+
+    def __anext__(self) -> types.Any:
+        """Hand over the next Future."""
+        future: types.Any = _UnhashableFuture(loop=asyncio.get_running_loop())
+        if self.made:
+            future.set_exception(StopAsyncIteration())
+            return future
+        if self.resolved:
+            future.set_result(7)
+        self.made.append(future)
+        return future
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 0.01], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_unhashable_future(
+    timeout: float,
+) -> None:
+    """Wait for and cancel a Future that cannot be hashed (TIME-R10-02).
+
+    ``asyncio.wait_for`` of 4.2.2 waited for such a Future itself and never
+    hashed it. A done one gives its result, a pending one is cancelled and
+    the timeout raised, for a timeout below zero and, in the task of its
+    own before 3.12, for a positive one.
+    """
+    done: types.Any = _UnhashableElements(resolved=True)
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(
+            python_utils.aio_generator_timeout_detector(done, timeout=timeout)
+        ),
+        timeout=5,
+    )
+    pending: types.Any = _UnhashableElements(resolved=False)
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        pending, timeout=timeout
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert elements == [7]
+    assert [future.cancelled() for future in pending.made] == [True]
+
+
+class _IntElements:
+    """An async iterator whose ``__anext__`` hands over a plain int."""
+
+    def __aiter__(self) -> '_IntElements':
+        return self
+
+    def __anext__(self) -> types.Any:
+        """Hand over something that cannot be awaited."""
+        return 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_refuses_a_non_awaitable(
+    timeout: float,
+) -> None:
+    """Raise ``TypeError`` for a request that cannot be awaited.
+
+    ``asyncio.wait_for`` of 4.2.2 refused it with ``TypeError``, and the
+    detector does the same instead of a timeout: ``on_timeout`` is never
+    called for it (TIME-R11-03).
+    """
+    timeouts: list[object] = []
+
+    def on_timeout(*args: object) -> None:
+        timeouts.append(args)
+
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_IntElements()), timeout=timeout, on_timeout=on_timeout
+    )
+
+    with pytest.raises(TypeError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert timeouts == []
+
+
+class _DisabledAwaitable:
+    """A request that awaits, before its subclass disables ``__await__``."""
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 1."""
+        yield None
+        return 1
+
+
+#: A request whose class sets ``__await__`` to None, made by ``type``
+#: because a class statement may not give a method another type.
+_NoLongerAwaitable: type = type(
+    '_NoLongerAwaitable', (_DisabledAwaitable,), {'__await__': None}
+)
+
+
+def _as_any(value: object) -> types.Any:
+    """Give a value as ``Any``, for an argument of a looser kind."""
+    return value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_reads_generator_coroutines(
+    timeout: float,
+) -> None:
+    """Await a generator-based coroutine and a custom awaitable as before.
+
+    Neither has a class that ``asyncio.iscoroutine`` knows on every
+    version, and both can be awaited, so neither is refused
+    (TIME-R11-03).
+    """
+
+    @types_module.coroutine
+    def generator_based() -> types.Generator[None, None, int]:
+        yield None
+        return 1
+
+    class Awaitable:
+        def __await__(self) -> types.Generator[None, None, int]:
+            yield None
+            return 2
+
+    class Elements:
+        def __init__(self) -> None:
+            self.requests: list[types.Any] = [generator_based(), Awaitable()]
+
+        def __aiter__(self) -> 'Elements':
+            return self
+
+        def __anext__(self) -> types.Any:
+            if not self.requests:
+                raise StopAsyncIteration
+            return self.requests.pop(0)
+
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(Elements()), timeout=timeout, on_timeout=None
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(detector), timeout=5
+    )
+
+    assert elements == ([] if timeout < 0 else [1, 2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_refuses_a_disabled_await(
+    timeout: float,
+) -> None:
+    """Raise ``TypeError`` for a request whose ``__await__`` is None.
+
+    Its class shadows the ``__await__`` of its base with None, which makes
+    it no awaitable, so the detector refuses it as ``asyncio.ensure_future``
+    did, and ``on_timeout`` is never called (TIME-R20-06).
+    """
+    timeouts: list[object] = []
+
+    def on_timeout(*args: object) -> None:
+        timeouts.append(args)
+
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(_NoLongerAwaitable())),
+        timeout=timeout,
+        on_timeout=on_timeout,
+    )
+
+    with pytest.raises(TypeError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert timeouts == []
+
+
+#: The pure Python Future of asyncio, which is no ``asyncio.Future``.
+_PY_FUTURE: types.Any = vars(asyncio.futures)['_PyFuture']
+
+
+class _DuckFuture:
+    """Only what ``asyncio.isfuture`` asks for, and a done result of 7."""
+
+    _asyncio_future_blocking: bool = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop, which ``ensure_future`` asked before 3.12."""
+        return asyncio.get_running_loop()
+
+
+class _OneFutureElements:
+    """An async iterator whose ``__anext__`` hands over one future-like."""
+
+    def __init__(self, future: object) -> None:
+        self.future: object = future
+        self.taken: bool = False
+
+    def __aiter__(self) -> '_OneFutureElements':
+        return self
+
+    def __anext__(self) -> types.Any:
+        """Hand over the future once, then end."""
+        if self.taken:
+            raise StopAsyncIteration
+        self.taken = True
+        return self.future
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['python_future', 'duck'])
+async def test_aio_generator_timeout_detector_takes_a_future_like_as_is(
+    kind: str,
+) -> None:
+    """Wait for a future that is no ``asyncio.Future`` itself (TIME-R14-30).
+
+    ``asyncio.ensure_future`` handed such a future to ``wait_for`` of 4.2.2
+    as it was, as ``asyncio.isfuture`` tells it. The detector tells it by
+    the ``_asyncio_future_blocking`` its class defines, without asking the
+    future, so a done one gives its result at a negative timeout.
+    """
+    future: types.Any
+    if kind == 'duck':
+        future = _DuckFuture()
+    else:
+        future = _PY_FUTURE(loop=asyncio.get_running_loop())
+        future.set_result(7)
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(future)), timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(detector), timeout=5
+    )
+
+    assert elements == [7]
+
+
+class _OptedOutFuture:
+    """An awaitable of 3 whose instance opts out of its class's marker."""
+
+    _asyncio_future_blocking: types.Optional[bool] = False
+
+    def __init__(self) -> None:
+        self._asyncio_future_blocking = None
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3."""
+        yield None
+        return 3
+
+
+class _OptedInFuture:
+    """A done future of 7 whose instance sets the marker its class lacks."""
+
+    _asyncio_future_blocking: types.Optional[bool] = None
+
+    def __init__(self) -> None:
+        self._asyncio_future_blocking = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_instance_marker(
+    timeout: float,
+) -> None:
+    """Tell a future by the marker its instance holds (TIME-R20-05).
+
+    ``asyncio.isfuture`` reads ``_asyncio_future_blocking`` from the value:
+    None opts an awaitable out of the marker of its class, and a value
+    other than None makes a future of an instance whose class holds None.
+    The awaitable is awaited, and the future gives its result.
+    """
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(_OptedOutFuture())), timeout=timeout
+    )
+    if timeout < 0:
+        # A request that is no future is cancelled at once.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    else:
+        awaited: list[int] = await asyncio.wait_for(
+            _collect_ints(detector), timeout=5
+        )
+        assert awaited == [3]
+    future_detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(_OptedInFuture())), timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(future_detector), timeout=5
+    )
+
+    assert elements == [7]
+
+
+class _SlotFuture:
+    """A done future of 7 that keeps its marker in a slot."""
+
+    __slots__ = ('_asyncio_future_blocking',)
+
+    def __init__(self, marked: bool) -> None:
+        if marked:
+            self._asyncio_future_blocking = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3, as an awaitable."""
+        yield None
+        return 3
+
+
+class _SlottedClassFuture:
+    """A done future of 7 whose class gives the marker, without a dict."""
+
+    __slots__ = ()
+    _asyncio_future_blocking: bool = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+
+class _NoneMarker:
+    """A descriptor that gives None as the marker of an instance."""
+
+    def __get__(self, instance: object, owner: object = None) -> None:
+        """Opt the instance out, as ``asyncio.isfuture`` reads it."""
+
+
+class _DescribedMarkerFuture:
+    """A done future of 7, or an awaitable of 3, by its marker."""
+
+    _asyncio_future_blocking: types.Any = _NoneMarker()
+
+    def __init__(self, stored: bool) -> None:
+        if stored:
+            vars(self)['_asyncio_future_blocking'] = False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3, as an awaitable."""
+        yield None
+        return 3
+
+
+class _FalseMarker:
+    """A descriptor that gives False as the marker of an instance."""
+
+    def __get__(self, instance: object, owner: object = None) -> bool:
+        """Opt the instance in, as ``asyncio.isfuture`` reads it."""
+        return False
+
+
+class _FalseMarkerFuture(_DescribedMarkerFuture):
+    """A done future of 7 whose descriptor gives the marker False."""
+
+    _asyncio_future_blocking: types.Any = _FalseMarker()
+
+
+class _ClassRefusingMarker:
+    """A descriptor that refuses the class and gives an instance False."""
+
+    def __get__(self, instance: object, owner: object = None) -> bool:
+        """Raise for the class, as ``hasattr`` of ``asyncio.isfuture`` asks."""
+        if instance is None:
+            raise AttributeError('_asyncio_future_blocking')
+        return False
+
+
+class _ClassRefusingMarkerFuture(_DescribedMarkerFuture):
+    """An awaitable of 3 whose class has no marker by ``hasattr``."""
+
+    _asyncio_future_blocking: types.Any = _ClassRefusingMarker()
+
+
+class _PropertyMarkerFuture:
+    """A done future of 7 whose marker is a property that gives False."""
+
+    @property
+    def _asyncio_future_blocking(self) -> bool:
+        """Claim to be a future."""
+        return False
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        """Give the running loop."""
+        return asyncio.get_running_loop()
+
+
+class _PropertyMarker:
+    """An awaitable whose marker is a property that gives None."""
+
+    @property
+    def _asyncio_future_blocking(self) -> None:
+        """Opt out, as ``asyncio.isfuture`` reads it."""
+
+    def __await__(self) -> types.Generator[None, None, int]:
+        """Give 3."""
+        yield None
+        return 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('request_', 'future'),
+    [
+        (lambda: _SlotFuture(marked=True), True),
+        (lambda: _SlotFuture(marked=False), False),
+        (_SlottedClassFuture, True),
+        (_PropertyMarker, False),
+        (lambda: _DescribedMarkerFuture(stored=False), False),
+        (lambda: _DescribedMarkerFuture(stored=True), True),
+        (lambda: _FalseMarkerFuture(stored=False), True),
+        (_PropertyMarkerFuture, True),
+        (lambda: _ClassRefusingMarkerFuture(stored=False), False),
+    ],
+    ids=[
+        'slot',
+        'empty_slot',
+        'no_dict',
+        'property',
+        'descriptor',
+        'stored_over_descriptor',
+        'descriptor_false',
+        'property_false',
+        'descriptor_refuses_class',
+    ],
+)
+async def test_aio_generator_timeout_detector_reads_a_stored_marker(
+    request_: types.Callable[[], object], future: bool
+) -> None:
+    """Read the marker of a slot, a class and a descriptor.
+
+    A marker in a slot is read by the slot, an empty slot is no marker, a
+    marker of a class whose instances have no ``__dict__`` is the one of
+    the class (TIME-R20-05), and a descriptor or a property gives the
+    marker, as ``asyncio.isfuture`` reads it: None is no future and False
+    is one (TIME-R22-01), and a descriptor that refuses the class makes
+    no future (TIME-R23-01). A future gives its result at a negative
+    timeout, and anything else is cancelled at once.
+    """
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(request_())), timeout=-1
+    )
+    if future:
+        elements: list[int] = await asyncio.wait_for(
+            _collect_ints(detector), timeout=5
+        )
+        assert elements == [7]
+    else:
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_cancels_pending_py_future() -> (
+    None
+):
+    """Cancel a pending pure Python Future itself (TIME-R14-30)."""
+    future: types.Any = _PY_FUTURE(loop=asyncio.get_running_loop())
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(future)), timeout=-1
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    assert future.cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [-1, 10], ids=['negative', 'positive'])
+async def test_aio_generator_timeout_detector_refuses_a_future_of_another_loop(
+    timeout: float,
+) -> None:
+    """Refuse a Future of another loop and leave it alone (TIME-R11-02).
+
+    ``asyncio.ensure_future`` refused it for ``wait_for`` of 4.2.2 with
+    ``ValueError`` and never cancelled it. The detector does the same where
+    it waits in a task of its own. On 3.12 and later a positive timeout
+    awaits it in the task of the consumer, which raises the
+    ``RuntimeError`` of asyncio, as ``wait_for`` did there.
+    """
+    other: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+    try:
+        future: asyncio.Future[int] = other.create_future()
+        detector: types.Any = python_utils.aio_generator_timeout_detector(
+            _as_any(_OneFutureElements(future)), timeout=timeout
+        )
+        error: type[Exception] = (
+            RuntimeError
+            if timeout > 0 and sys.version_info >= (3, 12)
+            else ValueError
+        )
+
+        with pytest.raises(error):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+        assert not future.done()
+    finally:
+        other.close()
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_done_foreign_future() -> None:
+    """Give the result of a done Future of another loop from 3.12 on.
+
+    ``asyncio.wait_for`` of 3.12 and later gave the result of a done
+    future at a negative timeout, whatever its loop, where before 3.12
+    ``asyncio.ensure_future`` refused it with ``ValueError``
+    (TIME-R20-04).
+    """
+    other: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+    try:
+        future: asyncio.Future[int] = other.create_future()
+        future.set_result(7)
+        detector: types.Any = python_utils.aio_generator_timeout_detector(
+            _as_any(_OneFutureElements(future)), timeout=-1
+        )
+        if sys.version_info >= (3, 12):
+            elements: list[int] = await asyncio.wait_for(
+                _collect_ints(detector), timeout=5
+            )
+            assert elements == [7]
+        else:
+            with pytest.raises(ValueError, match='different loop'):
+                await asyncio.wait_for(_collect_ints(detector), timeout=5)
+    finally:
+        other.close()
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_foreign_py_future() -> None:
+    """Refuse a pending pure Python Future of another loop (TIME-R20-04).
+
+    It is told by its marker, not as an ``asyncio.Future``, and the loop
+    it belongs to is checked all the same, before it is cancelled.
+    """
+    other: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+    try:
+        future: types.Any = _PY_FUTURE(loop=other)
+        detector: types.Any = python_utils.aio_generator_timeout_detector(
+            _as_any(_OneFutureElements(future)), timeout=-1
+        )
+
+        with pytest.raises(ValueError, match='different loop'):
+            await asyncio.wait_for(_collect_ints(detector), timeout=5)
+        assert not future.done()
+    finally:
+        other.close()
+
+
+class _LoopAttributeFuture:
+    """A done future of 7 that has a ``_loop`` and no ``get_loop``."""
+
+    _asyncio_future_blocking: bool = False
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop: asyncio.AbstractEventLoop = loop
+
+    def done(self) -> bool:
+        """Tell that the result is there."""
+        return True
+
+    def result(self) -> int:
+        """Give the result."""
+        return 7
+
+
+@pytest.mark.asyncio
+async def test_aio_generator_timeout_detector_loop_attribute() -> None:
+    """Read the loop of a future without ``get_loop`` from ``_loop``.
+
+    ``asyncio.ensure_future`` fell back to ``_loop`` before 3.12, as the
+    detector does (TIME-R20-04).
+    """
+    future: _LoopAttributeFuture = _LoopAttributeFuture(
+        asyncio.get_running_loop()
+    )
+    detector: types.Any = python_utils.aio_generator_timeout_detector(
+        _as_any(_OneFutureElements(future)), timeout=-1
+    )
+
+    elements: list[int] = await asyncio.wait_for(
+        _collect_ints(detector), timeout=5
+    )
+
+    assert elements == [7]
+
+
+class _Element:
+    """An element that a weak reference can follow."""
+
+
+class _FreshElements:
+    """Hand over a fresh element per request and keep a weak reference."""
+
+    def __init__(self) -> None:
+        self.elements: list[weakref.ref[_Element]] = []
+
+    def __aiter__(self) -> '_FreshElements':
+        return self
+
+    def __anext__(self) -> types.Coroutine[types.Any, types.Any, _Element]:
+        """Hand over a coroutine that resolves to a new element."""
+
+        async def request() -> _Element:
+            element: _Element = _Element()
+            self.elements.append(weakref.ref(element))
+            return element
+
+        return request()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timeout', [None, 60])
+@pytest.mark.parametrize('variant', ['detector', 'decorator'])
+async def test_aio_generator_timeout_detector_keeps_no_yielded_element(
+    variant: str, timeout: types.Optional[int]
+) -> None:
+    """Keep no reference to an element once it is yielded.
+
+    The detector stays suspended after the first element, as it does
+    while the consumer works on that element or keeps the detector after
+    a ``break``. ``yield await asyncio.wait_for(...)`` of 4.2.2 kept no
+    reference to the element then, so one that the consumer lets go of is
+    freed (TIME-G12-ELEMENT).
+    """
+    source: _FreshElements = _FreshElements()
+    elements: types.Any = source
+
+    detector: types.AsyncGenerator[_Element, None]
+    if variant == 'detector':
+        detector = python_utils.aio_generator_timeout_detector(
+            elements, timeout=timeout
+        )
+    else:
+        detector = python_utils.aio_generator_timeout_detector_decorator(
+            timeout=timeout
+        )(lambda: elements)()
+
+    try:
+        # Read in a coroutine of its own, so the frame of the test never
+        # holds the element: PyPy can keep a value in a frame after it was
+        # moved on from.
+        kind: type = await asyncio.wait_for(_type_of_next(detector), 10)
+        assert kind is _Element
+        gc.collect()
+        assert [element() for element in source.elements] == [None]
+    finally:
+        await detector.aclose()
+
+
+async def _type_of_next(iterator: types.AsyncIterator[object]) -> type:
+    """Read the next element and give only its type."""
+    return type(await iterator.__anext__())
+
+
+class _LoudInt(int):
+    """An int whose own conversions claim another number."""
+
+    def __float__(self) -> float:
+        """Claim 99."""
+        return 99.0
+
+    def __index__(self) -> int:
+        """Claim 99."""
+        return 99
+
+
+class _LoudFloat(float):
+    """A float whose own conversion claims another number."""
+
+    def __float__(self) -> float:
+        """Claim 99."""
+        return 99.0
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        (3, 3.0),
+        (2.5, 2.5),
+        (True, 1.0),
+        (_LoudInt(3), 3.0),
+        (_LoudFloat(2.5), 2.5),
+        (_LoudInt(10**400), float('inf')),
+        (-(10**400), float('-inf')),
+        (fractions.Fraction(3, 4), 0.75),
+    ],
+    ids=[
+        'int',
+        'float',
+        'bool',
+        'int_subclass',
+        'float_subclass',
+        'int_subclass_overflow',
+        'int_overflow',
+        'fraction',
+    ],
+)
+def test_saturating_float_reads_the_stored_value(
+    value: object, expected: float
+) -> None:
+    """Read a plain number at once and a subclass by what it stores.
+
+    The fast path for an exact int or float (TIME-R13-PERF-01) leaves a
+    bool and a subclass to the snapshot, so the own ``__float__`` and
+    ``__index__`` of a subclass are not asked, as before.
+    """
+    result: float = _durations.saturating_float(value)
+
+    assert result == expected
+    assert type(result) is float
+
+
+def test_time_imports_while_datetime_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Import the module while ``datetime.datetime`` is a subclass.
+
+    ``freezegun.freeze_time`` puts subclasses in the ``datetime`` module
+    whose own namespace holds no field, and progressbar2 imports
+    ``python_utils.time`` inside it. The descriptor of ``tzinfo`` comes
+    from the class that defines it (TIME-R13-FG-01).
+    """
+    real_datetime: type[datetime.datetime] = datetime.datetime
+    frozen_date, frozen_datetime = frozen_classes.classes()
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
+    path: str | None = vars(python_utils.time)['__file__']
+    assert path is not None
+    spec: types.Any = importlib.util.spec_from_file_location(
+        'python_utils._time_while_frozen', path
+    )
+    module: types.Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    frozen: datetime.datetime = frozen_datetime(2001, 2, 3, 4, 5, 6)
+    aware: datetime.datetime = real_datetime(
+        2000, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc
+    )
+
+    formatted: str = module.format_time(frozen)
+    hours: str = module.format_time(frozen, datetime.timedelta(hours=1))
+    zone: object = module._wall_clock().read_tzinfo(aware)
+
+    assert formatted == '2001-02-03 04:05:06'
+    assert hours == '2001-02-03 04:00:00'
+    assert zone is datetime.timezone.utc
+
+
+#: Import the package, replace the date classes as freezegun does, then
+#: load every exported name, which imports the lazy modules.
+_LAZY_IMPORT_WHILE_REPLACED: str = """
+import datetime
+import sys
+
+import python_utils
+from _python_utils_tests import frozen
+
+assert 'python_utils.time' not in sys.modules, 'time loaded eagerly'
+
+frozen_date, frozen_datetime = frozen.classes()
+datetime.datetime = frozen_datetime
+datetime.date = frozen_date
+for name in python_utils.__all__:
+    getattr(python_utils, name)
+print(python_utils.format_time(frozen_datetime(2001, 2, 3, 4, 5, 6)))
+"""
+
+
+def test_lazy_imports_while_datetime_is_replaced() -> None:
+    """Load the lazy modules after the date classes are replaced.
+
+    ``freezegun.freeze_time`` walks the attributes of every loaded module
+    when it starts, so with ``python_utils`` imported before it, the
+    package ``__getattr__`` imports ``python_utils.time`` and the other
+    lazy modules while ``datetime.datetime`` is the replacement
+    (TIME-R13-FG-01). That runs in a fresh interpreter, where none of
+    them is loaded yet.
+    """
+    env: dict[str, str] = {
+        **os.environ,
+        'PYTHONPATH': os.pathsep.join(sys.path),
+    }
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-c', _LAZY_IMPORT_WHILE_REPLACED],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == '2001-02-03 04:05:06\n'
+
+
+def test_format_time_leaves_a_delegating_replacement_to_its_instances(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Count the range with the class that defines the fields.
+
+    A replacement of ``datetime.datetime`` whose ``__sub__`` delegates
+    through ``super()`` raises for a plain datetime as ``self``. The wall
+    clock, the comparison of the subtraction and the range arithmetic use
+    the class that defines the fields, so that method runs only for the
+    instance of a subclass it belongs to (TIME-R25-01).
+    """
+    frozen_date, frozen_datetime = frozen_classes.classes(delegating=True)
+    child: types.Any = type(frozen_datetime)('Child', (frozen_datetime,), {})
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
+    value: datetime.datetime = child(2001, 2, 3, 4, 5, 6, 7)
+
+    seconds: str = python_utils.format_time(value)
+    hours: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert seconds == '2001-02-03 04:05:06'
+    assert hours == '2001-02-03 04:00:00'
+
+
+def test_format_time_looks_up_the_wall_clock_fields_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the fields of a subclass through descriptors looked up once.
+
+    The descriptors of the class that defines the fields are looked up on
+    the first use of the wall clock, when its record is made, so a later
+    datetime of an ordinary subclass does not walk the MRO of that class
+    for each field again (TIME-R25-03). The test starts from an empty
+    record, so it holds whichever test ran before it (TIME-R27-03). The
+    result stays the one of the stored fields.
+    """
+
+    class Stamp(datetime.datetime):
+        """An ordinary datetime subclass."""
+
+    fields: set[str] = {
+        'year',
+        'month',
+        'day',
+        'hour',
+        'minute',
+        'second',
+        'microsecond',
+    }
+    lookups: list[str] = []
+    look_up: types.Any = _special.class_attribute
+
+    def recording(cls: type, name: str) -> object:
+        """Record a lookup of a class attribute."""
+        lookups.append(name)
+        return look_up(cls, name)
+
+    value: Stamp = Stamp(2001, 2, 3, 4, 5, 6, 7)
+    monkeypatch.setattr(python_utils.time, '_WALL_CLOCK', [])
+    monkeypatch.setattr(_special, 'class_attribute', recording)
+
+    first: str = python_utils.format_time(value)
+    on_first_use: set[str] = set(lookups)
+    lookups.clear()
+    second: str = python_utils.format_time(value)
+
+    assert first == second == '2001-02-03 04:05:06'
+    assert fields <= on_first_use
+    assert not set(lookups) & fields
+
+
+def _rewrite_aliases(
+    monkeypatch: pytest.MonkeyPatch, real: object, fake: object
+) -> None:
+    """Replace each name of a loaded module that refers to ``real``.
+
+    ``freezegun.freeze_time`` does this for every loaded module, the
+    package itself included.
+    """
+    for name in ('python_utils.time', 'python_utils._special'):
+        module: types.ModuleType = sys.modules[name]
+        namespace: dict[str, object] = vars(module)
+        attribute: str
+        value: object
+        for attribute, value in list(namespace.items()):
+            if value is real:
+                monkeypatch.setattr(module, attribute, fake)
+
+
+def test_format_time_keeps_its_datetime_class_past_an_alias_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the class that defines the fields where a freeze cannot reach.
+
+    ``freezegun.freeze_time`` replaces each name of a loaded module that
+    refers to the real ``datetime`` class. The class the truncation uses
+    is kept in a record instead, so its subtraction check and its range
+    arithmetic keep using the class that defines the fields, also with a
+    replacement whose ``__sub__`` delegates through ``super()``
+    (TIME-R26-02).
+    """
+    real: type[datetime.datetime] = datetime.datetime
+    frozen_date, frozen_datetime = frozen_classes.classes(delegating=True)
+    child: types.Any = type(frozen_datetime)('Child', (frozen_datetime,), {})
+    # The package was loaded and used before the freeze.
+    python_utils.format_time(real(2001, 2, 3))
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
+    _rewrite_aliases(monkeypatch, real, frozen_datetime)
+    value: datetime.datetime = child(2001, 2, 3, 4, 5, 6, 7)
+
+    seconds: str = python_utils.format_time(value)
+    hours: str = python_utils.format_time(value, datetime.timedelta(hours=1))
+
+    assert seconds == '2001-02-03 04:05:06'
+    assert hours == '2001-02-03 04:00:00'
+
+
+#: Wrap one class of ``datetime`` in a mock, then load the lazy module of
+#: the package and convert an int.
+_LAZY_IMPORT_WHILE_MOCKED: str = """
+import datetime
+import sys
+from unittest import mock
+
+import python_utils
+
+assert 'python_utils.time' not in sys.modules, 'time loaded eagerly'
+
+name = sys.argv[1]
+with mock.patch.object(datetime, name, wraps=getattr(datetime, name)):
+    print(python_utils.delta_to_seconds(1))
+"""
+
+
+@pytest.mark.parametrize('name', ['time', 'date', 'datetime'])
+def test_lazy_import_reads_no_mocked_datetime_class(name: str) -> None:
+    """Load the time module while a class of ``datetime`` is a mock.
+
+    ``unittest.mock.patch.object`` with ``wraps`` puts a mock in the
+    ``datetime`` module. Importing ``python_utils.time`` reads no more of
+    that module than 4.2.2 did, and converting an int reads none of its
+    classes, so the conversion returns 1 as in 4.2.2 (TIME-R26-01). That
+    runs in a fresh interpreter, where the module is not loaded yet.
+    """
+    env: dict[str, str] = {
+        **os.environ,
+        'PYTHONPATH': os.pathsep.join(sys.path),
+    }
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-c', _LAZY_IMPORT_WHILE_MOCKED, name],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == '1\n'
+
+
+def test_wall_clock_comes_from_the_c_module_past_a_mock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve the class of the wall clock on first use, past a mock.
+
+    With no class in the ``datetime`` module, the class comes from the C
+    module ``_datetime``, and with neither the record cannot be made
+    (TIME-R26-01).
+    """
+    real: type[datetime.datetime] = datetime.datetime
+    module: types.Any = python_utils.time
+    monkeypatch.setattr(module, '_WALL_CLOCK', [])
+    monkeypatch.setattr(datetime, 'datetime', object())
+    # PyPy has no C module, and there the module itself is patched again.
+    c_module: object = sys.modules.get('_datetime')
+    resolved: object = None if c_module is None else module._wall_clock().base
+    monkeypatch.setattr(module, '_WALL_CLOCK', [])
+    monkeypatch.setattr(sys.modules.get('_datetime', datetime), 'datetime', 0)
+
+    with pytest.raises(TypeError, match='no class with the fields'):
+        module._wall_clock()
+
+    assert resolved in (None, real)

@@ -1683,6 +1683,17 @@
   always says `True`, yielded nothing in 4.2.2 and now yields `0`, `1` and
   `2`. A count in the arithmetic of a caller's class compares each of its
   values with `stop` the same way, as the plain number that value stores.
+  A `step` or `stop` of a class that is not built in but converts as a
+  number, such as `numpy.int64`, is read once as well, as the exact int of
+  its `__index__` or else the float of its `__float__`, the number its
+  checks read, and each argument is converted once for all of its checks.
+  A stop whose class also gives an exact ratio, by `as_integer_ratio` or
+  by `numerator` and `denominator`, that its float rounds, as a
+  `numpy.longdouble` of more precision can, is the `Fraction` of that
+  ratio, and a value of a caller's class that refuses to be compared with
+  it is read as a number for that comparison. Its own ordering no longer decides the direction of the
+  count, and a `stop` that changes after the first value no longer moves
+  the bound. The sums still use the caller's own step.
 - Stop `acount` from yielding one value too many for a float step.
   `acount(0, 0.1, stop=1.0)` yielded 11 values in 4.2.2, the last one
   `0.9999999999999999`, and now yields 10, from `0` to `0.9`. The values
@@ -1774,7 +1785,11 @@
   most, and a container that contains itself is written once. Each item
   is measured by its type before it is written, so an item too long for
   the rest of the 200 characters, a long int or `Decimal` included, is
-  never written: the items from there on are left out, as `[1, ...]`. Any
+  never written: the items from there on are left out, as `[1, ...]`. An
+  item whose text turns out longer than its room, as text with escaped
+  characters such as NUL can, is left out whole as well, and a label too
+  long for its brackets and its `...` is written again with less room for
+  its items, so no item is ever cut in its middle. Any
   other value is written by its class, `<Name object>`, so
   `listify(allow_empty=False)` on a function that returns `None` now says
   `<function object> returned None` where 4.2.2 wrote `<function name at
@@ -1804,11 +1819,23 @@
   `fractions` counts as one as well. An element that
   `aio_generator_timeout_detector` reads with a timeout is told by its
   class as well: one of a class defined in Python is awaited without
-  asking `asyncio.iscoroutine`. A check against another abstract
-  class, such as `numbers.Rational` or `collections.abc.Awaitable`, may
-  still call the `__hash__` of the metaclass of the caller's class for
-  the cache of `ABCMeta`, as `isinstance` did in 4.2.2, so that a class
-  registered with such an abstract class keeps counting as one.
+  asking `asyncio.iscoroutine`, and an `asyncio.Future` or a future whose
+  marker is a slot or a plain value is told without asking `__class__`.
+  A future whose marker is a descriptor or a property is told by
+  `asyncio.isfuture`, as in 4.2.2: it reads `__class__`, looks the marker
+  up on that class first, and asks the instance only when the class
+  lookup succeeds. The nan check of a `stop` of `acount`
+  and of the other numbers no longer asks `numbers.Rational`: an int and
+  a `Fraction` are told by their class, and a rational of another class,
+  one registered with `numbers.Rational` included, by the float it
+  converts to, which is never nan. A `Fraction` rate of `sample` is
+  checked and compared by its numerator and denominator, with the result
+  the `Fraction` gave, so the comparisons of `fractions.Fraction`, which
+  ask `numbers.Rational`, do not run. The check of what `on_timeout`
+  returns against `collections.abc.Awaitable` may still call the
+  `__hash__` of the metaclass of its class for the cache of `ABCMeta`,
+  as `isinstance` did in 4.2.2, so that a class registered with that
+  abstract class keeps counting as one.
 - Tell an item from an error by the state of the cancelled request when
   `abatcher` cleans up. A source that returns an exception object as its
   item while it is cancelled, such as `ValueError('an item')`, was reported
@@ -1845,7 +1872,20 @@
   request does not count. A timeout below zero still makes a task there,
   with a copy of the context, and cancels it at once unless it is done
   already, as `asyncio.wait_for` did. Without a timeout, or with an infinite one, the
-  generator still runs in the task of the consumer.
+  generator still runs in the task of the consumer. Where the detector
+  waits in a task of its own, a future that `__anext__` hands over, an
+  `asyncio.Future` or another future that `asyncio.isfuture` takes, is
+  waited for and cancelled itself and never hashed, a Future of another
+  loop raises `ValueError` and is left alone, and a request that cannot
+  be awaited raises `TypeError` without calling `on_timeout`, as
+  `asyncio.ensure_future` had `asyncio.wait_for` do in 4.2.2. From
+  Python 3.12 on a done future of another loop gives its result at a
+  negative timeout, as `asyncio.wait_for` gave it there, and a pending one
+  raises the `ValueError` where 4.2.2 waited for it without end. A future
+  is told by the marker of the instance, as `asyncio.isfuture` tells it
+  (by `asyncio.isfuture` itself when that marker is a descriptor), its
+  loop is read as asyncio reads it, by `get_loop()` or else `_loop`,
+  and a request whose `__await__` is None is refused like one without.
 - Count a `timedelta` subclass in `timedelta_to_seconds` and
   `delta_to_seconds` by the days, seconds and microseconds it stores, the
   fields its own sums use. A subclass whose `seconds` property said `7`

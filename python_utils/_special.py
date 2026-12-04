@@ -8,7 +8,6 @@ whether a value is nan, because a ``Decimal`` nan cannot be compared.
 
 import decimal
 import math
-import numbers
 import operator
 import sys
 import types
@@ -63,7 +62,7 @@ def is_a(
     return issubclass(type(value), cls)
 
 
-def _copy(text: str) -> str:
+def copy_text(text: str) -> str:
     """Return a plain copy of a ``str``, of a subclass too, by ``str`` itself.
 
     A class name can be a ``str`` subclass. Formatting it runs its
@@ -84,7 +83,7 @@ def type_label(value: typing.Any) -> str:
     '<object object>'
     """
     try:
-        return f'<{_copy(_read_qualname(type(value)))} object>'
+        return f'<{copy_text(_read_qualname(type(value)))} object>'
     except Exception:
         return '<object>'
 
@@ -216,15 +215,17 @@ def _pure_decimal_text(value: typing.Any) -> str | None:
         return None
     sign: str = '-' if fields[0] else ''
     digits: str = fields[1]
+    # The budget holds for the payload of a nan as for a coefficient, and
+    # it is checked before anything is written (TIME-FINAL-06).
+    if not _within_int_digits(digits):
+        return None
     if fields[3]:
         payload: str = '' if fields[2] == 'F' else digits
         return f"Decimal('{sign}{_SPECIAL_DECIMALS[fields[2]]}{payload}')"
     exponent: int = fields[2]
     # The exponent is compared, not written: an int past the int string
     # limit cannot be written as text.
-    if not _within_int_digits(digits) or not (
-        -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND
-    ):
+    if not -_EXPONENT_BOUND < exponent < _EXPONENT_BOUND:
         return None
     return f"Decimal('{sign}{_decimal_digits_text(digits, exponent)}')"
 
@@ -277,7 +278,7 @@ _read_name: typing.Any = type.__dict__['__name__'].__get__
 
 def _type_name(value: object) -> str:
     """Return the name of the type of a value, read past a metaclass."""
-    return _copy(_read_name(type(value)))
+    return copy_text(_read_name(type(value)))
 
 
 #: The built-in scalar types and the method that writes each, ``bool``
@@ -293,10 +294,32 @@ _BUILTIN_REPRS: tuple[tuple[type, typing.Any], ...] = (
 )
 
 
+#: ``date``, ``time``, ``datetime`` and ``timedelta``, in that order.
+_DateClasses = tuple[type | None, type | None, type | None, type | None]
+
+
 def _field(cls: typing.Any, name: str, value: typing.Any) -> typing.Any:
     """Read a field of a value through the descriptor of a built-in class."""
-    descriptor: typing.Any = cls.__dict__[name]
+    descriptor: typing.Any = _field_descriptor(cls, name)
     return descriptor.__get__(value)
+
+
+def _field_descriptor(cls: typing.Any, name: str) -> typing.Any:
+    """Return the descriptor of a field of a built-in date or time class.
+
+    It is the one of the first class in the MRO whose namespace holds the
+    name, so a subclass that replaced the class in the ``datetime`` module,
+    as ``freezegun.freeze_time`` replaces ``datetime.date`` and
+    ``datetime.datetime``, is passed over to the class that defines the
+    field (TIME-R13-FG-02).
+
+    >>> import datetime
+    >>> class Fake(datetime.date):
+    ...     pass
+    >>> _field_descriptor(Fake, 'year') is vars(datetime.date)['year']
+    True
+    """
+    return class_attribute(cls, name)
 
 
 def _numbers(
@@ -312,37 +335,36 @@ def _numbers(
     return [int.__repr__(_field(fields, name, value)) for name in names]
 
 
-def _timedelta_text(value: typing.Any) -> str:
+def _timedelta_text(value: typing.Any, classes: _DateClasses) -> str:
     """Return a ``timedelta`` as its ``repr`` writes it, from stored fields."""
-    datetime: typing.Any = sys.modules['datetime']
-    names: tuple[str, ...] = ('days', 'seconds', 'microseconds')
-    numbers: list[str] = _numbers(value, datetime.timedelta, names)
+    numbers: list[str] = _numbers(value, classes[3], _DELTA_NAMES)
     parts: list[str] = [
         f'{name}={number}'
-        for name, number in zip(names, numbers, strict=True)
+        for name, number in zip(_DELTA_NAMES, numbers, strict=True)
         if number != '0'
     ]
-    return f'{_class_name(value)}({", ".join(parts) or "0"})'
+    return f'{_class_name(value, classes)}({", ".join(parts) or "0"})'
 
 
-def _tzinfo_text(tzinfo: typing.Any) -> str:
+def _tzinfo_text(tzinfo: typing.Any, label: '_DateLabel') -> str:
     """Return the ``tzinfo`` of a date or a time without asking it anything.
 
     It is never asked for its ``repr`` or its offset. The UTC zone and any
     other zone of the exact class ``datetime.timezone`` are written from the
     offset and the name they store, every other zone by its type.
     """
-    datetime: typing.Any = sys.modules['datetime']
-    if tzinfo is datetime.timezone.utc:
-        return 'datetime.timezone.utc'
-    if type(tzinfo) is not datetime.timezone:
+    # None where the module holds no such class, which no zone is of.
+    timezone: typing.Any = module_class('datetime', 'timezone')
+    if type(tzinfo) is not timezone:
         return type_label(tzinfo)
+    if tzinfo is timezone.utc:
+        return 'datetime.timezone.utc'
     # The offset, and the name only if the zone was made with one.
-    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    stored: tuple[typing.Any, ...] = timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     parts: list[str] = [
-        _timedelta_text(offset)
-        if type(offset) is datetime.timedelta
+        _timedelta_text(offset, label.classes)
+        if _writes_offset(offset, label)
         else type_label(offset)
     ]
     parts += [str.__repr__(name) for name in stored[1:]]
@@ -361,7 +383,12 @@ def _time_fields(value: typing.Any, fields: typing.Any) -> list[str]:
     return numbers
 
 
-def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
+def _with_zone(
+    value: typing.Any,
+    fields: typing.Any,
+    arguments: str,
+    label: '_DateLabel',
+) -> str:
     """Add the ``tzinfo`` and the ``fold`` to the arguments of a time.
 
     They come in the order of ``repr``: the C ``datetime.datetime`` writes
@@ -371,41 +398,54 @@ def _with_zone(value: typing.Any, fields: typing.Any, arguments: str) -> str:
     tzinfo: typing.Any = _field(fields, 'tzinfo', value)
     words: list[str] = []
     if tzinfo is not None:
-        words.append(f'tzinfo={_tzinfo_text(tzinfo)}')
+        words.append(f'tzinfo={_tzinfo_text(tzinfo, label)}')
     (fold,) = _numbers(value, fields, ('fold',))
     if fold != '0':
-        datetime: typing.Any = sys.modules['datetime']
-        fold_first: bool = fields is datetime.datetime and _native(
-            datetime.date.__dict__['year']
-        )
+        fold_first: bool = label.native and fields is label.classes[2]
         words.insert(0 if fold_first else len(words), f'fold={fold}')
     return arguments + ''.join(f', {word}' for word in words)
 
 
-def _class_name(value: object) -> str:
+def _class_name(value: object, classes: _DateClasses) -> str:
     """Return the name a date or time ``repr`` starts with.
 
     ``datetime.date`` for the class itself, the qualified name for a
     subclass.
     """
-    datetime: typing.Any = sys.modules['datetime']
     cls: type = type(value)
-    if is_one_of(value, _date_classes(datetime)):
-        return f'datetime.{_copy(_read_qualname(cls))}'
-    return _copy(_read_qualname(cls))
+    if is_one_of(value, classes):
+        return f'datetime.{copy_text(_read_qualname(cls))}'
+    return copy_text(_read_qualname(cls))
 
 
 #: The fields of a date and of a time, in the order ``repr`` writes them.
 _DATE_NAMES: tuple[str, ...] = ('year', 'month', 'day')
 _TIME_NAMES: tuple[str, ...] = ('hour', 'minute', 'second', 'microsecond')
+_DELTA_NAMES: tuple[str, ...] = ('days', 'seconds', 'microseconds')
+
+#: The fields that each of ``date``, ``time``, ``datetime`` and
+#: ``timedelta`` defines, and which a label reads through its descriptors.
+_OWN_FIELDS: tuple[tuple[str, ...], ...] = (
+    _DATE_NAMES,
+    (*_TIME_NAMES, 'tzinfo', 'fold'),
+    (*_TIME_NAMES, 'tzinfo', 'fold'),
+    _DELTA_NAMES,
+)
+
+#: The types of the descriptors that C code makes for the stored fields.
+_C_FIELD_TYPES: tuple[type, ...] = (
+    types.GetSetDescriptorType,
+    types.MemberDescriptorType,
+)
 
 
 def stored_wall_clock(value: typing.Any) -> typing.Any:
     """Return the naive plain datetime of the fields that a datetime stores.
 
-    The fields are read through the descriptors of ``datetime.date`` and
-    ``datetime.datetime``, so neither a ``replace`` nor a field property of
-    a subclass takes part. The ``tzinfo`` and the ``fold`` are left out.
+    The fields are read through the descriptors of the ``datetime`` class
+    that defines them, as ``wall_clock_reader`` reads them, so neither a
+    ``replace`` nor a field property of a subclass takes part. The
+    ``tzinfo`` and the ``fold`` are left out.
 
     >>> import datetime
     >>> class Lying(datetime.datetime):
@@ -414,45 +454,68 @@ def stored_wall_clock(value: typing.Any) -> typing.Any:
     >>> stored_wall_clock(Lying(2000, 1, 2, 3, 4, 5, 6, datetime.timezone.utc))
     datetime.datetime(2000, 1, 2, 3, 4, 5, 6)
     """
-    datetime: typing.Any = sys.modules['datetime']
-    return datetime.datetime(
-        *[_field(datetime.date, name, value) for name in _DATE_NAMES],
-        *[_field(datetime.datetime, name, value) for name in _TIME_NAMES],
+    datetime: type | None = date_classes('datetime')[2]
+    if datetime is None:
+        raise TypeError('the datetime module holds no date classes')
+    return wall_clock_reader(datetime)(value)
+
+
+def wall_clock_reader(
+    datetime: type,
+) -> typing.Callable[[typing.Any], typing.Any]:
+    """Return a function that reads the wall clock a datetime stores.
+
+    ``datetime`` is the class that defines the fields. Their descriptors
+    are looked up once, here, and the function reads the fields through
+    them into a naive instance of ``datetime``, so the wall clock, the
+    comparisons and the arithmetic of a caller can all use that one class
+    (TIME-R25-01). Looking the descriptors up once keeps a call as fast as
+    the lookup in the namespace of 4.2.2 was (TIME-R25-03).
+    """
+    getters: tuple[typing.Any, ...] = tuple(
+        _field_descriptor(datetime, name).__get__
+        for name in _DATE_NAMES + _TIME_NAMES
     )
+
+    def read(value: typing.Any) -> typing.Any:
+        """Return the naive wall clock that ``value`` stores."""
+        return datetime(*[get(value) for get in getters])
+
+    return read
 
 
 def _date_text(value: typing.Any) -> str | None:
     """Return a date, time, datetime or timedelta as its ``repr`` writes it.
 
-    The fields are read through the descriptors of the built-in classes.
-    Where those are properties that read the instance, as on PyPy, only an
-    instance of the built-in class itself is written that way, because no
-    hook of a subclass can run for it, and a subclass is shown by its type.
-    None for a value of any other type.
+    The fields are read through the descriptors of the built-in classes
+    that ``date_label`` has verified for the value, and a value is shown by
+    its type when they cannot be. Where those are properties that read the
+    instance, as on PyPy, only an instance of the built-in class itself is
+    written that way, because no hook of a subclass can run for it, and a
+    subclass is shown by its type. None for a value of any other type.
     """
-    datetime: typing.Any = sys.modules.get('datetime')
-    if datetime is None or not _is(
-        value, (datetime.date, datetime.time, datetime.timedelta)
-    ):
+    classes: _DateClasses = date_classes('datetime')
+    date, time, datetime, timedelta = classes
+    if not _of_any(value, (date, time, timedelta)):
         return None
-    exact: bool = is_one_of(value, _date_classes(datetime))
-    if not exact and not _native(datetime.date.__dict__['year']):
+    label: _DateLabel | None = date_label(value, classes)
+    if label is None:
         return type_label(value)
-    if _is(value, datetime.timedelta):
-        return _timedelta_text(value)
+    if _of(value, timedelta):
+        return _timedelta_text(value, classes)
     numbers: list[str] = []
     fields: typing.Any = None
-    if _is(value, datetime.time):
-        fields = datetime.time
+    if _of(value, time):
+        fields = time
     else:
-        numbers = _numbers(value, datetime.date, _DATE_NAMES)
-        if _is(value, datetime.datetime):
-            fields = datetime.datetime
+        numbers = _numbers(value, date, _DATE_NAMES)
+        if _of(value, datetime):
+            fields = datetime
     if fields is None:
-        return f'{_class_name(value)}({", ".join(numbers)})'
+        return f'{_class_name(value, classes)}({", ".join(numbers)})'
     numbers += _time_fields(value, fields)
-    arguments: str = _with_zone(value, fields, ', '.join(numbers))
-    return f'{_class_name(value)}({arguments})'
+    arguments: str = _with_zone(value, fields, ', '.join(numbers), label)
+    return f'{_class_name(value, classes)}({arguments})'
 
 
 class _Shower:
@@ -466,9 +529,9 @@ class _Shower:
     characters is checked before each item is written.
     """
 
-    def __init__(self) -> None:
-        """Start with the whole budget and no container shown."""
-        self.room: int = _MAX_LENGTH
+    def __init__(self, room: int = _MAX_LENGTH) -> None:
+        """Start with a budget of ``room`` and no container shown."""
+        self.room: int = room
         self.shown: set[int] = set()
 
     def show(self, value: typing.Any, depth: int) -> str:
@@ -503,17 +566,24 @@ class _Shower:
             if len(parts) == _MAX_ITEMS or self.room <= 0:
                 parts.append('...')
                 break
+            # A nested container takes room for its own items while it is
+            # written. Its whole text is charged once below, in their place
+            # (TIME-R10-06).
+            room: int = self.room
             part: str = (
                 self._pair(item, depth)
                 if kind is dict
                 else self._item(item, depth)
             )
-            if self.room <= 0:
-                # The budget ran out inside this item: it ends the list.
+            if self.room <= 0 or len(part) > room:
+                # The budget ran out inside this item, or its text is longer
+                # than the measure promised, as escaped text is: it ends the
+                # list unwritten (TIME-R20-08).
+                self.room = 0
                 parts.append('...')
                 break
             parts.append(part)
-            self.room -= len(part) + 2
+            self.room = room - len(part) - 2
         text: str = ', '.join(parts)
         if kind is list:
             return f'[{text}]'
@@ -527,11 +597,14 @@ class _Shower:
         """Return the text of a dict item, with the budget checked twice.
 
         The key takes its room before the value is measured, so a value
-        that no longer fits is never written.
+        that no longer fits is never written. The caller charges the whole
+        item once, so the room of the key is given back at the end.
         """
-        key: str = self._item(pair[0], depth)
         room: int = self.room
-        self.room -= len(key) + 2
+        key: str = self._item(pair[0], depth)
+        if self.room > 0:
+            # A key of a tuple took room for its own items: charged once.
+            self.room = room - len(key) - 2
         value: str = self._item(pair[1], depth)
         if self.room > 0:
             # The caller takes the room of the whole item.
@@ -633,13 +706,19 @@ def _measure(value: typing.Any) -> int:
     parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
     if parts is not None:
         return _int_digits(parts[0]) + _int_digits(parts[1])
-    datetime: typing.Any = sys.modules.get('datetime')
-    if datetime is not None and _is(
-        value, (datetime.date, datetime.time, datetime.timedelta)
-    ):
-        return _date_length(value, datetime)
+    date_length: int | None = _date_measure(value)
+    if date_length is not None:
+        return date_length
     # Shown by its type.
     return _qualname_length(value)
+
+
+def _date_measure(value: typing.Any) -> int | None:
+    """Return the length ``_date_length`` gives, None for no date or time."""
+    classes: _DateClasses = date_classes('datetime')
+    if not _of_any(value, (classes[0], classes[1], classes[3])):
+        return None
+    return _date_length(value, classes)
 
 
 def _qualname_length(value: object) -> int:
@@ -647,54 +726,294 @@ def _qualname_length(value: object) -> int:
     return str.__len__(_read_qualname(type(value)))
 
 
-def _date_length(value: typing.Any, datetime: typing.Any) -> int:
+def _date_length(value: typing.Any, classes: _DateClasses) -> int:
     """Return at most the length of the text of a date, time or timedelta.
 
     That is the name of a subclass and the name of the zone, measured
     before either is written, as ``_date_text`` reads them.
     """
-    if is_one_of(value, _date_classes(datetime)):
-        length: int = 0
-    else:
-        length = _qualname_length(value)
-        if not _native(datetime.date.__dict__['year']):
-            # Shown by its type, as ``_date_text`` does.
-            return length
+    _, time, datetime, _ = classes
+    label: _DateLabel | None = date_label(value, classes)
+    if label is None:
+        # Shown by its type, as ``_date_text`` does.
+        return _qualname_length(value)
+    length: int = 0 if is_one_of(value, classes) else _qualname_length(value)
     fields: typing.Any = None
-    if _is(value, datetime.time):
-        fields = datetime.time
-    elif _is(value, datetime.datetime):
-        fields = datetime.datetime
+    if _of(value, time):
+        fields = time
+    elif _of(value, datetime):
+        fields = datetime
     if fields is None:
         return length
-    return length + _zone_length(_field(fields, 'tzinfo', value), datetime)
+    tzinfo: typing.Any = _field(fields, 'tzinfo', value)
+    return length + _zone_length(tzinfo, label)
 
 
-def _zone_length(tzinfo: typing.Any, datetime: typing.Any) -> int:
+def _zone_length(tzinfo: typing.Any, label: '_DateLabel') -> int:
     """Return at most the length of the text of a ``tzinfo``."""
-    if tzinfo is None or tzinfo is datetime.timezone.utc:
+    if tzinfo is None:
         return 0
-    if type(tzinfo) is not datetime.timezone:
+    # None where the module holds no such class, which no zone is of.
+    timezone: typing.Any = module_class('datetime', 'timezone')
+    if type(tzinfo) is not timezone:
         return _qualname_length(tzinfo)
-    stored: tuple[typing.Any, ...] = datetime.timezone.__getinitargs__(tzinfo)
+    if tzinfo is timezone.utc:
+        return 0
+    stored: tuple[typing.Any, ...] = timezone.__getinitargs__(tzinfo)
     offset: typing.Any = stored[0]
     length: int = (
-        0 if type(offset) is datetime.timedelta else _qualname_length(offset)
+        0 if _writes_offset(offset, label) else _qualname_length(offset)
     )
     return length + sum(str.__len__(name) for name in stored[1:])
 
 
-def _date_classes(datetime: typing.Any) -> tuple[type, ...]:
-    """Return the date and time classes that ``repr`` writes by module."""
-    return (
-        datetime.date,
-        datetime.time,
-        datetime.datetime,
-        datetime.timedelta,
+def date_classes(module_name: str) -> _DateClasses:
+    """Return ``date``, ``time``, ``datetime`` and ``timedelta`` of a module.
+
+    These are the classes that ``repr`` writes by module. Each is the class
+    in the MRO of the class of the module that defines a field of its own:
+    ``year``, ``hour``, ``hour`` and ``days``. So a subclass that replaced
+    one in the module, as ``freezegun.freeze_time`` replaces
+    ``datetime.date`` and ``datetime.datetime``, is passed over, and an
+    instance of the replacement counts as one of a subclass
+    (TIME-R13-FG-03). The classes are read from the namespace of the
+    module, as ``field_class`` reads them, so no hook of the module runs
+    (TIME-R26-04). Each is None where it is missing, and the others are
+    kept, so a label that reads none of the missing ones keeps its text
+    (TIME-R27-02).
+
+    >>> import datetime
+    >>> date_classes('datetime') == (
+    ...     datetime.date,
+    ...     datetime.time,
+    ...     datetime.datetime,
+    ...     datetime.timedelta,
+    ... )
+    True
+    """
+    date, time, datetime, timedelta = [
+        field_class(module_name, name, field) for name, field in _CLASS_FIELDS
+    ]
+    return date, time, datetime, timedelta
+
+
+#: The name of each date class and a field it defines itself.
+_CLASS_FIELDS: tuple[tuple[str, str], ...] = (
+    ('date', 'year'),
+    ('time', 'hour'),
+    ('datetime', 'hour'),
+    ('timedelta', 'days'),
+)
+
+
+class _DateLabel(typing.NamedTuple):
+    """How the label of a date, time, datetime or timedelta reads it."""
+
+    #: ``date``, ``time``, ``datetime`` and ``timedelta``, as resolved.
+    classes: _DateClasses
+    #: What ``label_kinds`` verified each of them as.
+    kinds: tuple[str | None, ...]
+    #: Whether the classes the value is read through are C classes.
+    native: bool
+
+
+def date_label(value: typing.Any, classes: _DateClasses) -> _DateLabel | None:
+    """Return how to read a value of the date classes, or None.
+
+    Only the classes whose descriptors the label of the value reads have
+    to be verified: ``timedelta`` for a timedelta, ``time`` for a time,
+    ``date`` for a date, and ``date`` and ``datetime`` for a datetime. A
+    class that fails, while the label reads none of its fields, keeps no
+    other value from its label (TIME-R26-03). None where one of them
+    fails, or where they are pure Python classes and the value is of a
+    subclass, so the value is shown by its type. ``_date_text`` and
+    ``_date_length`` both ask here, so the measure and the text agree.
+    """
+    read: tuple[int, ...] = _read_classes(value, classes)
+    kinds: tuple[str | None, ...] = label_kinds(classes)
+    if any(kinds[index] is None for index in read):
+        return None
+    native: bool = all(kinds[index] == 'c' for index in read)
+    if not native and not is_one_of(value, classes):
+        return None
+    return _DateLabel(classes, kinds, native)
+
+
+def _read_classes(value: typing.Any, classes: _DateClasses) -> tuple[int, ...]:
+    """Return the indexes of the date classes whose fields a label reads.
+
+    A date needs ``datetime`` as well where that class is missing, since
+    the value could be a datetime that would be written as a date.
+    """
+    _, time, datetime, timedelta = classes
+    if _of(value, timedelta):
+        return (3,)
+    if _of(value, time):
+        return (1,)
+    if datetime is None or _of(value, datetime):
+        return (0, 2)
+    return (0,)
+
+
+def _of(value: typing.Any, cls: type | None) -> bool:
+    """Tell whether a value is of a class that was resolved, by its type."""
+    return cls is not None and _is(value, cls)
+
+
+def _of_any(value: typing.Any, classes: tuple[type | None, ...]) -> bool:
+    """Tell whether a value is of one of the classes that were resolved."""
+    return any(_of(value, cls) for cls in classes)
+
+
+def _writes_offset(offset: object, label: _DateLabel) -> bool:
+    """Tell whether the offset of a zone is written from its fields.
+
+    That is so for an exact ``timedelta`` whose class is verified.
+    """
+    return type(offset) is label.classes[3] and label.kinds[3] is not None
+
+
+def label_kinds(classes: _DateClasses) -> tuple[str | None, ...]:
+    """Return what each of the date classes is verified as.
+
+    ``'c'`` for a C class, ``'pure'`` for a class of the pure Python
+    module, and None for a class that cannot be verified, so a label
+    shows a value read through it by its type and no field descriptor of
+    a caller's class runs while an error message is built (TIME-R25-02).
+    A C class is, by identity, the one ``date_classes`` resolves from the
+    loaded C module ``_datetime``, and each of its fields is a descriptor
+    that C code made for that class itself, as ``__objclass__`` tells.
+    Such a descriptor reads the stored value in C. A class of the pure
+    Python module, as on PyPy, derives from none of the C classes and
+    holds each field as a ``property`` in its own namespace, and is defined
+    by the stdlib module, as ``_pure_stdlib_class`` checks. So a class
+    that took the place of one in the ``datetime`` module and inherits or
+    replaces part of the fields, or defines them all, is neither. Each
+    class is verified on its own (TIME-R26-03).
+    """
+    # Read from the namespace of the C module, each None where it is not
+    # loaded or misses the class (TIME-R26-04, TIME-R27-02).
+    c_classes: _DateClasses = date_classes('_datetime')
+    return tuple(
+        _class_kind(cls, index, c_classes) for index, cls in enumerate(classes)
     )
 
 
-def is_one_of(value: object, classes: tuple[type, ...]) -> bool:
+def _class_kind(
+    cls: type | None, index: int, c_classes: _DateClasses
+) -> str | None:
+    """Return what one date class is verified as, as ``label_kinds`` tells.
+
+    ``index`` is the place of the class in ``date``, ``time``,
+    ``datetime`` and ``timedelta``, and ``c_classes`` are those of the C
+    module, each None where it is missing. A missing class is None.
+    """
+    if cls is None:
+        return None
+    c_cls: type | None = c_classes[index]
+    namespace: typing.Any = _read_namespace(cls)
+    descriptors: list[object] = [
+        namespace.get(name) for name in _OWN_FIELDS[index]
+    ]
+    if cls is c_cls:
+        native: bool = all(_c_field_of(field, cls) for field in descriptors)
+        return 'c' if native else None
+    if any(known is not None and has_base(cls, known) for known in c_classes):
+        return None
+    pure: bool = all(type(field) is property for field in descriptors)
+    return 'pure' if pure and _pure_stdlib_class(cls, index) else None
+
+
+#: The modules that define the pure Python date classes: ``datetime``
+#: itself, as on PyPy and before Python 3.12, and ``_pydatetime`` after.
+_PURE_MODULES: tuple[str, ...] = ('datetime', '_pydatetime')
+
+
+def _pure_stdlib_class(cls: type, index: int) -> bool:
+    """Tell whether a class is the pure Python date class of the stdlib.
+
+    The shape of its fields alone does not tell, because any class can
+    hold properties by those names (TIME-R27-01). The ``__module__`` in
+    its own namespace is an exact ``str`` naming ``datetime`` or
+    ``_pydatetime``, and that module, read by its namespace as
+    ``field_class`` reads it, defines the class by that name itself, also
+    past a subclass that replaced it there, as ``freezegun`` does. A class
+    defined anywhere else is not, so its properties never run for a label.
+    """
+    module_name: object = _read_namespace(cls).get('__module__')
+    name, field = _CLASS_FIELDS[index]
+    return (
+        type(module_name) is str
+        and any(module_name == known for known in _PURE_MODULES)
+        and field_class(module_name, name, field) is cls
+    )
+
+
+def _c_field_of(descriptor: object, cls: type) -> bool:
+    """Tell whether C code made a descriptor for a field of ``cls``."""
+    return (
+        any(type(descriptor) is kind for kind in _C_FIELD_TYPES)
+        and typing.cast(typing.Any, descriptor).__objclass__ is cls
+    )
+
+
+#: The namespace of a module, read through the descriptor of ``ModuleType``.
+_read_module_dict: typing.Any = vars(types.ModuleType)['__dict__'].__get__
+
+
+def module_class(module_name: str, name: str) -> type | None:
+    """Return the class ``name`` that a loaded module holds, or None.
+
+    Only an exact module of ``sys.modules`` is read, and only through its
+    namespace, whose keys are compared as exact ``str`` one by one, so
+    neither a module ``__getattr__`` nor the ``__eq__`` of a key runs.
+    None where the module is not loaded, is no exact module, or holds no
+    class by that name, such as a ``unittest.mock`` object in its place
+    (TIME-R26-01).
+
+    >>> import datetime
+    >>> module_class('datetime', 'date') is datetime.date
+    True
+    >>> module_class('datetime', 'spam'), module_class('no.such.module', 'x')
+    (None, None)
+    """
+    module: object = sys.modules.get(module_name)
+    if type(module) is not types.ModuleType:
+        return None
+    key: object
+    value: object
+    for key, value in _read_module_dict(module).items():
+        if type(key) is str and key == name:
+            return (
+                typing.cast(type, value)
+                if issubclass(type(value), type)
+                else None
+            )
+    return None
+
+
+def field_class(module_name: str, name: str, field: str) -> type | None:
+    """Return the class that defines ``field`` for a class of a module.
+
+    That is the first class in the MRO of the class ``name`` of the module,
+    as ``module_class`` reads it, whose namespace holds ``field``, so a
+    subclass that replaced the class in the module is passed over. None
+    where there is no such class.
+
+    >>> import datetime
+    >>> field_class('datetime', 'datetime', 'hour') is datetime.datetime
+    True
+    """
+    cls: type | None = module_class(module_name, name)
+    if cls is None:
+        return None
+    return next(
+        (base for base in _read_mro(cls) if field in _read_namespace(base)),
+        None,
+    )
+
+
+def is_one_of(value: object, classes: tuple[type | None, ...]) -> bool:
     """Tell whether the type of a value is one of ``classes``, by identity.
 
     ``type(value) in classes`` compares the classes with ``==``, which the
@@ -756,8 +1075,17 @@ def describe(value: typing.Any) -> str:
     '<Unprintable object>'
     """
     text: str = _Shower().show(value, 0)
-    if _container_kind(value) is not None and len(text) > _MAX_LENGTH:
-        text = text[: _MAX_LENGTH - 3] + '...'
+    if _container_kind(value) is None:
+        return text
+    # The brackets and the `...` of the items left out are written past
+    # the budget of the items. A text that is too long for them is written
+    # again with less room for the items, so whole items are left out and
+    # no text is cut in its middle (TIME-R20-08). Each pass leaves out at
+    # least one more character of items, and no room leaves none.
+    room: int = _MAX_LENGTH
+    while len(text) > _MAX_LENGTH and room > 0:
+        room = max(room - (len(text) - _MAX_LENGTH), 0)
+        text = _Shower(room).show(value, 0)
     return text
 
 
@@ -846,9 +1174,11 @@ def has_base(cls: type, base: type) -> bool:
 
 #: The slots a ``Fraction`` stores its numerator and denominator in.
 _FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
-#: The ``Fraction`` classes recognised so far, compared by identity. A
-#: class is added once, the first time a value of it is checked.
-_fraction_classes: list[type] = []
+#: The ``Fraction`` classes recognised so far, each with the two slot
+#: descriptors it was recognised by. A class is added once, the first time
+#: a value of it is checked, and its values are read through those
+#: descriptors from then on, whatever its namespace holds later.
+_fraction_classes: list[tuple[type, typing.Any, typing.Any]] = []
 
 
 def fraction_class(value: object) -> type | None:
@@ -869,27 +1199,52 @@ def fraction_class(value: object) -> type | None:
     >>> fraction_class(0.5) is None
     True
     """
+    entry: tuple[type, typing.Any, typing.Any] | None = _fraction_entry(value)
+    return None if entry is None else entry[0]
+
+
+def _fraction_entry(
+    value: object,
+) -> tuple[type, typing.Any, typing.Any] | None:
+    """Return the ``Fraction`` class of a value with its slot descriptors.
+
+    A class that was recognised before is found by identity, with the
+    descriptors that were checked then: a descriptor that replaces a slot
+    in its namespace later is never called (TIME-FINAL-05).
+    """
+    return _fraction_class_entry(type(value))
+
+
+def _fraction_class_entry(
+    cls: type,
+) -> tuple[type, typing.Any, typing.Any] | None:
+    """Return the ``Fraction`` class a class derives from, with its slots."""
     base: type
-    for base in _read_mro(type(value)):
-        if any(base is known for known in _fraction_classes):
-            return base
-        if _defines_fraction(base):
-            _fraction_classes.append(base)
-            return base
+    for base in _read_mro(cls):
+        entry: tuple[type, typing.Any, typing.Any]
+        for entry in _fraction_classes:
+            if entry[0] is base:
+                return entry
+        slots: tuple[typing.Any, typing.Any] | None = _fraction_slots(base)
+        if slots is not None:
+            entry = (base, slots[0], slots[1])
+            _fraction_classes.append(entry)
+            return entry
     return None
 
 
-def _defines_fraction(cls: type) -> bool:
-    """Tell whether a class is a ``Fraction`` of a ``fractions`` module.
+def _fraction_slots(cls: type) -> tuple[typing.Any, typing.Any] | None:
+    """Return the slot descriptors of a ``Fraction`` of a ``fractions`` module.
 
     The module named in its namespace is ``fractions``, and the slot
     descriptors of ``_numerator`` and ``_denominator`` in its namespace are
-    its own, as ``__slots__`` makes them.
+    its own, as ``__slots__`` makes them. None for any other class.
     """
     namespace: typing.Any = _read_namespace(cls)
     module: object = namespace.get('__module__')
     if type(module) is not str or module != 'fractions':
-        return False
+        return None
+    slots: list[typing.Any] = []
     name: str
     for name in _FRACTION_SLOTS:
         slot: typing.Any = namespace.get(name)
@@ -898,29 +1253,64 @@ def _defines_fraction(cls: type) -> bool:
             and slot.__objclass__ is cls
             and slot.__name__ == name
         ):
-            return False
-    return True
+            return None
+        slots.append(slot)
+    return slots[0], slots[1]
 
 
 def fraction_parts(value: object) -> tuple[typing.Any, typing.Any] | None:
     """Return the numerator and denominator a ``Fraction`` stores.
 
-    They are read through the slot descriptors of its ``Fraction`` class,
-    so no property of a subclass runs. None for a value that is no
-    ``Fraction``, as ``fraction_class`` tells.
+    They are read through the slot descriptors that its ``Fraction`` class
+    was recognised by, so no property of a subclass runs, and neither does
+    a descriptor that replaced a slot of the class later. None for a value
+    that is no ``Fraction``, as ``fraction_class`` tells.
 
     >>> import fractions
     >>> fraction_parts(fractions.Fraction(6, 4)), fraction_parts(1)
     ((3, 2), None)
     """
-    cls: type | None = fraction_class(value)
-    if cls is None:
+    entry: tuple[type, typing.Any, typing.Any] | None = _fraction_entry(value)
+    if entry is None:
         return None
-    namespace: typing.Any = _read_namespace(cls)
-    return (
-        namespace['_numerator'].__get__(value),
-        namespace['_denominator'].__get__(value),
+    return entry[1].__get__(value), entry[2].__get__(value)
+
+
+def new_fraction(numerator: typing.Any, denominator: typing.Any) -> typing.Any:
+    """Return a plain ``Fraction`` of two ints, made through its slots.
+
+    The ``Fraction`` of ``sys.modules`` is made without its constructor,
+    which assigns its slots by name: a descriptor that replaced a slot of
+    the class later would run there, or refuse the assignment. The value
+    is stored through the slot descriptors the class was recognised by
+    instead, in lowest terms with a positive denominator, as the
+    constructor stores it (TIME-R20-07). Parts that are no ints, and a
+    class that is not recognised, go through the constructor.
+
+    Raises:
+        ZeroDivisionError: If the denominator is zero.
+
+    >>> new_fraction(6, -4)
+    Fraction(-3, 2)
+    """
+    import fractions
+
+    entry: tuple[type, typing.Any, typing.Any] | None = _fraction_class_entry(
+        fractions.Fraction
     )
+    if entry is None or not (_is(numerator, int) and _is(denominator, int)):
+        return fractions.Fraction(numerator, denominator)
+    top: int = int.__add__(numerator, 0)
+    bottom: int = int.__add__(denominator, 0)
+    if not bottom:
+        raise ZeroDivisionError(f'Fraction({top}, 0)')
+    common: int = math.gcd(top, bottom)
+    if bottom < 0:
+        common = -common
+    copy: typing.Any = object.__new__(fractions.Fraction)
+    entry[1].__set__(copy, top // common)
+    entry[2].__set__(copy, bottom // common)
+    return copy
 
 
 #: The methods that ``float()`` converts a number with, in the order it
@@ -936,8 +1326,9 @@ def converts_as_number(value: object) -> bool:
     ``memoryview``, as a number. A value is a number here when its type has
     one of the two methods. Text never is, even of a subclass with such a
     method. Every int, float, ``Decimal`` and ``Fraction`` is a number,
-    and an object that only orders itself is not. A complex number has
-    neither method, so it is not one either.
+    and an object that only orders itself is not. A complex number is no
+    real number, so it is not one either, also of a subclass that adds a
+    ``__float__`` (TIME-R10-04).
 
     >>> converts_as_number(decimal.Decimal('0.5'))
     True
@@ -948,7 +1339,7 @@ def converts_as_number(value: object) -> bool:
     >>> converts_as_number(1j)
     False
     """
-    return not _is(value, (str, bytes, bytearray)) and any(
+    return not _is(value, (str, bytes, bytearray, complex)) and any(
         type_has(type(value), method) for method in _NUMBER_METHODS
     )
 
@@ -960,8 +1351,9 @@ def snapshot(value: typing.Any) -> typing.Any:
     value, so the comparisons, ``__float__`` or ``__bool__`` of a subclass
     are not asked again and again, and cannot answer differently each time.
     An int, a float or a complex number of any subclass is the plain one it
-    stores, a ``Decimal`` or a ``Fraction`` of a subclass a plain copy of
-    its stored value. A value of another type is converted once, as
+    stores, a ``Decimal`` of a subclass a plain copy of its stored value,
+    and every ``Fraction`` a new plain one made from the numerator and the
+    denominator it stores. A value of another type is converted once, as
     ``float()`` would: through ``__index__`` when its type has only that
     method, else through ``float()`` itself.
 
@@ -984,12 +1376,10 @@ def snapshot(value: typing.Any) -> typing.Any:
         return decimal.Decimal(value)
     parts: tuple[typing.Any, typing.Any] | None = fraction_parts(value)
     if parts is not None:
-        # The `Fraction` of `sys.modules`, also for one of another load.
-        import fractions
-
-        if type(value) is fractions.Fraction:
-            return value
-        return fractions.Fraction(*parts)
+        # The `Fraction` of `sys.modules`, also for one of another load. A
+        # copy for a plain one as well: its stored numerator can be set
+        # after the read, which would change the snapshot (TIME-FINAL-04).
+        return new_fraction(*parts)
     cls: type = type(typing.cast(object, value))
     if type_has(cls, '__index__') and not type_has(cls, '__float__'):
         return int.__add__(operator.index(value), 0)
@@ -1072,15 +1462,21 @@ def is_nan(value: typing.Any) -> bool:
         return math.isnan(_field(complex, 'real', value)) or math.isnan(
             _field(complex, 'imag', value)
         )
+    # An int and a `Fraction` are told by their class, without asking an
+    # abstract class such as `numbers.Rational`, whose cache would hash the
+    # class of the value and so run the `__hash__` of its metaclass
+    # (TIME-R9-7). A rational of another class, one registered with
+    # `numbers.Rational` included, converts to a float that is never nan.
     if (
-        fraction_class(value) is not None
-        or _is(value, numbers.Rational)
+        _is(value, int)
+        or fraction_class(value) is not None
         or not converts_as_number(value)
     ):
         return False
     try:
         number: typing.Any = snapshot(value)
-    except (TypeError, ValueError):
-        # No number after all. The check that converts it raises.
+    except (TypeError, ValueError, OverflowError):
+        # No number after all, or one beyond the float range, which no nan
+        # is. The check that converts it raises.
         return False
     return is_nan(number)

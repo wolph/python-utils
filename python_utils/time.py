@@ -375,6 +375,71 @@ def _subtracts_as(
     ) is _special.class_attribute(datetime.timedelta, '__rsub__')
 
 
+class _WallClock(typing.NamedTuple):
+    """The ``datetime`` class that defines the fields, with its readers.
+
+    ``base`` is the class past a subclass that replaced
+    ``datetime.datetime`` in its module, as ``freezegun.freeze_time`` does.
+    The truncation reads the wall clock, compares the subtraction and
+    counts the range with it, so a method of the replacement is never
+    called on a plain datetime (TIME-R25-01). The class is kept in this
+    record and not in a name of the module, because ``freeze_time``
+    replaces every name of a loaded module that refers to the real class
+    (TIME-R26-02).
+    """
+
+    #: The class that defines the fields.
+    base: type[datetime.datetime]
+    #: Read the wall clock a datetime stores, as an instance of ``base``.
+    read: typing.Callable[[datetime.datetime], datetime.datetime]
+    #: Read the ``tzinfo`` a datetime stores, past a property of a
+    #: subclass (TIME-R13-FG-01).
+    read_tzinfo: typing.Callable[[datetime.datetime], typing.Any]
+
+
+def _wall_clock() -> _WallClock:
+    """Return the record of the class that defines the fields of a datetime.
+
+    It is made on first use and kept, so importing this module reads no
+    more of the ``datetime`` module than 4.2.2 did, and a class in it that
+    is no class, such as a ``unittest.mock`` object, is not touched by an
+    import (TIME-R26-01). The class comes from the namespace of the
+    ``datetime`` module, or of the C module ``_datetime`` where the
+    ``datetime`` module holds no class by that name.
+    """
+    return _WALL_CLOCK[0] if _WALL_CLOCK else _new_wall_clock()
+
+
+def _new_wall_clock() -> _WallClock:
+    """Resolve the class that defines the fields, and make its readers.
+
+    The record is kept in ``_WALL_CLOCK`` and returned.
+    """
+    module_name: str
+    for module_name in ('datetime', '_datetime'):
+        base: typing.Any = _special.field_class(
+            module_name, 'datetime', 'hour'
+        )
+        if base is not None:
+            clock: _WallClock = _WallClock(
+                base,
+                _special.wall_clock_reader(base),
+                typing.cast(
+                    typing.Any, _special.class_attribute(base, 'tzinfo')
+                ).__get__,
+            )
+            _WALL_CLOCK.append(clock)
+            return clock
+    raise TypeError(
+        'datetime.datetime is no class with the fields of a datetime'
+    )
+
+
+#: The record of ``_wall_clock``, empty until its first use. A list, so
+#: the record is made once without a name of the module to rebind.
+_WALL_CLOCK: list[_WallClock] = []
+
+
 def _truncate_wall_clock(
     timestamp: datetime.datetime, precision: datetime.timedelta
 ) -> datetime.datetime:
@@ -399,25 +464,42 @@ def _truncate_wall_clock(
     An aware result keeps the UTC offset of the input, as a fixed zone,
     also where its truncated wall time falls in a gap or a repeated hour of
     the zone of the input, or on the other side of a transition. Where the
-    input has no offset, the result keeps its ``tzinfo``. The ``fold`` of
-    the input is put back on the result either way.
+    input has no offset, the result has no ``tzinfo``, so it is written
+    without an offset as the input is, also where the zone of the input
+    has one at the truncated time (TIME-FINAL-03). The ``fold`` of the
+    input is put back on the result either way.
     """
-    # Read from the fields the datetime stores: the `replace` of a subclass
-    # can give another wall clock than the one its own sums use.
-    wall_clock: datetime.datetime = (
-        timestamp.replace(tzinfo=None)
-        if type(timestamp) is datetime.datetime
-        else _special.stored_wall_clock(timestamp)
-    )
+    clock: _WallClock | None = None
+    base: type[datetime.datetime]
+    wall_clock: datetime.datetime
+    if type(timestamp) is datetime.datetime:
+        # The class of the module, read now, as `a8cac35` did: the wall
+        # clock, the subtraction check and the range arithmetic all use
+        # the class of the input. A mock or a replacement in the module
+        # that the input is no instance of does not match, and takes the
+        # record below (TIME-R13-PERF-02).
+        base = datetime.datetime
+        wall_clock = timestamp.replace(tzinfo=None)
+    else:
+        clock = _WALL_CLOCK[0] if _WALL_CLOCK else _new_wall_clock()
+        base = clock.base
+        # Read from the fields the datetime stores: the `replace` of a
+        # subclass can give another wall clock than the one its own sums
+        # use.
+        wall_clock = (
+            timestamp.replace(tzinfo=None)
+            if type(timestamp) is base
+            else clock.read(timestamp)
+        )
     remainder: datetime.timedelta = (wall_clock - epoch) % precision
     result: datetime.datetime
     by_base: bool = _special.is_a(
         remainder, datetime.timedelta
-    ) and _subtracts_as(datetime.datetime, timestamp, remainder)
-    if by_base and _plain_timedelta(remainder) > datetime.datetime.__sub__(
-        wall_clock, datetime.datetime.min
+    ) and _subtracts_as(base, timestamp, remainder)
+    if by_base and _plain_timedelta(remainder) > base.__sub__(
+        wall_clock, base.min
     ):
-        result = datetime.datetime.min.replace(tzinfo=timestamp.tzinfo)
+        result = base.min.replace(tzinfo=timestamp.tzinfo)
     else:
         result = timestamp - remainder
     if type(timestamp) is datetime.datetime and (
@@ -432,7 +514,9 @@ def _truncate_wall_clock(
         and result is not timestamp
         and _special.is_a(result, datetime.datetime)
     ):
-        truncated: datetime.datetime | None = _truncated(wall_clock, remainder)
+        truncated: datetime.datetime | None = _truncated(
+            base, wall_clock, remainder
+        )
         if truncated is not None:
             # The own `-` of the subclass ran, and its result stands only
             # as a check: it can keep more than the fields hold, such as
@@ -441,23 +525,30 @@ def _truncate_wall_clock(
             # The truncated wall clock is the result (TIME-R10-01). The
             # input itself, as `pandas.NaT` gives back, is no wall clock.
             kept: datetime.tzinfo | None = (
-                timestamp.tzinfo
+                None
                 if offset is None
                 else datetime.timezone(_plain_timedelta(offset))
             )
             return truncated.replace(tzinfo=kept, fold=timestamp.fold)
-    if type(result) is datetime.datetime:
+    if type(result) is base:
         if offset is None:
-            return result.replace(fold=timestamp.fold)
+            return result.replace(tzinfo=None, fold=timestamp.fold)
         zone: datetime.timezone = datetime.timezone(_plain_timedelta(offset))
         return result.replace(tzinfo=zone, fold=timestamp.fold)
-    return _put_back(result, offset, timestamp.fold, by_base)
+    # The `tzinfo` the input stores, read past a property of a subclass.
+    reader: _WallClock = _wall_clock() if clock is None else clock
+    zoned: bool = reader.read_tzinfo(timestamp) is not None
+    return _put_back(base, result, offset, timestamp.fold, by_base, zoned)
 
 
 def _truncated(
-    wall_clock: datetime.datetime, remainder: object
+    base: type[datetime.datetime],
+    wall_clock: datetime.datetime,
+    remainder: object,
 ) -> datetime.datetime | None:
     """Return the wall clock less the remainder, by the base classes.
+
+    ``base`` is the ``datetime`` class that defines the fields.
 
     None where the remainder is no timedelta, or no plain one would be:
     below zero, or past the distance to the first datetime. Only the
@@ -465,19 +556,19 @@ def _truncated(
     """
     if _special.is_a(remainder, datetime.timedelta):
         plain: datetime.timedelta = _plain_timedelta(remainder)
-        room: datetime.timedelta = datetime.datetime.__sub__(
-            wall_clock, datetime.datetime.min
-        )
+        room: datetime.timedelta = base.__sub__(wall_clock, base.min)
         if _NO_TIME <= plain <= room:
-            return datetime.datetime.__sub__(wall_clock, plain)
+            return base.__sub__(wall_clock, plain)
     return None
 
 
 def _put_back(
+    base: type[datetime.datetime],
     result: datetime.datetime,
     offset: datetime.timedelta | None,
     fold: int,
     by_base: bool,
+    zoned: bool,
 ) -> datetime.datetime:
     """Return a result of a subclass with the offset and ``fold`` of the input.
 
@@ -488,13 +579,18 @@ def _put_back(
     truncated, for a remainder that is no timedelta or is below zero, and
     its own ``replace`` is asked, as the ``replace`` of the base class may
     not be able to make one. So is a result that is no datetime.
-    Without an offset the result keeps its ``tzinfo``.
+    Without an offset the result of an input with a ``tzinfo``, as
+    ``zoned`` tells, gets none, so it is written without an offset, as the
+    input is (TIME-FINAL-03). ``base`` is the ``datetime`` class that
+    defines the fields.
     """
     changes: dict[str, typing.Any] = {'fold': fold}
     if offset is not None:
         changes['tzinfo'] = datetime.timezone(_plain_timedelta(offset))
+    elif zoned:
+        changes['tzinfo'] = None
     if by_base and _special.is_a(result, datetime.datetime):
-        return datetime.datetime.replace(result, **changes)
+        return base.replace(result, **changes)
     replaced: datetime.datetime = result.replace(**changes)
     return replaced
 
@@ -639,9 +735,23 @@ def _number_to_timedelta(timestamp: typing.Any) -> typing.Any:
 
     None for a number out of the timedelta range, and nan. Any other value
     is returned as it is.
+
+    Text is parsed as a plain copy of the characters it holds, made by the
+    slicing of ``str`` itself, so the ``ValueError`` of text that is no
+    number never asks a ``str`` subclass for its ``repr`` (TIME-R10-05),
+    and the copy runs no ``__len__`` of it, as ``str.__str__`` of PyPy
+    does (TIME-R20-03). A subclass whose type converts it as a number, by a
+    ``__float__`` or an ``__index__`` of its own, is converted by that, as
+    ``float()`` did in 4.2.2.
     """
     if _special.is_a(timestamp, str):
-        timestamp = float(timestamp)
+        cls: type = type(timestamp)
+        timestamp = float(
+            timestamp
+            if _special.type_has(cls, '__float__')
+            or _special.type_has(cls, '__index__')
+            else _special.copy_text(timestamp)
+        )
     elif not _special.is_a(timestamp, (int, float)):
         return timestamp
     return _seconds_to_timedelta(timestamp)
@@ -940,8 +1050,22 @@ def _read_task(
     A future of asyncio, such as a task, that ``__anext__`` hands over is
     the future that is waited for, as `asyncio.ensure_future` returned it
     as it is to `asyncio.wait_for` in 4.2.2: a done one gives its result
-    at once and a pending one is cancelled itself (TIME-FINAL-01). Its
-    class is told by its MRO, so no ``__class__`` of the caller runs. Any
+    at once and a pending one is cancelled itself (TIME-FINAL-01). So is
+    any other future, whose class defines ``_asyncio_future_blocking`` and
+    whose own value of it is not None (TIME-R14-30, TIME-R20-05). For an
+    `asyncio.Future`, a marker in a slot and a plain marker, the class is
+    told by its MRO and the namespaces in it, so no ``__class__`` or other
+    hook of the caller runs. A marker that is a descriptor or a property
+    is told by ``asyncio.isfuture``, as in 4.2.2, which reads
+    ``__class__``, looks the marker up on that class first and asks the
+    value only when the class lookup succeeds, so the hooks of the caller
+    run there (TIME-R22-01, TIME-R23-01). A future of another loop than
+    the running one raises ``ValueError`` and is left alone, as
+    `asyncio.ensure_future` refused it, except a done one from 3.12 on,
+    which gives its result, as ``wait_for`` gave it there (TIME-R11-02,
+    TIME-R20-04). A request that is
+    neither a future nor can be awaited raises ``TypeError``
+    (TIME-R11-03). Any
     other element of a class defined in Python is awaited in a coroutine for
     the task, without asking what it is: `asyncio.iscoroutine` would hash
     its class and ask `collections.abc.Coroutine`, which can run a
@@ -958,15 +1082,172 @@ def _read_task(
     """
     import asyncio
 
-    if _special.has_base(type(awaitable), asyncio.Future):
-        return typing.cast('asyncio.Future[_T]', awaitable)
-    built_in: bool = not _read_flags(type(awaitable)) & _HEAP_TYPE
-    coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T] = (
-        awaitable
-        if built_in and asyncio.iscoroutine(awaitable)
-        else _awaited(awaitable)
-    )
+    cls: type = type(awaitable)
+    # A future that is no `asyncio.Future`, such as the pure Python one or
+    # one of another library, is told by its `_asyncio_future_blocking`, as
+    # `asyncio.isfuture` tells it. A plain marker is read from the
+    # namespaces, so neither a hook of the future nor its `__class__` runs.
+    # For a descriptor `asyncio.isfuture` itself tells it, and runs both
+    # (TIME-R14-30, TIME-R20-05, TIME-R22-01, TIME-R23-01).
+    future: asyncio.Future[_T] = typing.cast('asyncio.Future[_T]', awaitable)
+    if _special.has_base(cls, asyncio.Future):
+        # The state and the loop the Future stores, past a `done` or a
+        # `get_loop` of a subclass.
+        native: typing.Any = vars(asyncio.Future)
+        return _checked_future(
+            future,
+            lambda: native['done'](future),
+            lambda: native['get_loop'](future),
+        )
+    if _future_marker(awaitable, cls):
+        # Its loop as asyncio reads it: `get_loop()`, or else `_loop`.
+        loop_of: typing.Any = vars(asyncio.futures)['_get_loop']
+        return _checked_future(future, future.done, lambda: loop_of(future))
+    built_in: bool = not _read_flags(cls) & _HEAP_TYPE
+    coroutine: collections.abc.Coroutine[typing.Any, typing.Any, _T]
+    if built_in and asyncio.iscoroutine(awaitable):
+        coroutine = awaitable
+    elif _special.class_attribute(
+        cls, '__await__'
+    ) is not None or _iterable_coroutine(awaitable):
+        # The first `__await__` of the MRO is the one `await` calls, and one
+        # set to None disables it, as `collections.abc.Awaitable` tells
+        # (TIME-R20-06).
+        coroutine = _awaited(awaitable)
+    else:
+        # Refused before a task is made, as `asyncio.ensure_future` refused
+        # it for `wait_for`: no timeout for what cannot be awaited at all
+        # (TIME-R11-03).
+        raise TypeError(
+            'An asyncio.Future, a coroutine or an awaitable is required'
+        )
     return asyncio.ensure_future(coroutine)
+
+
+def _checked_future(
+    future: 'asyncio.Future[_T]',
+    done: collections.abc.Callable[[], bool],
+    loop: collections.abc.Callable[[], object],
+) -> 'asyncio.Future[_T]':
+    """Return a future to wait for, after the loop checks of ``wait_for``.
+
+    Before 3.12 ``asyncio.wait_for`` handed the future to
+    ``asyncio.ensure_future`` with the running loop, which refused one of
+    another loop before anything else, done or not. From 3.12 on it passed
+    no loop, so a done future gave its result at once, whatever its loop,
+    and a pending one was cancelled on its own loop, which a stopped loop
+    never runs. Such a pending future is refused here instead, before it
+    is cancelled (TIME-R11-02, TIME-R20-04). The same rules hold for an
+    ``asyncio.Future`` and for any other future.
+
+    Raises:
+        ValueError: If the future belongs to another loop than the running
+            one and is to be waited for.
+    """
+    if sys.version_info >= (3, 12) and done():
+        return future
+    _check_loop(loop())
+    return future
+
+
+def _future_marker(value: object, cls: type) -> bool:
+    """Tell whether a value is a future, as ``asyncio.isfuture`` tells it.
+
+    That is a value whose class has ``_asyncio_future_blocking`` and whose
+    own value of it is not None: an instance can store None to opt out of
+    a marker its class gives, and set one its class gives as None
+    (TIME-R20-05). A slot is read by the descriptor of the slot, and a
+    plain value from the namespace of the instance, or else of its class,
+    so no code of the caller runs for them. For a marker of the class that
+    is a descriptor of another kind, such as a property or a method,
+    ``asyncio.isfuture`` itself tells it, as it told it for
+    ``asyncio.wait_for`` in 4.2.2: it reads ``__class__`` of the value,
+    looks the marker up on that class first, and asks the value only when
+    the class lookup succeeds. That path runs the ``__class__`` and the
+    descriptor of the caller (TIME-R22-01, TIME-R23-01, TIME-R24-01).
+    """
+    import asyncio
+    import types
+
+    name: str = '_asyncio_future_blocking'
+    if not _special.type_has(cls, name):
+        return False
+    marker: typing.Any = _special.class_attribute(cls, name)
+    if type(marker) is types.MemberDescriptorType:
+        try:
+            return marker.__get__(value) is not None
+        except AttributeError:
+            # An empty slot, which `asyncio.isfuture` fails on.
+            return False
+    kind: type[object] = type(typing.cast(object, marker))
+    if (
+        _special.type_has(kind, '__get__')
+        or _special.type_has(kind, '__set__')
+        or _special.type_has(kind, '__delete__')
+    ):
+        # A descriptor of the class gives the marker, and can refuse the
+        # class or give None for an instance (TIME-R22-01, TIME-R23-01).
+        return asyncio.isfuture(value)
+    namespace: dict[str, object] | None = _instance_namespace(value, cls)
+    # The methods of `dict` itself, past those of a subclass of it.
+    read: typing.Any = dict
+    if namespace is not None and read.__contains__(namespace, name):
+        stored: object = read.__getitem__(namespace, name)
+        return stored is not None
+    return marker is not None
+
+
+def _instance_namespace(value: object, cls: type) -> dict[str, object] | None:
+    """Return the ``__dict__`` of an instance, read by its own descriptor.
+
+    The descriptor is the one ``type`` made for the class, so no property
+    of the caller runs. None for an instance without one.
+    """
+    import types
+
+    descriptor: typing.Any = _special.class_attribute(cls, '__dict__')
+    if type(descriptor) is not types.GetSetDescriptorType:
+        return None
+    # `type` stores only a dict there.
+    namespace: dict[str, object] = descriptor.__get__(value)
+    return namespace
+
+
+def _iterable_coroutine(value: object) -> bool:
+    """Tell whether a value is a generator-based coroutine.
+
+    That is a generator of a function decorated with ``types.coroutine``,
+    which ``await`` takes although its class has no ``__await__``. Only a
+    plain generator is asked for its code, so no code of the caller runs.
+    """
+    # Imported lazily, as asyncio is: only the detector needs them, and
+    # asyncio has loaded both by then.
+    import inspect
+    import types
+
+    if type(value) is not types.GeneratorType:
+        return False
+    code: types.CodeType = typing.cast(typing.Any, value).gi_code
+    return bool(code.co_flags & inspect.CO_ITERABLE_COROUTINE)
+
+
+def _check_loop(loop: object) -> None:
+    """Refuse a future of another loop than the running one.
+
+    ``asyncio.ensure_future`` refused it for ``asyncio.wait_for`` with this
+    ``ValueError``, before anything waited for or cancelled the future
+    (TIME-R11-02).
+
+    Raises:
+        ValueError: If ``loop`` is not the running loop.
+    """
+    import asyncio
+
+    if loop is not asyncio.get_running_loop():
+        raise ValueError(
+            'The future belongs to a different loop than the one specified '
+            'as the loop argument'
+        )
 
 
 async def _awaited(awaitable: collections.abc.Awaitable[_T]) -> _T:
@@ -1005,21 +1286,18 @@ async def _next_within(
 
     awaitable: collections.abc.Awaitable[_T] = generator.__anext__()
     task: asyncio.Future[_T] = _read_task(awaitable)
+    # The task is never hashed: a Future of the caller that `__anext__`
+    # hands over need not be hashable, as for `wait_for` (TIME-R10-02).
     try:
         if timeout_s > 0:
-            await _tasks.wait_at_most({task}, timeout_s)
+            await _tasks.wait_at_most((task,), timeout_s)
     except BaseException:
         # The consumer was cancelled while it waited for the element.
-        future: asyncio.Future[typing.Any]
-        for future in await _tasks.cancel_within(
-            {task}, _DETECTOR_SOURCE_FAILED
-        ):
-            _tasks.report_outcome(future, _DETECTOR_SOURCE_FAILED)
+        if await _tasks.cancel_one(task, _DETECTOR_SOURCE_FAILED):
+            _tasks.report_outcome(task, _DETECTOR_SOURCE_FAILED)
         raise
     if not task.done():
-        finished: set[asyncio.Future[typing.Any]] = await _tasks.cancel_within(
-            {task}, _DETECTOR_SOURCE_FAILED
-        )
+        finished: bool = await _tasks.cancel_one(task, _DETECTOR_SOURCE_FAILED)
         if not finished or task.cancelled():
             raise asyncio.TimeoutError
     return task.result()
@@ -1084,14 +1362,16 @@ async def aio_generator_timeout_detector(
     detector owns, as `asyncio.wait_for` did. The task gets a copy of the
     context, as the task of `asyncio.wait_for` did, and an element that is
     done when its task is made, as with an eager task factory, is returned
-    even for a negative timeout. A future of asyncio that `__anext__`
-    hands over is waited for itself, without a task. When the timeout
-    fires, or the consumer is cancelled, the task or that future is
-    cancelled and waited for at most five seconds. An element or an error
-    that the generator still hands over in that time is returned or
-    raised, as `asyncio.wait_for` does. A generator that delays or ignores its
-    cancellation longer is left running, referenced until it ends, and an
-    error it raises then is reported to the event loop.
+    even for a negative timeout. A future that `__anext__` hands over, an
+    `asyncio.Future` or another one that `asyncio.isfuture` takes, is
+    waited for itself, without a task, and something that can be neither
+    waited for nor awaited raises `TypeError`, as with `asyncio.wait_for`.
+    When the timeout fires, or the consumer is cancelled, the task or that
+    future is cancelled and waited for at most five seconds. An element or
+    an error that the generator still hands over in that time is returned
+    or raised, as `asyncio.wait_for` does. A generator that delays or
+    ignores its cancellation longer is left running, referenced until it
+    ends, and an error it raises then is reported to the event loop.
 
     The `on_timeout` argument is called with the `generator`, `timeout`,
     `total_timeout`, `exception` and the extra `**kwargs` to this function as
@@ -1134,14 +1414,18 @@ async def aio_generator_timeout_detector(
                 # request is let go before the element is yielded or a
                 # timeout is handled, as `wait_for` let go of it, so the
                 # suspended detector keeps no scratch of the request alive
-                # (TIME-G11-01).
+                # (TIME-G11-01). The element is taken out of `received` as
+                # it is yielded, so the suspended detector keeps no
+                # reference to it either, as `yield await wait_for(...)`
+                # kept none (TIME-G12-ELEMENT).
                 request: collections.abc.Awaitable[_T] = generator.__anext__()
+                received: list[_T] = []
                 try:
                     async with asyncio.timeout(timeout_s):
-                        element: _T = await request
+                        received.append(await request)
                 finally:
                     del request
-                yield element
+                yield received.pop()
             else:
                 yield await _next_within(generator, timeout_s)
 

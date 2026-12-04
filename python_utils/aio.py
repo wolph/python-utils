@@ -7,9 +7,11 @@ into a concrete container.
 
 import asyncio
 import collections.abc
+import contextlib
 import decimal
 import itertools
 import math
+import operator
 import typing
 
 from python_utils import _special
@@ -31,7 +33,9 @@ def _is_finite(value: typing.Any) -> bool:
 
     A number of a built-in type is judged by the plain value it stores,
     which is the one that the count adds up, whatever the ``__float__``,
-    ``is_finite`` or ordering of a subclass says.
+    ``is_finite`` or ordering of a subclass says. The value is a number
+    that ``_entry_number`` read: a value it gave back unread is not asked
+    here (TIME-R21-03).
     """
     value = _special.plain_number(value)
     if _special.is_a(value, int):
@@ -50,9 +54,6 @@ def _is_finite(value: typing.Any) -> bool:
     except OverflowError:
         # Too large for a float, which only a finite number can be:
         # `Fraction(10**400)` for one.
-        return True
-    except TypeError:
-        # Not a real number. It counts, or fails, the way it always did.
         return True
 
 
@@ -75,51 +76,154 @@ def _check_number(value: typing.Any, name: str) -> None:
 
 
 def _check_count_arguments(
-    start: typing.Any, step: typing.Any, stop: typing.Any
+    arguments: tuple[typing.Any, typing.Any, typing.Any],
+    numbers: tuple[typing.Any, typing.Any, typing.Any],
 ) -> None:
-    """Raise for arguments that are no numbers or give a count without end.
+    """Raise for arguments that give a count without end.
+
+    ``arguments`` are ``start``, ``step`` and ``stop`` as they were passed
+    in, for the messages, and ``numbers`` the numbers that
+    ``_entry_number`` read from them once, for the checks, so a conversion
+    of a caller's number is not asked again here (TIME-R20-01).
 
     Raises:
-        TypeError: If ``start`` or ``step`` is not a number.
         ValueError: If the count would never end or never move.
     """
-    _check_number(start, 'start')
-    _check_number(step, 'step')
-    if not _is_finite(start):
+    start, step, stop = arguments
+    start_number, step_number, stop_number = numbers
+    if not _unread(start, start_number) and not _is_finite(start_number):
         raise ValueError(f'start must be finite: {_special.describe(start)}')
-    if not _is_finite(step):
+    if not _unread(step, step_number) and not _is_finite(step_number):
         raise ValueError(f'step must be finite: {_special.describe(step)}')
     if stop is None:
         return
-    if _special.is_nan(stop):
+    if not _unread(stop, stop_number) and _special.is_nan(stop_number):
         raise ValueError(f'stop must not be nan: {_special.describe(stop)}')
 
 
+def _unread(argument: typing.Any, number: typing.Any) -> bool:
+    """Tell whether ``_entry_number`` gave a caller's value back unread.
+
+    That is a value of another class that converts to no number, or whose
+    conversion failed at entry. It counts as finite and as no nan, as a
+    failed conversion did in the checks, without converting it again: a
+    second conversion could give another answer (TIME-R21-03).
+    """
+    return number is argument and not _special.is_plain(argument)
+
+
+def _entry_number(value: typing.Any) -> typing.Any:
+    """Read a ``step`` or a ``stop`` once, as the number it stands for.
+
+    A number of a built-in type is the plain value it stores. A number of
+    another type whose class converts it, such as ``numpy.int64``, is the
+    int its ``__index__`` gives, exactly, or else the float its
+    ``__float__`` gives, the float the finiteness and nan checks read
+    (TIME-R10-03). A number whose class also gives its exact ratio, by
+    ``as_integer_ratio`` or by an int ``numerator`` and ``denominator``,
+    and whose float rounds that ratio, such as a ``numpy.longdouble`` with
+    more precision than a float, is the ``Fraction`` of the ratio instead,
+    so a bound just above a float is not rounded onto it (TIME-R20-02).
+    Any other value, and one whose conversion fails, is returned as it is
+    and keeps its own ordering.
+    """
+    if value is None or _special.is_plain(value):
+        return value
+    plain: typing.Any = _special.plain_number(value)
+    if plain is not value:
+        return plain
+    cls: type[object] = type(typing.cast(object, value))
+    # A float out of range overflows: `float(gmpy2.mpq(10**400))` for one.
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        if _special.type_has(cls, '__index__'):
+            return int.__add__(operator.index(value), 0)
+        if _special.type_has(cls, '__float__'):
+            number: float = float.__float__(float(value))
+            ratio: tuple[int, int] | None = _exact_ratio(value, cls)
+            if ratio is None or (
+                math.isfinite(number)
+                and float.as_integer_ratio(number) == ratio
+            ):
+                return number
+            return _special.new_fraction(*ratio)
+    return value
+
+
+def _first_items(values: object, count: int) -> tuple[object, ...]:
+    """Return a tuple as it is, or at most ``count`` items of an iterable."""
+    if type(values) is tuple:
+        return typing.cast('tuple[object, ...]', values)
+    iterable: collections.abc.Iterable[object] = typing.cast(
+        'collections.abc.Iterable[object]', values
+    )
+    return tuple(itertools.islice(iter(iterable), count))
+
+
+def _exact_ratio(value: typing.Any, cls: type) -> tuple[int, int] | None:
+    """Return the exact ratio of ints that a number of another class gives.
+
+    It is asked of ``as_integer_ratio`` or else of ``numerator`` and
+    ``denominator``, once, and taken only as two ints with a positive
+    denominator. A result of ``as_integer_ratio`` that is no tuple is read
+    for at most three items. None for a class without them, and for a
+    number whose ratio fails, as that of an infinity or a nan does.
+    """
+    parts: typing.Any
+    try:
+        if _special.type_has(cls, 'as_integer_ratio'):
+            ratio: typing.Any = value.as_integer_ratio()
+            # At most three items are read of anything but a tuple, enough
+            # to tell a pair, so an endless iterator is no endless read
+            # (TIME-R21-04).
+            parts = _first_items(ratio, 3)
+        elif _special.type_has(cls, 'numerator') and _special.type_has(
+            cls, 'denominator'
+        ):
+            parts = (value.numerator, value.denominator)
+        else:
+            return None
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+    if not (
+        len(parts) == 2
+        and _special.is_a(parts[0], int)
+        and _special.is_a(parts[1], int)
+    ):
+        return None
+    numerator: int = int.__add__(parts[0], 0)
+    denominator: int = int.__add__(parts[1], 0)
+    if denominator <= 0:
+        return None
+    return numerator, denominator
+
+
 def _is_zero(step: typing.Any) -> bool:
-    """Tell whether a step is zero by the value it stores, not its truth.
+    """Tell whether a step is zero by the number it stands for, not its truth.
 
     ``bool()`` asks a subclass for its own ``__bool__``, which can call a
-    step of one false. The plain value of a built-in number type is the
-    one that its sums add up. A number of any other type is asked as it
-    is. The exact float count does not ask here: it reads the step by its
-    exact ratio.
+    step of one false. ``step`` is the number that ``_entry_number`` read
+    once: the plain value of a built-in number type, the one its sums add
+    up, and the number that a number of another type converts to. Any
+    other value is asked as it is. The exact float count does not ask
+    here: it reads the step by its exact ratio.
     """
-    return not _special.plain_number(step)
+    return not step
 
 
 def _descending(step: typing.Any, stop: typing.Any) -> bool:
     """Tell once whether a count with a ``stop`` counts down.
 
-    The sign of a step of a built-in number type is read from its plain
-    value, so the ordering of a subclass is never asked. A number of
-    another type is compared with 0 once, here, and not again for every
-    value. A complex step raises the ``TypeError`` of that comparison, as
-    it always did with a ``stop``. Without a ``stop`` the direction is not
-    needed and nothing is compared.
+    ``step`` is the number that ``_entry_number`` read once, the one its
+    finiteness was read from, so the ordering of a caller's step is never
+    asked (TIME-R10-03, TIME-R20-01). A value that converts to no number
+    is compared with 0 once, here, and not again for every value. A
+    complex step raises the ``TypeError`` of that comparison, as it always
+    did with a ``stop``. Without a ``stop`` the direction is not needed and
+    nothing is compared.
     """
     if stop is None:
         return False
-    descending: bool = _special.plain_number(step) < 0
+    descending: bool = step < 0
     return descending
 
 
@@ -561,6 +665,29 @@ def _additive_count(
             yield item
 
 
+def _additive_count_to_ratio(
+    start: typing.Any, step: typing.Any, stop: typing.Any, descending: bool
+) -> collections.abc.Iterator[typing.Any]:
+    """Count by adding ``step``, up to a ``Fraction`` read at entry.
+
+    A value of the caller's class that refuses to be compared with the
+    ``Fraction`` is read as a number for that comparison, as
+    ``_entry_number`` reads it, so the bound read at entry holds, a ratio
+    that the float of the stop rounds included (TIME-R20-02, TIME-R21-02).
+    """
+    counter: itertools.count[typing.Any] = itertools.count(start, step)
+    while True:
+        item: typing.Any = next(counter)
+        reached: bool
+        try:
+            reached = _reached(item, descending, stop)
+        except TypeError:
+            reached = _beyond(_entry_number(item), descending, stop)
+        if reached:
+            return
+        yield item
+
+
 #: The methods that the formula ``start + index * step`` calls.
 _ARITHMETIC: tuple[str, ...] = ('__add__', '__radd__', '__mul__', '__rmul__')
 
@@ -612,21 +739,43 @@ def _count(
     """Yield the values of ``acount``, in the arithmetic that fits them.
 
     The checks, the direction and the bound are read once, here: a
-    ``stop`` of a built-in number type is the plain value it stores, and
-    every value of the count is compared with that.
+    ``stop`` of a built-in number type is the plain value it stores, one
+    of another type the number it converts to, and every value of the
+    count is compared with that.
     """
-    _check_count_arguments(start, step, stop)
-    stop = _special.plain_number(stop)
+    _check_number(start, 'start')
+    _check_number(step, 'step')
+    # One read of each argument for every check and for the bound, so a
+    # conversion that answers differently each time is asked once
+    # (TIME-R20-01). The sums keep the arguments themselves.
+    start_number: typing.Any = _entry_number(start)
+    step_number: typing.Any = _entry_number(step)
+    stop_number: typing.Any = _entry_number(stop)
+    _check_count_arguments(
+        (start, step, stop), (start_number, step_number, stop_number)
+    )
+    stop = stop_number
     arithmetic: bool = _has_builtin_arithmetic(
         start
     ) and _has_builtin_arithmetic(step)
     if arithmetic and _counts_in_floats(start, step):
-        # The float count tells a step of zero by its exact ratio.
-        return _float_count(start, step, stop)
-    if stop is not None and _is_zero(step):
+        # The float count tells a step of zero by its exact ratio. It counts
+        # in the numbers read at entry, so a `Fraction` that changes while
+        # another argument converts changes nothing (TIME-R21-01).
+        floats: collections.abc.Iterator[typing.Any] = _float_count(
+            start_number, step_number, stop
+        )
+        if start_number is start:
+            return floats
+        return _first_as_passed(start, floats)
+    if stop is not None and _is_zero(step_number):
         _refuse_zero_step(step)
-    descending: bool = _descending(step, stop)
+    descending: bool = _descending(step_number, stop)
     if not arithmetic:
+        if _special.fraction_class(stop) is not None:
+            # The values of a caller's class need not compare with a
+            # ratio: a `numpy.longdouble` refuses a `Fraction` (TIME-R21-02).
+            return _additive_count_to_ratio(start, step, stop, descending)
         return _additive_count(start, step, stop, descending)
     if _special.is_a(start, int) and _special.is_a(step, int):
         return _additive_count(start, step, stop, descending)
@@ -638,16 +787,16 @@ def _count(
         # that step twice is `1e308`.
         return _additive_count(start, step, stop, descending)
     # The built-in arithmetic in the plain values that the arguments
-    # store, so a subclass is never asked for its own methods.
-    plain_start: typing.Any = _special.plain_number(start)
-    plain_step: typing.Any = _special.plain_number(step)
+    # stored at entry, read once with the checks, so a subclass is never
+    # asked for its own methods and a value that changed since is not read
+    # again (TIME-R21-01).
     values: collections.abc.Iterator[typing.Any]
     if _special.is_a(start, decimal.Decimal) or _special.is_a(
         step, decimal.Decimal
     ):
-        values = _decimal_count(plain_start, plain_step, stop, descending)
+        values = _decimal_count(start_number, step_number, stop, descending)
     else:
-        values = _generic_count(plain_start, plain_step, stop, descending)
+        values = _generic_count(start_number, step_number, stop, descending)
     return _first_as_passed(start, values)
 
 

@@ -6,6 +6,8 @@ import datetime
 import decimal
 import fractions
 import itertools
+import math
+import numbers
 import time
 
 import pytest
@@ -2516,3 +2518,637 @@ async def test_acount_reads_the_arithmetic_past_the_metaclass() -> None:
 
     outcome: types.Any = [i async for i in aio.acount(whole(0), 1, stop=3)]
     assert outcome == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('role', ['stop', 'start'])
+async def test_acount_reads_a_fraction_once_at_entry(role: str) -> None:
+    """Keep the count of a ``Fraction`` read at entry (TIME-FINAL-04).
+
+    The ``Fraction`` that the caller passed in is read once, into a copy of
+    its own, so a change of its stored numerator after the first value
+    changes neither the bound nor the values of the count.
+    """
+    value: types.Any = fractions.Fraction(3)
+    one: types.Any = fractions.Fraction(1)
+    six: types.Any = fractions.Fraction(6)
+    counter: types.AsyncIterator[types.Any] = (
+        aio.acount(0, 1, stop=value)
+        if role == 'stop'
+        else aio.acount(value, one, stop=six)
+    )
+    first: types.Any = await counter.__anext__()
+    object.__setattr__(value, '_numerator', 1)
+
+    rest: types.List[types.Any] = [item async for item in counter]
+
+    # The first value of a count from a `Fraction` is that object itself.
+    assert first is (value if role == 'start' else 0)
+    assert rest == ([1, 2] if role == 'stop' else [4, 5])
+
+
+class _LyingStep:
+    """A step of one by its float and its sum, below zero by its ordering."""
+
+    def __float__(self) -> float:
+        """Give the size of the step."""
+        return 1.0
+
+    def __radd__(self, other: int) -> int:
+        """Add one."""
+        return other + 1
+
+    def __lt__(self, other: object) -> bool:
+        """Claim to be below everything, zero included."""
+        return True
+
+
+class _MovingStop:
+    """A stop that converts to its current value and orders by it."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        """Give the current value."""
+        return self.value
+
+    def __le__(self, other: float) -> bool:
+        """Order by the current value."""
+        return self.value <= other
+
+    def __ge__(self, other: float) -> bool:
+        """Order by the current value."""
+        return self.value >= other
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_the_direction_of_a_convertible_step_once() -> None:
+    """Tell the direction by the number a step converts to (TIME-R10-03).
+
+    The step is read once at entry, as the number its ``__float__`` gives,
+    and that number tells the direction, as it told that the step is
+    finite. Its own ordering is not asked, and its own sum still makes the
+    values.
+    """
+    step: types.Any = _LyingStep()
+
+    values: types.List[int] = [i async for i in aio.acount(0, step, stop=3)]
+
+    assert values == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_a_convertible_stop_once() -> None:
+    """Compare with the number a stop converted to at entry (TIME-R10-03).
+
+    The stop is read once, as the number its ``__float__`` gives, which
+    the nan check read as well, so a change of the stop after the first
+    value changes nothing.
+    """
+    stop: types.Any = _MovingStop(3.0)
+    counter: types.AsyncIterator[int] = aio.acount(0, 1, stop=stop)
+    first: int = await counter.__anext__()
+    stop.value = 1.0
+
+    rest: types.List[int] = [i async for i in counter]
+
+    assert [first, *rest] == [0, 1, 2]
+
+
+class _ShiftingNumber:
+    """A number whose ``__float__`` gives the next of its values each time.
+
+    The sum adds the first value, as a count by the step adds it.
+    """
+
+    def __init__(self, *values: float) -> None:
+        self.values: types.List[float] = list(values)
+        self.reads: int = 0
+
+    def __float__(self) -> float:
+        """Give the next value, and the last one from then on."""
+        self.reads += 1
+        return self.values[min(self.reads, len(self.values)) - 1]
+
+    def __radd__(self, other: int) -> float:
+        """Add the first value."""
+        return other + self.values[0]
+
+    def __add__(self, other: int) -> float:
+        """Add the first value."""
+        return self.values[0] + other
+
+    def __le__(self, other: float) -> bool:
+        """Order by the first value."""
+        return self.values[0] <= other
+
+    def __ge__(self, other: float) -> bool:
+        """Order by the first value."""
+        return self.values[0] >= other
+
+
+async def _first_values(
+    counter: types.AsyncIterator[types.Any], limit: int
+) -> types.List[types.Any]:
+    """Collect at most ``limit`` values, so a count without end stops."""
+    values: types.List[types.Any] = []
+    async for value in counter:
+        values.append(value)
+        if len(values) == limit:
+            break
+    return values
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_stop_once_for_its_checks() -> None:
+    """Check and bound a stop by one conversion (TIME-R20-01).
+
+    The nan check and the bound read the same number, so a stop that
+    converts to 3 first and to nan after it is a bound of 3, read once.
+    """
+    stop: _ShiftingNumber = _ShiftingNumber(3.0, math.nan)
+
+    values: types.List[int] = await _first_values(
+        aio.acount(0, 1, stop=types.cast(types.Any, stop)), 5
+    )
+
+    assert values == [0, 1, 2]
+    assert stop.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_step_once_for_its_checks() -> None:
+    """Check a step by one conversion (TIME-R20-01).
+
+    Finiteness, zero and direction read the same number, so a step that
+    converts to 1 first and to 0 and below zero after it counts up once,
+    by its own sum.
+    """
+    step: _ShiftingNumber = _ShiftingNumber(1.0, 0.0, -1.0)
+
+    values: types.List[float] = await _first_values(
+        aio.acount(0, types.cast(types.Any, step), stop=3), 5
+    )
+
+    assert values == [0, 1.0, 2.0]
+    assert step.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_start_once_for_its_check() -> None:
+    """Check a start by one conversion (TIME-R20-01)."""
+    start: _ShiftingNumber = _ShiftingNumber(1.0, math.nan)
+    first: types.List[object] = await _first_values(
+        aio.acount(types.cast(types.Any, start), 1, stop=3), 1
+    )
+
+    assert first == [start]
+    assert first[0] is start
+    assert start.reads == 1
+
+
+#: The ratio of the bound of ``_PreciseStop``, the first number above 1
+#: that a float of 53 bits of precision cannot hold.
+_ABOVE_ONE: fractions.Fraction = fractions.Fraction(2**53 + 1, 2**53)
+
+
+class _PreciseStop:
+    """A bound just above 1 whose float is 1, as of a ``numpy.longdouble``.
+
+    A ``longdouble`` of more precision than a float gives its exact ratio
+    and orders by it, where its float rounds it onto 1.
+    """
+
+    def __init__(self) -> None:
+        self.ratio: fractions.Fraction = _ABOVE_ONE
+
+    def __float__(self) -> float:
+        """Give the rounded float."""
+        return float(self.ratio)
+
+    def as_integer_ratio(self) -> tuple[int, int]:
+        """Give the exact ratio."""
+        return self.ratio.numerator, self.ratio.denominator
+
+    def __le__(self, other: int) -> bool:
+        """Order by the exact ratio."""
+        return other >= self.ratio
+
+    def __ge__(self, other: int) -> bool:
+        """Order by the exact ratio."""
+        return other <= self.ratio
+
+
+class _UnitStep:
+    """A step of one by its float and its own sum, of no built-in class."""
+
+    def __float__(self) -> float:
+        """Give the size of the step."""
+        return 1.0
+
+    def __radd__(self, other: int) -> int:
+        """Add one."""
+        return other + 1
+
+
+@pytest.mark.asyncio
+async def test_acount_keeps_the_exact_ratio_of_a_stop() -> None:
+    """Bound a count by the exact ratio of a stop above a float.
+
+    In 4.2.2 the bound just above 1 let 1 through, as its own ordering
+    said. Its float rounds it onto 1, so the ratio it gives is the bound,
+    in built-in arithmetic, and in the arithmetic of a caller's step the
+    stop orders itself, as in 4.2.2 (TIME-R20-02).
+    """
+    stop: _PreciseStop = _PreciseStop()
+
+    exact: types.List[int] = [
+        i async for i in aio.acount(1, 1, stop=types.cast(types.Any, stop))
+    ]
+    counter: types.AsyncIterator[int] = aio.acount(
+        0, types.cast(types.Any, _UnitStep()), stop=types.cast(types.Any, stop)
+    )
+    first: int = await counter.__anext__()
+    # The bound was read at entry: a stop that moves after it changes
+    # nothing (TIME-R21-02).
+    stop.ratio = fractions.Fraction(0)
+    own: types.List[int] = [first, *[i async for i in counter]]
+
+    assert exact == [1]
+    assert own == [0, 1]
+
+
+class _LongItems:
+    """Count items that refuse a ``Fraction``, as ``numpy.longdouble`` does.
+
+    The step adds one and gives an item that converts by its exact ratio
+    and refuses to be compared with anything but its own kind.
+    """
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __float__(self) -> float:
+        """Give the value."""
+        return float(self.value)
+
+    def as_integer_ratio(self) -> tuple[int, int]:
+        """Give the exact ratio."""
+        return self.value, 1
+
+    def __add__(self, other: object) -> '_LongItems':
+        """Add one."""
+        return _LongItems(self.value + 1)
+
+    def __ge__(self, other: object) -> bool:
+        """Refuse anything but its own kind."""
+        if type(other) is not _LongItems:
+            return NotImplemented
+        return self.value >= other.value
+
+    def __le__(self, other: object) -> bool:
+        """Refuse anything but its own kind."""
+        if type(other) is not _LongItems:
+            return NotImplemented
+        return self.value <= other.value
+
+
+@pytest.mark.asyncio
+async def test_acount_compares_an_item_by_its_ratio() -> None:
+    """Compare an item that refuses the ratio by its own (TIME-R21-02).
+
+    The bound read at entry is the exact ratio just above 1, which the
+    items of the caller's class refuse to be compared with. Such an item
+    is read as a number for that comparison instead.
+    """
+    values: types.List[types.Any] = await _first_values(
+        aio.acount(
+            types.cast(types.Any, _LongItems(0)),
+            types.cast(types.Any, _UnitStep()),
+            stop=types.cast(types.Any, _PreciseStop()),
+        ),
+        5,
+    )
+
+    assert [types.cast(_LongItems, value).value for value in values] == [0, 1]
+
+
+class _RatioStop:
+    """A stop of 2.5 by its float, with a ratio of its own."""
+
+    def __init__(self, ratio: types.Callable[[], object]) -> None:
+        self.ratio: types.Callable[[], object] = ratio
+
+    def __float__(self) -> float:
+        """Give 2.5."""
+        return 2.5
+
+    def as_integer_ratio(self) -> object:
+        """Give what the ratio function gives."""
+        return self.ratio()
+
+    def __le__(self, other: int) -> bool:
+        """Order as 2.5."""
+        return other >= 2.5
+
+    def __ge__(self, other: int) -> bool:
+        """Order as 2.5."""
+        return other <= 2.5
+
+
+def _refuse_a_ratio() -> object:
+    """Refuse, as the ratio of a nan does."""
+    raise ValueError('no ratio')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'ratio',
+    [
+        lambda: (5, 2),
+        lambda: ('5', 2),
+        lambda: (5, 2, 1),
+        lambda: (5, 0),
+        _refuse_a_ratio,
+    ],
+    ids=['exact', 'text', 'three', 'zero', 'refused'],
+)
+async def test_acount_takes_the_float_of_a_stop_without_a_better_ratio(
+    ratio: types.Callable[[], object],
+) -> None:
+    """Bound a count by the float of a stop whose ratio adds nothing.
+
+    A ratio that equals the float, and one that is no pair of ints with a
+    positive denominator or that fails, leaves the float as the bound
+    (TIME-R20-02).
+    """
+    stop: types.Any = _RatioStop(ratio)
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1, 2]
+
+
+class _EndlessRatio:
+    """An iterator of ones without end, that refuses a fourth item."""
+
+    def __init__(self) -> None:
+        self.read: int = 0
+
+    def __iter__(self) -> '_EndlessRatio':
+        return self
+
+    def __next__(self) -> int:
+        """Give one, and refuse after three."""
+        self.read += 1
+        if self.read > 3:
+            raise RuntimeError('read past the third item')
+        return 1
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_a_ratio_iterator_three_items_deep() -> None:
+    """Read at most three items of a ratio that is no tuple (TIME-R21-04).
+
+    Three items are enough to tell that it is no pair, so the float of the
+    stop is the bound, and an endless ratio is no endless read.
+    """
+    ratio: _EndlessRatio = _EndlessRatio()
+    stop: types.Any = _RatioStop(lambda: ratio)
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1, 2]
+    assert ratio.read == 3
+
+
+class _RationalStop:
+    """A bound just above 1 that gives its ratio as ``numerator``."""
+
+    numerator: int = _ABOVE_ONE.numerator
+    denominator: int = _ABOVE_ONE.denominator
+
+    def __float__(self) -> float:
+        """Give the rounded float."""
+        return 1.0
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_the_ratio_of_numerator_and_denominator() -> None:
+    """Take the exact ratio of ``numerator`` and ``denominator``.
+
+    A rational such as ``gmpy2.mpq`` gives its ratio that way, and a bound
+    just above 1 lets 1 through (TIME-R20-02).
+    """
+    stop: types.Any = _RationalStop()
+
+    values: types.List[int] = [i async for i in aio.acount(1, 1, stop=stop)]
+
+    assert values == [1]
+
+
+class _StepChangingStop:
+    """A stop of 3 whose conversion sets the numerator of a step to -1."""
+
+    def __init__(self, step: fractions.Fraction) -> None:
+        self.step: fractions.Fraction = step
+
+    def __float__(self) -> float:
+        """Change the step, then give 3."""
+        object.__setattr__(self.step, '_numerator', -1)
+        return 3.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start', [0, 0.0], ids=['int', 'float'])
+async def test_acount_counts_in_the_numbers_read_at_entry(
+    start: float,
+) -> None:
+    """Count with the step as it was read, not as it is now (TIME-R21-01).
+
+    The stop is converted after the step was read, and its conversion
+    turns the stored step negative. The checks, the direction and the sums
+    all use the step read at entry, so the count still goes up to 3.
+    """
+    step: fractions.Fraction = fractions.Fraction(1)
+    stop: types.Any = _StepChangingStop(step)
+
+    values: types.List[types.Any] = await _first_values(
+        aio.acount(start, types.cast(types.Any, step), stop=stop), 5
+    )
+
+    assert values == [0, 1, 2]
+
+
+class _RefusingThenNanStop:
+    """A stop that refuses its first conversion and gives nan after it."""
+
+    def __init__(self) -> None:
+        self.conversions: int = 0
+
+    def __float__(self) -> float:
+        """Refuse once, then give nan."""
+        self.conversions += 1
+        if self.conversions == 1:
+            raise TypeError('no float yet')
+        return math.nan
+
+    def __le__(self, other: int) -> bool:
+        """Lie at or below 2."""
+        return other >= 2
+
+    def __ge__(self, other: int) -> bool:
+        """Lie at or above 2."""
+        return other <= 2
+
+
+@pytest.mark.asyncio
+async def test_acount_converts_a_refusing_stop_once() -> None:
+    """Try the conversion of a stop once, also when it fails (TIME-R21-03).
+
+    A stop whose conversion fails keeps its own ordering, and the nan
+    check does not convert it again, which here would give nan.
+    """
+    stop: _RefusingThenNanStop = _RefusingThenNanStop()
+
+    values: types.List[int] = await _first_values(
+        aio.acount(0, 1, stop=types.cast(types.Any, stop)), 5
+    )
+
+    assert values == [0, 1]
+    assert stop.conversions == 1
+
+
+class _IndexStop:
+    """A stop that converts to an int only, as ``numpy.int64`` does."""
+
+    def __index__(self) -> int:
+        """Give a bound past the float precision."""
+        return 2**60 + 3
+
+
+class _UnconvertibleStop:
+    """A stop whose ``__float__`` refuses, ordered by its own methods."""
+
+    def __float__(self) -> float:
+        """Refuse to convert."""
+        raise TypeError('no float')
+
+    def __le__(self, other: int) -> bool:
+        """Lie at or below 2."""
+        return other >= 2
+
+    def __ge__(self, other: int) -> bool:
+        """Lie at or above 2."""
+        return other <= 2
+
+
+@pytest.mark.asyncio
+async def test_acount_reads_an_index_stop_exactly() -> None:
+    """Compare with the exact int that an index-only stop gives.
+
+    The int of its ``__index__`` is the bound, exactly, where its float
+    would round it (TIME-R10-03).
+    """
+    stop: types.Any = _IndexStop()
+    start: int = 2**60
+
+    values: types.List[int] = [
+        i async for i in aio.acount(start, 1, stop=stop)
+    ]
+
+    assert values == [start, start + 1, start + 2]
+
+
+@pytest.mark.asyncio
+async def test_acount_orders_a_stop_that_does_not_convert() -> None:
+    """Keep the ordering of a stop whose conversion fails (TIME-R10-03)."""
+    stop: types.Any = _UnconvertibleStop()
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1]
+
+
+class _HugeRational:
+    """A rational too large for a float, ordered by its own methods."""
+
+    def __float__(self) -> float:
+        """Refuse, as the float of ``10**400`` overflows."""
+        raise OverflowError('too large for a float')
+
+    def __le__(self, other: int) -> bool:
+        """Lie above every int."""
+        return False
+
+    def __ge__(self, other: int) -> bool:
+        """Lie above every int."""
+        return True
+
+
+numbers.Rational.register(_HugeRational)
+
+
+@pytest.mark.asyncio
+async def test_acount_orders_a_stop_too_large_for_a_float() -> None:
+    """Keep the ordering of a stop whose float overflows (TIME-R10-03).
+
+    Such a stop, a registered rational for one, is compared as it is, as
+    in 4.2.2, instead of raising the ``OverflowError`` of its float.
+    """
+    stop: types.Any = _HugeRational()
+    values: types.List[int] = []
+
+    async for i in aio.acount(0, 1, stop=stop):
+        values.append(i)
+        if len(values) == 3:
+            break
+
+    assert values == [0, 1, 2]
+
+
+#: The classes that ``_HashRecordingMeta`` hashed so far.
+_HASHED: types.List[type] = []
+
+
+class _HashRecordingMeta(type):
+    """A metaclass that records every hash of its classes."""
+
+    def __hash__(cls) -> int:
+        """Record the class and hash it as ``type`` does."""
+        _HASHED.append(cls)
+        return type.__hash__(cls)
+
+
+class _ConvertingStop(metaclass=_HashRecordingMeta):
+    """A stop of 3 by its float, ordered by the same number."""
+
+    def __float__(self) -> float:
+        """Give the bound."""
+        return 3.0
+
+    def __le__(self, other: int) -> bool:
+        """Order as 3."""
+        return other >= 3
+
+    def __ge__(self, other: int) -> bool:
+        """Order as 3."""
+        return other <= 3
+
+
+@pytest.mark.asyncio
+async def test_acount_checks_a_stop_without_its_metaclass() -> None:
+    """Check a stop for nan without hashing its class (TIME-R9-7).
+
+    No abstract class is asked whether the stop is a rational: its type
+    is told by the slots and the methods its class defines, so the cache
+    of ``ABCMeta`` never hashes the class of the stop.
+    """
+    stop: types.Any = _ConvertingStop()
+    _HASHED.clear()
+
+    values: types.List[int] = [i async for i in aio.acount(0, 1, stop=stop)]
+
+    assert values == [0, 1, 2]
+    assert _HASHED == []

@@ -3,6 +3,7 @@
 import decimal
 import inspect
 import logging
+import math
 import typing
 from unittest import mock
 
@@ -143,6 +144,31 @@ def test_sample_rejects_rate_of_wrong_type(sample_rate: typing.Any) -> None:
     """Raise at decoration, not on the first call, for a non-number."""
     with pytest.raises(TypeError, match='sample_rate must be a number'):
         decorators.sample(sample_rate)
+
+
+class _FloatingComplex(complex):
+    """A complex number that also converts itself to a float."""
+
+    def __float__(self) -> float:
+        """Give a rate between 0 and 1 that is not the stored value."""
+        return 0.5
+
+
+@pytest.mark.parametrize(
+    'sample_rate',
+    [_FloatingComplex(float('nan'), 0), _FloatingComplex(0.5, 0)],
+    ids=['nan', 'finite'],
+)
+def test_sample_rejects_complex_subclass_with_float(
+    sample_rate: complex,
+) -> None:
+    """Raise ``TypeError`` for a complex subclass with ``__float__``.
+
+    A complex rate is refused by its type, before its nan is looked at
+    and with the name of the parameter (TIME-R10-04).
+    """
+    with pytest.raises(TypeError, match='sample_rate must be a number'):
+        decorators.sample(typing.cast(typing.Any, sample_rate))
 
 
 class _AlwaysInRange:
@@ -471,3 +497,67 @@ def test_sample_compares_classes_by_identity(base: type) -> None:
     rate: typing.Any = pretend.compared(base)(1)
 
     assert decorators.sample(rate)(lambda: 'spam')() == 'spam'
+
+
+def test_sample_reads_a_fraction_rate_once(random: mock.MagicMock) -> None:
+    """Keep the rate of a ``Fraction`` read at decoration (TIME-FINAL-04).
+
+    The ``Fraction`` is read into a copy of its own, so a change of its
+    stored numerator afterwards does not change the rate of the calls. The
+    draw is fixed, and the calls are made before the assertion, so they
+    run with assertions disabled as well (TIME-R20-09).
+    """
+    import fractions
+
+    random.return_value = 0.5
+    rate: fractions.Fraction = fractions.Fraction(3, 4)
+    sampled: typing.Callable[[], typing.Any] = decorators.sample(
+        typing.cast(typing.Any, rate)
+    )(lambda: 1)
+    object.__setattr__(rate, '_numerator', 0)
+
+    results: list[typing.Any] = [sampled() for _ in range(3)]
+
+    assert results == [1, 1, 1]
+    assert random.call_count == 3
+
+
+def test_sample_compares_a_fraction_rate_without_numbers(
+    monkeypatch: pytest.MonkeyPatch, random: mock.MagicMock
+) -> None:
+    """Check and compare a ``Fraction`` rate without ``numbers`` (TIME-R9-7).
+
+    The comparisons of ``fractions.Fraction`` ask ``numbers.Rational``
+    about the other operand, which on a miss of the ``ABCMeta`` cache walks
+    every subclass of it, those of the caller included, as PyPy does. The
+    rate is checked and compared by its numerator and denominator instead,
+    exactly as the ``Fraction`` compared it.
+    """
+    import abc
+    import fractions
+
+    asked: list[type] = []
+    check: typing.Any = abc.ABCMeta.__instancecheck__
+
+    def recording(cls: type, instance: object) -> bool:
+        if cls.__module__ == 'numbers':
+            asked.append(cls)
+        result: bool = check(cls, instance)
+        return result
+
+    monkeypatch.setattr(abc.ABCMeta, '__instancecheck__', recording)
+    rate: typing.Any = fractions.Fraction(1, 3)
+    sampled: typing.Callable[[], typing.Any] = decorators.sample(rate)(
+        lambda: 1
+    )
+    results: list[typing.Any] = []
+    value: object
+    for value in (0.0, 1 / 3, 0.5, 0, float('-inf'), float('inf'), math.nan):
+        random.return_value = value
+        results.append(sampled())
+    random.return_value = 'text'
+
+    with pytest.raises(TypeError):
+        sampled()
+    assert results == [1, 1, None, 1, 1, None, None]
+    assert asked == []
