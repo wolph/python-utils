@@ -69,6 +69,7 @@ import operator
 import sys
 import types
 import typing
+import weakref
 
 if typing.TYPE_CHECKING:
     import _typeshed  # noqa: F401
@@ -212,6 +213,10 @@ _LABEL_PREFIX: slice = slice(0, _LABEL_LENGTH)
 _TYPE_NAME: typing.Any = type.__dict__['__name__']
 _TYPE_QUALNAME: typing.Any = type.__dict__['__qualname__']
 _TYPE_MODULE: typing.Any = type.__dict__['__module__']
+_TYPE_FLAGS: typing.Any = type.__dict__['__flags__']
+#: `Py_TPFLAGS_HEAPTYPE`: a class made at run time, whose `__module__` is an
+#: entry of its namespace. CPython and PyPy set it alike.
+_HEAP_TYPE: int = 1 << 9
 
 
 def _is_subclass(kind: type, base: type | None) -> bool:
@@ -244,22 +249,90 @@ def _loaded_class(module_name: str, class_name: str) -> type | None:
     """
     Returns a class of a standard module that is loaded already, or None.
 
-    No module is imported, which could run an import hook.
+    No module is imported, which could run an import hook. A program can
+    put any object in `sys.modules` and any class in the module, so only an
+    exact module is read, through its namespace, whose keys are compared
+    one by one as exact `str`: `getattr` would run a `__getattribute__` or
+    `__getattr__` of the program, and a lookup the `__eq__` of a key of a
+    `str` subclass. The class is not trusted for what it is called: a
+    label reads its values only through a getter of C or a slot, and calls
+    a method only of the classes of the C modules `_decimal` and
+    `_datetime`, told by identity, see `_field_reader`
+    (CONT-R20-LABEL-CLASS-TRUST). This is the rule of `_messages.py`.
     """
     module: object = sys.modules.get(module_name)
     if type(module) is not types.ModuleType:
         return None
 
-    namespace: dict[str, object] = types.ModuleType.__getattribute__(
+    namespace: dict[object, object] = types.ModuleType.__getattribute__(
         module, '__dict__'
     )
-    found: object = namespace.get(class_name)
-    # By its type, as `isinstance` would read a `__class__` attribute of an
-    # object that a program put in the place of the class.
-    if _is_subclass(type(found), type):
-        return typing.cast(type, found)
+    key: object
+    found: object
+    for key, found in namespace.items():
+        if type(key) is str and str.__eq__(key, class_name):
+            # By its type, as `isinstance` would read a `__class__`
+            # attribute of an object that a program put in the place of
+            # the class.
+            if _is_subclass(type(found), type):
+                return typing.cast(type, found)
+            return None
 
     return None
+
+
+def _class_entry(klass: type, name: str) -> object:
+    """
+    Returns the entry `name` of the namespace of a class, or None.
+
+    The class is one that `_loaded_class` found, which a program can put in
+    the module, so its namespace is asked only when every key is an exact
+    `str`, see `_exact_names`, and None is returned otherwise.
+    """
+    namespace: types.MappingProxyType[str, object] = _class_namespace(klass)
+    if not _exact_names(namespace):
+        return None
+
+    return namespace.get(name)
+
+
+def _reads_stored(entry: object) -> bool:
+    """
+    Tells whether a namespace entry reads a stored field without code.
+
+    A slot reads the object it stores and nothing else. A getter of C runs
+    whatever its type does, as the getter `__isabstractmethod__` of
+    `property` asks the getter function of the value for an attribute
+    (CONT-R21-LABEL-PROVENANCE), so a getter counts only when the class it
+    belongs to is a class of the C module `_datetime`, told by identity.
+    The types are compared by identity, so nothing of the entry is asked
+    but the class of a getter, which its exact type stores.
+    """
+    if type(entry) is types.MemberDescriptorType:
+        return True
+    if type(entry) is not types.GetSetDescriptorType:
+        return False
+
+    owner: object = typing.cast(typing.Any, entry).__objclass__
+    return any(
+        owner is _loaded_class('_datetime', name) for name in _DATETIME_CLASSES
+    )
+
+
+def _field_reader(klass: type, name: str) -> typing.Any:
+    """
+    Returns the descriptor of a class that reads a stored field.
+
+    A property or a method of a class that a program put in the module in
+    place of the class of the standard library would run the code of the
+    program (CONT-R20-LABEL-CLASS-TRUST), so anything but a getter of C or
+    a slot raises `TypeError`, which labels the value by its type.
+    """
+    entry: object = _class_entry(klass, name)
+    if not _reads_stored(entry):
+        raise TypeError(f'no stored field {name}')
+
+    return entry
 
 
 #: Every position of a sequence, see `_plain_text`.
@@ -383,11 +456,31 @@ _SCALARS: tuple[tuple[type, typing.Any], ...] = (
     (bytearray, bytearray.__repr__),
 )
 #: The lists whose write was taken back inside a write of several steps,
-#: by `id`, see `UniqueList._as_one_write`. A context variable, so that
-#: threads and tasks that write at the same time do not share it.
-_UNDONE: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar(
-    'python_utils.containers._UNDONE', default=None
+#: by `id`, with every error that a write raised for it, see
+#: `UniqueList._as_one_write`. A write around it is put back only for one
+#: of those errors, so a failure that a list base caught leaves a later,
+#: other error alone, and a second failure that it caught does not hide
+#: the first one when that is raised after all (CONT-R21-ROLLBACK-OVERWRITE).
+#: A context variable, so that threads and tasks that write at the same
+#: time do not share it.
+_UNDONE: contextvars.ContextVar[dict[int, list[BaseException]] | None] = (
+    contextvars.ContextVar('python_utils.containers._UNDONE', default=None)
 )
+
+
+def _was_undone(
+    undone: dict[int, list[BaseException]], items: object, error: BaseException
+) -> bool:
+    """
+    Tells whether a write of `items` was put back for `error` itself.
+
+    The errors are compared by identity, and they are kept alive in
+    `undone`, so no other error can have the `id` of one of them.
+    """
+    found: list[BaseException] = undone.get(id(items), [])
+    return any(error is taken for taken in found)
+
+
 #: The scalars whose length grows with the value, see `_Labeller.scalar`.
 _SEQUENCE_SCALARS: tuple[type, ...] = (str, bytes, bytearray)
 
@@ -399,11 +492,37 @@ def _class_text(value: type, room: int = _LABEL_LENGTH) -> str:
     No more of either name than `room` characters is copied.
     """
     qualname: str = _type_text(value, _TYPE_QUALNAME, room)
-    module: object = _TYPE_MODULE.__get__(value)
+    module: object = _class_module(value)
     if _is_text(module) and not str.__eq__(module, 'builtins'):
         qualname = f'{_cut_text(module, room)}.{qualname}'
 
     return f"<class '{qualname}'>"
+
+
+def _class_module(value: type) -> object:
+    """
+    Returns the `__module__` of a class without comparing a key of it.
+
+    `type.__module__` looks the name up in the namespace of a class made
+    at run time, which compares it with each stored key of the same hash,
+    and a key of a `str` subclass runs its own `__eq__` there
+    (CONT-R20-CLASS-LABEL-COLLISION). Such a namespace is read by
+    iteration instead, which compares nothing, and only an exact `str`
+    key is compared, with the method of `str`. A class built into the
+    interpreter or an extension takes the name from its C type and looks
+    nothing up. None when the class has no such entry.
+    """
+    if not _TYPE_FLAGS.__get__(value) & _HEAP_TYPE:
+        builtin: object = _TYPE_MODULE.__get__(value)
+        return builtin
+
+    key: object
+    entry: object
+    for key, entry in _class_namespace(value).items():
+        if type(key) is str and str.__eq__(key, '__module__'):
+            return entry
+
+    return None
 
 
 def _least_decimal_digits(value: object, decimal_class: type) -> int:
@@ -413,7 +532,8 @@ def _least_decimal_digits(value: object, decimal_class: type) -> int:
     The C `decimal` allocates its digits in words, exactly once they need
     more than `_DECIMAL_LEAST_WORDS`, so the size of the value counts them.
     """
-    size: int = decimal_class.__dict__['__sizeof__'](value)
+    sizeof: typing.Any = _class_namespace(decimal_class)['__sizeof__']
+    size: int = sizeof(value)
     # `object.__sizeof__` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _DECIMAL_WORD[0]
     if words <= _DECIMAL_LEAST_WORDS:
@@ -436,25 +556,31 @@ def _decimal_digits(
             value cannot be written from its stored fields, see
             `_python_decimal_text`.
     """
-    write: typing.Any = decimal_class.__dict__['__str__']
-    if type(write) is not types.FunctionType:
+    # Only the `Decimal` of the C module `_decimal`, told by identity, is
+    # written by its own methods, which read the stored digits and refuse a
+    # value of another class. The type of a method tells nothing of where
+    # it comes from: a class put in the module can take the slot wrapper
+    # `object.__str__`, which calls the `__repr__` of the value
+    # (CONT-R20-LABEL-CLASS-TRUST).
+    if decimal_class is _loaded_class('_decimal', 'Decimal'):
         if _least_decimal_digits(value, decimal_class) > _NUMBER_DIGITS:
             return None
 
+        write: typing.Any = _class_namespace(decimal_class)['__str__']
         return _plain_text(write(value))
 
-    # The method written in Python is never called: it reads the context,
-    # whose defaults a program can replace, and computes with the stored
-    # fields, which can run code. The text is written from those fields.
+    # Any other `Decimal`, as the one written in Python, is never asked a
+    # method: that `__str__` reads the context, whose defaults a program
+    # can replace, and computes with the stored fields, which can run code.
+    # The text is written from the slots of an exact value.
     if kind is not decimal_class:
         raise TypeError('a Decimal subclass can intercept __str__')
 
-    fields: typing.Any = decimal_class.__dict__
     return _python_decimal_text(
-        fields['_sign'].__get__(value),
-        fields['_int'].__get__(value),
-        fields['_exp'].__get__(value),
-        fields['_is_special'].__get__(value),
+        _field_reader(decimal_class, '_sign').__get__(value),
+        _field_reader(decimal_class, '_int').__get__(value),
+        _field_reader(decimal_class, '_exp').__get__(value),
+        _field_reader(decimal_class, '_is_special').__get__(value),
     )
 
 
@@ -534,6 +660,53 @@ def _python_decimal_text(
 _FRACTION_SLOTS: tuple[str, str] = ('_numerator', '_denominator')
 
 
+#: The classes that `_fraction_class` recognised, by their `id`. Their
+#: namespaces hold only exact `str` keys, which is checked once per class:
+#: `setattr` on a class stores the name as an exact `str`, so only the
+#: namespace that a class was made with can hold another key. The class is
+#: held by a weak reference, compared by identity only: a dict keyed by the
+#: class would hash it through its metaclass, and a strong reference would
+#: keep every class alive, one per load of `fractions` and any class made
+#: with the same name, module and slots (CONT-R20-FRACTION-CACHE). An entry
+#: goes with its class, and the cache is emptied when it holds
+#: `_FRACTION_CLASSES_LIMIT` classes. The rule of `_messages.py`.
+_FRACTION_CLASSES: dict[int, weakref.ref[type]] = {}
+_FRACTION_CLASSES_LIMIT: int = 16
+
+
+def _known_fraction_class(cls: type) -> bool:
+    """Tells whether `_fraction_class` recognised `cls` before."""
+    reference: weakref.ref[type] | None = _FRACTION_CLASSES.get(id(cls))
+    return reference is not None and reference() is cls
+
+
+def _remember_fraction_class(cls: type) -> None:
+    """Keeps a recognised class in `_FRACTION_CLASSES` while it lives."""
+    key: int = id(cls)
+
+    def forget(reference: weakref.ref[type]) -> None:
+        # The class is gone, so no other class has its `id` yet. An entry
+        # dropped from a full cache takes its callback with it.
+        _FRACTION_CLASSES.pop(key, None)
+
+    if len(_FRACTION_CLASSES) >= _FRACTION_CLASSES_LIMIT:
+        _FRACTION_CLASSES.clear()
+    _FRACTION_CLASSES[key] = weakref.ref(cls, forget)
+
+
+def _exact_names(namespace: typing.Any) -> bool:
+    """
+    Tells whether every key of a class namespace is an exact `str`.
+
+    A lookup by name compares the name with each stored key of the same
+    hash, and a key of a `str` subclass runs its own `__eq__` there
+    (CVF-FINAL-01). Only the namespace a class was made with can hold such
+    a key, because `setattr` on a class stores an exact `str`. The keys are
+    read by iteration, which compares nothing.
+    """
+    return all(type(key) is str for key in namespace)
+
+
 def _fraction_class(kind: type) -> type | None:
     """
     Returns the `fractions.Fraction` among the classes of `kind`, or None.
@@ -544,7 +717,11 @@ def _fraction_class(kind: type) -> type | None:
     counts, and so does one while `fractions` is out of `sys.modules`, as
     identity with the class of the loaded module would miss both. The
     classes, their names and their namespaces are read through the
-    descriptors of `type`, never through a metaclass.
+    descriptors of `type`, never through a metaclass. The name is compared
+    first, as text, and only a namespace whose keys are all exact `str` is
+    asked for the slots and the module, so no key of a `str` subclass
+    compares itself with them (CVF-FINAL-01). That check reads every key,
+    so a class that passes is kept in `_FRACTION_CLASSES`.
 
     Args:
         kind (type): The type of the value.
@@ -554,17 +731,27 @@ def _fraction_class(kind: type) -> type | None:
     """
     base: type
     for base in _class_chain(kind):
+        # With the method of `str`, which the `__eq__` of a name of a `str`
+        # subclass cannot replace (CONT-R15-05).
+        if not str.__eq__(_TYPE_NAME.__get__(base), 'Fraction'):
+            continue
+
         namespace: types.MappingProxyType[str, object] = _class_namespace(base)
-        module: object = _TYPE_MODULE.__get__(base)
+        known: bool = _known_fraction_class(base)
+        if not known and not _exact_names(namespace):
+            continue
+
+        module: object = namespace.get('__module__')
         if (
             all(
                 type(namespace.get(name)) is types.MemberDescriptorType
                 for name in _FRACTION_SLOTS
             )
             and type(module) is str
-            and module == 'fractions'
-            and _TYPE_NAME.__get__(base) == 'Fraction'
+            and str.__eq__(module, 'fractions')
         ):
+            if not known:
+                _remember_fraction_class(base)
             return base
 
     return None
@@ -599,18 +786,69 @@ _DATETIME_CLASSES: dict[str, str] = {
 }
 
 
-def _datetime_descriptor(base: type, name: str) -> typing.Any:
-    """Returns the descriptor of a field of a `datetime` class."""
-    return next(
-        owner.__dict__[name]
-        for owner in base.__mro__
-        if name in owner.__dict__
+#: Reads a field of a `datetime` value by its name, see `_datetime_reader`.
+_FieldReader: typing.TypeAlias = collections.abc.Callable[[str], object]
+
+
+def _datetime_namespaces(base: type) -> list[typing.Any]:
+    """
+    Returns the namespaces of a `datetime` class and its bases.
+
+    The class is one that `_loaded_class` found, so the namespaces are
+    asked only when every key is an exact `str`, see `_exact_names`.
+
+    Raises:
+        TypeError: When a namespace holds a key that is no exact `str`.
+    """
+    namespaces: list[typing.Any] = list(
+        map(_class_namespace, _class_chain(base))
     )
+    if not all(map(_exact_names, namespaces)):
+        raise TypeError('a namespace with a key that is no str')
+
+    return namespaces
 
 
-def _datetime_field(base: type, value: object, name: str) -> object:
-    """Reads a field through the descriptor of a `datetime` class."""
-    return _datetime_descriptor(base, name).__get__(value, base)
+def _found(namespaces: list[typing.Any], name: str) -> object:
+    """Returns the first entry `name` of the namespaces, or None."""
+    namespace: typing.Any
+    for namespace in namespaces:
+        if name in namespace:
+            return namespace[name]
+
+    return None
+
+
+def _datetime_reader(
+    base: type, namespaces: list[typing.Any], value: object
+) -> _FieldReader:
+    """
+    Returns what reads the fields of a `datetime` value without its hooks.
+
+    Each field is found in the namespaces of `base`, the class of the
+    module, never of the value, so an override in a subclass plays no
+    part, and is read by a getter of C or a slot. The module written in
+    Python, which PyPy uses, has properties instead, which a subclass can
+    intercept, so there only a value of `base` itself is read, from the
+    slots of the same name with a leading underscore that the properties
+    read. A property or a method of anything else, as of a class that a
+    program put in the module, is never called (CONT-R20-LABEL-CLASS-TRUST)
+    and raises `TypeError`, which labels the value by its type.
+    """
+    exact: bool = type(value) is base
+
+    def read(name: str) -> object:
+        reader: object = _found(namespaces, name)
+        if not _reads_stored(reader):
+            if not exact:
+                raise TypeError('a datetime subclass can intercept its fields')
+            reader = _found(namespaces, f'_{name}')
+            if type(reader) is not types.MemberDescriptorType:
+                raise TypeError(f'no stored field {name}')
+
+        return typing.cast(typing.Any, reader).__get__(value, base)
+
+    return read
 
 
 def _nonzero(value: object) -> bool:
@@ -674,15 +912,12 @@ def _tzinfo_text(tzinfo: object, room: int) -> str:
     copied.
     """
     timezone_class: type | None = _loaded_class('datetime', 'timezone')
-    if type(tzinfo) is not timezone_class:
+    if timezone_class is None or type(tzinfo) is not timezone_class:
         return _type_label(tzinfo, room)
-    exact: type = typing.cast(type, timezone_class)
-    if tzinfo is exact.__dict__['utc']:
+    if tzinfo is _class_entry(timezone_class, 'utc'):
         return 'datetime.timezone.utc'
 
-    # The offset and the name as they were given, of which the name is left
-    # out when there was none. The exact class asks no subclass.
-    stored: tuple[object, ...] = exact.__dict__['__getinitargs__'](tzinfo)
+    stored: tuple[object, ...] = _timezone_arguments(tzinfo, timezone_class)
     offset: object = stored[0]
     texts: list[str] = [_type_label(offset, room)]
     if type(offset) is _loaded_class('datetime', 'timedelta'):
@@ -695,8 +930,40 @@ def _tzinfo_text(tzinfo: object, room: int) -> str:
     return f'datetime.timezone({", ".join(texts)})'
 
 
+def _timezone_arguments(tzinfo: object, zone: type) -> tuple[object, ...]:
+    """
+    Returns the offset of a timezone, and its name if it was given one.
+
+    The `timezone` of the C module `_datetime`, told by identity, tells
+    them with its method `__getinitargs__`, which refuses a value of
+    another class. The one written in Python keeps them in slots, and a
+    name of None means none was given. Anything else, such as a method of
+    a class that a program put in the module, is never called: the type of
+    a method tells nothing of where it comes from, and a method of `object`
+    that a class takes over can call code of the class
+    (CONT-R20-LABEL-CLASS-TRUST).
+
+    Raises:
+        TypeError: When the class keeps no slots to read them from, or the
+            name is not a `str`.
+    """
+    if zone is _loaded_class('_datetime', 'timezone'):
+        made_with: typing.Any = _class_namespace(zone)['__getinitargs__']
+        given: tuple[object, ...] = made_with(tzinfo)
+        return given
+
+    offset: object = _field_reader(zone, '_offset').__get__(tzinfo)
+    name: object = _field_reader(zone, '_name').__get__(tzinfo)
+    if name is None:
+        return (offset,)
+    if not _is_text(name):
+        raise TypeError('a timezone name that is no str')
+
+    return offset, name
+
+
 def _time_fields(
-    base: type, value: object, fold_first: bool, room: int
+    read: _FieldReader, fold_first: bool, room: int
 ) -> tuple[list[object], str]:
     """
     Returns the shown time fields and the keywords of a time or datetime.
@@ -706,32 +973,29 @@ def _time_fields(
     keywords where they apply. `fold` comes first in the `repr` of a
     `datetime` written in C.
     """
-    second: object = _datetime_field(base, value, 'second')
-    microsecond: object = _datetime_field(base, value, 'microsecond')
-    fields: list[object] = [
-        _datetime_field(base, value, 'hour'),
-        _datetime_field(base, value, 'minute'),
-    ]
+    second: object = read('second')
+    microsecond: object = read('microsecond')
+    fields: list[object] = [read('hour'), read('minute')]
     if _nonzero(microsecond):
         fields += [second, microsecond]
     elif _nonzero(second):
         fields.append(second)
 
     keywords: list[str] = []
-    tzinfo: object = _datetime_field(base, value, 'tzinfo')
+    tzinfo: object = read('tzinfo')
     if tzinfo is not None:
         keywords.append(f', tzinfo={_tzinfo_text(tzinfo, room)}')
-    if _nonzero(_datetime_field(base, value, 'fold')):
+    if _nonzero(read('fold')):
         keywords.insert(0 if fold_first else len(keywords), ', fold=1')
 
     return fields, ''.join(keywords)
 
 
-def _timedelta_arguments(base: type, value: object) -> str:
+def _timedelta_arguments(read: _FieldReader) -> str:
     """Returns `days=`, `seconds=` and `microseconds=` that are not 0."""
     arguments: list[str] = []
     for name in ('days', 'seconds', 'microseconds'):
-        amount: object = _datetime_field(base, value, name)
+        amount: object = read(name)
         if _nonzero(amount):
             arguments.append(f'{name}={_numbers([amount])}')
 
@@ -759,33 +1023,27 @@ def _datetime_text(value: object, kind: type, room: int) -> str | None:
         return None
 
     base = typing.cast(type, base)
-    # Native descriptors read the stored field. A property written in
-    # Python reads it through the instance, which a subclass can intercept.
-    native: bool = type(
-        _datetime_descriptor(base, _DATETIME_CLASSES[name])
-    ) in (types.GetSetDescriptorType, types.MemberDescriptorType)
-    if not native and kind is not base:
-        raise TypeError('a datetime subclass can intercept its fields')
-
+    namespaces: list[typing.Any] = _datetime_namespaces(base)
+    # Native descriptors read the stored field, and a property written in
+    # Python is not read, see `_datetime_reader`.
+    native: bool = _reads_stored(_found(namespaces, _DATETIME_CLASSES[name]))
+    read: _FieldReader = _datetime_reader(base, namespaces, value)
     prefix: str = (
         f'datetime.{name}'
         if kind is base
         else _type_text(kind, _TYPE_NAME, room)
     )
     if name == 'timedelta':
-        return f'{prefix}({_timedelta_arguments(base, value)})'
+        return f'{prefix}({_timedelta_arguments(read)})'
 
     fields: list[object] = []
     keywords: str = ''
     if name != 'time':
-        fields = [
-            _datetime_field(base, value, field)
-            for field in ('year', 'month', 'day')
-        ]
+        fields = [read(field) for field in ('year', 'month', 'day')]
     if name != 'date':
         time_fields: list[object]
         time_fields, keywords = _time_fields(
-            base, value, native and name == 'datetime', room
+            read, native and name == 'datetime', room
         )
         fields += time_fields
 
@@ -1631,6 +1889,123 @@ _DEQUE_INSERT: typing.Any = vars(collections.deque)['insert']
 _DEQUE_MAXLEN: typing.Any = vars(collections.deque)['maxlen']
 
 
+def _sorts_by_position() -> bool:
+    """
+    Tells whether `list.sort` takes `key` and `reverse` by position.
+
+    CPython refuses a positional argument before it reads one, and PyPy
+    takes `key` and `reverse` by position as well.
+
+    Returns:
+        bool: True when `list.sort` accepts a positional `key`.
+    """
+    try:
+        _LIST_SORT([], None)
+    except TypeError:
+        return False
+
+    return True
+
+
+#: Whether `list.sort` takes `key` and `reverse` by position, as on PyPy.
+_SORT_BY_POSITION: bool = _sorts_by_position()
+
+
+def _descending(reverse: object) -> bool:
+    """
+    Reads a `reverse` argument of `list.sort` as the interpreter reads it.
+
+    `True` and `False` are read without a call. Any other object is read
+    by a list of two numbers, so its `__bool__` or `__index__` method runs
+    once and the objects that `list.sort` refuses are refused.
+
+    Args:
+        reverse (object): The argument as the caller passed it.
+
+    Returns:
+        bool: True for a descending sort.
+    """
+    if reverse is False:
+        return False
+    elif reverse is True:
+        return True
+
+    probe: list[int] = [0, 1]
+    probe.sort(reverse=typing.cast(bool, reverse))
+    return probe[0] == 1
+
+
+def _read_sort_reverse(
+    args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]
+) -> tuple[tuple[typing.Any, ...], dict[str, typing.Any]]:
+    """
+    Reads the `reverse` of a sort with positional arguments, as on PyPy.
+
+    A form that `list.sort` takes there, `key` and `reverse` by position
+    or `key` by position and `reverse` by keyword, gets `reverse` read
+    here, so that its `__bool__` or `__index__` method runs before the
+    membership stands aside, and the result in its place. Any other form
+    is returned as it is, for `list.sort` to refuse.
+
+    Args:
+        args (tuple[typing.Any, ...]): The positional arguments.
+        kwargs (dict[str, typing.Any]): The keyword arguments.
+
+    Returns:
+        tuple[tuple[typing.Any, ...], dict[str, typing.Any]]: The
+            arguments, with `reverse` read when the form names it once.
+    """
+    if len(args) > 2 or not _SORT_KEYWORDS.issuperset(kwargs):
+        return args, kwargs
+
+    named: tuple[str, ...] = ('key', 'reverse')[: len(args)]
+    if any(name in kwargs for name in named):
+        return args, kwargs
+
+    if len(args) == 2:
+        return (args[0], _descending(args[1])), kwargs
+
+    if 'reverse' in kwargs:
+        return args, {**kwargs, 'reverse': _descending(kwargs['reverse'])}
+
+    return args, kwargs
+
+
+#: Searches an iterator in order as `list.remove` does, see
+#: `UniqueList.remove`.
+_INDEX_OF: typing.Any = operator.indexOf
+
+
+#: Describes a list iterator, see `_searched_to_the_end`.
+_LIST_ITERATOR_REDUCE: typing.Any = vars(type(iter([])))['__reduce__']
+#: The message of the error that `list.remove` of CPython gives a miss. It
+#: names no value, so no `__repr__` of the value runs for it.
+_REMOVE_MISS: str = 'list.remove(x): x not in list'
+
+
+def _searched_to_the_end(iterator: object, items: list[typing.Any]) -> bool:
+    """
+    Tells whether a search ran out of items, by the state of its iterator.
+
+    `operator.indexOf` raises the same `ValueError` for a miss as a
+    comparison can (CONT-R20-REMOVE-MISS). A miss asks the list iterator
+    for the item after the last one, which lets go of the list, and the
+    description of the iterator then holds an empty sequence. A comparison
+    that raises leaves the iterator on its item, still holding `items`.
+    The description is read with the method of the list iterator itself,
+    which runs no code of an item.
+
+    Args:
+        iterator (object): The list iterator that the search used.
+        items (list[typing.Any]): The list it iterates.
+
+    Returns:
+        bool: True when the search met every item and found none.
+    """
+    described: tuple[typing.Any, ...] = _LIST_ITERATOR_REDUCE(iterator)
+    return described[1][0] is not items
+
+
 def _class_chain(klass: type) -> tuple[type, ...]:
     """
     Returns the method resolution order of a class as `type` stores it.
@@ -1695,6 +2070,34 @@ def _defining_class(klass: type, name: str, after: type | None = None) -> type:
         base for base in chain[start:] if name in namespace(base, type)
     )
     return owner
+
+
+def _provided_after(klass: type, name: str, after: type) -> bool:
+    """
+    Tells whether a class after another one in the MRO defines a name.
+
+    For a name that neither the builtin nor `object` has to define, such
+    as `__setstate__`, which `_defining_class` cannot look up. The order
+    and the namespaces are read as there, through the descriptors of
+    `type`, and the classes are compared by identity.
+
+    Args:
+        klass (type): The class to look the name up on.
+        name (str): The name of the attribute.
+        after (type): The class in the method resolution order of `klass`
+            after which to look, as `super()` in a method of it does.
+
+    Returns:
+        bool: True when a class after `after` holds `name` in its own
+            namespace.
+    """
+    chain: tuple[type, ...] = _CLASS_MRO.__get__(klass, type)
+    start: int = 0
+    while chain[start] is not after:
+        start += 1
+
+    namespace: typing.Any = _CLASS_NAMESPACE.__get__
+    return any(name in namespace(base, type) for base in chain[start + 1 :])
 
 
 def _base_methods(
@@ -2737,24 +3140,32 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         Returns:
             VT: The value from the dictionary.
         """
-        if self._key_cast is not None:
-            key = self._key_cast(key)
-
-        # The key cast can change the class of the dictionary, so the class
-        # is checked where the general path binds `_cast_read_value` and
-        # resolves `super()`: after the key cast and before the lookup.
         if type(self) is LazyCastedDict:
-            # `super()` would reach the method of `dict` itself, so the item
-            # is read there directly and cast as `_cast_read_value` does.
-            # The casts are read from the attributes for each call and never
-            # kept in a local, so a cast is released when its call returns,
-            # as on the general path.
-            stored: typing.Any = _DICT_GETITEM(self, key)
-            read: VT = stored
-            if stored is not None and self._value_cast is not None:
-                read = self._value_cast(stored)
+            if self._key_cast is not None:
+                key = self._key_cast(key)
 
-            return read
+            # The key cast can change the class of the dictionary, so the
+            # class is checked again where the general path binds
+            # `_cast_read_value` and resolves `super()`: after the key cast
+            # and before the lookup.
+            if type(self) is LazyCastedDict:
+                # `super()` would reach the method of `dict` itself, so the
+                # item is read there directly and cast as `_cast_read_value`
+                # does. The casts are read from the attributes for each call
+                # and never kept in a local, so a cast is released when its
+                # call returns, as on the general path.
+                stored: typing.Any = _DICT_GETITEM(self, key)
+                read: VT = stored
+                if stored is not None and self._value_cast is not None:
+                    read = self._value_cast(stored)
+
+                return read
+        elif self._key_cast is not None:
+            # A read that started on a subclass stays on the general path,
+            # also when the key cast makes the dictionary a
+            # `LazyCastedDict`, as its instance can carry a
+            # `_cast_read_value` of its own.
+            key = self._key_cast(key)
 
         value: VT = self._cast_read_value(super().__getitem__(key))
         return value
@@ -3171,13 +3582,15 @@ class UniqueList(list[HT]):
     unchanged. A write by index or slice and `pop` hand it the index or
     the slice as the caller gave it, and `remove` the value, as in 4.2.2.
 
-    Putting back the list and the membership of before the write covers a
-    write of such a base that does not run another compound write,
-    `__setstate__` or `__init__` of the same list from inside it. A write
-    that does, such as an `append` of the base that calls `__setstate__`
-    during an `extend`, keeps the check for duplicates, so the list and
-    its membership agree and hold no duplicate, but what it wrote before
-    the error can stay.
+    This covers a write of such a base that runs another compound write,
+    `__setstate__` or `__init__` of the same list from inside it as well:
+    when the membership cannot follow that nested write, it is put back,
+    and so is the write around it, whole, see `_put_back`. A
+    `__setstate__` of such a base is a write of its own: when a write
+    that it runs is put back, so is the whole restore. A base that
+    catches the error of the nested write keeps what it wrote, as any
+    write does whose membership follows the list, also when it raises
+    another error after that.
 
     A `__hash__` or `__eq__` method of an item that
     changes the list while one of them writes it, or that answers
@@ -3375,23 +3788,57 @@ class UniqueList(list[HT]):
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
-        undone: set[int] = set()
-        outer: set[int] | None = _UNDONE.get()
-        token: contextvars.Token[set[int] | None] = _UNDONE.set(undone)
+        undone: dict[int, list[BaseException]] = {}
+        token: contextvars.Token[dict[int, list[BaseException]] | None] = (
+            _UNDONE.set(undone)
+        )
         try:
             write(values)
-        except BaseException:
-            if id(self) in undone:
-                _LIST_SETITEM(self, slice(None), before)
-                self._reinstate(members, saved)
-                if outer is not None:
-                    # A write of several steps around this one, reached
-                    # through a list base, takes its own write back too.
-                    outer.add(id(self))
+        except BaseException as error:
+            _UNDONE.reset(token)
+            if _was_undone(undone, self, error):
+                self._put_back(before, members, saved, error)
 
             raise
         finally:
-            _UNDONE.reset(token)
+            # A traceback that a program keeps holds this frame, so the
+            # errors of the writes that were put back are let go here
+            # (CONT-R22-ROLLBACK-RETENTION).
+            undone.clear()
+
+        _UNDONE.reset(token)
+
+    def _put_back(
+        self,
+        before: list[HT],
+        members: set[HT],
+        saved: set[HT],
+        error: BaseException,
+    ) -> None:
+        """
+        Puts the list and the membership of before a write back.
+
+        The list is written by position with the methods of `list`, and
+        the membership set of before is reinstated, see `_reinstate`. A
+        write around this one, a write of several steps or a write of a
+        list base that ran this one from inside it, is told, so that it
+        puts its own write back as well, see `_as_one_write` and
+        `_through_base`.
+
+        Args:
+            before (list[HT]): The stored items before the write.
+            members (set[HT]): The membership set before the write.
+            saved (set[HT]): A copy of its members before the write.
+            error (BaseException): The error that the write raises. The
+                write around it is put back only when this error, or one
+                of an earlier write that was put back, reaches it, not for
+                another one after the base caught them.
+        """
+        _LIST_SETITEM(self, slice(None), before)
+        self._reinstate(members, saved)
+        undone: dict[int, list[BaseException]] | None = _UNDONE.get()
+        if undone is not None:
+            undone.setdefault(id(self), []).append(error)
 
     def __reduce_ex__(self, protocol: typing.SupportsIndex) -> typing.Any:
         """
@@ -3409,6 +3856,7 @@ class UniqueList(list[HT]):
         The default description is returned unchanged everywhere else, so
         `UniqueList` and its ordinary subclasses pickle as in 4.2.2. That
         includes a class that replaces `__reduce__`, `__reduce_ex__` or
+        `__setstate__`, or has a list base after this class with a
         `__setstate__`, which expects that description: its copy starts
         with what its `__new__` stores and the items of the original follow
         it, in the order of 4.2.2. A list base after this class with a
@@ -3443,11 +3891,14 @@ class UniqueList(list[HT]):
             or klass.__reduce__ is not object.__reduce__
             or klass.__reduce_ex__ is not _LIST_REDUCE_EX
             or klass.__setstate__ is not _LIST_SETSTATE
+            or _provided_after(klass, '__setstate__', UniqueList)
         ):
             # Protocol 0 and 1 allocate through `list.__new__`, which stores
             # nothing. A subclass with its own `__reduce__` describes itself.
             # One with its own `__reduce_ex__` or `__setstate__` expects the
-            # default state and items.
+            # default state and items, and so does a list base after this
+            # class with a `__setstate__`, which `pickle` calls after the
+            # items and which can write the list.
             return reduced
 
         state: tuple[str, typing.Any, list[HT]] = (
@@ -3502,6 +3953,13 @@ class UniqueList(list[HT]):
             members = set()
 
         saved: set[HT] = members.copy()
+        # A write of this list that a `__setstate__` of a list base runs,
+        # and that is put back, puts the whole restore back when its error
+        # reaches this one, as for `_as_one_write`.
+        undone: dict[int, list[BaseException]] = {}
+        token: contextvars.Token[dict[int, list[BaseException]] | None] = (
+            _UNDONE.set(undone)
+        )
         try:
             # A mixin after this class can have a `__setstate__` of its own,
             # and looking it up runs its code, as calling it does.
@@ -3510,9 +3968,20 @@ class UniqueList(list[HT]):
             if items is not None:
                 _LIST_SETITEM(self, slice(None), items)
         except BaseException as error:
+            _UNDONE.reset(token)
+            if _was_undone(undone, self, error):
+                self._put_back(before, members, saved, error)
+                raise
+
             self._restored(before, members, saved, error)
             raise
+        finally:
+            # A traceback that a program keeps holds this frame, so the
+            # errors of the writes that were put back are let go here
+            # (CONT-R22-ROLLBACK-RETENTION).
+            undone.clear()
 
+        _UNDONE.reset(token)
         self._restored(before, members, saved, None)
 
     def _restored(
@@ -3541,8 +4010,9 @@ class UniqueList(list[HT]):
         try:
             self._set = _strict_members(_LIST_COPY(self))
         except BaseException as failure:
-            _LIST_SETITEM(self, slice(None), before)
-            self._reinstate(members, saved)
+            self._put_back(
+                before, members, saved, failure if error is None else error
+            )
             if error is None:
                 raise
 
@@ -3732,12 +4202,30 @@ class UniqueList(list[HT]):
         before: list[HT] = _LIST_COPY(self)
         members: set[HT] = self._set
         saved: set[HT] = members.copy()
+        undone: dict[int, list[BaseException]] = {}
+        token: contextvars.Token[dict[int, list[BaseException]] | None] = (
+            _UNDONE.set(undone)
+        )
         try:
             result: _T1 = call()
         except BaseException as error:
+            _UNDONE.reset(token)
+            if not removal and _was_undone(undone, self, error):
+                # A write of this list that the base ran from inside this
+                # one was put back for this error, so this one is put back
+                # whole as well.
+                self._put_back(before, members, saved, error)
+                raise
+
             self._settle_base(before, members, saved, removal, error)
             raise
+        finally:
+            # A traceback that a program keeps holds this frame, so the
+            # errors of the writes that were put back are let go here
+            # (CONT-R22-ROLLBACK-RETENTION).
+            undone.clear()
 
+        _UNDONE.reset(token)
         self._settle_base(before, members, saved, removal, None)
         return result
 
@@ -3789,14 +4277,11 @@ class UniqueList(list[HT]):
                 saved, left, entered, after, removal
             )
         except BaseException as failure:
-            _LIST_SETITEM(self, slice(None), before)
-            self._reinstate(members, saved)
-            undone: set[int] | None = _UNDONE.get()
-            if undone is not None:
-                # The write was taken back, and so is the rest of a write
-                # of several steps around it, see `_as_one_write`.
-                undone.add(id(self))
-
+            # The rest of a write around this one is taken back as well,
+            # see `_put_back`.
+            self._put_back(
+                before, members, saved, failure if error is None else error
+            )
             if error is None:
                 raise
 
@@ -4060,19 +4545,17 @@ class UniqueList(list[HT]):
         Removes a value from the list.
 
         The stored items are searched once, in order, as `list.remove`
-        does: an item that is the value itself matches without a
-        comparison, and otherwise `item == value` decides, with the item on
-        the left. When the membership holds the value, `list.index` does
-        the search, and otherwise `_position_of`. The membership is asked
-        first, which hashes the value and compares it with a stored item
-        of the same hash. When that raises, `_position_of` searches in
-        list order, and the error of a comparison there is passed on as it
-        is, with the list untouched. A comparison can then run twice for the
-        same pair, so an `__eq__` that answers otherwise the second time is
-        not supported, as for the writes. The item
-        that matches leaves the list first and the membership after that,
-        see `_released`. A value that is not in the list raises the error
-        of `list.remove`, without another comparison.
+        does, by `operator.indexOf` over the iterator of `list` itself: an
+        item that is the value itself matches without a comparison, and
+        otherwise `item == value` decides, with the item on the left. The
+        membership is not asked, so every comparison runs once, in the
+        order of 4.2.2, and the error of one is passed on as it is, with
+        the list untouched, also a `ValueError` like the one of a miss: a
+        miss is told by the iterator, which ran out of items, see
+        `_searched_to_the_end`. The item that matches leaves the list first
+        and the membership after that, see `_released`. A value that is
+        not in the list raises the `ValueError` of `list.remove` of
+        CPython, without another comparison and without its `__repr__`.
 
         A list base after this class with a `remove` of its own gets the
         value, as in 4.2.2, and searches for it and removes it itself, see
@@ -4096,66 +4579,35 @@ class UniqueList(list[HT]):
             return
 
         position: int
-        item: HT
-        known: bool
+        iterator: collections.abc.Iterator[HT] = _LIST_ITER(self)
         try:
-            known = value in self._set
-        except Exception:
-            # A value that cannot be hashed, or a comparison of the
-            # membership that raises, is searched item by item, as
-            # `list.remove` does: in list order, so that the error of a
-            # comparison is raised only when that search meets it, with
-            # the list untouched.
-            known = False
+            position = _INDEX_OF(iterator, value)
+        except ValueError:
+            if not _searched_to_the_end(iterator, self):
+                raise
 
-        if known:
-            # `list.index` compares as the loop below does, item on the
-            # left and the identity first, in C. The membership holds an
-            # equal item, so it finds one and raises only the error of a
-            # comparison.
-            position = _LIST_INDEX(self, value)
-            item = _LIST_GETITEM(self, position)
-        else:
-            position, item = self._position_of(value)
+            position = -1
 
+        if position < 0:
+            # Outside the handler, so that the error has no context. The
+            # message names no value, so no `__repr__` of it runs, also on
+            # PyPy, whose `list.remove` writes the value.
+            raise ValueError(_REMOVE_MISS)
+
+        # As `pop`: one write of the list and one `discard`, see
+        # `_released`. The item is still a member whenever that fails.
+        item: HT = _LIST_GETITEM(self, position)
         _LIST_DELITEM(self, position)
-        self._released([item])
+        members: set[HT] = self._set
+        remaining: int = len(members) - 1
+        try:
+            members.discard(item)
+        except BaseException as error:
+            self._release_failed(error, ())
+            return
 
-    def _position_of(self, value: HT) -> tuple[int, HT]:
-        """
-        Finds a value that the membership does not hold, as `list.remove`.
-
-        An item whose hash differs from that of the value can still equal
-        it, so the stored items are searched in order: an item that is the
-        value itself matches without a comparison, and otherwise
-        `item == value` decides, with the item on the left.
-
-        Args:
-            value (HT): The value to find.
-
-        Returns:
-            tuple[int, HT]: The position of the first item that matches,
-                and that item.
-
-        Raises:
-            ValueError: The error of `list.remove`, if no item matches.
-        """
-        # An ordinary loop and no generator, which would turn a
-        # `StopIteration` of a comparison into a `RuntimeError`.
-        index: int
-        item: HT
-        for index, item in enumerate(_LIST_ITER(self)):
-            if item is value or item == value:
-                return index, item
-
-        # An empty list raises the error of a miss and compares nothing.
-        # Its `remove` always raises here, which the type says.
-        empty: list[HT] = []
-        missing: collections.abc.Callable[[HT], typing.NoReturn] = typing.cast(
-            'collections.abc.Callable[[HT], typing.NoReturn]',
-            empty.remove,
-        )
-        return missing(value)
+        if len(members) != remaining:
+            self._release_failed(None, ())
 
     def clear(self) -> None:
         """
@@ -4234,13 +4686,14 @@ class UniqueList(list[HT]):
 
         Without such a base, a positional argument or another keyword goes
         to `list.sort` as it is, which refuses it with its own `TypeError`
-        on CPython and takes `key` and `reverse` by position on PyPy.
-        Otherwise `reverse` is read before the sort, because reading it can
-        run code as well: the `__bool__` or `__index__` method of the
-        object that was passed. What that method does to the list happens
-        before the sort and stays. The interpreter reads it, on a list of
-        two numbers, so it accepts and refuses the same objects as the
-        `sort` of a list.
+        on CPython and takes `key` and `reverse` by position on PyPy, where
+        a `reverse` that the call names once is read first, see
+        `_read_sort_reverse`. Otherwise `reverse` is read before the sort,
+        because reading it can run code as well: the `__bool__` or
+        `__index__` method of the object that was passed. What that method
+        does to the list happens before the sort and stays. The interpreter
+        reads it, on a list of two numbers, so it accepts and refuses the
+        same objects as the `sort` of a list.
 
         Args:
             *args (typing.Any): Passed on as they are, see above.
@@ -4264,9 +4717,7 @@ class UniqueList(list[HT]):
         elif reverse is True:
             descending = True
         else:
-            probe: list[int] = [0, 1]
-            probe.sort(reverse=typing.cast(bool, reverse))
-            descending = probe[0] == 1
+            descending = _descending(reverse)
 
         key: collections.abc.Callable[[HT], typing.Any] | None = kwargs.get(
             'key'
@@ -4322,6 +4773,11 @@ class UniqueList(list[HT]):
             args (tuple[typing.Any, ...]): The positional arguments.
             kwargs (dict[str, typing.Any]): The keyword arguments.
         """
+        if _SORT_BY_POSITION:
+            # As in `sort`, `reverse` is read before the membership stands
+            # aside, so what reading it adds to the list stays a member.
+            args, kwargs = _read_sort_reverse(args, kwargs)
+
         members: set[HT] = self._set
         self._set = set()
         try:
@@ -4420,6 +4876,16 @@ class UniqueList(list[HT]):
         The new values can reuse the items they replace. They cannot repeat
         each other or an item that stays in the list.
 
+        The membership after the assignment is built before the list is
+        written. The replaced items leave it by their hash. When one of them
+        is not found that way, because its hash changed after it was added,
+        the membership is built from the items the list will store instead,
+        and when that raises, as for a duplicate, nothing is written and the
+        error is raised. A stored item whose hash changed is found by its
+        old hash only, so one that stays in the list is not found by the
+        check for duplicates, and assigning it to another position stores
+        it twice, as in 4.2.2.
+
         Args:
             indices (slice): The slice to replace.
             values (Iterable[HT]): The values to store.
@@ -4471,8 +4937,20 @@ class UniqueList(list[HT]):
         # The replaced items leave first, so that a new value equal to one
         # of them becomes the member that stands for it: the list stores
         # the new value, and the old one can change once it has left.
-        members: set[HT] = self._set.difference(replaced)
-        members.update(new_values)
+        live: set[HT] = self._set
+        members: set[HT] = live.difference(replaced)
+        if len(members) == len(live) - len(replaced):
+            members.update(new_values)
+        else:
+            # A replaced item is not found by the hash it has now, because
+            # its hash changed after it was added, and would stay a member.
+            # The membership is built from the items the list will store
+            # instead, which refuses what cannot be a member before the
+            # list changes.
+            stored: list[HT] = _LIST_COPY(self)
+            _LIST_SETITEM(stored, indices, new_values)
+            members = _strict_members(stored)
+
         # The new set is installed once the list holds the values, as for a
         # write of a single item.
         _LIST_SETITEM(self, indices, new_values)
@@ -5188,7 +5666,7 @@ def _needs_guarded_writes(klass: type) -> bool:
             `SliceableDeque` and `collections.deque` defines a write by
             position.
     """
-    if _CLASS_ATTRIBUTE(klass, '__len__') is not _DEQUE_LEN:
+    if not _takes_stored_length(klass):
         return True
 
     return any(
@@ -5226,10 +5704,10 @@ def _writes_by_position(deque: 'SliceableDeque[typing.Any]') -> bool:
     They count a negative index from the length the class reports, and
     PyPy checks every position against it. That is the length the deque
     stores as long as the class takes `__len__` from `collections.deque`,
-    which the lookup of `type` tells in one step, whatever a metaclass
-    reports. A class with a `__len__` of its own writes by rotating the
-    stored items instead, with methods of `collections.deque` that read no
-    length.
+    which the namespaces of its method resolution order tell, whatever a
+    metaclass reports, see `_takes_stored_length`. A class with a
+    `__len__` of its own writes by rotating the stored items instead, with
+    methods of `collections.deque` that read no length.
 
     Args:
         deque (SliceableDeque[typing.Any]): The deque.
@@ -5237,7 +5715,27 @@ def _writes_by_position(deque: 'SliceableDeque[typing.Any]') -> bool:
     Returns:
         bool: True when the class reports the length it stores.
     """
-    return _CLASS_ATTRIBUTE(type(deque), '__len__') is _DEQUE_LEN
+    return _takes_stored_length(type(deque))
+
+
+def _takes_stored_length(klass: type) -> bool:
+    """
+    Tells whether a deque class takes `__len__` from `collections.deque`.
+
+    The method is found in the namespaces of the method resolution order,
+    as the interpreter finds it for `len` of an instance, so a `__len__`
+    that a metaclass provides, a data descriptor included, does not
+    change the answer, see `_defining_class`.
+
+    Args:
+        klass (type): A subclass of `SliceableDeque`.
+
+    Returns:
+        bool: True when the `__len__` of the class is the one of
+            `collections.deque`.
+    """
+    owner: type = _defining_class(klass, '__len__')
+    return _class_namespace(owner)['__len__'] is _DEQUE_LEN
 
 
 def _guarded_setitem(

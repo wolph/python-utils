@@ -507,7 +507,11 @@
   writes as methods: `SliceableDeque` itself, and a subclass without such a
   base or `__len__`, keeps the slots of `collections.deque`, as in 4.2.2, so
   its writes cost what they cost there. This is decided when the class is
-  created, so a `__len__` or a write given to a class later is not seen.
+  created, so a `__len__` or a write given to a class later is not seen. The
+  `__len__` is found in the namespaces of the classes, as `len` finds it, so a
+  metaclass that reports the `__len__` of a deque for the class, as a property,
+  does not hide one of a subclass: `d[-1] = 99` wrote the second item for it in
+  4.2.2 as well, and now writes the fourth.
 - Raise `IndexError` for an index beyond the index size in a
   `SliceableDeque`. `SliceableDeque([1])[2**70]` raised `OverflowError` in
   4.2.2, where `collections.deque([1])[2**70]` raises `IndexError` with the
@@ -562,13 +566,21 @@
   when `l.sort()` leaves them out, and one with a parameter of its own gets
   `l.sort(True)` or `l.sort(descending=True)`. Without such a base, `sort` hands
   those to `list.sort` as they are, which refuses them on CPython and takes
-  `key` and `reverse` by position on PyPy.
+  `key` and `reverse` by position on PyPy. There a `reverse` by position is
+  read before the sort, as one by keyword, so what its `__bool__` appends to
+  the list stays a member: `l.sort(None, flag)` with a flag that appends 99
+  left 99 stored but no member, and `l.append(99)` then stored it twice.
 - Rebuild the membership of a `UniqueList` from the items it stores. When
   an item whose hash changed leaves the list, through `pop`, `remove`,
   `del` or an assignment, the membership is built again from the items
   that the list keeps, after the list is written, as in 4.2.2. A removal
   succeeds whether that build works or not, as in 4.2.2, and an assignment
-  whose build fails puts the old item back and raises. A list that
+  whose build fails puts the old item back and raises. A slice assignment
+  builds that membership from the items the list will store, before the list
+  is written, and raises without writing when it fails: `l[:] = [item]` on
+  `UniqueList(item, on_duplicate='raise')`, after the hash of `item` changed,
+  left two members for
+  the one stored item in 4.2.2 and now leaves one. A list that
   `pickle` restores, or that `__setstate__` restores in any other way,
   builds its membership from the items it stores as well. 4.2.2 read the
   list through `__iter__` for both, so in a subclass whose `__iter__` skips
@@ -670,21 +682,23 @@
   after `UniqueList` with a `remove` of its own gets the value instead, as in
   4.2.2, and one with only a `__delitem__` of its own is not called by `remove`,
   as in 4.2.2. The error of a comparison is raised as it is, a `StopIteration`
-  included, and a value that is not in the list raises the error of
-  `list.remove`, as in 4.2.2. `remove` asks the membership first, which hashes
-  the value, and a value it holds is searched by `list.index` in C, without a
-  loop in Python. When that check raises, the value is searched item by item, in
-  list order, and the error of a comparison is raised only when that search
-  meets it, as `list.remove` raises it, with the list untouched: when the value
-  itself is stored before the item whose comparison raises, it is found by
-  identity and removed, as in 4.2.2. A comparison may run in both searches, so
-  an `__eq__` that answers otherwise for the same pair the second time is not
-  supported, as for writes. A value the membership does not hold, one that
-  cannot be hashed or equals an item of another hash, is searched item by item
-  as well. A list base after `UniqueList` with a `pop` of its own decides which
-  item `pop` removes: it gets the index object as it was given and the item it
-  returns leaves the membership, as in 4.2.2. That item is hashed after the
-  write, because it is not known before.
+  or a `ValueError` like the one of a miss included, and a value that is not in
+  the list raises the `ValueError` of `list.remove` of CPython,
+  `list.remove(x): x not in list`, as in 4.2.2. On PyPy, whose `list.remove`
+  writes the value with its `repr` in that message, the message is the same as
+  on CPython, so no `__repr__` of the value runs. `remove` searches the stored
+  items once, in list order, with `operator.indexOf` over the iterator of `list`
+  in C, and does not ask the membership, so it runs the comparisons of
+  `list.remove` of 4.2.2, each once, and the error of a comparison is raised as
+  `list.remove` raises it, with the list untouched: when the value itself is
+  stored before the item whose comparison raises, it is found by identity and
+  removed, as in 4.2.2, and a comparison that raises only the first time it runs
+  is raised, where asking the membership first and searching after it ran it
+  twice and removed the value. A value that cannot be hashed, or equals an item
+  of another hash, is found the same way. A list base after `UniqueList` with a
+  `pop` of its own decides which item `pop` removes: it gets the index object as
+  it was given and the item it returns leaves the membership, as in 4.2.2. That
+  item is hashed after the write, because it is not known before.
 - Read the index of an item assignment, a deletion and an `insert` on a
   `UniqueList` once. With `l = UniqueList(1, 2, 3)` and an index whose
   `__index__` method returns 0 the first time and 1 after that, `l[index] = 9`
@@ -749,7 +763,10 @@
   `UniqueList`: one that replaces any of them gets the description of 4.2.2 and
   the order of 4.2.2, and so does a class with a list base after `UniqueList`
   that defines `__reduce__` or `__reduce_ex__`, whose description is returned
-  as it is. The same holds for a dict base after `CastedDict` or
+  as it is. A class with a list base after `UniqueList` that defines
+  `__setstate__` gets the description of 4.2.2 as well, so an item that this
+  `__setstate__` stores stays, behind the items for `pickle` and in front of
+  them for `copy`, as in 4.2.2. The same holds for a dict base after `CastedDict` or
   `LazyCastedDict` with a reducer of its own, whose two-part description
   raised `IndexError` in 4.2.2 as well. Every other list pickles as in 4.2.2,
   byte for byte.
@@ -768,13 +785,16 @@
   items hold a duplicate or an item that cannot be hashed, the items and the
   membership of before the call are put back and the error is raised, where a
   duplicate used to stay in the list with one member for both. Putting back the
-  list and the membership covers a write of such a base that does not run
-  another compound write, `__setstate__` or `__init__` of the same list from
-  inside it. A write that does keeps the check for duplicates but not the
-  putting back: with a base whose `append` calls `__setstate__` for 4 and whose
-  `__setstate__` appends a second 1, `l.extend([3, 4])` on `UniqueList(1, 2)`
-  raises `ValueError` for the 1, and the list and its membership hold no
-  duplicate, but the 3 can stay. 4.2.2 did not notice that duplicate. `sort`
+  list and the membership covers a write of such a base that runs another
+  compound write, `__setstate__` or `__init__` of the same list from inside it
+  as well: when the membership cannot follow the nested write, it is put back,
+  and so is the write around it, whole. With a base whose `append` calls
+  `__setstate__` for 4 and whose `__setstate__` appends a second 1,
+  `l.extend([3, 4])` on `UniqueList(1, 2)` raises `ValueError` for the 1 with
+  `[1, 2]` left. 4.2.2 did not notice that duplicate. A `__setstate__` of such a
+  base is a write of its own: when a write that it runs is put back, so is the
+  whole restore. A base that catches the error of the nested write keeps what it
+  wrote, also when it raises another error after that. `sort`
   hands such a base the positional and keyword arguments of the caller
   unchanged. A write by index or slice and `pop` hand it the index or slice as
   it was given, and `remove` hands it the value, as in 4.2.2.
@@ -801,7 +821,9 @@
   this package, so the work of an error message does not grow with the value. A
   `Fraction` is told by the slots of the class of that name in a `fractions`
   module, so one made before that module was loaded again is written the same
-  way. A class name, a module name, the name of a `datetime` or `bytearray`
+  way. Its name and module are compared as plain text, and only a class whose
+  namespace holds no key of a `str` subclass is asked for the slots, so the
+  `__eq__` of such a name or key does not run. A class name, a module name, the name of a `datetime` or `bytearray`
   subclass, however short the `bytearray`, and the name of a `timezone` are cut
   to what is left of the 180 characters before the message is written. The
   fields of a `datetime` value are read without calling a method of an `int`
@@ -815,7 +837,20 @@
   whose exponent has more than six digits. A duplicate of another type that
   4.2.2 wrote with `str`, such as a `datetime.date`, is now written as its
   `repr`, as `Duplicate value: datetime.date(2000, 1, 2)` where 4.2.2 wrote
-  `Duplicate value: 2000-01-02`.
+  `Duplicate value: 2000-01-02`. A program can put any class in place of
+  `datetime.date`, `datetime.timezone` or `decimal.Decimal`, under any name, so
+  no class of those modules is trusted for what it is called. A field is read
+  only through a slot of the class of the module, or a getter of C that belongs
+  to a class of `_datetime`, told by identity, as a getter of another type, such
+  as `__isabstractmethod__` of `property`, can run code, and a method is called
+  only on the `Decimal` of `_decimal` and the `timezone` of `_datetime`, told by
+  identity. Anything else, such as a `date` with a `year` property, a `Decimal`
+  with the `__str__` of `object` or a `timezone` with a `__getinitargs__` of its
+  own, is written by its type, as `<Day object>`, and its property or method is
+  not run. The namespace of such a class is asked only when all its keys are
+  exact `str`, and the module only through its namespace, compared key by key.
+  The values of `datetime` and `timezone` written in Python, of PyPy, are
+  written from the slots that their properties read.
 
 ### Special values in logger, terminal, import and exceptions
 

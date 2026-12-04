@@ -23,10 +23,11 @@ import sys
 import types
 import typing
 import unittest.mock
+import weakref
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from python_utils import containers
 
 #: `list` itself, typed for the list bases of the tests that write through it.
@@ -1119,7 +1120,11 @@ def test_unique_list_remove_missing() -> None:
     with pytest.raises(ValueError) as raised:
         values.remove(9)
 
-    assert str(raised.value) == str(expected.value)
+    # The message of CPython on every interpreter: PyPy writes the value
+    # with its `repr` in the message, which `remove` never calls
+    # (CONT-R20-REMOVE-MISS).
+    assert str(raised.value) == 'list.remove(x): x not in list'
+    assert str(expected.value).startswith('list.remove(')
     assert values == [1, 2]
 
 
@@ -4334,6 +4339,125 @@ def test_lazy_casted_dict_releases_the_key_cast_before_the_lookup(
     assert found == (outcomes[lookup], {'x': 10})
 
 
+class SelfDroppingValueCast(EntryOnFinalise):
+    """A value cast that takes itself out of its dictionary."""
+
+    def __call__(self, stored: object) -> str:
+        """Initialise the dictionary again without casts, keep the items."""
+        type(self.target).__init__(self.target)
+        return 'plain'
+
+
+def first_read_with_a_dropped_cast(
+    klass: LazyClass, view: str
+) -> tuple[object, bool, object]:
+    """Advance once with a value cast that the first read finalises."""
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, None, {'a': 1, 'b': 2}
+    )
+    klass.__init__(values, None, SelfDroppingValueCast(values))
+    outcome: object
+    with collector_paused():
+        reads: collections.abc.Iterator[typing.Any] = getattr(values, view)()
+        first: object = next(reads)
+        # Whether the finaliser of the cast stored its entry by now.
+        stored: bool = DICT_BASE.__contains__(values, 'x')
+        try:
+            outcome = ('value', next(reads))
+        except RuntimeError as error:
+            outcome = ('error', type(error), error.args)
+
+        del reads
+
+    gc.collect()
+    gc.collect()
+    return first, stored, outcome
+
+
+@pytest.mark.parametrize(
+    ('view', 'first', 'second'),
+    [('items', ('a', 'plain'), ('b', 2)), ('values', 'plain', 2)],
+)
+def test_lazy_casted_dict_iterators_keep_no_value_cast(
+    view: str, first: object, second: object
+) -> None:
+    """Release a value cast that leaves its dictionary at the first read."""
+    # The regression of CONT-G11-02 drops the cast result, while the
+    # dictionary keeps the cast, so it would pass if `items` and `values`
+    # kept the cast itself in a generator local across the `yield`. This
+    # cast takes itself out of the dictionary, so it is finalised when its
+    # call returns, on CPython, and its entry is there by the first
+    # suspension, as on the general path (CONT-G12-02). Without reference
+    # counting both paths yield the second item first.
+    changed: object = (
+        'error',
+        RuntimeError,
+        ('dictionary changed size during iteration',),
+    )
+    expected: tuple[object, bool, object] = first_read_with_a_dropped_cast(
+        PlainLazyCastedDict, view
+    )
+    found: tuple[object, bool, object] = first_read_with_a_dropped_cast(
+        containers.LazyCastedDict, view
+    )
+    at_once: bool = finalisers_run_at_once()
+
+    assert found == expected
+    assert found == (
+        first,
+        at_once,
+        changed if at_once else ('value', second),
+    )
+
+
+class DroppingValueCast:
+    """A value cast that takes itself out of its dictionary when called."""
+
+    def __init__(
+        self, target: containers.LazyCastedDict[typing.Any, typing.Any]
+    ) -> None:
+        """Remember the dictionary to take the cast out of."""
+        self.target: containers.LazyCastedDict[typing.Any, typing.Any] = target
+
+    def __call__(self, stored: object) -> str:
+        """Initialise the dictionary again without casts, keep the items."""
+        type(self.target).__init__(self.target)
+        return 'plain'
+
+
+@pytest.mark.parametrize('view', ['items', 'values'])
+@pytest.mark.parametrize(
+    'klass', [containers.LazyCastedDict, PlainLazyCastedDict]
+)
+def test_lazy_casted_dict_iterators_let_a_dropped_cast_go(
+    klass: LazyClass, view: str
+) -> None:
+    """Hold no value cast in a suspended iterator, on every interpreter."""
+    # The test above tells the cast apart by a finaliser that runs when the
+    # last reference goes, which PyPy runs later, so there it passed for an
+    # iterator that kept the cast as well (CONT-R20-PYPY-CAST-COVERAGE). A
+    # weak reference to the cast is asked after a collection while the
+    # iterator is suspended at its first item, before it goes on.
+    values: containers.LazyCastedDict[typing.Any, typing.Any] = klass(
+        None, None, {'a': 1, 'b': 2}
+    )
+    cast: DroppingValueCast = DroppingValueCast(values)
+    klass.__init__(values, None, cast)
+    reference: weakref.ref[DroppingValueCast] = weakref.ref(cast)
+    del cast
+    reads: collections.abc.Generator[typing.Any, None, None] = getattr(
+        values, view
+    )()
+    first: object = next(reads)
+    gc.collect()
+    gc.collect()
+    released: bool = reference() is None
+    reads.close()
+
+    assert first in {'plain', ('a', 'plain')}
+    assert released
+
+
 def read_label(item: typing.Any) -> object:
     """Label a read of `items` by its key and one of `values` by its type."""
     if type(item) is EntryOnFinalise:
@@ -4516,6 +4640,43 @@ def test_lazy_casted_dict_lookups_follow_a_class_switch(
 
     assert found == expected
     assert found == outcome
+
+
+class OtherPlainLazyCastedDict(
+    containers.LazyCastedDict[typing.Any, typing.Any]
+):
+    """A second subclass without overrides, for a switch between two."""
+
+
+def index_after_a_switch_to(target: LazyClass) -> object:
+    """Read ``'k'`` while the key cast switches a subclass to ``target``."""
+    # Typed as `Any`, because the type checkers refuse the assignment of
+    # another class to `__class__`.
+    values: typing.Any = PlainLazyCastedDict(None, str, {'k': 1})
+
+    def cast(key: object) -> object:
+        values.__class__ = target
+        return key
+
+    def mark(value: object) -> object:
+        return ('instance', value)
+
+    PlainLazyCastedDict.__init__(values, cast, str)
+    vars(values)['_cast_read_value'] = mark
+    return read_outcome(lambda: values['k'])
+
+
+def test_lazy_casted_dict_index_follows_a_switch_to_the_class() -> None:
+    """Keep the general path for a read that started on a subclass."""
+    # A read that started on a subclass reaches `_cast_read_value` after
+    # the key cast, through the instance hook. The check after the cast
+    # alone sent a switch to `LazyCastedDict` inline, which skipped that
+    # hook (CONT-G12-01). 9535f63 took the general path here.
+    expected: object = index_after_a_switch_to(OtherPlainLazyCastedDict)
+    found: object = index_after_a_switch_to(containers.LazyCastedDict)
+
+    assert found == expected
+    assert found == ('value', ('instance', 1))
 
 
 def iterate_after_a_switch(
@@ -6850,6 +7011,84 @@ def test_unique_list_interrupted_removal_rebuilds_the_membership() -> None:
     assert list(values) == [first, second]
 
 
+class HaltingHash:
+    """A value whose hash interrupts while it is armed."""
+
+    def __init__(self, number: int) -> None:
+        """Store the hash and start unarmed."""
+        self.number: int = number
+        self.armed: bool = False
+
+    def __hash__(self) -> int:
+        """Interrupt while armed, else return the stored hash."""
+        if self.armed:
+            raise Halt
+
+        return self.number
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by identity."""
+        return self is other
+
+
+def remove_the_value(
+    values: containers.UniqueList[HaltingHash], value: HaltingHash
+) -> None:
+    """Remove the value by itself."""
+    values.remove(value)
+
+
+def pop_the_value(
+    values: containers.UniqueList[HaltingHash], value: HaltingHash
+) -> None:
+    """Pop the value by its index."""
+    values.pop(1)
+
+
+def delete_the_value(
+    values: containers.UniqueList[HaltingHash], value: HaltingHash
+) -> None:
+    """Delete the value by its index."""
+    del values[1]
+
+
+@pytest.mark.parametrize(
+    'removal',
+    [remove_the_value, pop_the_value, delete_the_value],
+    ids=['remove', 'pop', 'del'],
+)
+def test_unique_list_removal_interrupted_by_a_hash_follows_4_2_2(
+    removal: collections.abc.Callable[
+        [containers.UniqueList[HaltingHash], HaltingHash], None
+    ],
+) -> None:
+    """Remove the item before its hash interrupts, as 4.2.2 does."""
+    # `list.remove`, `list.pop` and `del` of 4.2.2 wrote the list before
+    # the removed item was hashed, so an interruption from its `__hash__`
+    # came after the write and the item stayed removed (e242d1b). `remove`
+    # asked the membership first, which hashed the value before the write
+    # and left it stored. It searches the list without the membership now,
+    # so all three remove the item first.
+    first: HaltingHash = HaltingHash(1)
+    second: HaltingHash = HaltingHash(2)
+    third: HaltingHash = HaltingHash(3)
+    values: containers.UniqueList[HaltingHash] = containers.UniqueList(
+        first, second, third
+    )
+    second.armed = True
+    try:
+        with pytest.raises(Halt):
+            removal(values, second)
+    finally:
+        second.armed = False
+
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(first),
+        id(third),
+    ]
+    assert member_ids(values) == sorted((id(first), id(third)))
+
+
 class RefusingOnce:
     """A value whose first comparison raises `ValueError`."""
 
@@ -6978,7 +7217,10 @@ def test_unique_list_remove_compares_like_a_list() -> None:
         values.remove(absent)
 
     assert calls == expected == [('a', 'z')]
-    assert missing.value.args == native.value.args
+    # The message of CPython, which names no value, also on PyPy, whose
+    # `list.remove` writes the value with its `repr` (CONT-R20-REMOVE-MISS).
+    assert missing.value.args == ('list.remove(x): x not in list',)
+    assert native.value.args[0].startswith('list.remove(')
 
 
 class StoppingComparison:
@@ -7912,6 +8154,95 @@ class ShiftingHash:
         return True if other is self else NotImplemented
 
 
+@pytest.mark.parametrize(
+    ('part', 'reuse'),
+    [
+        (slice(None), True),
+        (slice(None), False),
+        (slice(0, 1), True),
+        (slice(0, 1), False),
+        (slice(None, None, 2), True),
+        (slice(None, None, 2), False),
+    ],
+    ids=[
+        'all-same',
+        'all-other',
+        'one-same',
+        'one-other',
+        'step-same',
+        'step-other',
+    ],
+)
+def test_unique_list_slice_assignment_over_an_item_whose_hash_shifted(
+    part: slice, reuse: bool
+) -> None:
+    """Leave one member per stored item when a replaced hash changed."""
+    # The replaced items left the membership by the hash they have now,
+    # which missed the entry of an item whose hash changed after it was
+    # added, so it stayed a member next to the new values: `u[:] = [item]`
+    # left two entries for one stored object, as in 4.2.2 (CONT-R15-02).
+    item: ShiftingHash = ShiftingHash()
+    other: ShiftingHash = ShiftingHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        item, 'spam', on_duplicate='raise'
+    )
+    item.shift = 1
+    new: ShiftingHash = item if reuse else other
+    values[part] = [new]
+
+    stored: list[typing.Any] = list(LIST_BASE.__iter__(values))
+    assert stored == ([new] if part == slice(None) else [new, 'spam'])
+    assert len(vars(values)['_set']) == len(stored)
+    assert_membership_follows(values)
+    if not reuse:
+        values.append(item)
+        assert list(LIST_BASE.__iter__(values))[-1] is item
+        assert_membership_follows(values)
+
+
+def test_unique_list_slice_assignment_of_a_survivor_whose_hash_changed() -> (
+    None
+):
+    """Store an item twice when its hash changed and it is assigned again."""
+    # A stored item whose hash changed is found by its old hash only, so
+    # the check for duplicates misses it as it stays at another position,
+    # and the slice stores it twice, as 4.2.2 does (CONT-R20-SLICE-HASH,
+    # report only). Finding it would cost an identity scan of the items
+    # that stay on every slice assignment. The test pins the result.
+    item: ShiftingHash = ShiftingHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        1, item, on_duplicate='raise'
+    )
+    item.shift = 1
+    values[0:1] = [item]
+
+    stored: list[typing.Any] = list(LIST_BASE.__iter__(values))
+    assert len(stored) == 2
+    assert stored[0] is item
+    assert stored[1] is item
+    assert len(vars(values)['_set']) == 2
+
+
+def test_unique_list_slice_assignment_refuses_before_a_rebuild() -> None:
+    """Refuse a duplicate that the rebuild finds, before the list changes."""
+    # Both items changed their hash, so the check for duplicates misses
+    # the second one as a new value, and only the membership that is built
+    # for the missed entry of the first one sees it twice.
+    first: ShiftingHash = ShiftingHash()
+    second: ShiftingHash = ShiftingHash()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(
+        first, second, 'spam', on_duplicate='raise'
+    )
+    members: set[typing.Any] = vars(values)['_set']
+    first.shift = 1
+    second.shift = 1
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values[0:1] = [second]
+
+    assert list(LIST_BASE.__iter__(values)) == [first, second, 'spam']
+    assert vars(values)['_set'] is members
+
+
 def test_unique_list_removal_passes_on_an_interrupt_of_the_rebuild() -> None:
     """Keep the membership and raise an interruption of the rebuild."""
     first: ErrorArmedHash = ErrorArmedHash()
@@ -8309,6 +8640,228 @@ def test_label_fraction_lookalike_by_type(
     assert label(lookalike) == '<Fraction object>'
 
 
+def test_label_of_a_fraction_named_with_a_str_subclass() -> None:
+    """Compare the name of a class named ``Fraction`` as plain text."""
+    # A class named `Fraction` of the module `fractions`, with both slots,
+    # whose name is of a `str` subclass that refuses to be compared, ran
+    # the `__eq__` of its name, as `==` asks the left side (CONT-R15-05).
+    # The name is compared with the method of `str` now, as text, so the
+    # class is told like any class with the slots of `Fraction` in a
+    # `fractions` module and written from them. A module of such a subclass
+    # is refused by its type before it is compared, and the class is then
+    # labelled by its type.
+    calls: list[str] = []
+
+    class Name(str):
+        """A name that refuses to be compared."""
+
+        def __eq__(self, other: object) -> bool:
+            """Record the call and raise."""
+            calls.append('__eq__')
+            raise RuntimeError('__eq__ of the name')
+
+        def __ne__(self, other: object) -> bool:
+            """Record the call and raise."""
+            calls.append('__ne__')
+            raise RuntimeError('__ne__ of the name')
+
+        __hash__ = str.__hash__
+
+    class Fraction:
+        """A class with the slots of ``fractions.Fraction``."""
+
+        __slots__ = ('_denominator', '_numerator')
+
+    Fraction.__name__ = Name('Fraction')
+    Fraction.__qualname__ = 'Fraction'
+    Fraction.__module__ = 'fractions'
+    value: typing.Any = Fraction()
+    value._numerator = 1
+    value._denominator = 2
+
+    assert label(value) == 'Fraction(1, 2)'
+    assert text(value) == '1/2'
+    assert label([value]) == '[Fraction(1, 2)]'
+    Fraction.__module__ = Name('fractions')
+    assert label(value) == '<Fraction object>'
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    'target', ['__module__', '_numerator', '_denominator']
+)
+def test_label_of_a_fraction_with_a_colliding_key(target: str) -> None:
+    """Tell a Fraction without comparing a key of its class."""
+    # The test of a Fraction looked the two slots and `__module__` up in the
+    # namespace of every class of the value, and a lookup compares a stored
+    # key of the same hash with the name. A `str` subclass key ran its
+    # `__eq__` there (CVF-FINAL-01). Only a namespace of exact `str` keys is
+    # asked now, so such a class is no Fraction and gets the label of its
+    # type. PyPy stores the key as an exact `str`, so there it is a Fraction.
+    calls: list[str] = []
+    pretender: typing.Any = colliding.make_class(
+        'Fraction',
+        (),
+        {
+            '__slots__': ('_numerator', '_denominator'),
+            '__module__': 'fractions',
+        },
+        target,
+        calls,
+    )
+    value: typing.Any = object.__new__(pretender)
+    value._numerator = 1
+    value._denominator = 2
+    # Setting the slots looks them up in the namespace of the class, which
+    # compares the key too: no call of this package.
+    calls.clear()
+    expected: tuple[str, str] = ('Fraction(1, 2)', '1/2')
+    if colliding.has_colliding_key(pretender):
+        expected = ('<Fraction object>', '<Fraction object>')
+
+    assert label(value) == expected[0]
+    assert text(value) == expected[1]
+    assert label([value]) == f'[{expected[0]}]'
+    assert calls == []
+
+
+def test_fraction_classes_are_checked_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan the namespace of a Fraction class once."""
+    # The check for keys of another type than `str` reads every key, so the
+    # verdict is kept per class (CVF-FINAL-01). The test starts from an
+    # empty cache and counts the scans, and each label is bound before the
+    # cache is looked at, because writing the label writes the cache
+    # (CONT-R20-CACHE-ASSERT).
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
+    scans: list[object] = []
+    exact_names: collections.abc.Callable[[object], bool] = vars(containers)[
+        '_exact_names'
+    ]
+
+    def counting(namespace: object) -> bool:
+        scans.append(namespace)
+        return exact_names(namespace)
+
+    monkeypatch.setattr(containers, '_exact_names', counting)
+    first: str = label(fractions.Fraction(1, 2))
+    assert first == 'Fraction(1, 2)'
+    assert len(scans) == 1
+    assert list(recognised) == [id(fractions.Fraction)]
+    assert recognised[id(fractions.Fraction)]() is fractions.Fraction
+
+    again: str = label(fractions.Fraction(1, 3))
+    assert again == 'Fraction(1, 3)'
+    assert len(scans) == 1
+    assert list(recognised) == [id(fractions.Fraction)]
+
+
+def test_label_of_a_class_with_a_colliding_module_key() -> None:
+    """Write a class whose namespace holds a key that collides first."""
+    # `type.__module__` looks `__module__` up in the namespace of the class,
+    # and a key of a `str` subclass with its hash, stored before the exact
+    # key, answered that lookup with its own `__eq__` when the class itself
+    # was labelled (CONT-R20-CLASS-LABEL-COLLISION). The namespace is read
+    # by iteration now. PyPy stores the key as an exact `str`.
+    calls: list[str] = []
+    key: colliding.CollidingKey = colliding.colliding_key('__module__', calls)
+    kind: type = type('Spam', (), {key: None, '__module__': 'ham'})
+    key.armed = True
+    values: containers.UniqueList[object] = containers.UniqueList(
+        kind, on_duplicate='raise'
+    )
+
+    assert label(kind) == "<class 'ham.Spam'>"
+    with pytest.raises(ValueError, match=r"<class 'ham\.Spam'>"):
+        values.append(kind)
+    assert calls == []
+
+
+def test_label_of_a_class_without_a_module() -> None:
+    """Write a class made at run time without a module by its name."""
+
+    def make() -> type:
+        return type('Spam', (), {})
+
+    # `type` sets no `__module__` when the globals of its caller have no
+    # `__name__`, and `type.__module__` then raises on CPython.
+    bare: collections.abc.Callable[[], type] = types.FunctionType(
+        make.__code__, {'type': type}
+    )
+    kind: type = bare()
+
+    assert '__module__' not in vars(kind)
+
+    assert label(kind) == "<class 'Spam'>"
+
+
+def fraction_like() -> type:
+    """Return a new class that ``_fraction_class`` recognises."""
+    return type(
+        'Fraction',
+        (),
+        {
+            '__module__': 'fractions',
+            '__slots__': ('_numerator', '_denominator'),
+        },
+    )
+
+
+def test_fraction_classes_are_not_kept_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let a recognised Fraction class go."""
+    # The cache of recognised classes held every class strongly and never
+    # let one go, one per load of `fractions` and any class made with the
+    # same name, module and slots (CONT-R20-FRACTION-CACHE). It holds weak
+    # references now, and an entry goes with its class. This test runs on
+    # the strong cache as well, where it fails at the collection
+    # (CONT-R21-FRACTION-BEFORE-EVIDENCE).
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
+    find: collections.abc.Callable[[type], type | None] = vars(containers)[
+        '_fraction_class'
+    ]
+    first: type = fraction_like()
+    found: type | None = find(first)
+    assert found is first
+    reference: weakref.ref[type] = weakref.ref(first)
+    key: int = id(first)
+    del first, found
+    gc.collect()
+    assert reference() is None
+    assert key not in recognised
+
+
+def test_fraction_classes_are_emptied_at_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty the cache of recognised Fraction classes at its limit."""
+    # The cache is emptied when it holds `_FRACTION_CLASSES_LIMIT` classes,
+    # and a class that was emptied out leaves the entry of another class
+    # when it goes (CONT-R20-FRACTION-CACHE).
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES', recognised)
+    monkeypatch.setattr(containers, '_FRACTION_CLASSES_LIMIT', 2)
+    find: collections.abc.Callable[[type], type | None] = vars(containers)[
+        '_fraction_class'
+    ]
+    second: type = fraction_like()
+    third: type = fraction_like()
+    fourth: type = fraction_like()
+    cls: type
+    for cls in (second, third, fourth):
+        found: type | None = find(cls)
+        assert found is cls
+    # The fourth class emptied the full cache, which holds it alone.
+    assert list(recognised) == [id(fourth)]
+    del second, cls
+    gc.collect()
+    assert list(recognised) == [id(fourth)]
+
+
 def test_label_fraction_without_its_slots() -> None:
     """Show a Fraction whose slots were never set by its type."""
     empty: object = object.__new__(
@@ -8573,24 +9126,33 @@ def test_label_with_the_python_decimal(
 class PythonDate:
     """A date whose fields are properties written in Python, as on PyPy."""
 
+    # The `date` written in Python keeps its fields in slots of the same
+    # name with a leading underscore, which its properties read. A label
+    # reads those slots of an exact value and calls no property
+    # (CONT-R20-LABEL-CLASS-TRUST). The fixture kept its fields in another
+    # attribute and was read through its properties before.
+    __slots__ = ('_day', '_month', '_year')
+
     def __init__(self, year: int, month: int, day: int) -> None:
         """Store the fields."""
-        self.stored: tuple[int, int, int] = (year, month, day)
+        self._year: int = year
+        self._month: int = month
+        self._day: int = day
 
     @property
     def year(self) -> int:
         """The year."""
-        return self.stored[0]
+        return self._year
 
     @property
     def month(self) -> int:
         """The month."""
-        return self.stored[1]
+        return self._month
 
     @property
     def day(self) -> int:
         """The day."""
-        return self.stored[2]
+        return self._day
 
 
 def test_label_with_a_datetime_written_in_python(
@@ -8607,6 +9169,340 @@ def test_label_with_a_datetime_written_in_python(
     assert label(PythonDate(2000, 1, 2)) == 'datetime.date(2000, 1, 2)'
     assert label(stamp) == '<Stamp object>'
     assert calls.names == []
+
+
+def year_that_records(self: object) -> int:
+    """Record that the ``year`` of a rebound date was read, and raise."""
+    LOADED_CLASS_CALLS.append('year')
+    raise RuntimeError('year of a rebound date')
+
+
+def initargs_that_records(self: object) -> tuple[object, ...]:
+    """Record that ``__getinitargs__`` of a rebound timezone ran, and raise."""
+    LOADED_CLASS_CALLS.append('__getinitargs__')
+    raise RuntimeError('arguments of a rebound timezone')
+
+
+def no_offset(self: object, when: object) -> None:
+    """Tell that a rebound timezone has no offset, so a datetime hashes."""
+
+
+def repr_that_records(self: object) -> str:
+    """Record that the ``__repr__`` of a rebound Decimal ran, and raise."""
+    LOADED_CLASS_CALLS.append('__repr__')
+    raise RuntimeError('repr of a rebound Decimal')
+
+
+class RecordingName(str):
+    """A name whose comparison records that it ran."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        """Record the comparison and compare as ``str`` does."""
+        LOADED_CLASS_CALLS.append('__eq__')
+        return str.__eq__(self, other)
+
+
+def size_that_records(self: object) -> int:
+    """Record that ``__sizeof__`` of a rebound Decimal ran, and raise."""
+    LOADED_CLASS_CALLS.append('__sizeof__')
+    raise RuntimeError('size of a rebound Decimal')
+
+
+#: The hooks of a class put in place of a class of a standard module that
+#: a label ran.
+LOADED_CLASS_CALLS: list[str] = []
+
+
+@pytest.mark.parametrize('name', ['Day', 'date', 'Dec', 'Decimal'])
+def test_label_with_a_class_put_in_the_module_runs_no_hook(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Label a value of a class put in place of ``date`` or ``Decimal``."""
+    # With `datetime.date` rebound to a subclass whose `year` is a property,
+    # or `decimal.Decimal` to one with a `__sizeof__` of its own, the label
+    # took the subclass for the class of the module and ran that hook
+    # (CONT-R13-LOADED-CLASS). A class counts only under the name it was
+    # looked up by, with no class after it of that name, so the value is
+    # labelled by its type, under its own name or the name of the real one.
+    # Only a getter of C or a slot is read now (CONT-R20-LABEL-CLASS-TRUST):
+    # the `date` written in Python, of PyPy, keeps `_year` in a slot, which
+    # is read, and the one of C has the property in its place.
+    module: types.ModuleType
+    attribute: str
+    namespace: dict[str, object]
+    arguments: tuple[object, ...]
+    if name in {'Day', 'date'}:
+        module, attribute = datetime, 'date'
+        namespace = {'year': property(year_that_records)}
+        arguments = (2000, 1, 2)
+    else:
+        module, attribute = decimal, 'Decimal'
+        namespace = {
+            '__str__': vars(decimal.Decimal)['__str__'],
+            '__sizeof__': size_that_records,
+        }
+        arguments = ('1.5',)
+    rebound: typing.Any = type(name, (getattr(module, attribute),), namespace)
+    monkeypatch.setattr(module, attribute, rebound)
+    LOADED_CLASS_CALLS.clear()
+    value: object = rebound(*arguments)
+
+    shown: str = f'<{name} object>'
+    if 'year' in namespace and '_year' in vars(rebound.__base__):
+        shown = 'datetime.date(2000, 1, 2)'
+    written: str = label(value)
+    assert written == shown
+    values: containers.UniqueList[object] = containers.UniqueList(
+        value, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError) as raised:
+        values.append(value)
+    assert f'Duplicate value: {shown}' in str(raised.value)
+    assert LOADED_CLASS_CALLS == []
+
+
+@pytest.mark.parametrize('kind', ['no class', 'subclass name'])
+def test_label_with_a_module_name_that_holds_no_trusted_class(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Label a real ``date`` by its type when its module name holds another."""
+    # A name in the module that holds no class is not taken for the class
+    # (CONT-R13-LOADED-CLASS). A class whose qualified name is a `str`
+    # subclass was labelled by its type, after its name was compared
+    # without running the comparison of the subclass. No name of the class
+    # is compared now: a value of it is read through the getters of C that
+    # it takes from `date` (CONT-R20-LABEL-CLASS-TRUST).
+    real: type = datetime.date
+    replacement: object = 5
+    if kind == 'subclass name':
+        replacement = type('date', (real,), {})
+        type.__setattr__(replacement, '__qualname__', RecordingName('date'))
+    monkeypatch.setattr(datetime, 'date', replacement)
+    LOADED_CLASS_CALLS.clear()
+
+    real_label: str = label(real(2000, 1, 2))
+    assert real_label == '<date object>'
+    if kind == 'subclass name':
+        replaced: str = label(typing.cast(type, replacement)(2000, 1, 2))
+        assert replaced == 'datetime.date(2000, 1, 2)'
+    assert LOADED_CLASS_CALLS == []
+
+
+@pytest.mark.parametrize('name', ['date', 'Decimal', 'timezone'])
+def test_label_with_an_unrelated_class_in_the_module_runs_no_hook(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Label a value of an unrelated class put in place of a library class."""
+    # A class was trusted for its qualified name, which any class can have
+    # (CONT-R20-LABEL-CLASS-TRUST): a `date` with a `year` property had the
+    # property read, a `Decimal` with the `__str__` of `object` had its
+    # `__repr__` run, and a `timezone` had its `__getinitargs__` called.
+    # Only a getter of C or a slot is read now, and only the methods of
+    # the classes of `_decimal` and `_datetime`, by identity, are called.
+    module: types.ModuleType = datetime
+    namespace: dict[str, object] = {'year': property(year_that_records)}
+    bases: tuple[type, ...] = ()
+    if name == 'Decimal':
+        module = decimal
+        namespace = {'__str__': object.__str__, '__repr__': repr_that_records}
+        # The `object` of PyPy has no `__sizeof__`.
+        if '__sizeof__' in vars(object):
+            namespace['__sizeof__'] = vars(object)['__sizeof__']
+    elif name == 'timezone':
+        namespace = {
+            'utc': None,
+            '__getinitargs__': initargs_that_records,
+            'utcoffset': no_offset,
+        }
+        bases = (datetime.tzinfo,)
+    unrelated: typing.Any = type(name, bases, namespace)
+    monkeypatch.setattr(module, name, unrelated)
+    value: object = unrelated()
+    shown: str = f'<{name} object>'
+    if name == 'timezone':
+        value = datetime.datetime(
+            2000, 1, 2, tzinfo=typing.cast(typing.Any, value)
+        )
+        shown = '<datetime object>'
+    LOADED_CLASS_CALLS.clear()
+
+    written: str = label(value)
+    assert written == shown
+    values: containers.UniqueList[object] = containers.UniqueList(
+        value, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match=f'Duplicate value: {shown}'):
+        values.append(value)
+    assert LOADED_CLASS_CALLS == []
+
+
+def test_label_with_a_foreign_getter_in_a_class_of_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label a value by its type when its field is a getter of another type."""
+    # The type of a descriptor is no proof that it reads a field of the
+    # value: `int.real` is a getter of C as well. It refuses a value that
+    # is no `int`, so the read failed closed and the value was labelled by
+    # its type (CONT-R20-LABEL-CLASS-TRUST). It is not read at all now,
+    # because it belongs to no class of `_datetime`
+    # (CONT-R21-LABEL-PROVENANCE).
+    real: object = vars(int)['real']
+    day: typing.Any = type(
+        'date', (), {'year': real, 'month': real, 'day': real}
+    )
+    monkeypatch.setattr(datetime, 'date', day)
+    value: object = day()
+
+    written: str = label(value)
+    assert written == '<date object>'
+    values: containers.UniqueList[object] = containers.UniqueList(
+        value, on_duplicate='raise'
+    )
+    with pytest.raises(ValueError, match='Duplicate value: <date object>'):
+        values.append(value)
+
+
+class AbstractRecorder:
+    """A getter function whose ``__isabstractmethod__`` records the read."""
+
+    @property
+    def __isabstractmethod__(self) -> bool:
+        """Record that the attribute was asked, and answer False."""
+        LOADED_CLASS_CALLS.append('__isabstractmethod__')
+        return False
+
+
+def test_label_with_a_foreign_getter_that_accepts_the_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label a value by its type when a foreign getter would run code."""
+    # The getter `__isabstractmethod__` of `property` accepts a value of a
+    # `property` subclass and asks its getter function for an attribute,
+    # which runs code of the program. Any getter of C was taken to read a
+    # stored field (CONT-R21-LABEL-PROVENANCE). Only a getter of a class of
+    # the C module `_datetime` counts now.
+    getter: object = vars(property)['__isabstractmethod__']
+    day: typing.Any = type(
+        'date', (property,), {'year': getter, 'month': getter, 'day': getter}
+    )
+    monkeypatch.setattr(datetime, 'date', day)
+    value: object = day(AbstractRecorder())
+    LOADED_CLASS_CALLS.clear()
+
+    written: str = label(value)
+    assert written == '<date object>'
+    assert LOADED_CLASS_CALLS == []
+
+
+def test_label_reads_a_class_of_the_module_again_after_a_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the descriptors of a class of the module at every label."""
+    # The verdict on a class was kept for as long as its method resolution
+    # order stayed, so a `year` slot that was replaced by a property after
+    # a label had the property read (CONT-R20-LABEL-CLASS-TRUST). Nothing
+    # of a class is kept now.
+    day: typing.Any = type('date', (), {'__slots__': ('day', 'month', 'year')})
+    monkeypatch.setattr(datetime, 'date', day)
+    value: typing.Any = day()
+    value.year, value.month, value.day = 2000, 1, 2
+    LOADED_CLASS_CALLS.clear()
+
+    before: str = label(value)
+    type.__setattr__(day, 'year', property(year_that_records))
+    after: str = label(value)
+
+    assert before == 'datetime.date(2000, 1, 2)'
+    assert after == '<date object>'
+    assert LOADED_CLASS_CALLS == []
+
+
+def python_timezone(name: object) -> datetime.datetime:
+    """Return a datetime with a timezone of a class like the one of PyPy."""
+    zone: typing.Any = type(
+        'timezone',
+        (datetime.tzinfo,),
+        {'__slots__': ('_name', '_offset'), 'utcoffset': no_offset},
+    )
+    tzinfo: typing.Any = zone()
+    tzinfo._offset, tzinfo._name = datetime.timedelta(0), name
+    return datetime.datetime(2000, 1, 2, tzinfo=tzinfo)
+
+
+@pytest.mark.parametrize(
+    ('name', 'expected'),
+    [
+        (None, 'datetime.timezone(datetime.timedelta(0))'),
+        ('spam', "datetime.timezone(datetime.timedelta(0), 'spam')"),
+        (5, None),
+    ],
+)
+def test_label_with_a_timezone_written_in_python(
+    monkeypatch: pytest.MonkeyPatch, name: object, expected: str | None
+) -> None:
+    """Write a timezone from its slots, as the one of PyPy keeps them."""
+    # Any `timezone` but the one of `_datetime` is read from its slots
+    # `_offset` and `_name`, of which a name of None means none was given. A
+    # name that is no `str` labels the value by its type
+    # (CONT-R20-LABEL-CLASS-TRUST).
+    value: datetime.datetime = python_timezone(name)
+    monkeypatch.setattr(datetime, 'timezone', type(value.tzinfo))
+
+    written: str = label(value)
+    assert written == (
+        '<datetime object>'
+        if expected is None
+        else f'datetime.datetime(2000, 1, 2, 0, 0, tzinfo={expected})'
+    )
+
+
+@pytest.mark.parametrize('target', ['year', 'utc'])
+def test_label_with_a_colliding_key_in_a_class_of_the_module(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """Ask no namespace of a class of the module with a colliding key."""
+    # A lookup in the namespace of a class that a program put in the module
+    # compares a key of a `str` subclass of the same hash, which runs its
+    # `__eq__` (CONT-R20-LABEL-CLASS-TRUST). Such a namespace is not asked,
+    # and the value is labelled by its type. PyPy stores exact `str` keys.
+    calls: list[str] = []
+    value: typing.Any
+    kind: typing.Any
+    written: str
+    if target == 'year':
+        kind = colliding.make_class(
+            'date', (), {'__slots__': ('day', 'month', 'year')}, 'year', calls
+        )
+        value = kind()
+        value.year, value.month, value.day = 2000, 1, 2
+        monkeypatch.setattr(datetime, 'date', kind)
+        written = 'datetime.date(2000, 1, 2)'
+    else:
+        kind = colliding.make_class(
+            'timezone',
+            (datetime.tzinfo,),
+            {'__slots__': ('_name', '_offset'), 'utcoffset': no_offset},
+            'utc',
+            calls,
+        )
+        zone: typing.Any = kind()
+        zone._offset, zone._name = datetime.timedelta(0), None
+        value = datetime.datetime(2000, 1, 2, tzinfo=zone)
+        monkeypatch.setattr(datetime, 'timezone', kind)
+        written = (
+            'datetime.datetime(2000, 1, 2, 0, 0,'
+            ' tzinfo=datetime.timezone(datetime.timedelta(0)))'
+        )
+    if colliding.has_colliding_key(kind):
+        written = f'<{type(value).__name__} object>'
+    # Setting the fields looks `year` up in the namespace of the class.
+    calls.clear()
+
+    shown: str = label(value)
+    assert shown == written
+    assert calls == []
 
 
 class RecordingHooks:
@@ -9587,6 +10483,58 @@ def test_unique_list_reduce_keeps_the_default_description() -> None:
     assert seeded.__reduce_ex__(4)[3] is None
 
 
+class MigratingListBase(list[typing.Any]):
+    """A list base whose ``__setstate__`` appends a migration marker."""
+
+    def __setstate__(self, state: typing.Any) -> None:
+        """Restore the attributes and store 99 behind the items."""
+        vars(self).update(state or {})
+        LIST_BASE.append(self, 99)
+
+
+class MigratingUniqueList(
+    containers.UniqueList[typing.Any], MigratingListBase
+):
+    """A UniqueList with a ``__new__`` and a restoring list base after it."""
+
+    def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Allocate through the next class."""
+        return super().__new__(cls)
+
+
+@pytest.mark.parametrize(
+    ('how', 'expected'),
+    [
+        *((f'pickle-{protocol}', [1, 2, 99]) for protocol in range(6)),
+        ('copy', [99, 1, 2]),
+        ('deepcopy', [99, 1, 2]),
+    ],
+)
+def test_unique_list_keeps_what_a_base_setstate_writes(
+    how: str, expected: list[int]
+) -> None:
+    """Keep the item that a ``__setstate__`` of a list base stores."""
+    # A class with a `__new__` of its own moved the items into the state,
+    # and restoring them overwrote what the `__setstate__` of the base
+    # wrote. 4.2.2 kept it, after the items for `pickle` and before them
+    # for `copy`, which restores the state first (CONT-R15-01).
+    original: containers.UniqueList[typing.Any] = MigratingUniqueList(1, 2)
+    restored: containers.UniqueList[typing.Any]
+    if how == 'copy':
+        restored = copy.copy(original)
+    elif how == 'deepcopy':
+        restored = copy.deepcopy(original)
+    else:
+        protocol: int = int(how.rpartition('-')[2])
+        restored = pickle.loads(pickle.dumps(original, protocol=protocol))
+
+    assert type(restored) is MigratingUniqueList
+    assert list(LIST_BASE.__iter__(restored)) == expected
+    assert_membership_follows(restored)
+    restored.append(99)
+    assert list(LIST_BASE.__iter__(restored)) == expected
+
+
 def write_front(
     queue: collections.deque[typing.Any], index: object, value: object
 ) -> None:
@@ -9896,6 +10844,44 @@ def test_sliceable_deque_writes_count_the_stored_items(
     # and the positions 2 and 3 exist, on CPython and PyPy alike, and the
     # reported length is never read.
     queue: CountingLengthDeque = CountingLengthDeque([10, 20, 30, 40])
+
+    getattr(queue, name)(*args)
+
+    assert list(DEQUE_BASE.__iter__(queue)) == kept
+    assert queue.lengths == 0
+
+
+class DequeLengthMeta(type):
+    """A metaclass that reports the ``__len__`` of a deque for its class."""
+
+    @property
+    def __len__(cls) -> typing.Any:
+        """Report the length method of ``collections.deque``."""
+        return DEQUE_BASE.__len__
+
+
+class MetaLengthDeque(CountingLengthDeque, metaclass=DequeLengthMeta):
+    """A deque that reports 2, whose metaclass reports the deque length."""
+
+
+@pytest.mark.parametrize(
+    ('name', 'args', 'kept'),
+    [
+        ('__setitem__', (-1, 99), [10, 20, 30, 99]),
+        ('__delitem__', (-1,), [10, 20, 30]),
+        ('insert', (-1, 99), [10, 20, 30, 99, 40]),
+        ('insert', (3, 99), [10, 20, 30, 99, 40]),
+    ],
+)
+def test_sliceable_deque_writes_ignore_a_metaclass_length(
+    name: str, args: tuple[int, ...], kept: list[int]
+) -> None:
+    """Find ``__len__`` in the class namespaces, not through the metaclass."""
+    # A data descriptor on the metaclass answered the lookup of `type`, so
+    # the class kept the slots of the deque, which count from the length
+    # the instance reports: `q[-1] = 99` wrote the second item, as in
+    # 4.2.2 (CONT-R15-04).
+    queue: CountingLengthDeque = MetaLengthDeque([10, 20, 30, 40])
 
     getattr(queue, name)(*args)
 
@@ -10430,6 +11416,147 @@ def test_unique_list_sort_hands_positional_arguments_to_a_list(
     assert_membership_follows(values)
 
 
+def sorts_by_position() -> bool:
+    """Tell whether ``list.sort`` takes ``key`` by position, as on PyPy."""
+    # Typed as `Any`: the type of `list.sort` takes no positional argument.
+    sort: typing.Any = LIST_BASE.sort
+    try:
+        sort([], None)
+    except TypeError:
+        return False
+
+    return True
+
+
+def test_unique_list_positional_sort_reverse_that_appends() -> None:
+    """Keep what reading a positional ``reverse`` appended, as a member."""
+    # On PyPy, `l.sort(None, flag)` read the flag inside `list.sort`, after
+    # the membership stood aside, so the 99 that it appended was stored but
+    # no member, and `append(99)` stored it twice (CONT-R15-03). CPython
+    # refuses the positional arguments before it reads one.
+    values: typing.Any = containers.UniqueList(3, 1, 2, on_duplicate='raise')
+    flag: typing.Any = AppendingFlag(values, None)
+    if not sorts_by_position():
+        with pytest.raises(TypeError):
+            values.sort(None, flag)
+
+        assert flag.uses == 0
+        assert list(LIST_BASE.__iter__(values)) == [3, 1, 2]
+        assert_membership_follows(values)
+        return
+
+    values.sort(None, flag)
+
+    assert flag.uses == 1
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 3, 99]
+    assert_membership_follows(values)
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+
+
+def sort_as_pypy(
+    values: list[typing.Any],
+    key: collections.abc.Callable[[typing.Any], typing.Any] | None = None,
+    reverse: bool = False,
+) -> None:
+    """Sort as ``list.sort`` does on PyPy, with ``key`` and ``reverse``."""
+    LIST_BASE.sort(values, key=key, reverse=reverse)
+
+
+@pytest.mark.parametrize(
+    ('call', 'error'),
+    [
+        ('positional', None),
+        ('keyword', None),
+        ('positional', RuntimeError('spam')),
+        ('keyword', RuntimeError('spam')),
+    ],
+    ids=['positional', 'keyword', 'positional-raises', 'keyword-raises'],
+)
+def test_unique_list_sort_reads_a_positional_reverse_first(
+    monkeypatch: pytest.MonkeyPatch, call: str, error: Exception | None
+) -> None:
+    """Read ``reverse`` before the membership stands aside, as on PyPy."""
+    # A `list.sort` that takes `key` and `reverse` by position, as on PyPy,
+    # stands in for it on every interpreter (CONT-R15-03).
+    # Not required to exist, so that the test shows what happens without.
+    monkeypatch.setattr(containers, '_SORT_BY_POSITION', True, raising=False)
+    monkeypatch.setattr(containers, '_LIST_SORT', sort_as_pypy)
+    values: typing.Any = containers.UniqueList(3, 1, 2, on_duplicate='raise')
+    flag: typing.Any = AppendingFlag(values, error)
+    with contextlib.ExitStack() as stack:
+        if error is not None:
+            stack.enter_context(pytest.raises(RuntimeError))
+        if call == 'positional':
+            values.sort(None, flag)
+        else:
+            values.sort(None, reverse=flag)
+
+    assert flag.uses == 1
+    stored: list[int] = list(LIST_BASE.__iter__(values))
+    assert stored == ([3, 1, 2, 99] if error else [1, 2, 3, 99])
+    assert_membership_follows(values)
+    with pytest.raises(ValueError, match='Duplicate value: 99'):
+        values.append(99)
+
+
+@pytest.mark.parametrize(
+    ('args', 'kwargs', 'stored'),
+    [
+        ((None, True), {}, [3, 2, 1]),
+        ((None, False), {}, [1, 2, 3]),
+        ((abs,), {'reverse': True}, [3, 2, 1]),
+        ((abs,), {}, [1, 2, 3]),
+    ],
+    ids=['true', 'false', 'keyword', 'key-only'],
+)
+def test_unique_list_sort_takes_pypy_forms(
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+    stored: list[int],
+) -> None:
+    """Sort with the positional forms that PyPy takes."""
+    # Not required to exist, so that the test shows what happens without.
+    monkeypatch.setattr(containers, '_SORT_BY_POSITION', True, raising=False)
+    monkeypatch.setattr(containers, '_LIST_SORT', sort_as_pypy)
+    values: typing.Any = containers.UniqueList(3, 1, 2)
+    values.sort(*args, **kwargs)
+
+    assert list(LIST_BASE.__iter__(values)) == stored
+    assert_membership_follows(values)
+
+
+@pytest.mark.parametrize(
+    ('args', 'kwargs'),
+    [
+        ((None, False, 1), {}),
+        ((None,), {'key': abs}),
+        ((None, False), {'reverse': True}),
+        ((), {'descending': True}),
+    ],
+    ids=['three', 'key-twice', 'reverse-twice', 'other-keyword'],
+)
+def test_unique_list_sort_hands_pypy_its_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[typing.Any, ...],
+    kwargs: dict[str, typing.Any],
+) -> None:
+    """Leave a form that PyPy refuses to ``list.sort`` and its error."""
+    monkeypatch.setattr(containers, '_SORT_BY_POSITION', True, raising=False)
+    monkeypatch.setattr(containers, '_LIST_SORT', sort_as_pypy)
+    values: typing.Any = containers.UniqueList(3, 1, 2)
+    plain: typing.Any = [3, 1, 2]
+    with pytest.raises(TypeError) as expected:
+        sort_as_pypy(plain, *args, **kwargs)
+    with pytest.raises(TypeError) as refused:
+        values.sort(*args, **kwargs)
+
+    assert str(refused.value) == str(expected.value)
+    assert list(LIST_BASE.__iter__(values)) == [3, 1, 2]
+    assert_membership_follows(values)
+
+
 #: The keyword names that ``OrderRecordingSort`` received, per call.
 SORT_ORDERS: list[tuple[str, ...]] = []
 
@@ -10625,6 +11752,186 @@ def test_unique_list_remove_raises_the_error_of_the_membership_check() -> None:
     assert member_ids(values) == sorted((id(first), id(second)))
 
 
+class OnceRaising:
+    """Items of one hash whose comparison with a target raises once."""
+
+    armed: typing.ClassVar[bool] = False
+    target: typing.ClassVar[object] = None
+    error: typing.ClassVar[ValueError] = ValueError('only once')
+    calls: typing.ClassVar[list[tuple[int, int]]] = []
+
+    def __hash__(self) -> int:
+        """Share one hash."""
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        """Record the pair, raise the first time for the target."""
+        cls: type[OnceRaising] = OnceRaising
+        cls.calls.append((id(self), id(other)))
+        if cls.armed and other is cls.target:
+            cls.armed = False
+            raise cls.error
+
+        return self is other
+
+
+def test_unique_list_remove_runs_each_comparison_once() -> None:
+    """Raise the error of a comparison that raises only the first time."""
+    # The membership was asked first, which compared `first` with
+    # `second` and raised, and the search in list order after it compared
+    # the pair again, which answered False, so `second` was removed. 4.2.2
+    # raised with both items stored (CONT-R14-04, residual). The stored
+    # items are searched once, in order, without the membership.
+    first: OnceRaising = OnceRaising()
+    second: OnceRaising = OnceRaising()
+    values: containers.UniqueList[OnceRaising] = containers.UniqueList(
+        first, second
+    )
+    OnceRaising.calls.clear()
+    OnceRaising.target = second
+    OnceRaising.armed = True
+    try:
+        with pytest.raises(ValueError) as raised:
+            values.remove(second)
+    finally:
+        OnceRaising.armed = False
+
+    assert raised.value is OnceRaising.error
+    assert OnceRaising.calls == [(id(first), id(second))]
+    assert [id(item) for item in LIST_BASE.__iter__(values)] == [
+        id(first),
+        id(second),
+    ]
+    assert member_ids(values) == sorted((id(first), id(second)))
+
+
+def test_unique_list_remove_compares_as_list_remove() -> None:
+    """Run the comparisons of ``list.remove`` for a miss, and no more."""
+    # The membership compared the value with every item of its hash, and
+    # the search in list order compared them all again. A removal compares
+    # in the membership after the write as well, as `_release` of 4.2.2
+    # did, so only a miss shows the search alone.
+    first: OnceRaising = OnceRaising()
+    second: OnceRaising = OnceRaising()
+    missing: OnceRaising = OnceRaising()
+    plain: list[OnceRaising] = [first, second]
+    values: containers.UniqueList[OnceRaising] = containers.UniqueList(
+        first, second
+    )
+    OnceRaising.calls.clear()
+    with pytest.raises(ValueError):
+        plain.remove(missing)
+    expected: list[tuple[int, int]] = list(OnceRaising.calls)
+    OnceRaising.calls.clear()
+    with pytest.raises(ValueError):
+        values.remove(missing)
+
+    assert OnceRaising.calls == expected
+    assert expected == [(id(first), id(missing)), (id(second), id(missing))]
+    assert list(LIST_BASE.__iter__(values)) == plain
+
+
+class ComparisonValueError(ValueError):
+    """A ValueError of a comparison, of a subclass."""
+
+
+def raise_the_miss(self: object, other: object) -> bool:
+    """Raise the error that ``operator.indexOf`` gives a miss."""
+    raise ValueError('sequence.index(x): x not in sequence')
+
+
+def raise_a_subclass(self: object, other: object) -> bool:
+    """Raise a ``ValueError`` of a subclass."""
+    raise ComparisonValueError('sequence.index(x): x not in sequence')
+
+
+@pytest.mark.parametrize('compare', [raise_the_miss, raise_a_subclass])
+def test_unique_list_remove_passes_on_a_value_error_of_a_comparison(
+    compare: collections.abc.Callable[[object, object], bool],
+) -> None:
+    """Raise a ``ValueError`` of a comparison as it is, not as a miss."""
+    kind: type = type(
+        'Comparing', (), {'__eq__': compare, '__hash__': object.__hash__}
+    )
+    item: object = kind()
+    values: containers.UniqueList[object] = containers.UniqueList(item)
+    with pytest.raises(ValueError) as raised:
+        values.remove(object())
+
+    assert raised.value.__traceback__ is not None
+    assert type(raised.value) is not ValueError or (
+        raised.value.__traceback__.tb_next is not None
+    )
+    assert list(LIST_BASE.__iter__(values)) == [item]
+
+
+def test_unique_list_remove_raises_the_miss_of_a_list() -> None:
+    """Raise the error that ``list.remove`` gives a miss, with no context."""
+    # The message of CPython, which names no value. PyPy writes the value
+    # with its `repr` there, which `remove` never calls
+    # (CONT-R20-REMOVE-MISS).
+    values: containers.UniqueList[int] = containers.UniqueList(1, 2)
+    with pytest.raises(ValueError) as raised:
+        values.remove(3)
+
+    assert raised.value.args == ('list.remove(x): x not in list',)
+    assert raised.value.__context__ is None
+    assert list(values) == [1, 2]
+
+
+class NativeComplaint:
+    """An item whose comparison raises the ``ValueError`` of a miss in C."""
+
+    # `operator.indexOf` of an empty tuple raises the `ValueError` that it
+    # gives a miss, from C, so no frame of Python is added to it. A static
+    # method, so the comparison calls it with the other value alone.
+    __eq__: typing.Any = staticmethod(functools.partial(operator.indexOf, ()))
+    __hash__: typing.Any = object.__hash__
+
+
+def test_unique_list_remove_passes_on_a_native_comparison_error() -> None:
+    """Raise a ``ValueError`` of a comparison in C as it is, not a miss."""
+    # The miss was told from the error of a comparison by its type, its
+    # traceback and its message, which this comparison matches, so it was
+    # taken for a miss (CONT-R20-REMOVE-MISS). The iterator of the search
+    # tells them apart now: the comparison leaves it on its item.
+    item: NativeComplaint = NativeComplaint()
+    values: containers.UniqueList[object] = containers.UniqueList(item)
+    with pytest.raises(ValueError) as expected:
+        operator.indexOf((), 5)
+    with pytest.raises(ValueError) as raised:
+        values.remove(5)
+
+    assert raised.value.args == expected.value.args
+    assert list(LIST_BASE.__iter__(values)) == [item]
+
+
+class RecordingRepr:
+    """A value whose ``__repr__`` records that it ran and raises."""
+
+    def __init__(self, calls: list[str]) -> None:
+        """Keep the list that records the calls."""
+        self.calls: list[str] = calls
+
+    def __repr__(self) -> str:
+        """Record the call and raise."""
+        self.calls.append('__repr__')
+        raise RuntimeError('repr')
+
+
+def test_unique_list_remove_of_a_missing_value_runs_no_repr() -> None:
+    """Raise the miss without writing the value, also on PyPy."""
+    # The miss was raised by `list.remove` of an empty list, which on PyPy
+    # writes the value with its `repr`, so a `__repr__` that raises
+    # replaced the `ValueError` (CONT-R20-REMOVE-MISS).
+    calls: list[str] = []
+    values: containers.UniqueList[object] = containers.UniqueList(1, 2)
+    with pytest.raises(ValueError, match='x not in list'):
+        values.remove(RecordingRepr(calls))
+
+    assert calls == []
+
+
 #: The calls of a method of ``HookedExponent``.
 EXPONENT_CALLS: list[str] = []
 
@@ -10791,9 +12098,9 @@ def test_casted_dict_ne_follows_an_overridden_eq() -> None:
 def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
     """Refuse a duplicate that a nested ``__setstate__`` of a base stores."""
     # A write of a base that runs another compound write, `__setstate__`
-    # or `__init__` of the same list keeps the check for duplicates but
-    # not the putting back of the whole write (CONT-R13-01, R13-F). 4.2.2
-    # did not notice the duplicate.
+    # or `__init__` of the same list keeps the check for duplicates
+    # (CONT-R13-01). It kept the 3 as well, where the whole write is put
+    # back now (R13-F). 4.2.2 did not notice the duplicate.
     base: type[list[typing.Any]] = type(
         'RestoringBase',
         (list,),
@@ -10807,9 +12114,267 @@ def test_unique_list_reentrant_base_write_keeps_the_duplicate_check() -> None:
         values.extend([3, 4])
 
     stored: list[int] = list(LIST_BASE.__iter__(values))
-    assert stored[:2] == [1, 2]
-    assert len(set(stored)) == len(stored)
+    assert stored == [1, 2]
     assert_membership_follows(values)
+
+
+def store_twice(self: list[typing.Any], value: object) -> None:
+    """Store a value twice, which no membership can follow."""
+    LIST_BASE.append(self, value)
+    LIST_BASE.append(self, value)
+
+
+def nested_write(inner: str) -> collections.abc.Callable[..., None]:
+    """Return a list ``append`` that runs a nested write for 4.
+
+    For 4 it stores 4 and then runs the nested write, which fails because
+    the base stores 7 twice, or with ``__setstate__`` because the base
+    stores a second 1. A 5 is refused without a write, and every other
+    value is stored once.
+    """
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+        elif value == 5:
+            raise RuntimeError('refused')
+        elif value == 4:
+            LIST_BASE.append(self, 4)
+            if inner == 'setstate':
+                self.__setstate__({})
+            elif inner == 'init':
+                self.__init__(7)
+            else:
+                self.extend([7])
+        else:
+            LIST_BASE.append(self, value)
+
+    return append
+
+
+def nested_writing_list(inner: str) -> type[containers.UniqueList[int]]:
+    """Create a UniqueList whose list base runs a nested write for 4."""
+    base: type[list[typing.Any]] = type(
+        f'Nested{inner.title()}Base',
+        (list,),
+        {
+            'append': nested_write(inner),
+            '__setstate__': setstate_appending_one,
+        },
+    )
+    return type(
+        f'Nested{inner.title()}List', (containers.UniqueList, base), {}
+    )
+
+
+@pytest.mark.parametrize('inner', ['setstate', 'init', 'extend'])
+@pytest.mark.parametrize('outer', ['extend', 'append'])
+def test_unique_list_reentrant_base_write_is_put_back_whole(
+    outer: str, inner: str
+) -> None:
+    """Put the whole write back when a nested write of the base fails."""
+    # A write of a list base that runs `__setstate__`, `__init__` or
+    # another compound write of the same list from inside it kept the
+    # check for duplicates but not the putting back of the whole write:
+    # the 3 and the 4 that the base stored before the nested write stayed
+    # (R13-F). The nested write puts itself back and makes the write
+    # around it do the same.
+    kind: type[containers.UniqueList[int]] = nested_writing_list(inner)
+    values: containers.UniqueList[int] = kind(1, 2)
+    members: set[int] = vars(values)['_set']
+    with pytest.raises(ValueError, match='Duplicate value'):
+        if outer == 'extend':
+            values.extend([3, 4])
+        else:
+            values.append(4)
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert_membership_follows(values)
+
+
+def test_unique_list_reentrant_failure_that_the_base_catches() -> None:
+    """Keep the steps of a write when the base caught a nested failure."""
+    # The nested write is put back and its error caught by the base, which
+    # stores the 4 and returns. A later step that the base refuses without
+    # a write keeps the steps before it, as for any write whose membership
+    # follows the list.
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 4:
+            with contextlib.suppress(ValueError):
+                self.extend([7])
+        elif value == 7:
+            store_twice(self, value)
+            return
+        elif value == 5:
+            raise RuntimeError('refused')
+
+        LIST_BASE.append(self, value)
+
+    base: type[list[typing.Any]] = type(
+        'CatchingBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'CatchingList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(RuntimeError, match='refused'):
+        values.extend([3, 4, 5])
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 3, 4]
+    assert_membership_follows(values)
+
+
+def restoring_list() -> type[containers.UniqueList[int]]:
+    """Create a UniqueList whose base restores by writing 3 and then 7."""
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+        else:
+            LIST_BASE.append(self, value)
+
+    def setstate(self: typing.Any, state: object) -> None:
+        self.append(3)
+        self.extend([7])
+
+    base: type[list[typing.Any]] = type(
+        'RestoringBase', (list,), {'append': append, '__setstate__': setstate}
+    )
+    return type('RestoringList', (containers.UniqueList, base), {})
+
+
+def test_unique_list_restore_is_put_back_whole() -> None:
+    """Put a restore back whole when a write that it runs is put back."""
+    # The `__setstate__` of the base appends 3 and then extends with 7,
+    # which the base stores twice. The extend put itself back, to the list
+    # with the 3, and the restore built the membership for that list and
+    # kept it (CONT-R20-RESTORE-ROLLBACK). The restore is one write as
+    # well now, so the list of before it comes back.
+    values: containers.UniqueList[int] = restoring_list()(1, 2)
+    members: set[int] = vars(values)['_set']
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.__setstate__({})
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2]
+    assert vars(values)['_set'] is members
+    assert_membership_follows(values)
+
+
+def test_unique_list_caught_failure_leaves_a_later_error_alone() -> None:
+    """Keep a write whose later error is not the one that was put back."""
+    # The base stores 4, runs an extend that is put back and catches its
+    # error, and then raises an error of its own. That error was taken
+    # for the one of the extend, so the whole append was put back
+    # (CONT-R20-RESTORE-ROLLBACK). Only the error of the write that was
+    # put back puts the write around it back now, so the 4, which the
+    # membership follows, stays, as for any write that raises.
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+            return
+
+        LIST_BASE.append(self, value)
+        if value == 4:
+            with contextlib.suppress(ValueError):
+                self.extend([7])
+            raise RuntimeError('later')
+
+    base: type[list[typing.Any]] = type(
+        'LaterErrorBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'LaterErrorList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(RuntimeError, match='later'):
+        values.append(4)
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 4]
+    assert_membership_follows(values)
+
+
+def test_unique_list_second_caught_failure_keeps_the_first_put_back() -> None:
+    """Put a write back for the first caught error when it is raised."""
+    # The base stores 4, catches the errors of two extends that are put
+    # back, and then raises the first of them. Only the error of the last
+    # write that was put back was kept, so the first one was taken for an
+    # error of the base and the 4 stayed (CONT-R21-ROLLBACK-OVERWRITE).
+    # Every error of a write that was put back is kept now, so the append
+    # is put back whole.
+
+    def append(self: typing.Any, value: object) -> None:
+        if value == 7:
+            store_twice(self, value)
+            return
+
+        LIST_BASE.append(self, value)
+        if value == 4:
+            first: pytest.ExceptionInfo[ValueError]
+            with pytest.raises(ValueError) as first:
+                self.extend([7])
+            with pytest.raises(ValueError):
+                self.extend([7])
+            raise first.value
+
+    base: type[list[typing.Any]] = type(
+        'FirstErrorBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[int]] = type(
+        'FirstErrorList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[int] = kind(1, 2)
+    with pytest.raises(ValueError, match='Duplicate value'):
+        values.append(4)
+
+    assert list(LIST_BASE.__iter__(values)) == [1, 2]
+    assert_membership_follows(values)
+
+
+class Twice:
+    """A value that the base of a test stores twice, and that can be let go."""
+
+
+def test_unique_list_kept_error_holds_no_caught_failure() -> None:
+    """Let a caught failure go while a later error of the base is kept."""
+    # The scope of a write kept the errors of the writes that were put back
+    # in a local of its frame, which the traceback of any error raised
+    # through it holds. A program that kept the later error of the base
+    # kept the caught failure, its traceback and the values in its frames
+    # alive (CONT-R22-ROLLBACK-RETENTION). The scope is emptied on every
+    # exit now.
+    references: list[weakref.ref[Twice]] = []
+
+    def append(self: typing.Any, value: object) -> None:
+        if type(value) is Twice:
+            store_twice(self, value)
+            return
+
+        LIST_BASE.append(self, value)
+        if value == 4:
+            twice: Twice = Twice()
+            references.append(weakref.ref(twice))
+            with contextlib.suppress(ValueError):
+                self.extend([twice])
+            del twice
+            raise RuntimeError('later')
+
+    base: type[list[typing.Any]] = type(
+        'KeptErrorBase', (list,), {'append': append}
+    )
+    kind: type[containers.UniqueList[typing.Any]] = type(
+        'KeptErrorList', (containers.UniqueList, base), {}
+    )
+    values: containers.UniqueList[typing.Any] = kind(1, 2)
+    with pytest.raises(RuntimeError, match='later') as kept:
+        values.append(4)
+    gc.collect()
+
+    assert kept.value.__traceback__ is not None
+    assert references[0]() is None
+    assert list(LIST_BASE.__iter__(values)) == [1, 2, 4]
 
 
 class ReducingListBase(list[typing.Any]):

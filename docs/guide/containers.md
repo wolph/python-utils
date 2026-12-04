@@ -143,6 +143,13 @@ Whether the value equals the item is asked as the `set` asks it, by hash and by
 `==` with the item on the left, never by `!=`, so a value that another position
 stores is a duplicate.
 
+A slice assignment over an item whose hash changed after it was added cannot
+take that item out of the `set` by its hash. The `set` is then built from the
+items the list will store, before the list is written, and when that raises, as
+for a duplicate, nothing is written and the error is raised. An item that stays
+in the list and whose hash changed is not found by the check for duplicates, so
+assigning that same item to another position stores it twice, as in 4.2.2.
+
 An error message writes the refused value without calling its `__str__` or
 `__repr__`, so a method that raises cannot replace the `ValueError`. A `str` or
 a number reads as in 4.2.2, as in `Duplicate value: 2` above, cut after 180
@@ -173,13 +180,16 @@ list and the `set` of before the write are put back and the error is raised.
 `extend`, `+=` and the values of `__init__` are one write through such a base:
 when the `set` cannot follow the write of one value, the list and the `set` of
 before the first value are put back, also when that write is part of an `extend`
-that the base runs from its own `append`. Putting back covers a write of the
-base that does not run another compound write, `__setstate__` or `__init__` of
-the same list from inside it. A write that does keeps the check for duplicates,
-so the list and the `set` agree and hold no duplicate, but what it wrote before
-the error can stay. A removal through such a base, `pop`, `remove`, `del` and
-`clear`, keeps what the base did and returns its result, as without a base: the
-`set` follows what left and entered by identity, and when that raises, it is
+that the base runs from its own `append`. The same holds when the base runs
+another compound write, `__setstate__` or `__init__` of the same list from
+inside a write: when the `set` cannot follow that nested write, the nested write
+is put back, and so is the write around it, whole. A `__setstate__` of such a
+base is a write of its own: when a write that it runs is put back, so is the
+whole restore. A base that catches the error of the nested write keeps what it
+wrote, as any write does whose `set` follows the list, also when it raises
+another error after that. A removal through such a base, `pop`, `remove`, `del`
+and `clear`, keeps what the base did and returns its result, as without a base:
+the `set` follows what left and entered by identity, and when that raises, it is
 built from the items the list keeps, or stays as it was when that fails too.
 Items that the `__new__` of such a base stores are members of a new list from
 the start. `copy` and `pickle` give the copy the items of the original in their
@@ -189,7 +199,9 @@ whose own `__new__` stores items, as long as the class keeps the `__reduce__`,
 them gets the description of 4.2.2, so its copy starts with what its `__new__`
 stores and the items of the original follow, as in 4.2.2. So does a class with a
 list base after `UniqueList` that defines `__reduce__` or `__reduce_ex__`: the
-description of that base is used as it is.
+description of that base is used as it is. A list base after `UniqueList` with a
+`__setstate__` of its own gets the description of 4.2.2 as well, so an item that
+its `__setstate__` stores stays in the copy.
 
 ## `SliceableDeque` — a deque you can slice
 
@@ -219,8 +231,9 @@ with a `pop` of its own does not change it either. Item assignment and deletion,
 `insert` and `remove` write with the methods of `collections.deque` itself as
 well, and count positions in the items the deque stores, so neither a deque base
 after `SliceableDeque` nor a `__len__` that reports another length can make them
-write another position than the index names. A class that has neither keeps the
-writes of `collections.deque` itself. This is decided when the class is created,
+write another position than the index names, also when a metaclass reports the
+`__len__` of a deque for the class. A class that has neither keeps the writes of
+`collections.deque` itself. This is decided when the class is created,
 so it misses a `__len__` given to a class later and a class created below one
 whose `__init_subclass__` does not call `super().__init_subclass__()`. A write
 of a subclass, a parent or a mixin before `SliceableDeque` is still used.
