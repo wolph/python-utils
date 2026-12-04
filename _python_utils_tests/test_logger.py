@@ -4300,7 +4300,8 @@ def test_super_read_after_the_class_is_resolved_again(case: str) -> None:
     class after ``Both`` (PR85-R24-SUPER-INSTANCE-SHADOW).
     """
     child_class: typing.Any = _shadowed_info(case, skip=False)
-    child_class.__bases__ = child_class.__bases__
+    bases: tuple[type, ...] = tuple(child_class.__bases__)
+    child_class.__bases__ = bases
     child: typing.Any = child_class()
     vars(child)['info'] = 'replacement'
     make_proxy: typing.Any = super
