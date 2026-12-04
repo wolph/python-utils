@@ -376,6 +376,26 @@ def test_camel_to_underscore_keeps_plural_acronyms_whole(
     assert formatters.camel_to_underscore(name) == expected
 
 
+@pytest.mark.parametrize(
+    ('name', 'expected'),
+    [
+        ('\u039f\u03a3', '\u03bf\u03c2'),
+        ('\u039f\u0394\u039f\u03a3', '\u03bf\u03b4\u03bf\u03c2'),
+        ('\u039f\u03a3Value', '\u03bf\u03c2_value'),
+        ('\u039f\u03a3_\u03a3', '\u03bf\u03c2_\u03c3'),
+        ('\u03a3\u039f\u03a3', '\u03c3\u03bf\u03c2'),
+        ('\u03a3', '\u03c3'),
+        ('\u039f\u03a3\u0391', '\u03bf\u03c3\u03b1'),
+        ('\u0130Value', 'i\u0307_value'),
+    ],
+)
+def test_camel_to_underscore_preserves_unicode_casing_context(
+    name: str, expected: str
+) -> None:
+    """Lowercase whole words so final sigma keeps its casing context."""
+    assert formatters.camel_to_underscore(name) == expected
+
+
 def test_timesince_date_raises_type_error() -> None:
     """Keep raising ``TypeError`` for a date, which has no time."""
     today: typing.Any = datetime.date.today()
