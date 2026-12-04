@@ -70,9 +70,9 @@ def camel_to_underscore(name: str) -> str:
                 if previous.isalpha() and previous.isupper() and not plural:
                     output.insert(len(output) - 1, '_')
 
-        output.append(c.lower())
+        output.append(c)
 
-    return ''.join(output)
+    return ''.join(output).lower()
 
 
 def apply_recursive(
