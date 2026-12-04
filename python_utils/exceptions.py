@@ -18,7 +18,7 @@ from python_utils._shown import shown
 
 
 def raise_exception(
-    exception_class: type[Exception],
+    exception_class: type[BaseException],
     *args: typing.Any,
     **kwargs: typing.Any,
 ) -> collections.abc.Callable[..., None]:

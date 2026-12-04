@@ -930,7 +930,31 @@
   from the body of the allocator is passed on before anything else is
   looked at, and when the `__init__` of the class cannot be read the
   `TypeError` is passed on as well, not the error of that lookup
-  (PR85-R9-ALLOCATOR).
+  (PR85-R9-ALLOCATOR). The allocator is judged before the `__init__`, and
+  the `__init__` is read from the namespaces of the class: only a
+  function, a `staticmethod`, a `classmethod` and a `functools.partial`
+  are looked through, and any other descriptor keeps the `TypeError`
+  without its `__get__` running, so an `__init__` descriptor whose
+  `__get__` raises `SystemExit` no longer replaces the `TypeError` of
+  `Child(1, 2)` for an allocator that takes one value, which 4.2.2 raised
+  as well (PR85-R15-INIT-ERROR-LOOKUP). Such a `__get__` counts only for
+  an object of the type that owns it, and a `__get__` that is `None`
+  counts as an unknown descriptor, so a descriptor that borrows the
+  `__get__` of `staticmethod` keeps the `TypeError` of the allocator
+  (PR85-R20-INIT-BINDER-RECEIVER). An `__init__` made with
+  `functools.partialmethod` is judged by what its lookup gives in 4.2.2,
+  worked out from the callable that it stores, so with an allocator that
+  takes only the class the arguments reach that `__init__` as in 4.2.2,
+  also for a builtin, a `functools.partial` or a `staticmethod` of a
+  function written in Python (PR85-R20-INIT-PARTIALMETHOD). A
+  `staticmethod` or `classmethod` of a native callable, such as
+  `functools.partialmethod(staticmethod(print), 'value')`, keeps the
+  `TypeError` of the allocator, where 4.2.2 retried and called it
+  (PR85-R22-PARTIALMETHOD-STATICMETHOD-DOCS). A class namespace on the way, of the class, of
+  the `__init__` or of the callable that it stores, is only read when its
+  keys are all exact `str`, so no `__eq__` of a key runs and such a class
+  keeps the `TypeError` of the allocator
+  (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP).
 - Give every `Logged` class the logger of its own name from the first use on
   (S14). With `class A(Logged)` and `class B(A)`, `A.info('x')` before any
   instance raised `AttributeError` in 4.2.2, and after `A()` the name of
@@ -961,6 +985,12 @@
   default logger and can be instantiated, as 4.2.2 gave it one at every
   instance. The default comes from a private class after `LoggerBase` in
   the bases of `Logged` and `Logurud`, which `__bases__` and `__mro__` show.
+  It caches the logger on each class. For a class whose metaclass is not
+  `type` or `abc.ABCMeta` the cache is read from the namespace of the
+  class through the descriptor of `type`, so a `__getattribute__` of the
+  metaclass that refuses `__dict__` after the first lookup no longer
+  breaks `Child.logger` and the log calls
+  (PR85-R17-CLASS-NAMESPACE-HOOK).
   The test
   `test_subclass_inherits_class_body_logger` pinned the 4.2.2 outcome and
   changes with it. `Logurud` follows the same rules, so `MyClass.info('x')`
@@ -972,7 +1002,31 @@
   `class Both(Logurud, Logged)`, now also before the first instance
   (PR85-R10-LOGGER-01). The methods taken that way are found by the type
   of each attribute of the mixin, never by the `__class__` it reports
-  (R13-C). A class for which that hook does not run, because a base
+  (R13-C). They are taken for each class from its own `__mro__`, so in
+  `class Child(Both, Other)`, with `Both(Logurud, Mid)` and `Other(Mid)`
+  each overriding `info`, `Child().info` reaches `Other.info` as in 4.2.2
+  instead of the `Mid.info` taken for `Both` (PR85-R15-INHERITED-DISPATCH).
+  A log method taken that way gives the method of the class that it is
+  reached through, so an `info` of `Child` that calls `super().info`
+  reaches `Other.info` as in 4.2.2 too, and so does `Child.info` for a
+  `Child` that has not been resolved yet (PR85-R20-LOGGER-COPIED-SUPER).
+  A log call of such a mixed class is a little slower for it. A data
+  descriptor, such as a property with a setter, is taken as one, so an
+  assignment and a deletion through an instance of `Both` reach the setter
+  and deleter of the property that the class of the instance finds, as in
+  4.2.2 (PR85-R21-LOGGER-DATA-DESCRIPTOR). Their `__set__` and `__delete__`
+  are bound through their own type before the call, so a `staticmethod`
+  or `classmethod` gets what Python gives it, one set to `None` raises
+  `TypeError` where a missing one raises `AttributeError`, and a read
+  takes the value of the instance dictionary first when the descriptor
+  has no `__get__` (PR85-R22-LOGGER-DESCRIPTOR-BINDING,
+  PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE). One case differs from
+  4.2.2: on a class that mixes a logger into a class with a descriptor
+  of its own, `super().name` returns an instance attribute of that name
+  where 4.2.2 bound the method of the next class, because `super()` and
+  a direct read reach the copy in the same way
+  (PR85-R24-SUPER-INSTANCE-SHADOW). A class for which that
+  hook does not run, because a base
   before the mixins has an `__init_subclass__` that skips `super()`, is
   resolved the same way from its own `__mro__` on first use, keeping
   what was assigned to it (PR85-R13-LOGGER-INIT-SUBCLASS). A log method that such a class defines itself and
@@ -1146,7 +1200,10 @@
   since that would run the constructor of the exception one extra time:
   `raise_exception(ValueError, 'spam', a=1)` keeps returning a callable
   that raises the `TypeError` of `ValueError` when it fires, which the
-  docstring now states.
+  docstring now states. The parameter is annotated `type[BaseException]`
+  instead of the `type[Exception]` of 4.2.2, so a typed
+  `raise_exception(KeyboardInterrupt)` passes the type checkers as it
+  passes at run time (PR85-R14-EXCEPTION-ANNOTATION).
 - Raise the documented kind of error for three odd calls of `import_global`
   (S18). `import_global('.x', None, ImportError, {}, {})`, a relative name
   in a scope that names no package, spec or module, raised `KeyError` in
@@ -1168,10 +1225,11 @@
   `__name__` of the scope that is a `str` subclass count by the text they
   store when `import_global` resolves the package: 4.2.2 called the
   `split` of a name, so one whose `split` lies imported another module.
-  The import system itself still compares `__package__` with
-  `__spec__.parent`, and does so for a `str` subclass parent through the
-  `__eq__` or `__ne__` of that subclass, as in 4.2.2
-  (PR85-R11-IMPORT-PARENT). A requested name that only claims `str` as its
+  The import system itself compares `__package__` with
+  `__spec__.parent`, and gets the stored text of a `str` subclass parent
+  for it, so the `__eq__` or `__ne__` of that subclass no longer runs
+  there, where it did in 4.2.2, and a parent whose text differs still
+  gets the warning of the running interpreter (PR85-R11-IMPORT-PARENT). A requested name that only claims `str` as its
   `__class__` is skipped like any other name that is not a string, where
   4.2.2 passed it to `getattr`, which raised `TypeError`. The names of
   `modules` and `__all__` are copied to their stored text before they are
@@ -1179,13 +1237,18 @@
   `class Name(str): __hash__ = None` imports `sep`, where 4.2.2 raised
   `TypeError` from `set(modules)`, and no `__hash__` or `__eq__` of such
   a name runs (PR85-R10-IMPORT-01). The names that `dir()` lists are
-  compared as in 4.2.2: `dir()` sorts what a `__dir__` of the module
-  returns before `import_global` sees it, so the `__lt__` of a `str`
-  subclass among them runs and its error propagates (PR85-R11-IMPORT-DIR).
-  The namespace of a plain module is read without `dir()` only when every
-  key is a plain `str`, so a namespace with an `int` key or a `str`
-  subclass key raises from the sort of `dir()` before anything is
-  imported, as in 4.2.2 (PR85-R12-IMPORT-DIR-FASTPATH). An entry that is no string is
+  sorted by their stored text when they are all strings, so the `__lt__`
+  of a `str` subclass among what a `__dir__` of the module returns no
+  longer runs, where 4.2.2 passed its error on. The sorted names then go
+  into a set, as the sorted list of `dir()` did in 4.2.2, and are written
+  to the scope in the order in which that set iterates them, which is the
+  order of 4.2.2 and not the order of `dir()` itself
+  (PR85-R11-IMPORT-DIR, PR85-R20-IMPORT-ORDER-DOCS). The namespace
+  of a plain module is read without
+  `dir()` only when every key is a plain `str`, and a listing with an
+  entry that is no string is sorted as `dir()` sorts it, so a namespace
+  with an `int` key raises the `TypeError` of that sort before anything
+  is imported, as in 4.2.2 (PR85-R12-IMPORT-DIR-FASTPATH). An entry that is no string is
   hashed and skipped as in 4.2.2, so `import_global('os', ['sep', ['x']])`
   raises the `TypeError` of the list, as it did there. A
   scope that is
@@ -1224,7 +1287,8 @@
   `<Name object>`. A `Fraction` is recognised by the slots `_numerator`
   and `_denominator` of a class in a module named `fractions`, of any
   load of that module, so whether `sys.modules['fractions']` holds the
-  same class does not matter (R13-B). Only as much of a long text, `bytes` value or int is
+  same class does not matter (R13-B). A recognised class is remembered
+  only while it lives (PR85-R21-FRACTION-CACHE-LIFETIME). Only as much of a long text, `bytes` value or int is
   written as the label shows, an int with more than 4300 digits is
   `<int of N bits>` even when `sys.set_int_max_str_digits(0)` lifted the
   limit, and once the 200 characters are used up nothing more is read
@@ -1234,7 +1298,28 @@
   that is left, and a `Decimal` whose digits may not fit in the label is
   `<Decimal object>`. The fields of a `datetime` value are copied as
   plain ints, so the `__bool__` of a fold that PyPy stores as an int
-  subclass is never called (PR4-R9-ERROR-05). The size of an int, of
+  subclass is never called (PR4-R9-ERROR-05). A class of `datetime` or
+  `decimal` counts as the real one only when its qualified name is the
+  name it is looked up by and no class after it in its order has that
+  name, so with `datetime.date` rebound to a subclass whose `year` is a
+  property, a value of that subclass is `<Name object>` and the property
+  is never read (PR85-R15-LABEL-CLASS-TRUST). A field or method of such a
+  class is read only when it is a native descriptor of the class that
+  holds it, never one of `object`, whose `__str__` calls the `__repr__` of
+  the class, or a function or property getter of the module itself, so an
+  unrelated class named `date`, `timedelta`, `timezone` or `Decimal` with
+  fields or methods of its own, put in place of the real one, is shown by
+  its type and its code does not run. Where the `datetime` module written
+  in C is loaded, as on CPython, a `datetime` class made at run time is
+  never read at all. Elsewhere, and for `Decimal`, a class that builds its
+  functions on the globals of the module itself is not told apart
+  (PR85-R20-LABEL-CLASS-IDENTITY). A label reads the namespace
+  of `datetime` or `decimal` only for a value with a class of that name,
+  and of a class only when it is named `Fraction`, and asks a namespace
+  for a name only when all its keys are exact `str`, so a key of a `str`
+  subclass with the hash of that name never runs its `__eq__`. A class
+  named `Fraction` with such a key is `<Fraction object>` (CVF-FINAL-01).
+  The size of an int, of
   each part of a `Fraction` and of an `import_global` level is read with
   `int.bit_length` or compared through `int` itself before the number is
   copied, so an int too large to show or a level beyond the limit is
@@ -1263,7 +1348,14 @@
   `prog > file` or `prog 2>&1 | tee` in a terminal of 132 by 50, 4.2.2
   returned the default `(79, 24)` and the result is `(131, 50)` now: the
   real size minus one column, as for a terminal on standard output. When
-  no stream is a terminal, the controlling terminal is measured. The
+  no stream is a terminal, the controlling terminal is measured, and its
+  descriptor is closed again when its window size ioctl is interrupted,
+  by a `KeyboardInterrupt` for one, where 4.2.2 left it open
+  (PR85-R14-CONTROLLING-FD). These terminals are measured before the
+  optional `blessings` library is asked, so with standard output
+  redirected and a terminal of 132 by 50 on standard error the result is
+  `(131, 50)` even when `blessings` would report `(100, 40)`
+  (PR85-R14-TERMINAL-PROBE-ORDER). The
   size that the optional `blessings` library or `tput` reports is
   returned as it is, as in 4.2.2: `blessings` reporting `(100, 40)` gives
   `(100, 40)`, without a column taken off or `COLUMNS` and `LINES` put in
@@ -1294,8 +1386,9 @@
   parent gives the pipe up, which it does at once when `os.dup` fails,
   closing its end, also while a process that `tput` left behind holds the pipe open
   (PR85-R11-PIPE-ABANDON). On Windows, where no selector can wait for a
-  pipe, that thread and its end of the pipe stay until such a process
-  closes the pipe or ends. Elsewhere the parent signals the end of
+  pipe, the thread asks `PeekNamedPipe` how many bytes the pipe holds,
+  reads only those, and stops in the same steps, where it stayed until
+  such a process closed the pipe or ended. Elsewhere the parent signals the end of
   `tput` with a byte on a control pipe of the reader before it closes
   it, so a process that `tput` forked without `exec`, and that holds
   copies of both write ends, no longer costs the answer, and a reader
@@ -1320,7 +1413,10 @@
   the output that `tput` wrote before it ended is read without waiting
   for a descendant. On Windows, which cannot wait for two pipes, the
   signal is a token in the output pipe and the check lags by 15 bytes at
-  most. One deadline of one second covers the signal and the wait for
+  most. The first byte of the token is nowhere else in it, so output that
+  ends like the token begins still counts to the byte, where a token of
+  one repeated byte let 65 bytes pass the limit of 64
+  (PR85-R13-PIPE-TOKEN-OVERLAP). One deadline of one second covers the signal and the wait for
   the reader.
   4.2.2 started `tput` by its bare name, which Windows looks up in the
   working directory before `PATH`, as an empty, `.` or relative entry of
@@ -1391,7 +1487,12 @@
   holds under the name that led to it is imported under that name, so
   `import_global('pkg.fake.child')` imports `pkg.fake.child` once
   `sys.modules` holds such a `Mock` as `pkg.fake`, where 4.2.2 raised the
-  same `AttributeError`. For a relative name, the package of the scope
+  same `AttributeError`. The `__name__` of a module on the way counts by
+  its stored text when it is a `str` subclass, so a detached module whose
+  name has a `__format__` that raises gives the `ImportError` of the
+  missing submodule below it instead of that error, and a `__name__` that
+  is no string names no submodule and gives the same `ImportError`
+  (PR85-R13-IMPORT-PARENT-FORMAT). For a relative name, the package of the scope
   is read once, before the import, by the rule of the import system, and
   the import and the lookup in `sys.modules` both use that answer. Only a
   target that is not a module is looked up there, so a scope whose

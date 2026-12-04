@@ -18,6 +18,7 @@ import typing
 import loguru as loguru_lib
 import pytest
 
+from _python_utils_tests import colliding
 from python_utils import (
     logger as logger_module,
     loguru,
@@ -1095,14 +1096,27 @@ def calls_of(
         sys.setprofile(previous)
 
 
-def test_logurud_drops_early_only_what_cannot_differ() -> None:
-    """Skip ``bind`` and ``opt`` only for a call that nothing can change.
+def drops_early_scenario() -> None:
+    """Watch ``bind`` and ``opt`` of loguru for calls that it drops.
 
-    A call with keywords of ``_log_kwargs`` or an ``exc_info`` that is not
-    ``None``, a ``bool`` or an exact ``tuple`` goes the full way to
-    loguru, so its keywords are bound by loguru and the truth test of
-    ``exc_info`` runs before loguru checks its sinks
-    (PR85-R16-FAST-PATH-REGRESSION-TEST).
+    The profile function of ``calls_of`` replaces the profiler of the
+    process, so this runs in a process of its own (PR85-R17-PROFILER-RESTORE).
+    """
+    my_class, tagged, logger_class = early_drop_classes()
+    with calls_of(logger_class.bind, logger_class.opt) as dropped:
+        early_drops(my_class)
+    assert dropped == []
+
+    with calls_of(logger_class.bind, logger_class.opt) as delegated:
+        full_calls(my_class, tagged)
+    assert delegated == ['opt', 'opt']
+
+
+def early_drop_classes() -> tuple[typing.Any, typing.Any, typing.Any]:
+    """Return two classes on a logger without a sink, and its class.
+
+    The second has a ``_log_kwargs`` that sends a keyword with the name of
+    the message parameter of loguru.
     """
     independent: typing.Any = _independent_logger()
     logger_class: typing.Any = type(loguru_lib.logger)
@@ -1123,20 +1137,42 @@ def test_logurud_drops_early_only_what_cannot_differ() -> None:
             """Send a keyword with the name of the message parameter."""
             return {message_name: 'tag'}
 
-    my_class: typing.Any = MyClass
-    tagged: typing.Any = Tagged
-    with calls_of(logger_class.bind, logger_class.opt) as dropped:
-        my_class.info('%s', Explosive())
-        my_class.info('spam %s', 1, extra={'eggs': Explosive()})
-        my_class.error('spam %s', 1, exc_info=True)
-        my_class.error('spam %s', 1, exc_info=(None, None, None))
-    assert dropped == []
+    return MyClass, Tagged, logger_class
 
-    with calls_of(logger_class.bind, logger_class.opt) as delegated:
-        my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
-        with pytest.raises(TypeError, match='multiple values'):
-            tagged.info('value: %s', 1)
-    assert delegated == ['opt', 'opt']
+
+def early_drops(my_class: typing.Any) -> None:
+    """Make the calls that loguru drops before it looks at them."""
+    my_class.info('%s', Explosive())
+    my_class.info('spam %s', 1, extra={'eggs': Explosive()})
+    my_class.error('spam %s', 1, exc_info=True)
+    my_class.error('spam %s', 1, exc_info=(None, None, None))
+
+
+def full_calls(my_class: typing.Any, tagged: typing.Any) -> None:
+    """Make the calls that go the full way to loguru."""
+    my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
+    with pytest.raises(TypeError, match='multiple values'):
+        tagged.info('value: %s', 1)
+
+
+def test_logurud_drops_early_only_what_cannot_differ() -> None:
+    """Skip ``bind`` and ``opt`` only for a call that nothing can change.
+
+    A call with keywords of ``_log_kwargs`` or an ``exc_info`` that is not
+    ``None``, a ``bool`` or an exact ``tuple`` goes the full way to
+    loguru, so its keywords are bound by loguru and the truth test of
+    ``exc_info`` runs before loguru checks its sinks
+    (PR85-R16-FAST-PATH-REGRESSION-TEST). The calls that loguru makes are
+    watched in a process of its own, as a profile function of this
+    process would replace a profiler that runs the tests, and the native
+    profiler of ``cProfile`` cannot be put back on CPython 3.10 and 3.11
+    (PR85-R17-PROFILER-RESTORE). The same calls run here as well, so the
+    coverage of the early drop is measured.
+    """
+    my_class, tagged, _ = early_drop_classes()
+    early_drops(my_class)
+    full_calls(my_class, tagged)
+    run_alone('drops_early_scenario')
 
 
 def ignore_message(message: object) -> None:
@@ -3619,3 +3655,757 @@ def test_override_assigned_below_logurud_after_the_first_call(
         'first',
         'prefix second',
     ]
+
+
+def test_subclass_of_a_mixed_class_reaches_its_own_override() -> None:
+    """Follow the MRO of the subclass to the next override of a method.
+
+    In ``class Child(Both, Other)``, with ``Both(Logurud, Mid)`` and
+    ``Other(Mid)``, the MRO is ``Child, Both, Logurud, Other, Mid`` and
+    4.2.2 reached ``Other.info``. The resolution of ``Both`` copied
+    ``Mid.info`` onto ``Both``, and ``Child`` found that copy first. The
+    copies of a class are known as such now, and the resolution of a
+    subclass looks past them (PR85-R15-INHERITED-DISPATCH).
+    """
+    calls: list[tuple[str, object]] = []
+
+    class Mid(logger_module.Logged):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Mid``."""
+            calls.append(('mid', msg))
+
+    class Other(Mid):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Other``."""
+            calls.append(('other', msg))
+
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, Mid), {})
+    child_class: typing.Any = type('Child', (both_class, Other), {})
+    both: typing.Any = both_class()
+    child: typing.Any = child_class()
+    both.info('both')
+    child.info('ready')
+    child_class.info('class')
+    child_logger: object = child.logger
+    assert calls == [('mid', 'both'), ('other', 'ready'), ('other', 'class')]
+    assert type(child_logger) is logging.Logger
+
+
+def _mid_and_other(calls: list[tuple[str, object]]) -> tuple[type, type]:
+    """Return ``Mid(Logged)`` and ``Other(Mid)``, each noting its ``info``."""
+
+    class Mid(logger_module.Logged):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Mid``."""
+            calls.append(('mid', msg))
+
+    class Other(Mid):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Note the call as ``Other``."""
+            calls.append(('other', msg))
+
+    return Mid, Other
+
+
+def test_cooperative_override_of_a_mixed_subclass_reaches_its_next() -> None:
+    """Reach the next ``info`` of the subclass through ``super()``.
+
+    ``Child(Both, Other)`` defines an ``info`` that calls
+    ``super().info``. Its MRO is ``Child, Both, Logurud, Other, Mid``,
+    and 4.2.2 reached ``Other.info``. The ``super()`` call found the copy
+    of ``Mid.info`` that the resolution of ``Both`` assigned to ``Both``
+    and ran that. A copy is resolved for the class that it is reached
+    through now (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid, other = _mid_and_other(calls)
+
+    def info(
+        cls: typing.Any, /, msg: object, *args: object, **kwargs: object
+    ) -> None:
+        calls.append(('child', msg))
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(child_class, cls)
+        proxy.info(msg, *args, **kwargs)
+
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'info': classmethod(info)}
+    )
+    both_class.info('both')
+    child_class.info('class')
+    child_class().info('instance')
+    assert calls == [
+        ('mid', 'both'),
+        ('child', 'class'),
+        ('other', 'class'),
+        ('child', 'instance'),
+        ('other', 'instance'),
+    ]
+
+
+class _SkipsTheHook:
+    """A base whose ``__init_subclass__`` does not call ``super()``."""
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Do nothing, so the hooks of the later bases do not run."""
+
+
+def test_unresolved_mixed_subclass_reaches_its_own_override() -> None:
+    """Reach ``Other.info`` from a subclass that skipped the subclass hook.
+
+    ``Child(Skip, Both, Other)`` is not resolved when it is made, as
+    ``Skip.__init_subclass__`` does not call ``super()``. Its lookup of
+    ``info`` found the copy of ``Mid.info`` on ``Both``, where 4.2.2
+    reached ``Other.info``. The copy resolves the class that it is
+    reached through first (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid, other = _mid_and_other(calls)
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (_SkipsTheHook, both_class, other), {}
+    )
+    child_class.info('first')
+    child_class.info('second')
+    child_class().info('instance')
+    assert calls == [
+        ('other', 'first'),
+        ('other', 'second'),
+        ('other', 'instance'),
+    ]
+
+
+class _NotedCall:
+    """A log method without a ``__get__``, which a lookup gives as it is."""
+
+    def __init__(self, name: str, calls: list[tuple[str, object]]) -> None:
+        """Note calls under ``name`` in ``calls``."""
+        self.name: str = name
+        self.calls: list[tuple[str, object]] = calls
+
+    def __call__(self, msg: object, *args: object, **kwargs: object) -> None:
+        """Note the call."""
+        self.calls.append((self.name, msg))
+
+
+def test_copied_log_attribute_without_get_is_given_as_it_is() -> None:
+    """Give a copied ``info`` that is no descriptor as the class holds it.
+
+    The copy of ``Both`` and the one of an unresolved subclass reach it
+    unbound, as Python gives such an attribute
+    (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _NotedCall('mid', calls)}
+    )
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _NotedCall('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (_SkipsTheHook, both_class, other), {}
+    )
+    both_class.info('both')
+    child_class.info('child')
+    assert calls == [('mid', 'both'), ('other', 'child')]
+
+
+def test_copied_log_property_keeps_its_setter_and_deleter() -> None:
+    """Assign and delete an ``info`` property through a mixed class.
+
+    ``Both(Logurud, Mid)`` gets the ``info`` property of ``Mid`` copied
+    onto it. 4.2.2 ran the setter and the deleter of the property for an
+    instance of ``Both``. A copy that only binds stores the value in the
+    instance dictionary instead, where the next read does not find it
+    through the property (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+    """
+    calls: list[tuple[str, object]] = []
+
+    def read(self: object) -> object:
+        calls.append(('get', None))
+        return vars(self).get('stored', 'mid')
+
+    def write(self: object, value: object) -> None:
+        calls.append(('set', value))
+        vars(self)['stored'] = value
+
+    def delete(self: object) -> None:
+        calls.append(('delete', None))
+        del vars(self)['stored']
+
+    # Built by `type`, as the type checkers reject a property for a method.
+    mid: typing.Any = type(
+        'Mid',
+        (logger_module.Logged,),
+        {'info': property(read, write, delete)},
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    both: typing.Any = both_class()
+    both.info = 'spam'
+    stored: object = both.info
+    assert stored == 'spam'
+    del both.info
+    restored: object = both.info
+    assert restored == 'mid'
+    assert calls == [
+        ('set', 'spam'),
+        ('get', None),
+        ('delete', None),
+        ('get', None),
+    ]
+    assert vars(both) == {}
+
+
+def _noted_property(tag: str, calls: list[tuple[str, object]]) -> property:
+    """Return a property that notes its reads, assignments and deletions."""
+
+    def read(self: object) -> object:
+        calls.append((tag, 'get'))
+        return vars(self).get('stored', tag)
+
+    def write(self: object, value: object) -> None:
+        calls.append((tag, value))
+        vars(self)['stored'] = value
+
+    def delete(self: object) -> None:
+        calls.append((tag, 'delete'))
+        del vars(self)['stored']
+
+    return property(read, write, delete)
+
+
+class _SetOnly:
+    """A data descriptor with a ``__set__`` and no ``__delete__``."""
+
+    def __get__(self, instance: object, owner: object = None) -> str:
+        """Give a fixed text."""
+        return 'set only'
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+def test_copied_log_property_is_the_one_of_the_subclass() -> None:
+    """Reach the property that the subclass finds, as in 4.2.2.
+
+    ``Child(Both, Other)`` reads the property of ``Other`` through
+    ``super()``, and an instance of a subclass that is not resolved yet
+    assigns and deletes through it. An ``info`` of ``Other`` that is no
+    data descriptor leaves the value to the instance dictionary, and a
+    descriptor without a ``__delete__`` refuses the deletion
+    (PR85-R21-LOGGER-DATA-DESCRIPTOR).
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _noted_property('mid', calls)}
+    )
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _noted_property('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+
+    def read(self: object) -> object:
+        calls.append(('child', 'get'))
+        make_proxy: typing.Any = super
+        return make_proxy(child_class, self).info
+
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'info': property(read)}
+    )
+    reached: object = child_class().info
+    assert reached == 'other'
+    late_class: typing.Any = type(
+        'Late', (_SkipsTheHook, both_class, other), {}
+    )
+    late: typing.Any = object.__new__(late_class)
+    late.info = 'spam'
+    late_stored: object = late.info
+    assert late_stored == 'spam'
+    del late.info
+    assert calls == [
+        ('child', 'get'),
+        ('other', 'get'),
+        ('other', 'spam'),
+        ('other', 'get'),
+        ('other', 'delete'),
+    ]
+
+    plain: typing.Any = type('Plain', (mid,), {'info': _NotedCall('', [])})
+    for name in ('Set', 'Delete'):
+        unresolved: typing.Any = object.__new__(
+            type(name, (_SkipsTheHook, both_class, plain), {})
+        )
+        if name == 'Set':
+            unresolved.info = 'eggs'
+            assert vars(unresolved) == {'info': 'eggs'}
+        else:
+            with pytest.raises(AttributeError):
+                del unresolved.info
+
+    set_only: typing.Any = type(
+        'Both', (loguru.Logurud, type('Mid', (mid,), {'info': _SetOnly()})), {}
+    )()
+    set_only.info = 'ham'
+    kept: object = set_only.info
+    assert kept == 'set only'
+    with pytest.raises(AttributeError):
+        del set_only.info
+
+
+class _BoundHooks:
+    """A descriptor whose ``__set__`` and ``__delete__`` are bound kinds."""
+
+    calls: typing.ClassVar[list[tuple[str, object]]] = []
+
+    def __get__(self, instance: object, owner: object = None) -> object:
+        """Give the stored value, or a fixed text."""
+        if instance is None:
+            return self
+        return vars(instance).get('hooked', 'hooks')
+
+    @staticmethod
+    def __set__(instance: object, value: object) -> None:
+        """Note and store the value, without the descriptor."""
+        _BoundHooks.calls.append(('set', value))
+        vars(instance)['hooked'] = value
+
+    @classmethod
+    def __delete__(cls, instance: object) -> None:
+        """Note the deletion with the class, without the descriptor."""
+        cls.calls.append(('delete', cls.__name__))
+        vars(instance).pop('hooked', None)
+
+
+def test_copied_log_descriptor_binds_its_special_methods() -> None:
+    """Bind ``__set__`` and ``__delete__`` through their own type.
+
+    Python binds the special method of a descriptor before calling it, so
+    a ``staticmethod`` ``__set__`` gets the instance and the value and a
+    ``classmethod`` ``__delete__`` the class and the instance, as in 4.2.2
+    (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+    """
+    _BoundHooks.calls = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _BoundHooks()}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    both: typing.Any = both_class()
+    both.info = 'spam'
+    stored: object = both.info
+    del both.info
+    restored: object = both.info
+    assert (stored, restored) == ('spam', 'hooks')
+    assert _BoundHooks.calls == [('set', 'spam'), ('delete', '_BoundHooks')]
+
+
+class _SetsTheDictionary:
+    """A data descriptor without ``__get__`` that stores in the instance."""
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Store a text in the instance dictionary, refuse anything else."""
+        if not isinstance(value, str):
+            raise TypeError(value)
+        vars(instance)['info'] = value
+
+
+def test_copied_log_descriptor_without_get_reads_the_instance() -> None:
+    """Read the instance dictionary before a descriptor without ``__get__``.
+
+    Python gives the value of the instance dictionary for such a data
+    descriptor, and the descriptor itself when there is none, as in 4.2.2
+    (PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE).
+    """
+    descriptor: _SetsTheDictionary = _SetsTheDictionary()
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': descriptor}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both: typing.Any = type('Both', (loguru.Logurud, mid), {})()
+    before: object = both.info
+    both.info = 'spam'
+    after: object = both.info
+    assert (before, after) == (descriptor, 'spam')
+    with pytest.raises(TypeError):
+        both.info = 1
+    with pytest.raises(AttributeError):
+        del both.info
+
+
+class _SetIsNone:
+    """A descriptor whose ``__set__`` is set to ``None``."""
+
+    __set__ = None
+
+    def __get__(self, instance: object, owner: object = None) -> str:
+        """Give a fixed text."""
+        return 'none set'
+
+
+class _GetIsNone:
+    """A data descriptor whose ``__get__`` is set to ``None``."""
+
+    __get__ = None
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+class _StaticGet:
+    """A data descriptor whose ``__get__`` is a ``staticmethod``."""
+
+    @staticmethod
+    def __get__(instance: object, owner: object = None) -> str:
+        """Give a fixed text, which Python never reaches."""
+        return 'static get'
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+class _ClassGet:
+    """A data descriptor whose ``__get__`` is a ``classmethod``."""
+
+    @classmethod
+    def __get__(cls, *arguments: object) -> str:
+        """Give a fixed text, when the interpreter binds the method."""
+        return 'class get'
+
+    def __set__(self, instance: object, value: object) -> None:
+        """Take the value and keep nothing."""
+
+
+def _observed(action: typing.Callable[[], object]) -> object:
+    """Return what ``action`` returns, or the type of what it raises."""
+    try:
+        return action()
+    except (AttributeError, TypeError) as error:
+        return type(error)
+
+
+def _uses_of(instance: typing.Any) -> list[object]:
+    """Read ``info`` on the class, read, assign and delete it on ``instance``.
+
+    The class gives its descriptor as a fixed text, so the two results
+    compare.
+    """
+    kind: typing.Any = instance.__class__
+    return [
+        _observed(lambda: str(kind.info).split(' object at')[0]),
+        _observed(lambda: instance.info),
+        _observed(lambda: setattr(instance, 'info', 'ham')),
+        _observed(lambda: delattr(instance, 'info')),
+    ]
+
+
+@pytest.mark.parametrize(
+    'kind',
+    [_SetIsNone, _GetIsNone, _StaticGet, _ClassGet],
+    ids=['set None', 'get None', 'static get', 'class get'],
+)
+def test_copied_log_descriptor_calls_its_methods_as_python_does(
+    kind: type,
+) -> None:
+    """Use a copied descriptor as Python uses it on a plain class.
+
+    Python calls a ``__set__`` or ``__get__`` set to ``None``, which
+    raises ``TypeError``, and refuses a missing ``__delete__`` with
+    ``AttributeError``. CPython calls the ``__get__`` of the type with
+    the descriptor first, without binding it, and PyPy binds it, so a
+    ``staticmethod`` or ``classmethod`` ``__get__`` gives what the
+    interpreter gives for a class that holds the descriptor itself, as in
+    4.2.2 (PR85-R22-LOGGER-DESCRIPTOR-BINDING).
+    """
+    plain: object = type('Plain', (), {'info': kind()})()
+    mid: typing.Any = type('Mid', (logger_module.Logged,), {'info': kind()})
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both: object = type('Both', (loguru.Logurud, mid), {})()
+    # Bound first, as the uses assign and delete
+    # (PR85-R24-DESCRIPTOR-ASSERT-OPERATIONS).
+    used: list[object] = _uses_of(both)
+    expected: list[object] = _uses_of(plain)
+    assert used == expected
+
+
+_refused: list[str] = []
+
+
+def _refuse(self: object, *arguments: object) -> typing.NoReturn:
+    """Note a call of ``get`` and refuse it."""
+    _refused.append('get')
+    raise LookupError(arguments)
+
+
+#: A ``dict`` whose ``get`` notes the call and raises ``LookupError``.
+#: Built by `type`, as the type checkers reject an override of ``get``
+#: with another signature.
+_RefusingDict: type[dict[str, object]] = type(
+    '_RefusingDict', (dict,), {'get': _refuse}
+)
+
+
+def test_copied_log_descriptor_reads_the_dictionary_as_python_does() -> None:
+    """Read the instance dictionary without its ``get``.
+
+    An instance can be given a ``dict`` subclass as its ``__dict__``.
+    Python reads the entry for a data descriptor without ``__get__``
+    without calling a ``get`` of that subclass, as in 4.2.2
+    (PR85-R24-INSTANCE-DICT-GET-HOOK).
+    """
+    _refused.clear()
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _SetsTheDictionary()}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both: typing.Any = type('Both', (loguru.Logurud, mid), {})()
+    both.__dict__ = _RefusingDict()
+    both.info = 'spam'
+    found: object = both.info
+    assert found == 'spam'
+    assert _refused == []
+
+
+def test_unresolved_subclass_reads_its_instance_before_a_callable() -> None:
+    """Read the value that an unresolved subclass stored for ``info``.
+
+    The ``info`` of ``Plain`` is no data descriptor, so Python reads the
+    instance dictionary first, as in 4.2.2
+    (PR85-R22-LOGGER-DESCRIPTOR-READ-PRECEDENCE).
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _noted_property('mid', calls)}
+    )
+    plain: typing.Any = type('Plain', (mid,), {'info': _NotedCall('', [])})
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    unresolved: typing.Any = object.__new__(
+        type('Set', (_SkipsTheHook, both_class, plain), {})
+    )
+    before: object = unresolved.info
+    unresolved.info = 'eggs'
+    after: object = unresolved.info
+    assert (type(before), after) == (_NotedCall, 'eggs')
+    assert calls == []
+
+
+def test_super_reaches_the_callable_of_the_subclass() -> None:
+    """Reach ``Other.info`` through ``super()`` when it has no ``__get__``.
+
+    (PR85-R23-LOGGER-DESCRIPTOR-MRO)
+    """
+    calls: list[tuple[str, object]] = []
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _NotedCall('mid', calls)}
+    )
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _NotedCall('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+
+    def reach(self: object) -> object:
+        make_proxy: typing.Any = super
+        return make_proxy(child_class, self).info
+
+    child_class: typing.Any = type(
+        'Child', (both_class, other), {'reach': property(reach)}
+    )
+    child: typing.Any = child_class()
+    child.reach('via super')
+    assert calls == [('other', 'via super')]
+
+
+def _shadowed_info(case: str, skip: bool) -> typing.Any:
+    """Return a ``Child`` whose ``info`` after a copy is a plain method.
+
+    ``Mid.info`` is a property, which ``Both(Logurud, Mid)`` gets a data
+    copy of. For ``shadow`` the next ``info`` of ``Child(Both, Other)`` is
+    the method of ``Other(Mid)``. For ``between`` it is the method of
+    ``X(Logurud)``, which sits between ``Both`` and ``Logurud`` in the order
+    of ``Child(Both, X)``. With ``skip`` the class is not resolved when it
+    is made.
+    """
+    mid: typing.Any = type(
+        'Mid', (logger_module.Logged,), {'info': _noted_property('mid', [])}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+
+    def info(self: object, msg: object) -> object:
+        return (case, msg)
+
+    after: type = (
+        type('Other', (mid,), {'info': info})
+        if case == 'shadow'
+        else type('X', (loguru.Logurud,), {'info': info})
+    )
+    bases: tuple[type, ...] = (both_class, after)
+    if skip:
+        bases = (_SkipsTheHook, *bases)
+    return type('Child', bases, {})
+
+
+@pytest.mark.parametrize('super_first', [False, True], ids=['direct', 'super'])
+@pytest.mark.parametrize('skip', [False, True], ids=['resolved', 'unresolved'])
+@pytest.mark.parametrize('case', ['shadow', 'between'])
+def test_super_read_after_the_instance_shadows_the_name(
+    case: str, skip: bool, super_first: bool
+) -> None:
+    """Read ``info`` directly and through ``super()`` on one instance.
+
+    The instance dictionary holds ``info``. A direct read gives that
+    value, as in 4.2.2. A ``super()`` read gives it as well, which is the
+    documented limit of the copy on ``Both``: ``super()`` and a direct
+    read reach the copy in the same way, so it cannot tell them apart.
+    4.2.2 gave the method of the class after ``Both`` instead, bound
+    (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    child_class: typing.Any = _shadowed_info(case, skip)
+    child: typing.Any = object.__new__(child_class) if skip else child_class()
+    vars(child)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    reads: list[object] = []
+    for through_super in (super_first, not super_first, super_first):
+        found: typing.Any = (
+            make_proxy(child_class, child).info
+            if through_super
+            else child.info
+        )
+        reads.append(found('spam') if callable(found) else found)
+    # The documented limit: 4.2.2 gave `(case, 'spam')` for each
+    # `super()` read.
+    assert reads == ['replacement'] * 3
+
+
+@pytest.mark.parametrize('case', ['shadow', 'between'])
+def test_super_read_after_the_class_is_resolved_again(case: str) -> None:
+    """Read ``info`` through ``super()`` after the class is resolved again.
+
+    New bases, even the same ones, give the class a new order, so the next
+    use resolves it again. The ``super()`` read gives the value of the
+    instance, the documented limit, where 4.2.2 gave the method of the
+    class after ``Both`` (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    child_class: typing.Any = _shadowed_info(case, skip=False)
+    bases: tuple[type, ...] = tuple(child_class.__bases__)
+    child_class.__bases__ = bases
+    child: typing.Any = child_class()
+    vars(child)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    through_super: object = make_proxy(child_class, child).info
+    direct: object = child.info
+    # The documented limit: 4.2.2 gave the method for the `super()` read.
+    assert (through_super, direct) == ('replacement', 'replacement')
+
+
+def test_super_read_past_a_class_with_its_own_info() -> None:
+    """Read ``info`` past a subclass that defines it itself.
+
+    ``GrandChild(Own)`` finds the ``info`` of ``Own`` itself. A
+    ``super()`` read past ``Own`` reaches the entry of the resolved
+    ``Child``, which is no data descriptor and gives the method of
+    ``Other``, bound, as in 4.2.2 (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    child_class: typing.Any = _shadowed_info('shadow', skip=False)
+
+    def info(self: object, msg: object) -> object:
+        return ('child', msg)
+
+    own_class: typing.Any = type('Own', (child_class,), {'info': info})
+    grandchild_class: typing.Any = type('GrandChild', (own_class,), {})
+    grandchild: typing.Any = grandchild_class()
+    vars(grandchild)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    reads: list[object] = [
+        grandchild.info,
+        make_proxy(grandchild_class, grandchild).info('spam'),
+        make_proxy(own_class, grandchild).info('spam'),
+    ]
+    assert reads == ['replacement', ('child', 'spam'), ('shadow', 'spam')]
+
+
+def test_super_read_compares_no_key_of_a_subclass_of_str() -> None:
+    """Read through ``super()`` without comparing a colliding key.
+
+    ``Child`` holds a key of a ``str`` subclass with the hash of ``info``,
+    whose ``__eq__`` a lookup by name would run. The ``super()`` read past
+    ``Child`` does not read its namespace, as in 4.2.2. It gives the value
+    of the instance, the documented limit, where 4.2.2 gave the method of
+    ``Other`` (PR85-R24-SUPER-INSTANCE-SHADOW).
+    """
+    calls: list[str] = []
+    base: typing.Any = _shadowed_info('shadow', skip=False)
+    child_class: typing.Any = colliding.make_class(
+        'Child', (base,), {}, 'info', calls
+    )
+    child: typing.Any = child_class()
+    vars(child)['info'] = 'replacement'
+    make_proxy: typing.Any = super
+    found: object = make_proxy(base, child).info
+    # The documented limit: 4.2.2 gave the method of `Other`.
+    assert found == 'replacement'
+    assert calls == []
+
+
+def test_unresolved_subclass_reaches_its_attribute_without_get() -> None:
+    """Give an unresolved subclass the ``info`` of its own order.
+
+    ``Both`` holds a copy of the ``info`` classmethod of ``Mid``, and the
+    next ``info`` in the order of an unresolved ``Child`` is an object of
+    ``Other`` without a ``__get__``, which Python gives unbound, as in
+    4.2.2 (PR85-R20-LOGGER-COPIED-SUPER).
+    """
+    calls: list[tuple[str, object]] = []
+    mid, _ = _mid_and_other(calls)
+    other: typing.Any = type(
+        'Other', (mid,), {'info': _NotedCall('other', calls)}
+    )
+    # Built by `type`, as the type checkers reject the mixed bases.
+    both_class: typing.Any = type('Both', (loguru.Logurud, mid), {})
+    child_class: typing.Any = type(
+        'Child', (_SkipsTheHook, both_class, other), {}
+    )
+    both_class.info('both')
+    child_class.info('child')
+    assert calls == [('mid', 'both'), ('other', 'child')]
+
+
+def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
+    """Remove the methods of an earlier resolution with the bases changed.
+
+    ``Flip(Logurud, Mid)`` gets the ``info`` of ``Mid`` copied onto it,
+    which a later ``Flip.__bases__ = (Logged, Logurud)`` makes wrong: the
+    class now logs through ``loguru``, and its ``info`` is the one of
+    ``Logurud`` again once the class is resolved for its new order
+    (PR85-R15-INHERITED-DISPATCH).
+    """
+
+    class Mid(logger_module.Logged):
+        @classmethod
+        def info(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Take the call and log nothing."""
+
+    # Built by `type`, as the type checkers reject the mixed bases.
+    flip: typing.Any = type('Flip', (loguru.Logurud, Mid), {})
+    flip_class: type = flip
+    copied: typing.Any = vars(flip_class)['info']
+    assert copied.method is vars(Mid)['info']
+    flip.__bases__ = (logger_module.Logged, loguru.Logurud)
+    resolved: type = backend(flip_class)
+    assert resolved is loguru.Logurud
+    assert 'info' not in vars(flip_class)
+    factory: object = vars(flip_class)['_create_logger']
+    assert factory is vars(loguru.Logurud)['_create_logger']

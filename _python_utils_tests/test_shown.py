@@ -9,16 +9,18 @@ import _pydecimal
 import datetime
 import decimal
 import fractions
+import gc
 import importlib.util
 import sys
 import types
 import typing
+import weakref
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from _python_utils_tests.int_copies import record_int_copies
-from python_utils import _shown
+from python_utils import _shown, exceptions
 
 shown = _shown.shown
 
@@ -279,6 +281,242 @@ def test_datetime_subclass_whose_hooks_raise(
     assert calls.names == []
 
 
+@pytest.mark.parametrize('name', ['Day', 'date'])
+def test_rebound_datetime_class_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Show a value of a class put in place of ``date`` by its type.
+
+    With ``datetime.date`` rebound to a subclass whose ``year`` is a
+    property that raises, the label took the subclass for the real class
+    and read that property (PR85-R15-LABEL-CLASS-TRUST). A class counts
+    only when no class after it in its order has its name, so the
+    subclass is shown by its type, under its own name or under ``date``.
+    """
+    years: list[object] = []
+
+    def year(self: object) -> int:
+        years.append(self)
+        raise RuntimeError('year of a rebound date')
+
+    rebound: type = type(name, (datetime.date,), {'year': property(year)})
+    monkeypatch.setattr(datetime, 'date', rebound)
+    value: object = rebound(2000, 1, 2)
+    assert shown(value) == f'<{name} object>'
+    with pytest.raises(TypeError, match=f'<{name} object>'):
+        exceptions.raise_exception(typing.cast(type[BaseException], value))
+    assert years == []
+
+
+def _unrelated_class(
+    module: types.ModuleType,
+    name: str,
+    field: str,
+    reads: list[str],
+    bases: tuple[type, ...] = (),
+) -> type:
+    """Return a class named ``name`` that is not the one of ``module``.
+
+    Its ``field`` and its ``__str__`` and ``__getinitargs__`` record the
+    read and exit, as a hook of the caller could. For ``__repr__`` the
+    ``__str__`` and ``__sizeof__`` are the native ones of ``object``, and
+    the ``__str__`` calls the ``__repr__``. For ``inherited __repr__`` the
+    class defines only the ``__repr__``, and the ``__str__`` of
+    ``object`` is found through its order.
+    """
+
+    def exits(self: object, *args: object) -> str:
+        reads.append(field)
+        # Only the first read exits, so a report that shows the value
+        # after a failure can still write it.
+        if len(reads) > 1:
+            return name
+        raise SystemExit(f'{field} of an unrelated {name}')
+
+    namespace: dict[str, object] = {
+        '__module__': module.__name__,
+        '__slots__': (),
+        '__str__': exits,
+        '__getinitargs__': exits,
+    }
+    # A ``time`` reads its ``hour`` before its ``second``.
+    for each in ('hour', field) if field == 'second' else (field,):
+        namespace[each] = property(exits)
+    if field == '__repr__':
+        namespace['__str__'] = object.__dict__['__str__']
+        if '__sizeof__' in vars(object):
+            namespace['__sizeof__'] = vars(object)['__sizeof__']
+        namespace['__repr__'] = exits
+    if field == 'inherited __repr__':
+        del namespace['__str__']
+        namespace['__repr__'] = exits
+    return type(name, bases, namespace)
+
+
+@pytest.mark.parametrize(
+    ('module', 'name', 'field'),
+    [
+        (datetime, 'date', 'year'),
+        (datetime, 'datetime', 'year'),
+        (datetime, 'time', 'second'),
+        (datetime, 'timedelta', 'days'),
+        (decimal, 'Decimal', '_sign'),
+        (decimal, 'Decimal', '__repr__'),
+        (decimal, 'Decimal', 'inherited __repr__'),
+    ],
+)
+def test_unrelated_class_under_a_standard_name_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+    module: types.ModuleType,
+    name: str,
+    field: str,
+) -> None:
+    """Show a value of an unrelated class put in place of a standard one.
+
+    ``datetime.date`` rebound to a class of its own named ``date``, with a
+    ``year`` property, passed the check by names, and the label read the
+    property while ``raise_exception`` prepared its ``TypeError``, whose
+    ``SystemExit`` replaced it (PR85-R20-LABEL-CLASS-IDENTITY). A field and
+    a method are read now only when they are the native ones of the class
+    or functions of the standard module, so the value is shown by its
+    type.
+    """
+    reads: list[str] = []
+    unrelated: type = _unrelated_class(module, name, field, reads)
+    monkeypatch.setattr(module, name, unrelated)
+    value: object = unrelated()
+    assert shown(value) == f'<{name} object>'
+    with pytest.raises(TypeError, match=f'<{name} object>'):
+        exceptions.raise_exception(typing.cast(type[BaseException], value))
+    assert reads == []
+
+
+def test_class_with_a_colliding_key_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ask no namespace that holds a key of a ``str`` subclass.
+
+    The lookup of ``__str__`` in it would run the ``__eq__`` of such a key
+    with the hash of ``__str__`` (CVF-FINAL-01,
+    PR85-R20-LABEL-CLASS-IDENTITY).
+    """
+    reads: list[str] = []
+    calls: list[str] = []
+    namespace: dict[str, object] = dict(
+        vars(_unrelated_class(decimal, 'Decimal', '_sign', reads))
+    )
+    unrelated: type = colliding.make_class(
+        'Decimal', (), namespace, '__str__', calls
+    )
+    monkeypatch.setattr(decimal, 'Decimal', unrelated)
+    assert shown(unrelated()) == '<Decimal object>'
+    assert reads == []
+    if colliding.has_colliding_key(unrelated):
+        assert calls == []
+
+
+def _year(self: object) -> int:
+    """Exit, as the getter of a year that the caller wrote."""
+    raise SystemExit('a forged year ran')
+
+
+@pytest.mark.parametrize('forgery', ['module globals', 'own slots'])
+def test_datetime_class_made_at_run_time_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, forgery: str
+) -> None:
+    """Show a value of a ``date`` made at run time by its type.
+
+    A getter made with ``types.FunctionType`` from the globals of
+    ``datetime`` passes as a function of the module, and slots named
+    ``year``, ``month`` and ``day`` are native descriptors of the class
+    that holds them. Where the module written in C is loaded, its classes
+    are static types, so a class made at run time in their place is not
+    read at all. Without it, as on PyPy, the descriptors decide alone, and
+    a getter built on the globals of the module runs
+    (PR85-R20-LABEL-CLASS-IDENTITY).
+    """
+    namespace: dict[str, object] = {
+        '__module__': 'datetime',
+        '__slots__': ('year', 'month', 'day'),
+    }
+    if forgery == 'module globals':
+        getter: types.FunctionType = types.FunctionType(
+            _year.__code__, datetime.__dict__
+        )
+        namespace = {'__module__': 'datetime', '__slots__': ()}
+        namespace['year'] = property(getter)
+    unrelated: type = type('date', (), namespace)
+    value: typing.Any = unrelated()
+    if forgery == 'own slots':
+        value.year, value.month, value.day = 2000, 1, 2
+    monkeypatch.setattr(datetime, 'date', unrelated)
+    if type(sys.modules.get('_datetime')) is types.ModuleType:
+        assert shown(value) == '<date object>'
+    elif forgery == 'own slots':
+        assert shown(value) == 'datetime.date(2000, 1, 2)'
+    else:
+        with pytest.raises(SystemExit, match='a forged year ran'):
+            shown(value)
+
+
+def test_attribute_that_no_class_defines() -> None:
+    """Refuse an attribute that no class in the order defines."""
+    find: typing.Any = vars(_shown)['_standard_attribute']
+    with pytest.raises(TypeError, match='the year of a int is unknown'):
+        find(int, 'year', ())
+
+
+def test_attribute_that_is_no_function_or_descriptor() -> None:
+    """Refuse an attribute that is no function, property or native one."""
+    standard: typing.Any = vars(_shown)['_standard']
+    assert standard(staticmethod(len), int, ('builtins',)) is False
+
+
+def test_unrelated_timezone_is_not_asked() -> None:
+    """Show a ``tzinfo`` of an unrelated ``timezone`` class by its type.
+
+    The arguments of a ``datetime.timezone`` are read through its
+    ``__getinitargs__``, which an unrelated class of that name defines as
+    it likes (PR85-R20-LABEL-CLASS-IDENTITY).
+    """
+    reads: list[str] = []
+    unrelated: type = _unrelated_class(
+        datetime, 'timezone', 'utc', reads, (datetime.tzinfo,)
+    )
+    zone: typing.Any = unrelated()
+    value: datetime.time = datetime.time(1, 2, tzinfo=zone)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(datetime, 'timezone', unrelated)
+        text: str = shown(value)
+    assert text == 'datetime.time(1, 2, tzinfo=<timezone object>)'
+    assert reads == []
+
+
+@pytest.mark.parametrize('kind', ['no class', 'subclass name'])
+def test_datetime_name_that_holds_no_trusted_class(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Show a real ``date`` by its type when its module name holds another.
+
+    A name in the module that holds no class, or a class whose qualified
+    name is a ``str`` subclass, is not taken for the class, so the label
+    compares no name of a subclass (PR85-R15-LABEL-CLASS-TRUST).
+    """
+    real: type = datetime.date
+    replacement: object = 5
+    if kind == 'subclass name':
+        replacement = type('date', (real,), {})
+        type.__setattr__(
+            replacement, '__qualname__', type('Name', (str,), {})('date')
+        )
+    monkeypatch.setattr(datetime, 'date', replacement)
+    assert shown(real(2000, 1, 2)) == '<date object>'
+    if kind == 'subclass name':
+        assert shown(typing.cast(type, replacement)(2000, 1, 2)) == (
+            '<date object>'
+        )
+
+
 def test_tzinfo_whose_methods_raise(calls: Calls) -> None:
     """Never ask an attached ``tzinfo`` for anything (R1)."""
     zone: object = hostile(datetime.tzinfo, calls, 'Zone')()
@@ -432,6 +670,8 @@ def test_module_that_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, 'decimal', None)
     monkeypatch.setitem(sys.modules, 'fractions', types.ModuleType('spam'))
     assert shown(object.__new__(Calls)) == '<Calls object>'
+    # A class named like the one of the module that is not loaded.
+    assert shown(type('Decimal', (), {})()) == '<Decimal object>'
 
 
 @pytest.mark.parametrize(
@@ -785,11 +1025,20 @@ def test_datetime_number_that_is_no_int() -> None:
     The module written in Python checks the fold with ``in (0, 1)``, which
     ``1.0`` passes, and the label falls back to the type then.
     """
+    # A function of the namespace of `datetime`, as the getter of the
+    # module written in Python is.
+
+    def one(self: object) -> float:
+        return 1.0
+
+    getter: types.FunctionType = types.FunctionType(
+        one.__code__, datetime.__dict__
+    )
 
     class Fields:
         """A stand-in for a ``datetime`` class with one field."""
 
-        fold: property = property(lambda self: 1.0)
+        fold: property = property(getter)
 
     number: typing.Any = vars(_shown)['_datetime_number']
     with pytest.raises(TypeError, match='the fold of a datetime value'):
@@ -1112,3 +1361,119 @@ def test_fraction_lookalike_is_shown_by_its_type(
         value._numerator = 1
         value._denominator = 3
     assert shown(value) == '<Fraction object>'
+
+
+@pytest.mark.parametrize(
+    'target', ['__module__', '_numerator', '_denominator']
+)
+def test_fraction_class_with_a_colliding_key(target: str) -> None:
+    """Tell a Fraction without comparing a key of its class (CVF-FINAL-01).
+
+    The test of a Fraction looked ``__module__`` and the two slots up in
+    the namespace of every class in the order of the value, and a lookup
+    compares a stored key of the same hash with the name. A ``str``
+    subclass key ran its ``__eq__`` there. Only a namespace of exact
+    ``str`` keys is asked now, so such a class is no Fraction and gets the
+    label of its type. PyPy stores the key as an exact ``str``, so there it
+    is a Fraction.
+    """
+    calls: list[str] = []
+    pretender: typing.Any = colliding.make_class(
+        'Fraction',
+        (),
+        {
+            '__slots__': ('_numerator', '_denominator'),
+            '__module__': 'fractions',
+        },
+        target,
+        calls,
+    )
+    value: typing.Any = object.__new__(pretender)
+    value._numerator = 1
+    value._denominator = 2
+    # Setting the slots looks them up in the namespace of the class, which
+    # compares the key too: no call of this package.
+    calls.clear()
+    expected: str = (
+        '<Fraction object>'
+        if colliding.has_colliding_key(pretender)
+        else 'Fraction(1, 2)'
+    )
+    assert shown(value) == expected
+    assert shown([value]) == f'[{expected}]'
+    assert calls == []
+
+
+def test_fraction_classes_are_checked_once() -> None:
+    """Scan the namespace of a Fraction class once (CVF-FINAL-01).
+
+    The check for keys of another type than ``str`` reads every key, so
+    the verdict is kept for the class, which can only get exact ``str``
+    keys after it was made.
+    """
+    recognised: dict[int, typing.Any] = vars(_shown)['_FRACTION_CLASSES']
+    assert shown(fractions.Fraction(1, 3)) == 'Fraction(1, 3)'
+    assert recognised[id(fractions.Fraction)]() is fractions.Fraction
+    count: int = len(recognised)
+    assert shown(fractions.Fraction(2, 3)) == 'Fraction(2, 3)'
+    assert len(recognised) == count
+
+
+def test_fraction_classes_are_not_kept_alive() -> None:
+    """Let a recognised Fraction class go with its last reference.
+
+    The verdict for a class was kept with the class itself, so every load
+    of ``fractions`` that a label saw stayed alive with its module
+    globals. The class is held weakly now, and the cache is emptied at
+    16 classes (PR85-R21-FRACTION-CACHE-LIFETIME).
+    """
+    recognised: dict[int, typing.Any] = vars(_shown)['_FRACTION_CLASSES']
+    classes: list[typing.Any] = []
+    for _ in range(20):
+        classes.append(_second_fractions().Fraction)
+        assert shown(classes[-1](1, 2)) == 'Fraction(1, 2)'
+        assert len(recognised) <= 16
+
+    loads: list[weakref.ref[type]] = list(map(weakref.ref, classes))
+    keys: set[int] = set(map(id, classes))
+    del classes
+    for _ in range(3):
+        gc.collect()
+    assert [load for load in loads if load() is not None] == []
+    assert keys.isdisjoint(recognised)
+
+
+def test_module_namespace_with_a_colliding_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Find a class of ``datetime`` without comparing a key (CVF-FINAL-01).
+
+    The label looked ``date`` up in the namespace of ``datetime``, and a
+    key of a ``str`` subclass with the hash of ``date`` ran its ``__eq__``
+    there. The namespace is read by iteration now, and only an exact
+    ``str`` key is compared. The name ``date`` is taken out for the test,
+    so the lookup reaches the key instead of stopping at the real entry,
+    and the value is shown by its type.
+    """
+    calls: list[str] = []
+    key: colliding.CollidingKey = colliding.colliding_key('date', calls)
+    namespace: dict[str, object] = datetime.__dict__
+    real: type = datetime.date
+    monkeypatch.delitem(namespace, 'date')
+    monkeypatch.setitem(namespace, key, None)
+    key.armed = True
+    try:
+        assert shown(real(2000, 1, 2)) == '<date object>'
+    finally:
+        key.armed = False
+    assert calls == []
+
+
+def test_value_of_no_standard_class_reads_no_module() -> None:
+    """Look no class of a standard module up for an unrelated value.
+
+    Only a value with a class named like one of ``datetime`` or
+    ``decimal`` has the namespace of that module scanned (CVF-FINAL-01).
+    """
+    assert not vars(_shown)['_named'](object, {'date', 'Decimal'})
+    assert vars(_shown)['_named'](bool, {'int'})

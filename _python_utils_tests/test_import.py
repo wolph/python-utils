@@ -250,6 +250,49 @@ def test_import_global_missing_below_detached_module(
     assert str(error) == f'No module named {name}'
 
 
+class FormatBomb(str):
+    """A ``str`` whose own formatting and conversion raise."""
+
+    def __format__(self, spec: str) -> str:
+        """Refuse to be formatted."""
+        raise RuntimeError('formatted')
+
+    def __str__(self) -> str:
+        """Refuse to be converted."""
+        raise RuntimeError('converted')
+
+
+@pytest.mark.parametrize(
+    'detached_name', [FormatBomb('python_utils_detached'), 5, None], ids=repr
+)
+def test_import_global_missing_below_a_module_with_an_odd_name(
+    monkeypatch: pytest.MonkeyPatch, detached_name: object
+) -> None:
+    """Raise ``ImportError`` without formatting the name of a module.
+
+    A detached module whose ``__name__`` is a ``str`` subclass with a
+    ``__format__`` that raises made the missing submodule below it raise
+    that ``RuntimeError``, as in 4.2.2. Its stored text is used now, and a
+    name that is no string names no module (PR85-R13-IMPORT-PARENT-FORMAT).
+    """
+    package: ModuleType = ModuleType('python_utils_odd_parent')
+    detached: ModuleType = ModuleType('python_utils_detached')
+    detached.__name__ = typing.cast(str, detached_name)
+    package.__dict__['alias'] = detached
+    monkeypatch.setitem(sys.modules, 'python_utils_odd_parent', package)
+    name: str = 'python_utils_odd_parent.alias.missing'
+    globals_: types.Dict[str, types.Any] = {'__name__': __name__}
+    error: types.Any = import_.import_global(
+        name, exceptions=ImportError, locals_={}, globals_=globals_
+    )
+
+    assert type(error) is ImportError
+    assert ImportError.__dict__['msg'].__get__(error) == (
+        f'No module named {name}'
+    )
+    assert globals_ == {'__name__': __name__}
+
+
 @pytest.mark.parametrize(
     'names', [None, ['virtual', 'none', '_private', 'missing']]
 )
@@ -2676,24 +2719,196 @@ class _UnorderedName(str):
         raise RuntimeError('ordering of a dir() name')
 
 
-@pytest.mark.parametrize('modules', [['eggs'], None], ids=['requested', 'all'])
-def test_import_global_dir_names_are_sorted_as_in_4_2_2(
-    monkeypatch: pytest.MonkeyPatch, modules: list[str] | None
+@pytest.mark.parametrize(
+    ('modules', 'expected'),
+    [(['eggs'], {'eggs': 1}), (None, {'eggs': 1, 'spam': 2})],
+    ids=['requested', 'all'],
+)
+def test_import_global_dir_names_are_not_ordered(
+    monkeypatch: pytest.MonkeyPatch,
+    modules: list[str] | None,
+    expected: dict[str, object],
 ) -> None:
-    """Let ``dir()`` sort the names of a ``__dir__`` (PR85-R11-IMPORT-DIR).
+    """Take the names of a ``__dir__`` without running their ordering.
 
-    ``dir()`` sorts what a ``__dir__`` of the module returns, before
-    ``import_global`` sees the names, so the ordering of a ``str``
-    subclass among them runs, as it did in 4.2.2. Only the names that the
-    caller passes and the entries of ``__all__`` count by their stored
-    text before anything compares them.
+    ``dir()`` sorted what a ``__dir__`` of the module returned before
+    ``import_global`` saw the names, so the ``__lt__`` of a ``str``
+    subclass among them ran, and its error propagated, as in 4.2.2. Names
+    that are all strings are copied to their stored text now, and the
+    copies are sorted, so no ordering of a subclass runs
+    (PR85-R11-IMPORT-DIR, PR85-R20-IMPORT-ORDER-DOCS). This test replaces
+    ``test_import_global_dir_names_are_sorted_as_in_4_2_2``, which pinned
+    the sort.
     """
     module_name: str = _names_module(
         monkeypatch,
-        {'eggs': 1, '__dir__': lambda: ['eggs', _UnorderedName('spam')]},
+        {
+            'eggs': 1,
+            'spam': 2,
+            '__dir__': lambda: ['eggs', _UnorderedName('spam')],
+        },
     )
-    with pytest.raises(RuntimeError, match='ordering of a dir'):
-        import_.import_global(module_name, modules, locals_={}, globals_={})
+    scope: dict[str, typing.Any] = {}
+    import_.import_global(module_name, modules, locals_={}, globals_=scope)
+    assert scope == expected
+
+
+#: A program that imports every name of a module of 150 names, once with a
+#: ``__dir__`` that lists them out of order, and prints whether both
+#: scopes got them in the order of ``set(dir(module))``, as 4.2.2 wrote
+#: them.
+_DIR_ORDER: str = """
+import random, sys, types
+from python_utils import import_
+names = [f'n{i:03d}' for i in range(150)]
+random.Random(1).shuffle(names)
+same = []
+for listed in (False, True):
+    module = types.ModuleType(f'python_utils_order_{listed}')
+    for name in names:
+        setattr(module, name, name)
+    if listed:
+        module.__dir__ = lambda: list(names)
+    sys.modules[module.__name__] = module
+    scope = {}
+    import_.import_global(module.__name__, locals_={}, globals_=scope)
+    expected = [name for name in set(dir(module)) if name in names]
+    same.append([name for name in scope if name in names] == expected)
+print(same)
+"""
+
+
+@pytest.mark.parametrize('seed', ['0', '7'])
+def test_import_global_writes_the_names_in_the_order_of_4_2_2(
+    seed: str,
+) -> None:
+    """Write the names into the scope in the order of ``set(dir())``.
+
+    4.2.2 wrote every name of a module without ``__all__`` in the order
+    of ``set(dir(module))``. ``dir()`` sorts, and a set built from the
+    same names in another order iterates them in another order where
+    their hashes collide, so the listing sorts the stored text of the
+    names as ``dir()`` does (PR85-R11-IMPORT-DIR). The hash seeds are
+    ones that showed a different order without the sort, on CPython 3.13.
+    """
+    import subprocess
+
+    environment: dict[str, str] = {**os.environ, 'PYTHONHASHSEED': seed}
+    result: subprocess.CompletedProcess[str] = subprocess.run(
+        [sys.executable, '-c', _DIR_ORDER],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == '[True, True]\n'
+
+
+def test_import_global_dir_without_strings_imports_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Skip the entries of a ``__dir__`` that are no strings.
+
+    Entries that compare with each other are sorted as ``dir()`` sorts
+    them and are then left out, as in the base of the 5.0 branch, so
+    nothing is imported and nothing raises (PR85-R11-IMPORT-DIR).
+    """
+    module_name: str = _names_module(
+        monkeypatch, {'eggs': 1, '__dir__': lambda: [2, 1]}
+    )
+    scope: dict[str, typing.Any] = {}
+    import_.import_global(module_name, locals_={}, globals_=scope)
+    assert scope == {}
+
+
+class _Lister:
+    """A ``__dir__`` object without a ``__get__``, called without ``self``."""
+
+    def __call__(self) -> list[str]:
+        """List one name."""
+        return ['eggs', _UnorderedName('spam')]
+
+
+class _ListedReplacement:
+    """An object that ``sys.modules`` holds in place of a module."""
+
+    eggs: int = 1
+
+
+# Set after the class body, as the type checkers take `__dir__` for a method.
+type.__setattr__(_ListedReplacement, '__dir__', _Lister())
+
+
+def test_import_global_dir_object_without_get(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call a ``__dir__`` object without a ``__get__`` as ``dir()`` does.
+
+    ``dir()`` calls a special method that has no ``__get__`` as it is,
+    without the object, and so does the listing that replaced it
+    (PR85-R11-IMPORT-DIR).
+    """
+    module_name: str = 'python_utils_listed_replacement'
+    monkeypatch.setitem(sys.modules, module_name, _ListedReplacement())
+    scope: dict[str, typing.Any] = {}
+    import_.import_global(module_name, locals_={}, globals_=scope)
+    assert scope == {'eggs': 1}
+
+
+def _listing(*args: object) -> collections.abc.Callable[[], list[str]]:
+    """Return a ``__dir__`` that lists ``spam`` and ``eggs``."""
+    return lambda: ['spam', 'eggs']
+
+
+def _class_listing(
+    cls: type[typing.Any], *args: object
+) -> collections.abc.Callable[[], list[str]]:
+    """Return a ``__dir__`` that lists ``spam`` and ``eggs``."""
+    return lambda: ['spam', 'eggs']
+
+
+@pytest.mark.parametrize('modules', [None, ['spam']], ids=['all', 'named'])
+@pytest.mark.parametrize('binder', ['staticmethod', 'classmethod'])
+def test_import_global_dir_descriptor_with_a_wrapped_get(
+    monkeypatch: pytest.MonkeyPatch,
+    binder: str,
+    modules: list[str] | None,
+) -> None:
+    """Treat a ``__dir__`` whose ``__get__`` is wrapped as ``dir()`` does.
+
+    ``dir()`` calls the ``__get__`` that the type of the descriptor holds
+    as it is, with the descriptor, the object and its type, and does not
+    bind it first. A ``staticmethod`` is called that way, and a
+    ``classmethod``, which is not callable, raises ``TypeError``, as it
+    did in 4.2.2, for the names that are given as well as for the
+    discovery of all of them (PR85-R20-IMPORT-DIRECTORY-BINDING).
+    """
+    getter: object = staticmethod(_listing)
+    if binder == 'classmethod':
+        getter = classmethod(_class_listing)
+    descriptor: type = type('Descriptor', (), {'__get__': getter})
+    module_class: type = type(
+        'Listed', (ModuleType,), {'__dir__': descriptor()}
+    )
+    module: ModuleType = module_class('python_utils_wrapped_get')
+    vars(module).update(spam=1, eggs=2)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    scope: dict[str, typing.Any] = {}
+    if binder == 'classmethod':
+        with pytest.raises(TypeError, match="'classmethod' object"):
+            dir(module)
+        with pytest.raises(TypeError, match="'classmethod' object"):
+            import_.import_global(
+                module.__name__, modules, locals_={}, globals_=scope
+            )
+        assert scope == {}
+        return
+
+    assert dir(module) == ['eggs', 'spam']
+    import_.import_global(module.__name__, modules, locals_={}, globals_=scope)
+    assert scope == (
+        {'spam': 1, 'eggs': 2} if modules is None else {'spam': 1}
+    )
 
 
 class _IncomparableParent(str):
@@ -2708,26 +2923,50 @@ class _IncomparableParent(str):
     __hash__ = str.__hash__
 
 
-def test_import_global_spec_parent_is_compared_as_in_4_2_2() -> None:
-    """Compare the spec parent as 4.2.2 did (PR85-R11-IMPORT-PARENT).
+@pytest.mark.parametrize(
+    ('parent', 'warns'),
+    [('python_utils', False), ('python_utils_other', True), (None, True)],
+    ids=['same', 'different', 'none'],
+)
+def test_import_global_spec_parent_is_compared_by_its_text(
+    parent: str | None, warns: bool
+) -> None:
+    """Compare the stored text of the spec parent (PR85-R11-IMPORT-PARENT).
 
     With ``__package__`` set, the import system compares it with
-    ``__spec__.parent``, through the comparison of a ``str`` subclass
-    parent, as it did in 4.2.2. The package that ``import_global``
-    resolves counts by the stored text, but the parent that the import
-    system reads is the one of the spec.
+    ``__spec__.parent``, and for a ``str`` subclass parent it ran the
+    ``__eq__`` or ``__ne__`` of that subclass, as in 4.2.2. The import
+    system gets the stored text now, so the import works, and a parent
+    whose text differs still gets the warning of the running interpreter,
+    as a parent that is no string does. This test replaces
+    ``test_import_global_spec_parent_is_compared_as_in_4_2_2``, which
+    pinned the comparison of the subclass.
     """
+    import warnings
+
+    expected: list[tuple[type[Warning], str]] = native_warnings(
+        {
+            '__package__': 'python_utils',
+            '__spec__': FixedSpec(typing.cast(str, parent)),
+        }
+    )
+    assert bool(expected) is warns
+    read: object = None if parent is None else _IncomparableParent(parent)
     scope: dict[str, typing.Any] = {
         '__name__': 'python_utils.spam',
         '__package__': 'python_utils',
-        '__spec__': SimpleNamespace(
-            parent=_IncomparableParent('python_utils')
-        ),
+        '__spec__': SimpleNamespace(parent=read),
     }
-    with pytest.raises(RuntimeError, match='comparison of the spec parent'):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
         import_.import_global(
             '.formatters', ['camel_to_underscore'], locals_={}, globals_=scope
         )
+
+    assert [
+        (warning.category, str(warning.message)) for warning in caught
+    ] == expected
+    assert scope['camel_to_underscore'] is formatters.camel_to_underscore
 
 
 @pytest.mark.parametrize('kind', ['plain key', 'subclass key'])
@@ -2763,28 +3002,50 @@ def test_import_global_relative_scope_keeps_a_spec_of_none(
 
 
 @pytest.mark.parametrize('modules', [['eggs'], None], ids=['requested', 'all'])
-@pytest.mark.parametrize(
-    ('key', 'error'),
-    [(5, TypeError), (_UnorderedName('spam'), RuntimeError)],
-    ids=['int key', 'str subclass key'],
-)
 def test_import_global_namespace_with_other_keys_goes_through_dir(
     monkeypatch: pytest.MonkeyPatch,
     modules: list[str] | None,
-    key: object,
-    error: type[Exception],
 ) -> None:
     """Let ``dir()`` sort mixed keys (PR85-R12-IMPORT-DIR-FASTPATH).
 
     The namespace of a plain module was taken without ``dir()``, so a key
-    that is no ``str``, or a ``str`` subclass, was never compared, and the
-    requested names were copied where 4.2.2 raised from the sort of
-    ``dir()`` before it wrote anything. The shortcut now holds only for a
-    namespace whose keys are all plain ``str``.
+    that is no ``str`` was never compared, and the requested names were
+    copied where 4.2.2 raised from the sort of ``dir()`` before it wrote
+    anything. The shortcut now holds only for a namespace whose keys are
+    all plain ``str``, and a listing with an entry that is no string is
+    sorted as ``dir()`` sorts it. The case of a ``str`` subclass key, which
+    raised from its ordering here, moved to
+    ``test_import_global_namespace_with_a_str_subclass_key`` with
+    PR85-R11-IMPORT-DIR.
     """
     module_name: str = _names_module(monkeypatch, {'eggs': 1})
-    _DICT.__setitem__(sys.modules[module_name].__dict__, key, None)
+    _DICT.__setitem__(sys.modules[module_name].__dict__, 5, None)
     scope: dict[str, typing.Any] = {}
-    with pytest.raises(error):
+    with pytest.raises(TypeError):
         import_.import_global(module_name, modules, locals_={}, globals_=scope)
     assert scope == {}
+
+
+@pytest.mark.parametrize(
+    ('modules', 'expected'),
+    [(['eggs'], {'eggs': 1}), (None, {'eggs': 1, 'spam': None})],
+    ids=['requested', 'all'],
+)
+def test_import_global_namespace_with_a_str_subclass_key(
+    monkeypatch: pytest.MonkeyPatch,
+    modules: list[str] | None,
+    expected: dict[str, object],
+) -> None:
+    """List a ``str`` subclass key without ordering it (PR85-R11-IMPORT-DIR).
+
+    The namespace goes through the listing of ``dir()``, which sorts the
+    stored text of names that are all strings, so the ``__lt__`` of the
+    key does not run (PR85-R20-IMPORT-ORDER-DOCS).
+    """
+    module_name: str = _names_module(monkeypatch, {'eggs': 1})
+    _DICT.__setitem__(
+        sys.modules[module_name].__dict__, _UnorderedName('spam'), None
+    )
+    scope: dict[str, typing.Any] = {}
+    import_.import_global(module_name, modules, locals_={}, globals_=scope)
+    assert scope == expected

@@ -204,29 +204,57 @@ def _is_python_function(function: object) -> bool:
     return issubclass(type(code), types.CodeType)
 
 
-def _class_attribute(kind: type, name: str) -> object:
+#: What ``_class_attribute`` and ``_stored_function`` give for a name that
+#: is not defined, so that an attribute which holds ``None`` differs from it.
+_ABSENT: object = object()
+
+#: What ``_class_attribute`` gives when a namespace that it has to read holds
+#: a key that is not an exact ``str``, whose ``__eq__`` the lookup would run.
+_UNREADABLE: object = object()
+#: The flag of ``type.__flags__`` for a class made at run time, and the
+#: reader of those flags.
+_HEAP_TYPE: int = 1 << 9
+_TYPE_FLAGS: collections.abc.Callable[[type], int] = type.__dict__[
+    '__flags__'
+].__get__
+
+
+def _class_attribute(kind: type, name: str, default: object = None) -> object:
     """Return the attribute ``name`` as the namespace of a class holds it.
 
     It is looked up along the method resolution order of ``kind``, as
     Python looks up a special method, without binding it and without
-    asking the metaclass.
+    asking the metaclass. A namespace is only searched when its keys are
+    all exact ``str``, as a key of a ``str`` subclass with the hash of
+    ``name`` would have its ``__eq__`` run by the lookup
+    (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP). The keys are read by
+    iteration, which compares nothing.
 
     Args:
         kind: The class.
         name: The name of the attribute, such as ``__call__``.
+        default: What to return when no class defines it.
 
     Returns:
-        The attribute, or ``None`` when no class defines it.
+        The attribute, ``default`` when no class defines it, or
+        ``_UNREADABLE`` when a namespace before the one that defines it
+        holds a key that is not an exact ``str``.
     """
     order: tuple[type, ...] = type.__dict__['__mro__'].__get__(kind)
     for owner in order:
         namespace: types.MappingProxyType[str, object] = type.__dict__[
             '__dict__'
         ].__get__(owner)
+        # A class that is not made at run time, as the builtin types,
+        # holds the names that Python gave it, which are exact `str`.
+        if _TYPE_FLAGS(owner) & _HEAP_TYPE:
+            for key in namespace:
+                if type(key) is not str:
+                    return _UNREADABLE
         if name in namespace:
             return namespace[name]
 
-    return None
+    return default
 
 
 def _runs_python_first(function: object) -> bool:
@@ -261,6 +289,8 @@ def _runs_python_first(function: object) -> bool:
             return True
         else:
             function = _class_attribute(type(function), '__call__')
+            if function is _UNREADABLE:
+                return False
             if issubclass(type(function), staticmethod):
                 function = staticmethod.__dict__['__func__'].__get__(function)
             elif issubclass(type(function), classmethod):
@@ -287,7 +317,9 @@ def _arguments_can_be_for_init(
     allocator such as ``int.__new__``, ``float.__new__``, ``str.__new__``
     or ``tuple.__new__`` rejects an argument that is too many and a value
     that it cannot convert in the same way, without a frame, so its error
-    is never taken for arguments of ``__init__``. ``object.__new__`` does
+    is never taken for arguments of ``__init__``. The ``__init__`` is read
+    from the namespaces of the class, so a descriptor of the caller does not
+    run for the decision (PR85-R15-INIT-ERROR-LOOKUP). ``object.__new__`` does
     not get here: it never gets the arguments. What ``inspect.signature``
     reports is not used: a ``__signature__`` or a wrapped function can
     advertise other parameters than the function has.
@@ -312,13 +344,206 @@ def _arguments_can_be_for_init(
     if traceback is None or traceback.tb_next is not None:
         return False
 
-    # A class can make reading its `__init__` fail, and then the error of
-    # `new` is passed on instead of that failure.
-    try:
-        init: object = type.__getattribute__(cls, '__init__')
-        return _runs_python_first(init) and _runs_python_first(new)
-    except Exception:
+    # The allocator is judged first, and the `__init__` is read from the
+    # namespaces without running a descriptor of the caller, whose error
+    # would replace the error of `new` (PR85-R15-INIT-ERROR-LOOKUP).
+    if not _runs_python_first(new):
         return False
+
+    init: object = _raw_init(cls)
+    return init is not None and _runs_python_first(init)
+
+
+#: What ``_raw_init`` calls to look through a descriptor it knows.
+_Unwrap = collections.abc.Callable[[typing.Any], object]
+
+
+def _itself(found: object) -> object:
+    """Return ``found``, the object that a call runs first.
+
+    Args:
+        found: A function or a ``functools.partial``.
+
+    Returns:
+        ``found``.
+    """
+    return found
+
+
+#: The ``__get__`` of the descriptors that ``_raw_init`` looks through, the
+#: type that the object which holds it has to be an instance of, and what
+#: the call of that object runs first. The ``__get__`` is compared by
+#: identity, so no ``__hash__`` or ``__eq__`` of a caller runs, and the
+#: type is checked as well, as a class can take the ``__get__`` of another
+#: type, whose descriptors refuse its objects (PR85-R20-INIT-BINDER-RECEIVER).
+#: ``functools.partial`` has a ``__get__`` from Python 3.14 on. Before that
+#: its entry holds ``_ABSENT``, which ``_raw_init`` never compares, as it
+#: returns an object without a ``__get__`` first.
+_KNOWN_BINDERS: tuple[tuple[object, type, _Unwrap], ...] = (
+    (types.FunctionType.__dict__['__get__'], types.FunctionType, _itself),
+    (
+        staticmethod.__dict__['__get__'],
+        staticmethod,
+        staticmethod.__dict__['__func__'].__get__,
+    ),
+    (
+        classmethod.__dict__['__get__'],
+        classmethod,
+        classmethod.__dict__['__func__'].__get__,
+    ),
+    (
+        functools.partial.__dict__.get('__get__', _ABSENT),
+        functools.partial,
+        _itself,
+    ),
+)
+
+#: The instance namespace of ``functools.partialmethod``, which is written
+#: in Python and keeps the function that it wraps in the attribute ``func``.
+_PARTIALMETHOD_DICT: typing.Any = functools.partialmethod.__dict__['__dict__']
+
+#: The methods of ``dict`` itself, which a subclass of ``dict`` that an
+#: instance namespace can be does not replace.
+_dict_keys: collections.abc.Callable[
+    [dict[object, object]], collections.abc.Iterable[object]
+] = dict.__dict__['keys']
+_dict_get: collections.abc.Callable[
+    [dict[object, object], object, object], object
+] = dict.__dict__['get']
+
+
+def _stored_function(method: object) -> object:
+    """Return the function that a ``functools.partialmethod`` wraps.
+
+    It is read from the instance namespace, without the ``__eq__`` of a key
+    that is not an exact ``str``, whose hash can equal the one of ``func``.
+
+    Args:
+        method: An object whose type is exactly ``functools.partialmethod``.
+
+    Returns:
+        The function, or ``_ABSENT`` when the namespace has no ``func`` or a
+        key that is not an exact ``str``.
+    """
+    namespace: dict[object, object] = _PARTIALMETHOD_DICT.__get__(method)
+    for key in _dict_keys(namespace):
+        if type(key) is not str:
+            return _ABSENT
+
+    return _dict_get(namespace, 'func', _ABSENT)
+
+
+def _partialmethod_wrapper(*args: object, **kwargs: object) -> None:
+    """Stand for the ``_method`` that ``functools.partialmethod`` makes.
+
+    The lookup of a ``partialmethod`` on its class gives a function of
+    ``functools`` that is written in Python whenever the stored callable
+    binds to itself or cannot be bound, which 4.2.2 judged. This function
+    is what ``_raw_init`` returns for it, and it is never called.
+
+    Args:
+        *args: Not used.
+        **kwargs: Not used.
+    """
+
+
+def _partialmethod_call(stored: object) -> object | None:
+    """Return what the lookup of a ``partialmethod`` that stores it runs.
+
+    ``functools.partialmethod.__get__`` binds the stored callable, and
+    makes its ``_method`` wrapper, a function written in Python, when the
+    callable has no ``__get__``, is a function, which binds to itself
+    without an object, or is a ``functools.partial``. A ``staticmethod`` or
+    a ``classmethod`` gives a ``partial`` of the function that it wraps
+    (PR85-R20-INIT-PARTIALMETHOD).
+
+    Args:
+        stored: The callable that the ``partialmethod`` keeps in ``func``.
+
+    Returns:
+        ``_partialmethod_wrapper`` for the wrapper, the function of a
+        ``staticmethod`` or ``classmethod``, or ``None`` for any other
+        descriptor, whose ``__get__`` would have to run.
+    """
+    binder: object = _class_attribute(type(stored), '__get__', _ABSENT)
+    if binder is _UNREADABLE:
+        return None
+    if binder is _ABSENT:
+        return _partialmethod_wrapper
+
+    # The entries that give the object itself are the ones of a function
+    # and of a `functools.partial`, whose `__get__` without an object gives
+    # the object back, so the wrapper is made for them as well.
+    for known, owner, unwrap in _KNOWN_BINDERS:
+        if binder is known and issubclass(type(stored), owner):
+            return (
+                _partialmethod_wrapper if unwrap is _itself else unwrap(stored)
+            )
+
+    return None
+
+
+def _known_callable(found: object) -> object | None:
+    """Return what the call of ``found`` runs first, if its type tells.
+
+    Args:
+        found: The ``__init__`` or the function that a
+            ``functools.partialmethod`` wraps.
+
+    Returns:
+        ``found`` itself when it has no ``__get__``, the function that a
+        function, ``staticmethod``, ``classmethod`` or ``functools.partial``
+        holds, or ``None`` for any other descriptor, a ``__get__`` that is
+        ``None`` included, whose ``__get__`` would have to run to find out.
+    """
+    # A function of exactly the function type binds with its own
+    # `__get__` and runs itself, which is the common case.
+    if type(found) is types.FunctionType:
+        return found
+
+    binder: object = _class_attribute(type(found), '__get__', _ABSENT)
+    if binder is _UNREADABLE:
+        return None
+    if binder is _ABSENT:
+        return found
+
+    for known, owner, unwrap in _KNOWN_BINDERS:
+        if binder is known and issubclass(type(found), owner):
+            return unwrap(found)
+
+    return None
+
+
+def _raw_init(cls: type) -> object | None:
+    """Return the ``__init__`` of ``cls`` as its namespace holds it.
+
+    Nothing of the caller runs: the attribute is read from the namespaces
+    along the method resolution order, and only a function, a
+    ``staticmethod``, a ``classmethod`` and a ``functools.partial`` are
+    looked through, by the descriptors of their own types. An object
+    without a ``__get__`` is called as it is, so it is returned as well.
+    An object of exactly ``functools.partialmethod`` is judged by what its
+    lookup runs, as 4.2.2 judged it, worked out from the callable that it
+    stores (PR85-R20-INIT-PARTIALMETHOD).
+
+    Args:
+        cls: The class that is being instantiated.
+
+    Returns:
+        What the call of ``__init__`` runs first, or ``None`` for a
+        descriptor of another type, whose ``__get__`` would have to run to
+        find out, and for a namespace that ``_class_attribute`` does not
+        read.
+    """
+    found: object = _class_attribute(cls, '__init__')
+    if found is _UNREADABLE:
+        return None
+    kind: type = type(found)
+    if kind is not functools.partialmethod:
+        return _known_callable(found)
+
+    stored: object = _stored_function(found)
+    return None if stored is _ABSENT else _partialmethod_call(stored)
 
 
 def _create_instance(

@@ -78,14 +78,16 @@ def _get_attribute(
     except AttributeError as error:
         # The type decides, because `isinstance` honours the `__class__`
         # that an object reports, which a `Mock` of a module sets.
-        parent: str
+        parent: str | None
         if issubclass(type(module), types.ModuleType):
-            parent = module.__name__
+            parent = _module_name(module)
         else:
             parent = traversed()
             if not _is_registered(module, parent):
-                # The same error as for a missing module, as it always was.
-                raise ImportError(f'No module named {name}') from error
+                parent = None
+        if parent is None:
+            # The same error as for a missing module, as it always was.
+            raise ImportError(f'No module named {name}') from error
 
     submodule: str = f'{parent}.{attr}'
     try:
@@ -97,6 +99,28 @@ def _get_attribute(
             raise
 
         raise ImportError(f'No module named {name}') from error
+
+
+def _module_name(module: typing.Any) -> str | None:
+    """Return the ``__name__`` of ``module`` as the text it stores.
+
+    The name is read as it always was, and a ``str`` subclass counts by its
+    stored text, so its ``__format__`` and ``__str__`` do not run when the
+    name of a submodule is put together (PR85-R13-IMPORT-PARENT-FORMAT).
+
+    Args:
+        module: A module, possibly detached from ``sys.modules``, whose
+            ``__name__`` can be any object.
+
+    Returns:
+        The name as a plain ``str``, or ``None`` when it is no string and
+        so names no package with submodules.
+    """
+    found: object = module.__name__
+    if not issubclass(type(found), str):
+        return None
+
+    return str.__add__(typing.cast(str, found), '')
 
 
 def _missing_name(error: ImportError) -> str:
@@ -182,8 +206,14 @@ def _package(
 
         text: str = str.__add__(typing.cast(str, package), '')
         # The import system compares the two and warns, with the category
-        # and the message of the running interpreter.
-        return text, text if spec is None else spec.parent, found
+        # and the message of the running interpreter. A parent of a `str`
+        # subclass is handed over as its stored text, so that comparison
+        # runs no `__eq__` or `__ne__` of the subclass
+        # (PR85-R11-IMPORT-PARENT).
+        read: object = text if spec is None else spec.parent
+        if issubclass(type(read), str):
+            read = str.__add__(typing.cast(str, read), '')
+        return text, read, found
 
     if spec is not None:
         parent: object = spec.parent
@@ -224,10 +254,11 @@ class _SpecView:
     parent that changed or failed on that read would make the import
     disagree with the lookup in ``sys.modules``. The import system still
     finds a difference that was there, and warns about it as it does for
-    the scope itself. ``parent`` is the object that was read, so the
-    import system compares a ``str`` subclass parent through its own
-    ``__eq__`` or ``__ne__``, as in 4.2.2 (PR85-R11-IMPORT-PARENT). The
-    view is not the spec itself, so an identity,
+    the scope itself. ``parent`` is the stored text of a ``str`` or
+    ``str`` subclass parent, so the import system compares it without the
+    ``__eq__`` or ``__ne__`` of the subclass, which 4.2.2 ran
+    (PR85-R11-IMPORT-PARENT). Any other parent is the object that was
+    read. The view is not the spec itself, so an identity,
     ``isinstance`` or equality check against the real spec does not hold
     for it.
     """
@@ -463,9 +494,10 @@ def _listed_names(module: object) -> set[str]:
     keys of its namespace, which are taken as they are when every key is a
     plain ``str``, without the sorted list that ``dir()`` makes first. That
     list cost most of the time of an ``import_global`` call. Every other
-    object, and a namespace with any other key, is asked through ``dir()``,
-    which sorts the names and so compares them, as in 4.2.2
-    (PR85-R11-IMPORT-DIR, PR85-R12-IMPORT-DIR-FASTPATH).
+    object, and a namespace with any other key, is listed as ``dir()``
+    lists it, sorted by the stored text when every name is a string, so no
+    ordering of a ``str`` subclass runs (PR85-R11-IMPORT-DIR,
+    PR85-R12-IMPORT-DIR-FASTPATH).
 
     Args:
         module: The module, or other object, that is imported from.
@@ -480,7 +512,115 @@ def _listed_names(module: object) -> set[str]:
         if _all_plain(namespace) and '__dir__' not in namespace:
             return set(namespace)
 
-    return _exact_names(dir(module))
+    names, plain = _directory(module)
+    # Only membership counts here, so plain strings need no sort.
+    return (
+        typing.cast('set[str]', set(names)) if plain else _exact_names(names)
+    )
+
+
+def _directory(module: object) -> tuple[list[typing.Any], bool]:
+    """Return what ``dir(module)`` lists, sorted where the sort runs code.
+
+    ``dir()`` calls the ``__dir__`` of the type of ``module``, found as a
+    special method, and sorts the result. A list of plain ``str`` is
+    returned unsorted, since sorting it runs no code and only the order in
+    which the names go into a set depends on it, so a caller that needs
+    that order sorts it, and one that does not saves the time. When every
+    entry is a ``str`` or a ``str`` subclass, each is copied to its stored
+    text and the copies are sorted, so the ordering of a subclass does not
+    run (PR85-R11-IMPORT-DIR). A list with any other entry is sorted as
+    ``dir()`` sorts it, so it raises where 4.2.2 raised, such as the
+    ``TypeError`` for an ``int`` among the names
+    (PR85-R12-IMPORT-DIR-FASTPATH).
+
+    Args:
+        module: The module, or other object, that is imported from.
+
+    Returns:
+        The names, and whether they are all plain ``str``.
+    """
+    kind: type = type(module)
+    listed: collections.abc.Iterable[object]
+    if kind is types.ModuleType:
+        # The type is built in, so its `__dir__` is the one `dir()` finds.
+        listed = types.ModuleType.__dir__(
+            typing.cast(types.ModuleType, module)
+        )
+    else:
+        # Every class inherits the `__dir__` of `object`.
+        found: object = _type_attribute(kind, '__dir__')
+        binder: typing.Any = _type_attribute(type(found), '__get__')
+        listing: typing.Any = (
+            found if binder is None else binder(found, module, kind)
+        )
+        listed = listing()
+
+    # `Any`, as a list that is not all strings is sorted as it comes.
+    names: list[typing.Any] = list(listed)
+    if _all_plain(names):
+        return names, True
+
+    # The types decide, read in C, which costs little next to the sort.
+    if all(map(issubclass, map(type, names), itertools.repeat(str))):
+        copies: list[typing.Any] = sorted(
+            map(
+                str.__add__,
+                typing.cast(list[str], names),
+                itertools.repeat(''),
+            )
+        )
+        return copies, True
+
+    return sorted(names), False
+
+
+def _directory_names(names: list[typing.Any], plain: bool) -> set[str]:
+    """Return what ``_directory`` listed as a set in the order of ``dir()``.
+
+    Plain strings are sorted first, so the set iterates them, and
+    ``import_global`` writes them into the scope, in the order of 4.2.2,
+    which built the set from the sorted list of ``dir()``.
+
+    Args:
+        names: The names that ``_directory`` returned.
+        plain: Whether they are all plain ``str``.
+
+    Returns:
+        The names as plain ``str``.
+    """
+    if not plain:
+        return _exact_names(names)
+
+    # Plain strings sort without any code of the caller.
+    names.sort()
+    # A string, because subscribing `set` at run time imports a module on
+    # PyPy, through an import hook of the caller.
+    return typing.cast('set[str]', set(names))
+
+
+def _type_attribute(kind: type, name: str) -> object | None:
+    """Return the attribute ``name`` of ``kind`` as a special method lookup.
+
+    The namespaces along the method resolution order are read through the
+    descriptors of ``type``, so no ``__getattribute__`` of a metaclass
+    runs, and nothing is bound.
+
+    Args:
+        kind: The class.
+        name: The name of the attribute.
+
+    Returns:
+        The attribute, or ``None`` when no class in the order defines it.
+    """
+    for owner in type.__dict__['__mro__'].__get__(kind):
+        namespace: collections.abc.Mapping[str, object] = type.__dict__[
+            '__dict__'
+        ].__get__(owner)
+        if name in namespace:
+            return namespace[name]
+
+    return None
 
 
 def _all_plain(names: collections.abc.Iterable[object]) -> bool:
@@ -505,9 +645,9 @@ def _exact_names(names: collections.abc.Iterable[object]) -> set[str]:
     A ``str`` subclass is copied to its stored text before this function
     hashes or compares it, so its own ``__hash__`` and ``__eq__`` do not
     run here and a subclass without a hash counts like any other name
-    (PR85-R10-IMPORT-01). What ``dir()`` lists was sorted by ``dir()``
-    before, which runs the ordering of such a name, as in 4.2.2
-    (PR85-R11-IMPORT-DIR).
+    (PR85-R10-IMPORT-01). What ``dir()`` lists comes from ``_directory``,
+    which sorts a list of strings by their stored text, so the ordering of
+    such a name does not run either (PR85-R11-IMPORT-DIR).
     Anything that is no string is hashed and left out, as ``set()`` hashed
     it in 4.2.2, so one without a hash, such as a list, raises
     ``TypeError`` as it did there (IMPORT-NONSTR). When every
@@ -582,12 +722,12 @@ def import_global(  # noqa: C901
             stores, none of its methods is called. The same goes for the
             text of a ``str`` subclass in ``name``, in ``modules`` and in
             the package names of the scope, and a ``dict`` subclass scope
-            is read with the methods of ``dict``. The import system still
-            compares ``__package__`` with a ``__spec__.parent`` of a ``str``
-            subclass through the comparison of that subclass, as in
-            4.2.2. The names that ``dir()``
-            lists are sorted by ``dir()`` itself first, which compares
-            them, as in 4.2.2.
+            is read with the methods of ``dict``. The import system
+            compares ``__package__`` with the stored text of a
+            ``__spec__.parent`` of a ``str`` subclass, so the comparison of
+            that subclass does not run. The names that ``dir()``
+            lists are sorted by their stored text when they are all
+            strings, so their own ordering does not run.
 
     Raises:
         TypeError: When ``name`` is not a string. This error is raised
@@ -735,8 +875,18 @@ def import_global(  # noqa: C901
             # If no list of modules is given, autodetect from either __all__
             # or a dir() of the module
             if not modules:
-                modules_set = _exact_names(
-                    getattr(module, '__all__', dir(module))
+                # `dir()` first, as 4.2.2 called it for the default of
+                # `getattr` before it looked `__all__` up.
+                directory: list[typing.Any]
+                plain: bool
+                directory, plain = _directory(module)
+                declared: object = getattr(module, '__all__', _MISSING)
+                modules_set = (
+                    _directory_names(directory, plain)
+                    if declared is _MISSING
+                    else _exact_names(
+                        typing.cast(collections.abc.Iterable[object], declared)
+                    )
                 )
             else:
                 modules_set = _exact_names(modules)

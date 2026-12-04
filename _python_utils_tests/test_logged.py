@@ -3,12 +3,15 @@
 import abc
 import functools
 import inspect
+import io
 import logging
+import sys
 import types
 import typing
 
 import pytest
 
+from _python_utils_tests import colliding
 from python_utils import logger, loguru
 
 
@@ -1238,3 +1241,410 @@ def test_new_keeps_its_error_when_the_init_cannot_be_read(
         child_class(5)
     if message == 'rejected in the body':
         assert RaisingInit.calls == []
+
+
+class ExitingInit:
+    """An ``__init__`` descriptor whose ``__get__`` exits the process."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __get__(self, instance: object, owner: object = None) -> typing.Any:
+        """Refuse to give the initialiser with a ``SystemExit``."""
+        self.calls.append('__get__')
+        raise SystemExit('init refused')
+
+
+def python_new_with_a_value(kind: type[object], value: object) -> object:
+    """A ``__new__`` in Python that takes one constructor argument."""
+    instance: object = object.__new__(kind)
+    return instance
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_reads_no_init_descriptor_for_its_decision(mixin: type) -> None:
+    """Keep the error of ``__new__`` without running an ``__init__`` hook.
+
+    ``Child(1, 2)`` fails the binding of an allocator that takes one
+    value. The decision whether the arguments can be for ``__init__``
+    looked ``__init__`` up through ``type.__getattribute__``, which ran
+    the ``__get__`` of this descriptor, and its ``SystemExit`` replaced
+    the ``TypeError``. In 4.2.2 the retry failed the binding as well and
+    the ``TypeError`` came out. The raw ``__init__`` of the class is read
+    now, and only the descriptors of functions, ``staticmethod`` and
+    ``classmethod`` are looked through (PR85-R15-INIT-ERROR-LOOKUP).
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(base, '__new__', staticmethod(python_new_with_a_value))
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': ExitingInit()}
+    )
+    ExitingInit.calls.clear()
+    with pytest.raises(TypeError, match='positional argument'):
+        child_class(1, 2)
+    assert ExitingInit.calls == []
+
+
+def python_new_of_the_class_only(kind: type[object]) -> object:
+    """A ``__new__`` in Python that takes no constructor argument."""
+    return object.__new__(kind)
+
+
+def init_with_a_fixed_value(
+    self: typing.Any, fixed: object, value: object
+) -> None:
+    """Store a fixed value and the constructor argument."""
+    self.seen = (fixed, value)
+
+
+class _InitRecorder:
+    """An ``__init__`` without a ``__get__``, which records its call."""
+
+    def __call__(self, instance: typing.Any, *args: object) -> None:
+        """Store the arguments on the instance."""
+        instance.seen = args
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_retries_for_a_partialmethod_init(mixin: type) -> None:
+    """Construct with a ``functools.partialmethod`` ``__init__`` as in 4.2.2.
+
+    The allocator takes only the class, so ``Child(2)`` fails its binding
+    and is retried without the argument, which then reaches the
+    ``__init__``. Reading the raw ``__init__`` treated the
+    ``partialmethod`` as an unknown descriptor and passed the
+    ``TypeError`` of the allocator on (PR85-R20-INIT-PARTIALMETHOD). The
+    function that it stores decides now.
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child',
+        (mixin, base),
+        {'__init__': functools.partialmethod(init_with_a_fixed_value, 1)},
+    )
+    assert child_class(2).seen == (1, 2)
+
+
+@pytest.mark.parametrize(
+    'stored', ['builtin', 'no __get__', 'partial', 'staticmethod']
+)
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_retries_for_a_partialmethod_of_any_callable(
+    mixin: type, stored: str
+) -> None:
+    """Retry for what the lookup of a ``partialmethod`` gives, as in 4.2.2.
+
+    The lookup gives the ``_method`` wrapper of ``functools``, written in
+    Python, for a builtin, for a callable without a ``__get__`` and for a
+    ``functools.partial``, so 4.2.2 retried the allocator for those too,
+    and a ``staticmethod`` gives a ``partial`` of the function that it
+    wraps (PR85-R20-INIT-PARTIALMETHOD).
+    """
+    written: io.StringIO = io.StringIO()
+    init: object = {
+        'builtin': functools.partialmethod(print, 1, file=written),
+        'no __get__': functools.partialmethod(_InitRecorder(), 1),
+        'partial': functools.partialmethod(
+            functools.partial(init_with_a_fixed_value), 1
+        ),
+        'staticmethod': functools.partialmethod(
+            staticmethod(init_with_a_fixed_value), 1
+        ),
+    }[stored]
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type('Child', (mixin, base), {'__init__': init})
+    if stored == 'staticmethod':
+        # The `partial` of the function gets no instance, as in 4.2.2.
+        with pytest.raises(TypeError, match='missing 1 required positional'):
+            child_class(2)
+        return
+
+    child: typing.Any = child_class(2)
+    if stored == 'builtin':
+        assert written.getvalue().endswith(' 1 2\n')
+    else:
+        assert child.seen == (1, 2)
+
+
+def _takes_a_value(value: object) -> None:
+    """An ``__init__`` that a ``staticmethod`` holds, given the value only."""
+
+
+def _takes_the_class(kind: type, value: object) -> None:
+    """An ``__init__`` that a ``classmethod`` holds, given the class."""
+
+
+def _takes_anything(*args: object) -> None:
+    """An ``__init__`` that a ``functools.partial`` holds."""
+
+
+#: The wrappers of an ``__init__`` that the decision looks through. A
+#: ``functools.partial`` binds like a method from Python 3.14 on. On 3.13
+#: Python warns when a class calls one as its ``__init__``, and before that
+#: it is called without the instance.
+_WRAPPED_INITS: list[object] = [
+    staticmethod(_takes_a_value),
+    classmethod(_takes_the_class),
+]
+if sys.version_info >= (3, 14):
+    _WRAPPED_INITS.append(functools.partial(_takes_anything))
+
+
+@pytest.mark.parametrize('wrapped', _WRAPPED_INITS)
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_retries_for_a_wrapped_init(mixin: type, wrapped: object) -> None:
+    """Retry the allocator for an ``__init__`` in a known wrapper, as 4.2.2.
+
+    The function that the wrapper holds is written in Python, so the
+    arguments that the allocator rejected can be for it
+    (PR85-R20-INIT-BINDER-RECEIVER).
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': wrapped}
+    )
+    child: object = child_class(2)
+    assert type(child) is child_class
+
+
+class _SubclassedPartialmethod(functools.partialmethod[typing.Any]):
+    """A ``functools.partialmethod`` of a class of its own."""
+
+
+def _partialmethod_init(variant: str, calls: list[str]) -> object:
+    """Return a ``partialmethod`` ``__init__`` whose function is not read."""
+    if variant == 'subclass':
+        return _SubclassedPartialmethod(init_with_a_fixed_value, 1)
+    if variant == 'descriptor':
+        stored: functools.partialmethod[None] = functools.partialmethod(
+            ExitingInit(), 1
+        )
+        return stored
+
+    method: functools.partialmethod[None] = functools.partialmethod(
+        init_with_a_fixed_value, 1
+    )
+    namespace: dict[str, object] = method.__dict__
+    if variant == 'colliding':
+        key: colliding.CollidingKey = colliding.colliding_key('func', calls)
+        namespace[key] = None
+        key.armed = True
+    else:
+        del namespace['func']
+    return method
+
+
+@pytest.mark.parametrize(
+    'variant', ['subclass', 'colliding', 'no func', 'descriptor']
+)
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_keeps_its_error_for_an_unread_partialmethod(
+    mixin: type, variant: str
+) -> None:
+    """Keep the error of ``__new__`` when the wrapped function is not read.
+
+    Only an object of exactly ``functools.partialmethod`` is looked
+    through, and only when its namespace holds a ``func`` under keys that
+    are all exact ``str``, so no ``__eq__`` of a caller runs. A stored
+    descriptor of another type would have its ``__get__`` run by the
+    lookup, so it keeps the error as well (PR85-R20-INIT-PARTIALMETHOD).
+    """
+    calls: list[str] = []
+    ExitingInit.calls.clear()
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child',
+        (mixin, base),
+        {'__init__': _partialmethod_init(variant, calls)},
+    )
+    with pytest.raises(TypeError, match='takes 1 positional argument'):
+        child_class(2)
+    assert calls == []
+    assert ExitingInit.calls == []
+
+
+class _BorrowedBinder:
+    """An ``__init__`` descriptor that borrows the ``__get__`` of another type.
+
+    Its ``__get__`` is the one of ``staticmethod`` or ``classmethod``,
+    which refuses an object that is not of its own type, or ``None``. Its
+    ``__call__`` is written in Python, so it would count as an initialiser
+    that takes the arguments if it were called as it is.
+    """
+
+    def __call__(self, *args: object) -> None:
+        """Take any arguments."""
+
+
+@pytest.mark.parametrize('borrowed', ['staticmethod', 'classmethod', 'none'])
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_keeps_its_error_for_a_borrowed_binder(
+    mixin: type, borrowed: str
+) -> None:
+    """Keep the error of ``__new__`` for an ``__init__`` of a foreign binder.
+
+    A descriptor whose ``__get__`` is the one of ``staticmethod`` matched
+    that binder by identity, and the read of its ``__func__`` raised a
+    ``TypeError`` of its own in place of the error of the allocator. An
+    explicit ``__get__ = None`` counted as no ``__get__`` at all
+    (PR85-R20-INIT-BINDER-RECEIVER). The type of the object has to be the
+    one of the binder now, and ``None`` is a descriptor that is not known.
+    """
+    binder: object = {
+        'staticmethod': staticmethod.__dict__['__get__'],
+        'classmethod': classmethod.__dict__['__get__'],
+        'none': None,
+    }[borrowed]
+    descriptor_class: type = type(
+        '_Borrowed', (_BorrowedBinder,), {'__get__': binder}
+    )
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    child_class: typing.Any = type(
+        'Child', (mixin, base), {'__init__': descriptor_class()}
+    )
+    with pytest.raises(TypeError, match='takes 1 positional argument'):
+        child_class(2)
+
+
+class _AcceptsAnything:
+    """An ``__init__`` without a ``__get__`` that takes any arguments."""
+
+    def __call__(self, *args: object) -> None:
+        """Take the arguments and do nothing."""
+
+
+class _ClassOnlyAllocator:
+    """An allocator that takes only the class, by a ``__call__`` in Python."""
+
+    def __call__(self, kind: type[object]) -> object:
+        """Return a new instance of ``kind``."""
+        return object.__new__(kind)
+
+
+def _colliding_init(
+    form: str, target: str, mixin: type, calls: list[str]
+) -> tuple[typing.Any, type]:
+    """Return a class whose ``__init__`` lookup meets a colliding key.
+
+    The key collides with ``target`` in the namespace of the class of the
+    ``__init__``, of the callable that a ``partialmethod`` ``__init__``
+    stores, of the class itself, or of the class of the allocator. The
+    class that holds the key is returned as well.
+    """
+    base: type = type('Base', (), {})
+    type.__setattr__(
+        base, '__new__', staticmethod(python_new_of_the_class_only)
+    )
+    if form == 'allocator':
+        allocator: type = colliding.make_class(
+            'Allocator', (_ClassOnlyAllocator,), {}, target, calls
+        )
+        type.__setattr__(base, '__new__', staticmethod(allocator()))
+        type.__setattr__(base, '__init__', _AcceptsAnything())
+        return type('Child', (mixin, base), {}), allocator
+    if form == 'class':
+        type.__setattr__(base, '__init__', _AcceptsAnything())
+        made: typing.Any = colliding.make_class(
+            'Child', (mixin, base), {}, target, calls, type(mixin)
+        )
+        return made, made
+
+    recorder: type = colliding.make_class(
+        'Recorder', (_AcceptsAnything,), {}, target, calls
+    )
+    init: object = recorder()
+    if form == 'partialmethod':
+        method: functools.partialmethod[None] = functools.partialmethod(init)
+        init = method
+    child_class: typing.Any = type('Child', (mixin, base), {'__init__': init})
+    return child_class, recorder
+
+
+@pytest.mark.parametrize(
+    ('form', 'target'),
+    [
+        ('partialmethod', '__get__'),
+        ('plain', '__get__'),
+        ('plain', '__call__'),
+        ('class', '__init__'),
+        ('allocator', '__call__'),
+    ],
+)
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_new_keeps_its_error_for_a_colliding_init_lookup(
+    mixin: type, form: str, target: str
+) -> None:
+    """Keep the error of ``__new__`` when a lookup would meet a hook.
+
+    The ``__init__``, the ``__get__`` of the callable that a
+    ``partialmethod`` stores and the ``__call__`` of an ``__init__`` or of
+    the allocator were looked up by name in class namespaces, which ran
+    the ``__eq__`` of a key with the same hash, code of the caller. Such a
+    namespace is not read now and the error of the allocator stays. Where
+    the namespace keeps only exact ``str`` keys, as on PyPy, the lookup is
+    as in 4.2.2 and the allocator is retried
+    (PR85-R21-PARTIALMETHOD-CALLABLE-LOOKUP).
+    """
+    calls: list[str] = []
+    child_class, holder = _colliding_init(form, target, mixin, calls)
+    if colliding.has_colliding_key(holder):
+        with pytest.raises(TypeError, match='positional argument'):
+            child_class(2)
+    else:
+        assert type(child_class(2)) is child_class
+    # Python compares the key itself when it calls the allocator, whose
+    # `__call__` it looks up in the same namespace.
+    if form != 'allocator':
+        assert calls == []
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_logger_lookup_reads_no_namespace_through_a_metaclass(
+    mixin: type,
+) -> None:
+    """Read the namespace of a class without its metaclass.
+
+    For a metaclass that the package does not know, the logger caches are
+    read from the namespace of the class, which ``vars`` asked the
+    ``__getattribute__`` of the metaclass for. A metaclass that allowed
+    that while the caches were filled and refused it later broke
+    ``Child.logger`` and every log call, where the reads of the cache
+    attributes themselves had worked. The namespace is now read through
+    the descriptor of ``type`` (PR85-R17-CLASS-NAMESPACE-HOOK).
+    """
+    refused: list[bool] = [False]
+
+    class Guarded(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Refuse ``__dict__`` once ``refused`` says so."""
+            if name == '__dict__' and refused[0]:
+                raise RuntimeError('namespace refused')
+            return super().__getattribute__(name)
+
+    parent_class: typing.Any = types.new_class(
+        'Parent', (mixin,), {'metaclass': Guarded}
+    )
+    child_class: typing.Any = types.new_class('Child', (parent_class,))
+    warm: object = child_class.logger
+    instance: typing.Any = child_class()
+    refused[0] = True
+    again: object = child_class.logger
+    from_instance: object = instance.logger
+    assert again is warm
+    assert from_instance is warm
+    child_class.info('spam')
+    instance.warning('eggs')

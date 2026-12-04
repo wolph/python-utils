@@ -54,6 +54,11 @@ _TOKEN_SIZE: int = 16
 #: waits for, between two looks at whether the parent has given the read
 #: ends up.
 _POLL_INTERVAL: float = 0.1
+#: The first and the longest pause, in seconds, of a reader that peeks a
+#: pipe no selector can wait for, as on Windows, while the pipe is empty.
+#: The pause doubles from the first to the longest and starts over after
+#: every read, so output is read within a few milliseconds of its arrival.
+_PEEK_PAUSES: tuple[float, float] = (0.001, 0.01)
 #: Whether the end of the reading is signalled in the output pipe itself.
 #: Windows cannot wait for two pipes at once, so it writes a token there.
 #: Elsewhere a separate control pipe carries the signal, and every byte of
@@ -292,9 +297,11 @@ class _PipeReader:
     pipe is output: the limit holds to the byte. Where ``shared`` is true, as
     on Windows, the signal is a token of random bytes in the output pipe
     itself. The token is new for every reader, so no output contains it by
-    chance. The longest end of the output that is a start of the token waits
-    for the next bytes, so the overflow check can lag by ``len(token) - 1``
-    bytes at most.
+    chance, and its first byte is nowhere else in it, so the token cannot
+    overlap itself and no byte of output is taken for its start
+    (PR85-R13-PIPE-TOKEN-OVERLAP). The longest end of the output that is a
+    start of the token waits for the next bytes, so the overflow check can
+    lag by ``len(token) - 1`` bytes at most.
 
     The descriptors of the read ends are closed by the parent once the
     thread has ended, or by the thread itself when the parent gave up on
@@ -304,9 +311,12 @@ class _PipeReader:
     seconds of the parent giving up on it, on a control pipe that no
     signal reached and on a shared pipe whose token never came because
     ``os.dup`` failed (PR85-R12-PIPE-FORK). On Windows, where no
-    selector can wait for a pipe, such a thread and its read end stay
-    until the end of the pipe, which a descendant that holds a write end
-    can put off for as long as it runs (PR85-R11-PIPE-ABANDON).
+    selector can wait for a pipe, the thread asks ``PeekNamedPipe`` how
+    many bytes the pipe holds and reads only those, so it stops in the
+    same way (PR85-R11-PIPE-ABANDON). Only where a pipe can neither be
+    selected nor peeked does such a thread keep its read end until the
+    end of the pipe, which a descendant that holds a write end can put off
+    for as long as it runs.
     """
 
     def __init__(self, descriptor: int, limit: int, shared: bool) -> None:
@@ -323,7 +333,9 @@ class _PipeReader:
         self.descriptor: int = descriptor
         self.limit: int = limit
         self.shared: bool = shared
-        self.token: bytes = os.urandom(_TOKEN_SIZE) if shared else b''
+        self.token: bytes = (
+            _without_overlap(os.urandom(_TOKEN_SIZE)) if shared else b''
+        )
         #: The bytes that may be the start of the token, not yet output.
         self.pending: bytes = b''
         self.data: bytearray = bytearray()
@@ -412,8 +424,7 @@ class _PipeReader:
         the thread and the read end alive past the deadline of the
         cleanup while a descendant holds the write end
         (PR85-R11-PIPE-ABANDON). Where a selector cannot wait for a pipe,
-        as on Windows, every read waits until data or the end of the pipe
-        arrives.
+        as on Windows, ``read_peeking`` takes over.
         """
         import selectors
 
@@ -423,8 +434,7 @@ class _PipeReader:
                 selector.select(0)
                 os.set_blocking(self.descriptor, False)
             except (AttributeError, OSError, ValueError):
-                while not self.read():
-                    pass
+                self.read_peeking(_pipe_peek(self.descriptor))
                 return
 
             while not self.abandoned:
@@ -434,11 +444,54 @@ class _PipeReader:
                 elif ended:
                     return
 
-            # The parent gave up, and the bytes held back are output, as
-            # at the end of the pipe.
-            self.cut_short = True
-            self.keep(self.pending)
-            self.pending = b''
+            self.give_up()
+
+    def read_peeking(
+        self, peek: collections.abc.Callable[[], int | None] | None
+    ) -> None:
+        """Read a pipe that no selector can wait for, as on Windows.
+
+        With ``peek``, which tells how many bytes the pipe holds, a read
+        is made only when it does not wait. While the pipe is empty the
+        thread pauses for the times of ``_PEEK_PAUSES`` and checks after
+        each pause whether the parent gave it up, so a descendant that
+        holds the write end cannot keep the thread and the read end alive
+        (PR85-R11-PIPE-ABANDON). A pipe whose writers are all gone cannot
+        be peeked, and then the read finds its end. Without ``peek`` every
+        read waits for data or the end of the pipe.
+
+        Args:
+            peek: What ``_pipe_peek`` returned for the read end.
+        """
+        import time
+
+        if peek is None:
+            while not self.read():
+                pass
+            return
+
+        first, longest = _PEEK_PAUSES
+        pause: float = first
+        while not self.abandoned:
+            if peek() == 0:
+                time.sleep(pause)
+                pause = min(pause * 2, longest)
+            elif self.read():
+                return
+            else:
+                pause = first
+
+        self.give_up()
+
+    def give_up(self) -> None:
+        """End a reading that the parent gave up before its end.
+
+        The bytes held back as a possible start of the token are output,
+        as at the end of the pipe.
+        """
+        self.cut_short = True
+        self.keep(self.pending)
+        self.pending = b''
 
     def read_if_ready(self) -> bool | None:
         """Read one chunk of a pipe that carries the token, without waiting.
@@ -640,6 +693,71 @@ class _PipeReader:
                 self.close()
 
         return handed_over
+
+
+def _pipe_peek(
+    descriptor: int,
+) -> collections.abc.Callable[[], int | None] | None:
+    """Return a function that tells how many bytes a Windows pipe holds.
+
+    It asks ``PeekNamedPipe`` of ``kernel32`` for the handle of
+    ``descriptor``, which does not wait. The function returns ``None``
+    when the pipe cannot be peeked, as when all its writers are gone.
+
+    Args:
+        descriptor: The read end of a pipe.
+
+    Returns:
+        The function, or ``None`` where ``msvcrt`` or ``ctypes.windll`` is
+        missing, as everywhere but on Windows.
+    """
+    import importlib
+
+    try:
+        # `msvcrt` first, so ctypes is not loaded where it cannot help.
+        msvcrt: typing.Any = importlib.import_module('msvcrt')
+        import ctypes
+
+        windll: typing.Any = vars(ctypes)['windll']
+        # A pointer, since a handle can be wider than the C `int` that
+        # ctypes passes a Python `int` as.
+        handle: ctypes.c_void_p = ctypes.c_void_p(
+            msvcrt.get_osfhandle(descriptor)
+        )
+        peek_named_pipe: typing.Any = windll.kernel32.PeekNamedPipe
+    except (ImportError, KeyError, AttributeError, OSError):
+        return None
+
+    def peek() -> int | None:
+        """Return the bytes that the pipe holds, or ``None`` on failure."""
+        available: ctypes.c_ulong = ctypes.c_ulong(0)
+        if not peek_named_pipe(
+            handle, None, 0, None, ctypes.byref(available), None
+        ):
+            return None
+
+        return available.value
+
+    return peek
+
+
+def _without_overlap(token: bytes) -> bytes:
+    """Return ``token`` with its first byte nowhere else in it.
+
+    Every other copy of the first byte is changed in its lowest bit. An end
+    of such a token that is also its start would begin with the first byte
+    at a later position, so there is none, and ``bytes.find`` cannot match
+    the token early across the end of the output and the token. A token
+    whose first byte is unique already is returned as it is.
+
+    Args:
+        token: Random bytes, at least one.
+
+    Returns:
+        The token that the reader looks for.
+    """
+    first: bytes = token[:1]
+    return first + token[1:].replace(first, bytes([token[0] ^ 1]))
 
 
 def _token_start(buffer: bytes, token: bytes) -> int:
@@ -1039,14 +1157,6 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         if _is_usable((w, h)):
             return w, h
     with contextlib.suppress(Exception):
-        # Try the optional `blessings` library if it happens to be installed.
-        import blessings  # type: ignore[import-untyped]
-
-        terminal = blessings.Terminal()
-        size = _as_reported((terminal.width, terminal.height))
-        if size is not None:
-            return size
-    with contextlib.suppress(Exception):
         # The method can return None so we don't unpack it
         size = _measured(_get_terminal_size_linux(), requested)
         if size is not None:
@@ -1055,6 +1165,18 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
     with contextlib.suppress(Exception):
         # Windows detection doesn't always work, let's try anyhow
         size = _measured(_get_terminal_size_windows(), requested)
+        if size is not None:
+            return size
+
+    with contextlib.suppress(Exception):
+        # Try the optional `blessings` library if it happens to be installed.
+        # It comes after the terminals that can be measured, so a redirected
+        # standard output gets the size of standard error (S5,
+        # PR85-R14-TERMINAL-PROBE-ORDER).
+        import blessings  # type: ignore[import-untyped]
+
+        terminal = blessings.Terminal()
+        size = _as_reported((terminal.width, terminal.height))
         if size is not None:
             return size
 
@@ -1246,7 +1368,16 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
     if size is None:
         with contextlib.suppress(Exception):
             fd = os.open(os.ctermid(), os.O_RDONLY)
-            size = ioctl_gwinsz(fd)
+            try:
+                size = ioctl_gwinsz(fd)
+            except BaseException:
+                # An interrupt from the ioctl passes the handlers for
+                # `Exception`, so the descriptor is closed here, and a
+                # close that fails does not replace the interrupt
+                # (PR85-R14-CONTROLLING-FD).
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                raise
             os.close(fd)
     if size is None:
         try:
