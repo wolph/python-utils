@@ -52,6 +52,8 @@ New here? Start with :doc:`getting-started`.
    guide/conversions-and-formatting
    guide/performance
    whats-new
+   upgrading-5.0
+   whats-new-4.0
    usage
 
 .. toctree::
