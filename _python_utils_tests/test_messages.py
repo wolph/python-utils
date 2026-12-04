@@ -8,15 +8,17 @@ hooks below record every call and the tests check that none was made.
 import datetime
 import decimal
 import fractions
+import gc
 import importlib
 import importlib.util
 import sys
 import types
 import typing
+import weakref
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from python_utils import _messages, converters, formatters
 
 #: Every call that a hook of the caller received.
@@ -1035,4 +1037,662 @@ def test_label_of_a_pure_decimal_with_a_part_of_another_type(
     assert _messages.shown([value, 'x' * 300]) == '[<Decimal object>, ...]'
     with pytest.raises(TypeError, match=r'<Decimal object>$'):
         converters.to_int('1', regexp=typing.cast(typing.Any, value))
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    'target', ['__module__', '_numerator', '_denominator']
+)
+def test_label_of_a_fraction_with_a_colliding_key(target: str) -> None:
+    """Tell a Fraction without comparing a key of its class (CVF-FINAL-01).
+
+    The test of a Fraction looked ``__module__`` and the two slots up in
+    the namespace of every class named ``Fraction``, and a lookup compares
+    a stored key of the same hash with the name. A ``str`` subclass key ran
+    its ``__eq__`` there. Only a namespace of exact ``str`` keys is asked
+    now, so such a class is no Fraction and gets the label of its type.
+    PyPy stores the key as an exact ``str``, so there it is a Fraction.
+    """
+    calls: _Calls = []
+    pretender: typing.Any = colliding.make_class(
+        'Fraction',
+        (),
+        {
+            '__slots__': ('_numerator', '_denominator'),
+            '__module__': 'fractions',
+        },
+        target,
+        calls,
+    )
+    value: typing.Any = object.__new__(pretender)
+    value._numerator = 1
+    value._denominator = 2
+    # Setting the slots looks them up in the namespace of the class, which
+    # compares the key too: no call of this package.
+    calls.clear()
+    if colliding.has_colliding_key(pretender):
+        expected: tuple[str, str] = ('<Fraction object>', '<Fraction object>')
+    else:
+        expected = ('Fraction(1, 2)', '1/2')
+    assert _messages.shown(value) == expected[0]
+    assert _messages.shown_number(value) == expected[1]
+    assert _messages.shown([value]) == f'[{expected[0]}]'
+    assert _messages.fraction_class_of(type(value).__mro__) is (
+        None if colliding.has_colliding_key(pretender) else pretender
+    )
+    assert calls == []
+
+
+def test_fraction_classes_are_checked_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan the namespace of a Fraction class once (CVF-FINAL-01).
+
+    The check for keys of another type than ``str`` reads every key, which
+    costs more than the rest of the test. A class can only get exact
+    ``str`` keys after it was made, so the verdict is kept for the class.
+    The test starts from an empty cache, so earlier tests decide nothing,
+    and each result is bound before the cache is looked at, because the
+    call writes the cache (review CVF-R20-06).
+    """
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(_messages, '_FRACTION_CLASSES', recognised)
+    first: type | None = _messages.fraction_class_of(
+        fractions.Fraction.__mro__
+    )
+    assert first is fractions.Fraction
+    assert list(recognised) == [id(fractions.Fraction)]
+    assert recognised[id(fractions.Fraction)]() is fractions.Fraction
+
+    plain: type = type('Fraction', (), {'__module__': 'fractions'})
+    rejected: type | None = _messages.fraction_class_of(plain.__mro__)
+    assert rejected is None
+    assert list(recognised) == [id(fractions.Fraction)]
+
+    again: type | None = _messages.fraction_class_of(
+        fractions.Fraction.__mro__
+    )
+    assert again is fractions.Fraction
+    assert list(recognised) == [id(fractions.Fraction)]
+
+
+def _fraction_like() -> type:
+    """Return a new class that ``fraction_class_of`` recognises."""
+    return type(
+        'Fraction',
+        (),
+        {
+            '__module__': 'fractions',
+            '__slots__': ('_numerator', '_denominator'),
+        },
+    )
+
+
+def test_fraction_classes_are_not_kept_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let a recognised Fraction class go (CVF-R20-05).
+
+    The cache of recognised classes held every class strongly and never
+    let one go, one per load of ``fractions`` and any class made with the
+    same name, module and slots. It holds weak references now, an entry
+    goes with its class, and the cache is emptied at its limit.
+    """
+    recognised: dict[int, typing.Any] = {}
+    monkeypatch.setattr(_messages, '_FRACTION_CLASSES', recognised)
+    monkeypatch.setattr(_messages, '_FRACTION_CLASSES_LIMIT', 2)
+    first: type = _fraction_like()
+    found: type | None = _messages.fraction_class_of((first, object))
+    assert found is first
+    reference: weakref.ref[type] = weakref.ref(first)
+    key: int = id(first)
+    del first, found
+    gc.collect()
+    assert reference() is None
+    assert key not in recognised
+
+    second: type = _fraction_like()
+    third: type = _fraction_like()
+    fourth: type = _fraction_like()
+    for cls in (second, third, fourth):
+        found = _messages.fraction_class_of((cls, object))
+        assert found is cls
+    # The fourth class emptied the full cache, which holds it alone.
+    assert list(recognised) == [id(fourth)]
+    # A class that was emptied out leaves the entry of another class.
+    del second, cls
+    gc.collect()
+    assert list(recognised) == [id(fourth)]
+
+
+@pytest.mark.parametrize(
+    'digits',
+    [
+        pytest.param('1' * 5000, id='digits'),
+        pytest.param('x' * 5000, id='no digits'),
+    ],
+)
+def test_label_of_a_pure_decimal_beyond_the_digit_limit(
+    monkeypatch: pytest.MonkeyPatch, digits: str
+) -> None:
+    """Tell a long coefficient by its length before reading it (CVF-FINAL-02).
+
+    The digits of a pure Python Decimal were scanned for ASCII digits
+    before the int string limit turned them away, so a coefficient of a
+    million digits was read in full only to be refused. The length is
+    checked first now, so a coefficient beyond the limit is never read:
+    in a container it is cut by its length, whatever it holds, and on its
+    own it gets the label of its type, as before. The limit is set here,
+    so CPython 3.10.6, which has none, runs the same test.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    monkeypatch.setattr(
+        sys, 'get_int_max_str_digits', lambda: 4300, raising=False
+    )
+    value: typing.Any = pure.Decimal(1)
+    pure.Decimal._int.__set__(value, digits)
+    assert _messages.shown(value) == '<Decimal object>'
+    assert _messages.shown([value]) == '[...]'
+
+
+@pytest.mark.parametrize('limit', ['off', 'absent'])
+def test_label_of_a_long_pure_decimal_without_a_digit_limit(
+    monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """Cut a long coefficient by its length in a container (CVF-R20-04).
+
+    Without an int string limit, or with the limit off, the digits of a
+    pure Python Decimal in a container were scanned in full before the
+    label was found too long for the budget. The length is compared with
+    the room that is left first now, so the digits are never read, and on
+    its own the value is written as before.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    if limit == 'off':
+        monkeypatch.setattr(
+            sys, 'get_int_max_str_digits', lambda: 0, raising=False
+        )
+    else:
+        monkeypatch.delattr(sys, 'get_int_max_str_digits', raising=False)
+    value: typing.Any = pure.Decimal(1)
+    # A valid coefficient of digits, which the real limit lets no
+    # constructor write.
+    pure.Decimal._int.__set__(value, '1' * 5000)
+    read: list[object] = []
+    fields: typing.Any = vars(_messages)['_decimal_fields']
+
+    def recorded(*arguments: object) -> object:
+        read.append(arguments[0])
+        return fields(*arguments)
+
+    monkeypatch.setattr(_messages, '_decimal_fields', recorded)
+    assert _messages.shown([value]) == '[...]'
+    assert read == []
+    assert _messages.shown(pure.Decimal('12.5')) == "Decimal('12.5')"
+    assert _messages.shown([pure.Decimal('12.5')]) == "[Decimal('12.5')]"
+
+
+@pytest.mark.parametrize('limit', ['off', 'on'])
+@pytest.mark.parametrize(
+    'text',
+    ['1' * 250 + 'e1000000', '-' + '1' * 250 + 'e-1000000'],
+    ids=['large exponent', 'small exponent'],
+)
+def test_label_of_a_long_pure_decimal_with_an_exponent_out_of_range(
+    monkeypatch: pytest.MonkeyPatch, limit: str, text: str
+) -> None:
+    """Measure the type label of a long Decimal it gets (CVF-R21-05).
+
+    An exponent of more than six digits gives a pure Python Decimal the
+    label of its type, which fits in a container. The length of the
+    coefficient cut the value to ``...`` before the exponent was checked.
+    """
+    pure: typing.Any = importlib.import_module('_pydecimal')
+    monkeypatch.setitem(sys.modules, 'decimal', pure)
+    monkeypatch.setattr(
+        sys,
+        'get_int_max_str_digits',
+        (lambda: 0) if limit == 'off' else (lambda: 4300),
+        raising=False,
+    )
+    value: typing.Any = pure.Decimal(text)
+    alone: str = _messages.shown(value)
+    inside: str = _messages.shown([value])
+    assert alone == '<Decimal object>'
+    assert inside == '[<Decimal object>]'
+
+
+def _recorded_property(name: str, calls: _Calls) -> object:
+    """Return a property that records that it was read, and raises."""
+
+    def read(self: object) -> object:
+        calls.append(name)
+        raise RuntimeError(f'{name} was read')
+
+    return property(read)
+
+
+def test_label_with_a_date_class_put_in_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read a date class of the module only through stored fields.
+
+    ``datetime.date`` was taken as the class that holds the fields, so a
+    subclass put in its place, with a ``year`` property, had that property
+    read: with C descriptors the property decided that the module was pure
+    Python, whose fields were then read with ``getattr`` (review
+    PR85-R15-LABEL-CLASS-TRUST). Only a C getter or a slot is read now,
+    found in the classes of the module class. A slot of the pure Python
+    ``date`` still holds the year of such a value, so on PyPy it is
+    written, as the module class. A datetime is read through its own class
+    as before.
+    """
+    calls: _Calls = []
+    real: type = datetime.date
+    placed: typing.Any = type(
+        'Placed', (real,), {'year': _recorded_property('year', calls)}
+    )
+    value: object = placed(2020, 1, 2)
+    monkeypatch.setattr(datetime, 'date', placed)
+    expected: str = (
+        'datetime.date(2020, 1, 2)' if _PURE_DATETIME else '<Placed object>'
+    )
+    assert _messages.shown(value) == expected
+    assert _messages.shown(real(2020, 1, 2)) == '<date object>'
+    assert _messages.shown(datetime.datetime(2020, 1, 2)) == (
+        'datetime.datetime(2020, 1, 2, 0, 0)'
+    )
+    assert calls == []
+
+
+def test_label_with_a_date_class_of_a_colliding_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read no namespace of a date class with a key that compares itself.
+
+    A key of a ``str`` subclass in the namespace of a class put in place
+    of ``datetime.date`` would run its ``__eq__`` when a field is looked
+    up, so such a class is labelled by its type (review CVF-FINAL-01 and
+    PR85-R15-LABEL-CLASS-TRUST). PyPy stores an exact ``str``, so there
+    the value is written, as the module class.
+    """
+    calls: _Calls = []
+    placed: typing.Any = colliding.make_class(
+        'Placed', (datetime.date,), {}, 'year', calls
+    )
+    value: object = placed(2020, 1, 2)
+    calls.clear()
+    monkeypatch.setattr(datetime, 'date', placed)
+    expected: str = (
+        '<Placed object>'
+        if colliding.has_colliding_key(placed)
+        else 'datetime.date(2020, 1, 2)'
+    )
+    assert _messages.shown(value) == expected
+    assert calls == []
+
+
+@pytest.mark.parametrize('aliases', ['datetime', 'datetime and _datetime'])
+def test_label_with_a_timezone_class_put_in_the_module(
+    monkeypatch: pytest.MonkeyPatch, aliases: str
+) -> None:
+    """Ask a timezone class of the module nothing but its namespace.
+
+    ``datetime.timezone.utc`` and ``__getinitargs__`` were looked up on
+    the class of the module, so a class put in its place ran its own
+    method (review PR85-R15-LABEL-CLASS-TRUST). The method is called only
+    when it is one of a class written in C, the slots of the pure Python
+    ``timezone`` are read otherwise, and anything else labels the value by
+    its type.
+    """
+    calls: _Calls = []
+
+    class Zone(datetime.tzinfo):
+        utc: typing.ClassVar[object] = None
+
+        def utcoffset(self, moment: object) -> datetime.timedelta:
+            return datetime.timedelta(0)
+
+        def dst(self, moment: object) -> None:
+            return None
+
+        def tzname(self, moment: object) -> None:
+            return None
+
+        def __getinitargs__(self) -> tuple[object, ...]:
+            calls.append('__getinitargs__')
+            raise RuntimeError('__getinitargs__ was called')
+
+    moment: object = datetime.datetime(2020, 1, 2, tzinfo=Zone())
+    monkeypatch.setattr(datetime, 'timezone', Zone)
+    c_module: object = sys.modules.get('_datetime')
+    if aliases == 'datetime and _datetime' and c_module is not None:
+        monkeypatch.setattr(c_module, 'timezone', Zone)
+    assert _messages.shown(moment) == '<datetime object>'
+    assert calls == []
+
+
+@pytest.mark.parametrize('aliases', ['decimal', 'decimal and _decimal'])
+@pytest.mark.parametrize('writer', ['python', 'c copy', 'object'])
+def test_label_with_a_decimal_class_put_in_the_module(
+    monkeypatch: pytest.MonkeyPatch, writer: str, aliases: str
+) -> None:
+    """Read a Decimal class of the module only through C code or slots.
+
+    A subclass put in place of ``decimal.Decimal`` with a ``__str__`` of
+    Python had its ``_sign`` property read as the slot of a pure Python
+    Decimal (review PR85-R15-LABEL-CLASS-TRUST). Its ``__str__`` was
+    called when it was a slot wrapper, also ``object.__str__``, which calls
+    the ``__repr__`` of the value (review CVF-R20-01). Only the ``Decimal``
+    of the C module itself is written by its own ``__str__`` now, told by
+    the class that method names, so a class that copies a method is
+    labelled by its type and no method of it is called, also when it was
+    put in place of ``_decimal.Decimal`` as well (review CVF-R21-01). PyPy
+    has no C ``decimal``, and the pure Python Decimal writes its slots when
+    it is made, so the class there has no properties for them.
+    """
+    calls: _Calls = []
+    real: type = decimal.Decimal
+
+    def written(self: object) -> str:
+        calls.append('__str__')
+        raise RuntimeError('__str__ was called')
+
+    def size(self: object) -> int:
+        calls.append('__sizeof__')
+        raise RuntimeError('__sizeof__ was called')
+
+    def represented(self: object) -> str:
+        calls.append('__repr__')
+        raise RuntimeError('__repr__ was called')
+
+    writers: dict[str, object] = {
+        'python': written,
+        'c copy': vars(real)['__str__'],
+        'object': vars(object)['__str__'],
+    }
+    namespace: dict[str, object] = {
+        '__str__': writers[writer],
+        '__repr__': represented,
+        '__sizeof__': size,
+    }
+    if not _PURE_DECIMAL:
+        namespace['_sign'] = _recorded_property('_sign', calls)
+        namespace['_int'] = _recorded_property('_int', calls)
+    placed: typing.Any = type('Placed', (real,), namespace)
+    value: object = placed('1.5')
+    monkeypatch.setattr(decimal, 'Decimal', placed)
+    c_module: object = sys.modules.get('_decimal')
+    if aliases == 'decimal and _decimal' and c_module is not None:
+        monkeypatch.setattr(c_module, 'Decimal', placed)
+    assert _messages.shown(value) == '<Placed object>'
+    assert _messages.shown([value]) == '[<Placed object>]'
+    assert calls == []
+
+
+class _RecordingModule(types.ModuleType):
+    """A module subclass that records every attribute it is asked for."""
+
+    calls: typing.ClassVar[_Calls] = []
+
+    def __getattribute__(self, name: str) -> typing.Any:
+        _RecordingModule.calls.append(name)
+        raise RuntimeError(f'{name} was looked up')
+
+    def __getattr__(self, name: str) -> typing.Any:
+        _RecordingModule.calls.append(name)
+        raise RuntimeError(f'{name} was looked up')
+
+
+class _RecordingObject:
+    """An object that is no module and records every attribute lookup."""
+
+    calls: typing.ClassVar[_Calls] = []
+
+    def __getattribute__(self, name: str) -> typing.Any:
+        _RecordingObject.calls.append(name)
+        raise RuntimeError(f'{name} was looked up')
+
+
+@pytest.mark.parametrize('name', ['_decimal', 'decimal'])
+@pytest.mark.parametrize(
+    'kind', [types.ModuleType, _RecordingModule, _RecordingObject]
+)
+def test_label_with_an_object_put_in_sys_modules(
+    monkeypatch: pytest.MonkeyPatch, name: str, kind: type
+) -> None:
+    """Read only an exact module of ``sys.modules``, by its namespace.
+
+    The class of a loaded module was read with ``getattr``, which ran the
+    ``__getattribute__`` of an object that a program put in
+    ``sys.modules`` and the ``__getattr__`` of a module subclass. Only an
+    exact module is read now, through its namespace, so a Decimal whose
+    module was replaced, also by an empty module, is labelled by its type,
+    and so is a C Decimal when ``_decimal`` was replaced, because the C
+    class is told by identity with the class of that module (review
+    CVF-R22-01). A Decimal of the pure Python module of PyPy is still
+    written then.
+    """
+    value: object = decimal.Decimal('1.5')
+    calls: _Calls = vars(kind).get('calls', [])
+    calls.clear()
+    replacement: object = (
+        kind() if kind is _RecordingObject else kind('decimal')
+    )
+    monkeypatch.setitem(sys.modules, name, replacement)
+    expected: str = (
+        "Decimal('1.5')"
+        if name == '_decimal' and _PURE_DECIMAL
+        else '<Decimal object>'
+    )
+    assert _messages.shown(value) == expected
+    assert calls == []
+
+
+class _RecordingText:
+    """An argument whose ``__str__`` records that it was called."""
+
+    calls: typing.ClassVar[_Calls] = []
+
+    def __str__(self) -> str:
+        _RecordingText.calls.append('__str__')
+        raise RuntimeError('__str__ was called')
+
+
+def test_label_with_a_c_class_put_in_place_of_decimal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call no C method of a class put in place of ``Decimal`` (CVF-R22-01).
+
+    ``BaseException`` is written in C, and its ``__str__`` is a slot
+    wrapper of the class itself, which calls the ``__str__`` of its
+    argument. Put in place of ``decimal.Decimal``, it passed as the C
+    Decimal. Only the ``Decimal`` of the ``_decimal`` module itself, told
+    by identity, has its methods called now, so the value is labelled by
+    its type and the argument is not asked.
+    """
+    _RecordingText.calls.clear()
+    value: BaseException = BaseException(_RecordingText())
+    monkeypatch.setattr(decimal, 'Decimal', BaseException)
+    alone: str = _messages.shown(value)
+    inside: str = _messages.shown([value])
+    assert (alone, inside) == (
+        '<BaseException object>',
+        '[<BaseException object>]',
+    )
+    assert _RecordingText.calls == []
+
+
+class _Opaque:
+    """A value of a class that no label knows."""
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone.utc),
+        datetime.timedelta(1),
+        _Opaque(),
+    ],
+    ids=['datetime', 'timedelta', 'opaque'],
+)
+@pytest.mark.parametrize(
+    'kind', [types.ModuleType, _RecordingModule, _RecordingObject, 'copy']
+)
+def test_label_with_an_object_put_in_sys_modules_for_datetime(
+    monkeypatch: pytest.MonkeyPatch, kind: object, value: object
+) -> None:
+    """Read the ``datetime`` classes only from an exact module (CVF-R21-02).
+
+    The classes of ``datetime`` were read with ``getattr`` on whatever
+    ``sys.modules`` held, for a datetime and for any value no other label
+    knows, which ran a ``__getattribute__`` of the object or a
+    ``__getattr__`` of a module subclass. They are read through the
+    namespace of an exact module now, so an exact module that holds them
+    writes the value as before and anything else gives a type label.
+    """
+    written: str = _messages.shown(value)
+    replacement: object
+    calls: _Calls = []
+    if kind == 'copy':
+        replacement = types.ModuleType('datetime')
+        vars(replacement).update(vars(datetime))
+    elif kind is _RecordingObject:
+        calls = _RecordingObject.calls
+        replacement = _RecordingObject()
+    else:
+        calls = vars(typing.cast(type, kind)).get('calls', [])
+        replacement = typing.cast(type, kind)('datetime')
+    calls.clear()
+    monkeypatch.setitem(sys.modules, 'datetime', replacement)
+    expected: str = (
+        written
+        if kind == 'copy' or type(value) is _Opaque
+        else f'<{type(value).__name__} object>'
+    )
+    label: str = _messages.shown(value)
+    assert label == expected
+    assert calls == []
+
+
+@pytest.mark.parametrize('aliases', ['datetime', 'datetime and _datetime'])
+def test_label_with_a_timezone_method_of_object(
+    monkeypatch: pytest.MonkeyPatch, aliases: str
+) -> None:
+    """Call no method that a timezone class took from ``object``.
+
+    ``__getinitargs__`` was called when it was a method of a class written
+    in C. ``object.__dir__`` is one, and it reads ``__dict__`` through the
+    ``__getattribute__`` of the value (review CVF-R20-01). Only a method
+    that the C ``timezone`` defines for itself is called now, told by the
+    class the method names, also when the class was put in place of
+    ``_datetime.timezone`` as well (review CVF-R21-01).
+    """
+    calls: _Calls = []
+
+    class Zone(datetime.tzinfo):
+        utc: typing.ClassVar[object] = None
+        __getinitargs__ = vars(object)['__dir__']
+
+        def utcoffset(self, moment: object) -> datetime.timedelta:
+            return datetime.timedelta(0)
+
+        def dst(self, moment: object) -> None:
+            return None
+
+        def tzname(self, moment: object) -> None:
+            return None
+
+        def __getattribute__(self, name: str) -> typing.Any:
+            calls.append(name)
+            raise RuntimeError(f'{name} was looked up')
+
+    moment: object = datetime.datetime(2020, 1, 2, tzinfo=Zone())
+    monkeypatch.setattr(datetime, 'timezone', Zone)
+    c_module: object = sys.modules.get('_datetime')
+    if aliases == 'datetime and _datetime' and c_module is not None:
+        monkeypatch.setattr(c_module, 'timezone', Zone)
+    assert _messages.shown(moment) == '<datetime object>'
+    assert calls == []
+
+
+def test_label_of_a_fraction_named_with_a_str_subclass() -> None:
+    """Compare the name and module of a class as plain text (CONT-R15-05).
+
+    A class named ``Fraction`` of the module ``fractions``, with both slots,
+    whose name and module are of a ``str`` subclass that refuses to be
+    compared, is told from a Fraction with the methods of ``str``, so its
+    ``__eq__`` never runs, and the class is labelled by its type. PyPy
+    stores the name as an exact ``str``, which changes nothing here.
+    """
+    calls: _Calls = []
+
+    class Name(str):
+        def __eq__(self, other: object) -> bool:
+            calls.append('__eq__')
+            raise RuntimeError('__eq__ of the name')
+
+        def __ne__(self, other: object) -> bool:
+            calls.append('__ne__')
+            raise RuntimeError('__ne__ of the name')
+
+        __hash__ = str.__hash__
+
+    class Fraction:
+        __slots__ = ('_denominator', '_numerator')
+
+    Fraction.__name__ = Name('Fraction')
+    Fraction.__qualname__ = 'Fraction'
+    Fraction.__module__ = Name('fractions')
+    value: typing.Any = Fraction()
+    value._numerator = 1
+    value._denominator = 2
+    assert _messages.shown(value) == '<Fraction object>'
+    assert _messages.shown_number(value) == '<Fraction object>'
+    assert _messages.shown([value]) == '[<Fraction object>]'
+    with pytest.raises(TypeError, match=r'<Fraction object>$'):
+        converters.scale_1024(value, 2)
+    assert calls == []
+
+
+def test_label_with_a_date_field_of_a_type_named_with_a_str_subclass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tell the descriptor of a date field by its type (CONT-R15-05).
+
+    Whether the module reads stored fields was decided by the name of the
+    type of the ``year`` entry of ``datetime.date``, tested with ``in`` on
+    a tuple of names, which ran ``__eq__`` of a name of a ``str`` subclass.
+    The type is compared by identity now, so a class put in the module
+    whose ``year`` is of such a type is asked nothing and is labelled by
+    its type. PyPy stores the name as an exact ``str``, and its pure
+    Python ``date`` holds the year in a slot, so there the value is
+    written, as the module class.
+    """
+    calls: _Calls = []
+
+    class Name(str):
+        def __eq__(self, other: object) -> bool:
+            calls.append('__eq__')
+            raise RuntimeError('__eq__ of the name')
+
+        def __ne__(self, other: object) -> bool:
+            calls.append('__ne__')
+            raise RuntimeError('__ne__ of the name')
+
+        __hash__ = str.__hash__
+
+    class Field:
+        """A field whose type has the name of a C getter."""
+
+    Field.__name__ = Name('getset_descriptor')
+    placed: typing.Any = type('Placed', (datetime.date,), {'year': Field()})
+    value: object = placed(2020, 1, 2)
+    monkeypatch.setattr(datetime, 'date', placed)
+    expected: str = (
+        'datetime.date(2020, 1, 2)' if _PURE_DATETIME else '<Placed object>'
+    )
+    assert _messages.shown(value) == expected
     assert calls == []

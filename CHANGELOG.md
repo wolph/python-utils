@@ -73,11 +73,18 @@
   `to_int('-5', regexp=r'[a-z]+', default=9)` returned `-5`. They now return
   `0` and `9`. This also changes a call that relied on the fall-through for
   a plain number: `to_int('42', regexp=r'id=(\d+)')` returned `42` and now
-  returns the default `0`. Empty input that the regexp cannot search, such
-  as `b''` with `regexp=True`, is still converted by `to_int` without a
-  search, so `to_int(b'', default=9, exception=(ValueError,), regexp=True)`
-  returns `9` as in 4.2.2. `to_float` has no such fall-through and handles
-  the `TypeError` of the search with its `exception` tuple, so
+  returns the default `0`. An empty `str` or `bytes` that the regexp cannot
+  search, such as `b''` with `regexp=True`, is still converted by `to_int`
+  as it is, so `to_int(b'', default=9, exception=(ValueError,),
+  regexp=True)` returns `9` as in 4.2.2. When the search object is truthy,
+  the search is called once on an empty `str` or `bytes` to find that out,
+  where 4.2.2 did not search empty input, so a search object of your own
+  now sees `''` or `b''`. A pattern string, `''` included, is compiled
+  first, and a compiled pattern always is truthy, so `regexp=''` searches.
+  Other empty input, such as `None` or an empty `bytearray`, and any input
+  with a search object of your own whose `bool()` is false are converted
+  without a search, as in 4.2.2. `to_float` has no such fall-through and
+  handles the `TypeError` of the search with its `exception` tuple, so
   `to_float(b'', default=9, exception=(ValueError,), regexp=True)` raises
   it, as in 4.2.2. Whether the regexp can search empty input is decided by the
   search itself, which raises `TypeError` when it cannot, so a search object
@@ -149,7 +156,17 @@
   its `__repr__`, and a str subclass is written with `str.__repr__`. The
   checks that end in such an error read the class of the value and the
   namespaces of its bases, so a `__class__` property of the value or a
-  `__getattr__` of its metaclass is not called either. In 4.2.2 an error of
+  `__getattr__` of its metaclass is not called either. Those namespaces
+  are asked with a lookup, as Python asks them when it makes the class, so
+  a key of a `str` subclass with the hash of a method name still compares
+  itself with that name there, as in 4.2.2. Reading the keys one by one
+  made `scale_1024` and `remap` of a `numpy.int64` or of a plain class with
+  `__float__` up to 1.4 times slower. The label of the value reads a
+  namespace key by key, so a key of a `str` subclass is never asked to
+  compare itself while the error is written. A class that was put in
+  `decimal` or `datetime` in place of the class of the library is read only through the getters of a class
+  written in C and through slots, never through a property or a method of
+  Python. In 4.2.2 an error of
   the `__repr__` of the value took the place of the error being reported.
   `to_int('abc', regexp=spam)` for an object `spam` whose `__repr__` raises
   now raises `TypeError: unknown argument for regexp parameter:
@@ -209,7 +226,19 @@
   `Decimal('50.0')`. `int`, `bool`, `float` and `Decimal` arguments keep
   their path. A subclass of `Fraction` is read once, through its
   `numerator` and `denominator`, and `remap` works on that plain Fraction
-  from then on, so its own `__eq__` or `__float__` is not called.
+  from then on, so its own `__eq__` or `__float__` is not called. A class
+  that is registered with `numbers.Real` counts as real, also when its
+  metaclass has a `__hash__`, `__eq__` or attribute hook of its own: the
+  registries of the number classes are read as weak references and
+  compared by identity, so for such a class those hooks are not called,
+  and neither is the `__subclasscheck__` of another class registered with
+  `numbers.Real`. A class registered through an abstract class of your own
+  is not found that way, and on an interpreter without the private
+  `abc._get_dump` no registration of such a class is found. A class whose
+  metaclass has none of these hooks is asked with `issubclass`, as in
+  4.2.2, which on a class it has not seen before asks the classes
+  registered with `numbers.Real`, and so can call the `__subclasscheck__`
+  of the metaclass of one of them.
 - Raise `ValueError` in `remap` for a bound that is nan or infinite, on the
   float and on the Decimal path. `remap(0.5, float('inf'), float('inf'),
   0.0, 1.0)` returned `nan` in 4.2.2 and

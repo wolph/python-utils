@@ -25,9 +25,14 @@ through ``isinstance``, which asks the value for its ``__class__``:
 - ``datetime.date``, ``time``, ``datetime`` and ``timedelta``: their fields,
   written as their builtin ``repr`` writes them. Where the fields are Python
   properties, as in the pure Python ``datetime`` of PyPy, only the exact
-  classes are written this way. A ``tzinfo`` is never asked anything: it is
-  ``datetime.timezone.utc``, a ``datetime.timezone`` written from the offset
-  and the name it was made with, or labelled by its type.
+  classes are written this way, from the slots the properties read. A
+  ``tzinfo`` is never asked anything: it is ``datetime.timezone.utc``, a
+  ``datetime.timezone`` written from the offset and the name it was made
+  with, or labelled by its type.
+- The classes of ``decimal`` and ``datetime`` are taken from the module,
+  where the caller can put classes of their own, so their fields are read
+  only through a getter of a class written in C or a slot, and only a
+  method of a class written in C is called.
 - ``list``, ``tuple`` and ``dict``, subclasses included: their items, each
   labelled the same way, at most two containers deep, at most eight items
   per container and at most 200 characters in all. A container that is
@@ -41,6 +46,7 @@ through ``isinstance``, which asks the value for its ``__class__``:
 import sys
 import types
 import typing
+import weakref
 
 #: The descriptors of ``type`` that read the qualified name, the name and
 #: the method resolution order of a class. A metaclass cannot intercept
@@ -56,6 +62,29 @@ _WORD: tuple[int, int] = (8, 19) if sys.maxsize > 2**32 else (4, 9)
 #: The words the C ``decimal`` of CPython allocates at least, which can hold
 #: fewer digits. Above it the allocation fits the digits.
 _LEAST_WORDS: int = 4
+
+#: The C method ``__getinitargs__`` of ``datetime.timezone``.
+_ArgumentsReader: typing.TypeAlias = typing.Callable[
+    [object], tuple[typing.Any, ...]
+]
+
+#: A plain function, which a caller can give any ``__objclass__``.
+_FUNCTION: type = types.FunctionType
+
+#: The types of a method that C code defines for its class. PyPy makes
+#: both plain functions, which are not trusted, so there none is left.
+_C_METHOD_TYPES: tuple[type, ...] = tuple(
+    kind
+    for kind in (types.WrapperDescriptorType, types.MethodDescriptorType)
+    if kind is not _FUNCTION
+)
+
+
+class _CMethod(typing.Protocol):
+    """A slot wrapper or a method descriptor, which names its class."""
+
+    __objclass__: type
+
 
 #: The containers that are labelled item by item, with their brackets.
 _BRACKETS: tuple[tuple[type, str, str], ...] = (
@@ -94,13 +123,8 @@ _SHORTEST: int = len('[' + _MORE + ']')
 #: The room of a label outside any container, which is written in full.
 _UNBOUNDED: int = sys.maxsize
 
-#: The fields of the datetime classes: the class whose descriptor reads a
-#: field, by the name of the field.
-_DATE_FIELDS: tuple[tuple[str, str], ...] = (
-    ('date', 'year'),
-    ('date', 'month'),
-    ('date', 'day'),
-)
+#: The fields of the datetime classes, read from the class of the module.
+_DATE_FIELDS: tuple[str, ...] = ('year', 'month', 'day')
 _TIME_FIELDS: tuple[str, ...] = (
     'hour',
     'minute',
@@ -109,20 +133,8 @@ _TIME_FIELDS: tuple[str, ...] = (
     'tzinfo',
     'fold',
 )
-_DATETIME_FIELDS: tuple[tuple[str, str], ...] = _DATE_FIELDS + tuple(
-    ('datetime', field) for field in _TIME_FIELDS
-)
-_CLOCK_FIELDS: tuple[tuple[str, str], ...] = tuple(
-    ('time', field) for field in _TIME_FIELDS
-)
-_DELTA_FIELDS: tuple[tuple[str, str], ...] = (
-    ('timedelta', 'days'),
-    ('timedelta', 'seconds'),
-    ('timedelta', 'microseconds'),
-)
-
-#: The types of descriptor that read a field of a C object directly.
-_C_DESCRIPTORS: tuple[str, ...] = ('getset_descriptor', 'member_descriptor')
+_DATETIME_FIELDS: tuple[str, ...] = _DATE_FIELDS + _TIME_FIELDS
+_DELTA_FIELDS: tuple[str, ...] = ('days', 'seconds', 'microseconds')
 
 
 def shown(value: object) -> str:
@@ -259,6 +271,81 @@ def _has(mro: tuple[type, ...], base: type) -> bool:
     return any(entry is base for entry in mro)
 
 
+#: The classes that ``fraction_class_of`` recognised, by their ``id``. Their
+#: namespaces hold only exact ``str`` keys, which is checked once per class:
+#: ``setattr`` on a class stores the name as an exact ``str``, so only the
+#: namespace that a class was made with can hold another key. The class is
+#: held by a weak reference, compared by identity only: a dict keyed by the
+#: class would hash it through its metaclass, and a strong reference would
+#: keep every class alive, one per load of ``fractions`` and any class made
+#: with the same name, module and slots (review CVF-R20-05). An entry goes
+#: with its class, and the cache is emptied when it holds
+#: ``_FRACTION_CLASSES_LIMIT`` classes.
+_FRACTION_CLASSES: dict[int, weakref.ref[type]] = {}
+_FRACTION_CLASSES_LIMIT: int = 16
+
+
+def _known_fraction_class(cls: type) -> bool:
+    """Tell whether ``fraction_class_of`` recognised ``cls`` before."""
+    reference: weakref.ref[type] | None = _FRACTION_CLASSES.get(id(cls))
+    return reference is not None and reference() is cls
+
+
+def _remember_fraction_class(cls: type) -> None:
+    """Keep a recognised class in ``_FRACTION_CLASSES`` while it lives."""
+    key: int = id(cls)
+
+    def forget(reference: weakref.ref[type]) -> None:
+        # The class is gone, so no other class has its ``id`` yet. An
+        # entry dropped from a full cache takes its callback with it.
+        _FRACTION_CLASSES.pop(key, None)
+
+    if len(_FRACTION_CLASSES) >= _FRACTION_CLASSES_LIMIT:
+        _FRACTION_CLASSES.clear()
+    _FRACTION_CLASSES[key] = weakref.ref(cls, forget)
+
+
+def exact_names(namespace: typing.Any) -> bool:
+    """Tell whether every key of a class namespace is an exact ``str``.
+
+    A lookup by name compares the name with each stored key of the same
+    hash, and a key of a ``str`` subclass runs its own ``__eq__`` there
+    (review CVF-FINAL-01). Only the namespace a class was made with can
+    hold such a key, because ``setattr`` on a class stores an exact
+    ``str``. The keys are read by iteration, which compares nothing.
+    """
+    return all(type(key) is str for key in namespace)
+
+
+def _class_entry(cls: object, name: str) -> object:
+    """Return the entry ``name`` of the namespace of a library class.
+
+    The class is read from its module, where the caller can put a class of
+    its own (review PR85-R15-LABEL-CLASS-TRUST), so its namespace is only
+    asked when every key is an exact ``str``, and ``None`` is returned
+    otherwise. Something that is no class raises ``TypeError``.
+    """
+    namespace: typing.Any = _NAMESPACE.__get__(cls)
+    return namespace.get(name) if exact_names(namespace) else None
+
+
+def _field_reader(cls: object, name: str) -> typing.Any:
+    """Return the descriptor of a library class that reads a stored field.
+
+    A getter of a class written in C and a slot of any class read the
+    stored field without running code of Python. A property or a method,
+    of a class that the caller put in the module in place of the library
+    class, would run the caller's code (review PR85-R15-LABEL-CLASS-TRUST),
+    so anything else raises ``TypeError``, which labels the value by its
+    type.
+    """
+    entry: object = _class_entry(cls, name)
+    if not _reads_stored(entry):
+        raise TypeError(f'no stored field {name}')
+
+    return entry
+
+
 def fraction_class_of(mro: tuple[type, ...]) -> type | None:
     """Return the ``fractions.Fraction`` among the classes of ``mro``.
 
@@ -269,20 +356,32 @@ def fraction_class_of(mro: tuple[type, ...]) -> type | None:
     the earlier load (review CVF-R12-01). This is the one test of this
     package that tells a Fraction (review CVF-R13-04). The classes and
     their namespaces are read through ``type``, never through a metaclass,
-    and ``fractions`` is never looked up or imported.
+    and ``fractions`` is never looked up or imported. Only a class whose
+    namespace has exact ``str`` keys is asked for its slots, so no key of a
+    ``str`` subclass compares itself with them (review CVF-FINAL-01).
     """
     base: type
     for base in mro:
+        # The name is compared with the method of ``str``, which a ``str``
+        # subclass cannot override.
+        if not str.__eq__(_NAME.__get__(base), 'Fraction'):
+            continue
+
         namespace: typing.Any = _NAMESPACE.__get__(base)
+        known: bool = _known_fraction_class(base)
+        if not known and not exact_names(namespace):
+            continue
+
         module: object = namespace.get('__module__')
         if (
             type(namespace.get('_numerator')) is types.MemberDescriptorType
             and type(namespace.get('_denominator'))
             is types.MemberDescriptorType
-            and str.__eq__(_NAME.__get__(base), 'Fraction')
             and type(module) is str
             and str.__eq__(module, 'fractions')
         ):
+            if not known:
+                _remember_fraction_class(base)
             return base
 
     return None
@@ -292,10 +391,67 @@ def _loaded(module: str, name: str) -> type | None:
     """Return a class of a module that is loaded, or ``None``.
 
     A value of a class cannot exist before its module is loaded, so a
-    module that nobody imported needs no import here either.
+    module that nobody imported needs no import here either. A program can
+    put any object in ``sys.modules``, so only an exact module is read, and
+    only through its namespace, whose keys are compared as exact ``str``
+    one by one: ``getattr`` would run the ``__getattribute__`` of another
+    object or the ``__getattr__`` of a module subclass, and a lookup the
+    ``__eq__`` of a key of a ``str`` subclass (lead review of CVF-R20-01).
     """
-    found: object = getattr(sys.modules.get(module), name, None)
-    return typing.cast(type, found) if issubclass(type(found), type) else None
+    namespace: dict[object, object] | None = _module_namespace(module)
+    if namespace is None:
+        return None
+
+    key: object
+    value: object
+    for key, value in namespace.items():
+        if type(key) is str and key == name:
+            return (
+                typing.cast(type, value)
+                if issubclass(type(value), type)
+                else None
+            )
+
+    return None
+
+
+def _loaded_classes(
+    module: str, names: frozenset[str]
+) -> dict[str, type] | None:
+    """Return the classes ``names`` of a loaded module, read as ``_loaded``.
+
+    The namespace is read once, and ``None`` means that the module is not
+    loaded, is no exact module, or lacks one of the classes (review
+    CVF-R21-02).
+    """
+    namespace: dict[object, object] | None = _module_namespace(module)
+    if namespace is None:
+        return None
+
+    classes: dict[str, type] = {}
+    key: object
+    value: object
+    for key, value in namespace.items():
+        if type(key) is str and key in names and issubclass(type(value), type):
+            classes[key] = typing.cast(type, value)
+
+    return classes if len(classes) == len(names) else None
+
+
+def _module_namespace(module: str) -> dict[object, object] | None:
+    """Return the namespace of a loaded exact module, or ``None``.
+
+    A program can put any object in ``sys.modules``, so only an exact
+    ``types.ModuleType`` is read, through the getter of ``ModuleType``.
+    """
+    found_module: object = sys.modules.get(module)
+    if type(found_module) is not types.ModuleType:
+        return None
+
+    return typing.cast(
+        'dict[object, object]',
+        types.ModuleType.__getattribute__(found_module, '__dict__'),
+    )
 
 
 def _brackets(mro: tuple[type, ...]) -> tuple[type, str, str] | None:
@@ -461,14 +617,15 @@ def _surely_longer(
     if _has(mro, int):
         return (int.bit_length(value) - 1) * 0.30102 >= room
 
-    return _least_length(value, mro) > room
+    return _least_length(value, mro, room) > room
 
 
-def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
+def _least_length(value: typing.Any, mro: tuple[type, ...], room: int) -> int:
     """Return how long the label of a Fraction or a Decimal is at least.
 
     Anything else, and a value whose parts cannot be measured, gives 0, and
-    its label is written and measured instead.
+    its label is written and measured instead. ``room`` is what is left of
+    the budget, which a Decimal longer than that is not read beyond.
     """
     try:
         fraction_class: type | None = fraction_class_of(mro)
@@ -483,7 +640,9 @@ def _least_length(value: typing.Any, mro: tuple[type, ...]) -> int:
 
         decimal_class: type | None = _loaded('decimal', 'Decimal')
         if decimal_class is not None and _has(mro, decimal_class):
-            return len("Decimal('')") + _decimal_digits(value, decimal_class)
+            return len("Decimal('')") + _decimal_digits(
+                value, decimal_class, room
+            )
     except Exception:
         return 0
 
@@ -496,22 +655,37 @@ def _least_digits(number: int) -> int:
     return int((bits - 1) * 0.30102) + 1 if bits else 1
 
 
-def _decimal_digits(value: typing.Any, decimal_class: type) -> int:
+def _decimal_digits(value: typing.Any, decimal_class: type, room: int) -> int:
     """Return how many digits a Decimal has at least, without writing it.
 
     The C ``decimal`` allocates its digits in words, exactly once they need
     more than ``_LEAST_WORDS``, so the size of the value counts them. The
     pure Python ``decimal`` keeps them as text, read from its slot of an
-    exact ``Decimal``. A subclass there is labelled by its type.
+    exact ``Decimal``. A subclass there is labelled by its type, and so is
+    a value whose sign, exponent or special flag cannot be written, which
+    is told first. Other text that is longer than ``room`` or than the int
+    string limit is measured by its length alone, so it is never scanned
+    (review CVF-FINAL-02, CVF-R20-04 and CVF-R21-05).
     """
-    namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
-    if hasattr(namespace['__str__'], '__code__'):
-        fields: _DecimalFields | None = _decimal_fields(
-            value, decimal_class, namespace
-        )
-        return 0 if fields is None else str.__len__(fields[1])
+    sizer: typing.Any = _c_method(decimal_class, _C_DECIMAL, '__sizeof__')
+    if sizer is None:
+        if type(value) is not decimal_class:
+            return 0
+        # The fields of a fixed size come first: when they give the label
+        # of the type, that label is what is measured (review CVF-R21-05).
+        slots: _DecimalFields | None = _decimal_slots(value, decimal_class)
+        if slots is None:
+            return 0
+        # Digits that are longer than the room, or beyond the int string
+        # limit and so never written, do not fit: their length alone tells,
+        # without reading them, also when the limit is off.
+        digits: str = slots[1]
+        if str.__len__(digits) > room or not _within_int_digits(digits):
+            return str.__len__(digits)
 
-    size: int = namespace['__sizeof__'](value)
+        return str.__len__(digits) if _plain_digits(digits) else 0
+
+    size: int = sizer(value)
     # ``object.__sizeof__`` gives the size without the allocated words.
     words: int = (size - object.__sizeof__(value)) // _WORD[0]
     if words <= _LEAST_WORDS:
@@ -589,11 +763,13 @@ def _library(
 
         return f'{type_name(value)}({parts[0]}, {parts[1]})'
 
-    module: typing.Any = sys.modules.get('datetime')
-    if module is None:
+    classes: dict[str, type] | None = _loaded_classes(
+        'datetime', _DATETIME_CLASSES
+    )
+    if classes is None:
         return None
 
-    return _datetime(value, mro, module, room)
+    return _datetime(value, mro, classes, room)
 
 
 def _decimal_text(value: typing.Any, decimal_class: type) -> str:
@@ -607,15 +783,12 @@ def _decimal_text(value: typing.Any, decimal_class: type) -> str:
     other value raises ``TypeError`` and gets the label of its type
     (HOST-R13-CLASSES A).
     """
-    namespace: typing.Any = _NAMESPACE.__get__(decimal_class)
-    writer: typing.Any = namespace['__str__']
-    if not hasattr(writer, '__code__'):
+    writer: typing.Any = _c_method(decimal_class, _C_DECIMAL, '__str__')
+    if writer is not None:
         return str.__str__(writer(value))
 
-    fields: _DecimalFields | None = _decimal_fields(
-        value, decimal_class, namespace
-    )
-    if fields is None or not _within_int_digits(fields[1]):
+    fields: _DecimalFields | None = _decimal_fields(value, decimal_class)
+    if fields is None:
         raise TypeError('a pure Python Decimal that cannot be written')
 
     return _decimal_fields_text(fields)
@@ -631,8 +804,47 @@ _EXPONENT_LIMIT: int = 999_999
 _SPECIAL_EXPONENTS: tuple[str, ...] = ('F', 'n', 'N')
 
 
+#: The module and the name of the ``Decimal`` written in C.
+_C_DECIMAL: tuple[str, str] = ('_decimal', 'Decimal')
+#: The module and the name of the ``timezone`` written in C.
+_C_TIMEZONE: tuple[str, str] = ('_datetime', 'timezone')
+
+
+def _c_method(cls: type, c_class: tuple[str, str], name: str) -> typing.Any:
+    """Return the method ``name`` of the C class ``cls``, or ``None``.
+
+    Two things have to hold together. ``cls`` is, by identity, the class
+    ``c_class`` names in its C module, read as ``_loaded`` reads it, so a
+    class written in C that was put in the public module, such as
+    ``BaseException``, whose ``__str__`` calls the ``__str__`` of its
+    arguments, does not qualify (review CVF-R22-01). And the method is a
+    slot wrapper or a method descriptor in the namespace of ``cls`` whose
+    ``__objclass__`` is ``cls`` itself, which only C code makes, so a
+    class of Python put in both modules, holding a method taken from
+    another class such as ``object.__str__``, does not qualify either
+    (review CVF-R20-01 and CVF-R21-01). Such a method checks in C that the
+    value is an instance of the class before it reads the stored fields.
+    PyPy has no such C module and writes the methods of its built-in
+    classes as functions, so there nothing qualifies and the pure Python
+    classes are read through their slots. The namespace is read as
+    ``_class_entry`` reads it.
+    """
+    if cls is not _loaded(*c_class):
+        return None
+
+    method: object = _class_entry(cls, name)
+    kind: type = type(method)
+    if (
+        any(kind is trusted for trusted in _C_METHOD_TYPES)
+        and typing.cast(_CMethod, method).__objclass__ is cls
+    ):
+        return method
+
+    return None
+
+
 def _decimal_fields(
-    value: typing.Any, decimal_class: type, namespace: typing.Any
+    value: typing.Any, decimal_class: type
 ) -> _DecimalFields | None:
     """Return the four fields of a pure Python Decimal that can be written.
 
@@ -640,18 +852,44 @@ def _decimal_fields(
     fields are plain builtins qualifies (review CVF-R11-03), with a sign
     of 0 or 1, ASCII digits and an exponent of at most six digits, or one
     of the three exponent letters of a special value (HOST-R13-CLASSES A).
-    Anything else gives ``None``.
+    The digits must be within the int string limit, which their length
+    tells before they are read (review CVF-FINAL-02). The fields are read
+    only through slots (review PR85-R15-LABEL-CLASS-TRUST). Anything else
+    gives ``None``.
+    """
+    fields: _DecimalFields | None = _decimal_slots(value, decimal_class)
+    if (
+        fields is None
+        or not _within_int_digits(fields[1])
+        or not _plain_digits(fields[1])
+    ):
+        return None
+
+    return fields
+
+
+def _decimal_slots(
+    value: typing.Any, decimal_class: type
+) -> _DecimalFields | None:
+    """Return the fields of a pure Python Decimal, all but its digits checked.
+
+    The sign, the exponent and the special flag have a size of their own,
+    and of the digits only the type is checked, so nothing here reads more
+    than a few characters (review CVF-R21-05). Anything else gives
+    ``None``.
     """
     if type(value) is not decimal_class:
         return None
 
     try:
-        sign: object = namespace['_sign'].__get__(value)
-        digits: object = namespace['_int'].__get__(value)
-        exponent: object = namespace['_exp'].__get__(value)
-        special: object = namespace['_is_special'].__get__(value)
-    except AttributeError:
-        # A slot that was never set.
+        sign: object = _field_reader(decimal_class, '_sign').__get__(value)
+        digits: object = _field_reader(decimal_class, '_int').__get__(value)
+        exponent: object = _field_reader(decimal_class, '_exp').__get__(value)
+        special: object = _field_reader(decimal_class, '_is_special').__get__(
+            value
+        )
+    except (AttributeError, TypeError):
+        # A slot that was never set, or a field that is no slot.
         return None
 
     if (
@@ -659,8 +897,6 @@ def _decimal_fields(
         or type(digits) is not str
         or type(special) is not bool
         or not (sign == 0 or sign == 1)
-        or not str.isascii(digits)
-        or not (str.isdecimal(digits) or not digits)
     ):
         return None
 
@@ -675,6 +911,11 @@ def _decimal_fields(
         return None
 
     return sign, digits, exponent, special
+
+
+def _plain_digits(digits: str) -> bool:
+    """Tell whether stored digits are ASCII digits, or none at all."""
+    return str.isascii(digits) and (str.isdecimal(digits) or not digits)
 
 
 def _within_int_digits(digits: str) -> bool:
@@ -740,62 +981,109 @@ def _too_many_digits(value: object) -> str:
     return f'<{type_name(value)} with too many digits to show>'
 
 
+#: The classes of ``datetime`` that a label reads, all from the namespace
+#: of the module (review CVF-R21-02).
+_DATETIME_CLASSES: frozenset[str] = frozenset(
+    ('datetime', 'date', 'time', 'timedelta', 'timezone')
+)
+
+
 def _datetime(
-    value: typing.Any, mro: tuple[type, ...], module: typing.Any, room: int
+    value: typing.Any,
+    mro: tuple[type, ...],
+    classes: dict[str, type],
+    room: int,
 ) -> str | None:
     """Label a date, time, datetime or timedelta, or return ``None``."""
-    fields: tuple[tuple[str, str], ...]
+    fields: tuple[str, ...]
     for name, fields in (
         ('datetime', _DATETIME_FIELDS),
         ('date', _DATE_FIELDS),
-        ('time', _CLOCK_FIELDS),
+        ('time', _TIME_FIELDS),
         ('timedelta', _DELTA_FIELDS),
     ):
-        kind: type = getattr(module, name)
+        kind: type = classes[name]
         if _has(mro, kind):
-            stored: list[typing.Any] = _fields(value, kind, fields, module)
+            stored: list[typing.Any] = _fields(value, kind, fields, classes)
             prefix: str = f'datetime.{name}'
             if type(value) is not kind:
                 _fit(_name_length(value), room)
                 prefix = type_name(value)
-            return _DATETIME_WRITERS[name](prefix, stored, module, room)
+            return _DATETIME_WRITERS[name](prefix, stored, classes, room)
 
     return None
 
 
-def _reads_stored_fields(module: typing.Any) -> bool:
+def _reads_stored_fields(classes: dict[str, type]) -> bool:
     """Tell whether the fields of the datetime classes are C descriptors.
 
     The C module of CPython reads the stored fields. The pure Python module
-    of PyPy has properties that read attributes of the value.
+    of PyPy has properties that read attributes of the value, and keeps
+    the fields in slots of the same name with a leading underscore. The
+    type of the descriptor is compared by identity, so neither its name
+    nor anything else of a class the caller put in the module is asked
+    (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    year: object = _NAMESPACE.__get__(module.date)['year']
-    return _NAME.__get__(type(year)) in _C_DESCRIPTORS
+    return _reads_stored(_class_entry(classes['date'], 'year'))
 
 
 def _fields(
     value: typing.Any,
     kind: type,
-    fields: tuple[tuple[str, str], ...],
-    module: typing.Any,
+    fields: tuple[str, ...],
+    classes: dict[str, type],
 ) -> list[typing.Any]:
     """Read the fields of a datetime value without its own lookup.
 
-    With C descriptors the descriptor of the defining class reads each
-    field. Properties read attributes of the value, which a subclass can
-    intercept, so there only the exact class is read and a subclass raises
-    ``TypeError``, which labels it by its type.
+    Each field is found in the namespaces of the classes of ``kind``, the
+    class of the module, never of the value, so an override in a subclass
+    plays no part. A C getter or a slot reads it. The pure Python module
+    has properties instead, which a subclass can intercept, so there only
+    the exact class is read, from the slots that the properties read, and
+    a subclass raises ``TypeError``, which labels it by its type. Anything
+    else, such as a property of a class that the caller put in the module
+    in place of the library class, is never called and raises
+    ``TypeError`` as well (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    if _reads_stored_fields(module):
-        return [
-            _NAMESPACE.__get__(getattr(module, owner))[field].__get__(value)
-            for owner, field in fields
-        ]
+    namespaces: list[typing.Any] = [
+        _NAMESPACE.__get__(base) for base in _MRO.__get__(kind)
+    ]
+    if not all(exact_names(namespace) for namespace in namespaces):
+        raise TypeError('a namespace with a key that is no str')
 
-    if type(value) is not kind:
-        raise TypeError('a subclass of the pure Python datetime')
+    stored: list[typing.Any] = []
+    for field in fields:
+        reader: object = _found(namespaces, field)
+        if not _reads_stored(reader):
+            if type(value) is not kind:
+                raise TypeError('a subclass of the pure Python datetime')
+            reader = _found(namespaces, f'_{field}')
+            if type(reader) is not types.MemberDescriptorType:
+                raise TypeError(f'no stored field {field}')
+        stored.append(typing.cast(typing.Any, reader).__get__(value))
 
-    return [getattr(value, field) for _, field in fields]
+    return stored
+
+
+def _found(namespaces: list[typing.Any], name: str) -> object:
+    """Return the first entry ``name`` of the namespaces, or ``None``.
+
+    The namespaces hold exact ``str`` keys only, so a lookup compares
+    nothing of the caller.
+    """
+    for namespace in namespaces:
+        if name in namespace:
+            return namespace[name]
+
+    return None
+
+
+def _reads_stored(entry: object) -> bool:
+    """Tell whether a namespace entry is a C getter or a slot."""
+    return (
+        type(entry) is types.GetSetDescriptorType
+        or type(entry) is types.MemberDescriptorType
+    )
 
 
 def _numbers(fields: list[typing.Any]) -> list[str]:
@@ -813,7 +1101,9 @@ def _clock(numbers: list[str]) -> list[str]:
     return [hour, minute]
 
 
-def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
+def _keywords(
+    tzinfo: object, fold: str, classes: dict[str, type], room: int
+) -> str:
     """Write the ``fold`` and ``tzinfo`` keywords in the order of ``repr``.
 
     The C module writes ``fold`` first, the pure Python module ``tzinfo``.
@@ -822,8 +1112,8 @@ def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
     if fold != '0':
         words.append(f'fold={fold}')
     if tzinfo is not None:
-        zone: str = f'tzinfo={_tzinfo(tzinfo, module, room)}'
-        if _reads_stored_fields(module):
+        zone: str = f'tzinfo={_tzinfo(tzinfo, classes, room)}'
+        if _reads_stored_fields(classes):
             words.append(zone)
         else:
             words.insert(0, zone)
@@ -831,7 +1121,7 @@ def _keywords(tzinfo: object, fold: str, module: typing.Any, room: int) -> str:
     return ''.join(f', {word}' for word in words)
 
 
-def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
+def _tzinfo(tzinfo: object, classes: dict[str, type], room: int) -> str:
     """Label a ``tzinfo`` without asking it anything.
 
     ``datetime.timezone.utc`` and other exact ``datetime.timezone`` objects
@@ -839,22 +1129,20 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
     ``repr`` does, without calling it: on PyPy that ``repr`` writes the name
     and the offset with their own ``repr``. Any other ``tzinfo`` is
     labelled by its type. A name or a class name longer than ``room`` is
-    not written.
+    not written. The class is read from the module, so only its namespace
+    is asked, never its attributes (review PR85-R15-LABEL-CLASS-TRUST).
     """
-    zone: typing.Any = module.timezone
-    if tzinfo is zone.utc:
+    zone: typing.Any = classes['timezone']
+    if tzinfo is _class_entry(zone, 'utc'):
         return 'datetime.timezone.utc'
     if type(tzinfo) is not zone:
         return _type_label_within(tzinfo, room)
 
-    # The arguments that the timezone was made with: its offset, and its
-    # name if it was given one.
-    made_with: typing.Any = module.timezone.__getinitargs__
-    arguments: tuple[typing.Any, ...] = made_with(tzinfo)
+    arguments: tuple[typing.Any, ...] = _made_with(tzinfo, zone)
     offset: typing.Any = arguments[0]
     written: list[str] = [
         _scalar(offset, _MRO.__get__(type(offset)), room)
-        if type(offset) is module.timedelta
+        if type(offset) is classes['timedelta']
         else _type_label_within(offset, room)
     ]
     if len(arguments) > 1:
@@ -868,15 +1156,35 @@ def _tzinfo(tzinfo: object, module: typing.Any, room: int) -> str:
     return f'datetime.timezone({", ".join(written)})'
 
 
+def _made_with(tzinfo: object, zone: type) -> tuple[typing.Any, ...]:
+    """Return the offset of a timezone, and its name if it was given one.
+
+    The ``timezone`` written in C tells them with its own method
+    ``__getinitargs__`` (``_c_method``). The pure Python one
+    keeps them in slots, and a name of ``None`` means none was given.
+    Anything else, such as a method of a class the caller put in the
+    module, raises ``TypeError``: the type of a method tells nothing of
+    where it comes from, and a method of ``object`` that a class takes
+    over can call code of the class (review CVF-R20-01).
+    """
+    made_with: object = _c_method(zone, _C_TIMEZONE, '__getinitargs__')
+    if made_with is not None:
+        return typing.cast(_ArgumentsReader, made_with)(tzinfo)
+
+    offset: object = _field_reader(zone, '_offset').__get__(tzinfo)
+    name: object = _field_reader(zone, '_name').__get__(tzinfo)
+    return (offset,) if name is None else (offset, name)
+
+
 def _write_date(
-    prefix: str, stored: list[typing.Any], module: object, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a date as its ``repr`` does."""
     return f'{prefix}({", ".join(_numbers(stored))})'
 
 
 def _write_datetime(
-    prefix: str, stored: list[typing.Any], module: typing.Any, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a datetime as its ``repr`` does.
 
@@ -886,21 +1194,25 @@ def _write_datetime(
     """
     numbers: list[str] = _numbers(stored[:7])
     written: list[str] = numbers[:3] + _clock(numbers[3:])
-    keywords: str = _keywords(stored[7], int.__repr__(stored[8]), module, room)
+    keywords: str = _keywords(
+        stored[7], int.__repr__(stored[8]), classes, room
+    )
     return f'{prefix}({", ".join(written)}{keywords})'
 
 
 def _write_time(
-    prefix: str, stored: list[typing.Any], module: typing.Any, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a time as its ``repr`` does, with the fold as a datetime."""
     written: list[str] = _clock(_numbers(stored[:4]))
-    keywords: str = _keywords(stored[4], int.__repr__(stored[5]), module, room)
+    keywords: str = _keywords(
+        stored[4], int.__repr__(stored[5]), classes, room
+    )
     return f'{prefix}({", ".join(written)}{keywords})'
 
 
 def _write_timedelta(
-    prefix: str, stored: list[typing.Any], module: object, room: int
+    prefix: str, stored: list[typing.Any], classes: dict[str, type], room: int
 ) -> str:
     """Write a timedelta as its ``repr`` does, ``0`` for a zero one."""
     words: list[str] = [
@@ -915,7 +1227,8 @@ def _write_timedelta(
 
 #: The writer of every datetime class, by its name in ``datetime``.
 _DATETIME_WRITERS: dict[
-    str, typing.Callable[[str, list[typing.Any], typing.Any, int], str]
+    str,
+    typing.Callable[[str, list[typing.Any], dict[str, type], int], str],
 ] = {
     'date': _write_date,
     'datetime': _write_datetime,

@@ -4,10 +4,12 @@ import abc
 import array
 import contextlib
 import decimal
+import gc
 import importlib
 import importlib.util
 import math
 import numbers
+import operator
 import os
 import re
 import subprocess
@@ -15,11 +17,12 @@ import sys
 import time
 import types
 import typing
+import warnings
 from fractions import Fraction
 
 import pytest
 
-from _python_utils_tests import int_digits
+from _python_utils_tests import colliding, int_digits
 from python_utils import converters, formatters
 
 #: Untyped handles for calls with arguments outside the annotations.
@@ -535,6 +538,78 @@ def test_to_int_empty_input_that_is_not_text() -> None:
     assert converters.to_int(None, default=9, exception=(), regexp=True) == 9
     to_int: typing.Any = converters.to_int
     assert to_int(0, default=9, exception=(), regexp=True) == 0
+
+
+@pytest.mark.parametrize(
+    ('input_', 'searched'),
+    [(None, 0), (bytearray(), 0), ('', 1), (b'', 1)],
+    ids=['None', 'bytearray', 'str', 'bytes'],
+)
+def test_to_int_searches_only_an_empty_str_or_bytes(
+    input_: object, searched: int
+) -> None:
+    """Call the search once for an empty ``str`` or ``bytes`` only.
+
+    The docstring, the changelog and the guide name exactly these two
+    (review CVF-R20-07). Other empty input is converted without a search.
+    """
+    calls: list[object] = []
+
+    class Recording:
+        def search(self, text: object) -> None:
+            calls.append(text)
+
+    to_int: typing.Any = converters.to_int
+    to_int(
+        input_,
+        default=9,
+        exception=(ValueError, TypeError),
+        regexp=Recording(),
+    )
+    assert len(calls) == searched
+
+
+def test_to_int_does_not_search_with_a_falsy_search_object() -> None:
+    """Search only with a truthy search object, as 4.2.2 did (CVF-R21-07).
+
+    A search object of your own whose ``bool()`` is false is never called,
+    not even for an empty ``str``, and the input is converted as it is.
+    """
+    calls: list[object] = []
+
+    class Falsy:
+        def __bool__(self) -> bool:
+            return False
+
+        def search(self, text: object) -> None:
+            calls.append(text)
+
+    to_int: typing.Any = converters.to_int
+    results: list[object] = [
+        to_int(input_, default=9, exception=(ValueError,), regexp=Falsy())
+        for input_ in ('', b'', '42')
+    ]
+    assert results == [9, 9, 42]
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    'regexp', ['', re.compile('')], ids=['empty string', 'compiled empty']
+)
+def test_to_int_searches_with_an_empty_pattern(regexp: object) -> None:
+    """Compile an empty pattern string, which is truthy and searches.
+
+    ``regexp=''`` is compiled to a pattern, and a compiled pattern is
+    truthy, so the input is searched (review CVF-R21-07). The empty match
+    has no digits, so ``'42'`` gives the default where a conversion
+    without a search would give ``42``, and so does ``''``.
+    """
+    to_int: typing.Any = converters.to_int
+    results: list[object] = [
+        to_int(input_, default=9, exception=(ValueError,), regexp=regexp)
+        for input_ in ('42', '')
+    ]
+    assert results == [9, 9]
 
 
 class _NoMatch:
@@ -4404,6 +4479,268 @@ def test_numbers_of_a_class_whose_metaclass_hashes(
     assert _METACLASS_HOOKS == []
 
 
+#: The hooks of ``_RegistryHookMeta`` that were called while armed.
+_REGISTRY_HOOKS: list[str] = []
+#: Whether ``_RegistryHookMeta`` records its hooks: only around the call.
+_REGISTRY_ARMED: list[bool] = [False]
+
+
+class _RegistryHookMeta(type):
+    """A metaclass with every hook that ``issubclass`` can call.
+
+    Registering a class with an abstract class hashes it, so the hooks
+    only record once armed, around the call of the library.
+    """
+
+    def __hash__(cls) -> int:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append('__hash__')
+        return type.__hash__(cls)
+
+    def __eq__(cls, other: object) -> bool:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append('__eq__')
+        return cls is other
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append(f'__getattribute__ {name}')
+        return type.__getattribute__(cls, name)
+
+    def __getattr__(cls, name: str) -> typing.Any:
+        if _REGISTRY_ARMED[0]:
+            _REGISTRY_HOOKS.append(f'__getattr__ {name}')
+        raise AttributeError(name)
+
+
+class _RegisteredReal(metaclass=_RegistryHookMeta):
+    """A number registered with ``numbers.Real``, of a class with hooks."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        return self.value
+
+
+class _RegisteredIntegral(metaclass=_RegistryHookMeta):
+    """A number registered with ``numbers.Integral``, with hooks."""
+
+    def __init__(self, value: int) -> None:
+        self.value: int = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+class _RegisteredBelow(metaclass=_RegistryHookMeta):
+    """A number registered with an abstract class that is registered."""
+
+    def __init__(self, value: float) -> None:
+        self.value: float = value
+
+    def __float__(self) -> float:
+        return self.value
+
+
+class _CallerRational(numbers.Rational):
+    """An abstract class of the caller below ``numbers.Real``."""
+
+
+numbers.Real.register(_RegisteredReal)
+numbers.Integral.register(_RegisteredIntegral)
+_CallerRational.register(_RegisteredBelow)
+
+
+@pytest.mark.parametrize(
+    ('call', 'expected'),
+    [
+        pytest.param(
+            lambda: _remap(_RegisteredReal(0.5), 0, 1, 0, 100),
+            50.0,
+            id='remap registered Real',
+        ),
+        pytest.param(
+            lambda: _remap(0.5, 0, _RegisteredReal(1.0), 0, 100),
+            50.0,
+            id='remap registered Real bound',
+        ),
+        pytest.param(
+            lambda: _scale_1024(_RegisteredIntegral(2048), 9),
+            (2.0, 1),
+            id='scale_1024 registered Integral',
+        ),
+        pytest.param(
+            lambda: _remap(_HashRaisingNumber(), 0, 10, 0, 100),
+            50,
+            id='remap number of no abstract class',
+        ),
+    ],
+)
+def test_numbers_registered_by_a_class_whose_metaclass_hooks(
+    call: typing.Callable[[], object], expected: object
+) -> None:
+    """Find a registration without asking the class (CVF-R12-02).
+
+    A class whose metaclass has ``__hash__``, ``__eq__`` or an attribute
+    hook of its own was asked only through its bases, so a registration
+    with ``numbers.Real`` or ``numbers.Integral`` was not found and
+    ``remap`` took its int path, where ``int()`` refused a number with
+    only ``__float__``. The registries of the number classes are read as
+    weak references now and compared by identity, so the number takes the
+    float path that a class with a plain metaclass takes, and no hook runs.
+    """
+    _REGISTRY_HOOKS.clear()
+    _METACLASS_HOOKS.clear()
+    _REGISTRY_ARMED[0] = True
+    try:
+        result: object = call()
+    finally:
+        _REGISTRY_ARMED[0] = False
+    assert result == expected
+    assert type(result) is type(expected)
+    assert _REGISTRY_HOOKS == []
+    assert _METACLASS_HOOKS == []
+
+
+#: The calls of ``_CheckingMeta.__subclasscheck__`` while armed.
+_SUBCLASS_CHECKS: list[str] = []
+_SUBCLASS_CHECKS_ARMED: list[bool] = [False]
+
+
+class _CheckingMeta(type):
+    """A metaclass whose ``__subclasscheck__`` records once armed."""
+
+    def __subclasscheck__(cls, subclass: type) -> bool:
+        if _SUBCLASS_CHECKS_ARMED[0]:
+            _SUBCLASS_CHECKS.append('__subclasscheck__')
+        return type.__subclasscheck__(cls, subclass)
+
+
+class _CheckingReal(metaclass=_CheckingMeta):
+    """A class registered with ``numbers.Real`` that runs code when asked."""
+
+
+numbers.Real.register(_CheckingReal)
+
+
+def test_registration_found_before_asking_other_registered_classes() -> None:
+    """Ask no class registered with ``numbers.Real`` (CVF-R20-03).
+
+    A number whose metaclass has hooks was asked through its bases with
+    ``issubclass``, and on a base it had not seen ``abc.ABCMeta`` asked
+    every class registered with ``numbers.Real``, also one whose metaclass
+    runs ``__subclasscheck__`` of its own. The classes of the number are
+    compared by identity now, with ``numbers.Real`` and with what the
+    registries hold, so a number registered directly is found without
+    asking anything.
+    """
+
+    class FreshBase:
+        """A base that ``numbers.Real`` has not seen yet."""
+
+    class Registered(FreshBase, metaclass=_RegistryHookMeta):
+        def __float__(self) -> float:
+            return 0.5
+
+    numbers.Real.register(Registered)
+    _SUBCLASS_CHECKS.clear()
+    _REGISTRY_HOOKS.clear()
+    _SUBCLASS_CHECKS_ARMED[0] = True
+    _REGISTRY_ARMED[0] = True
+    try:
+        result: object = _remap(Registered(), 0, 1, 0, 100)
+    finally:
+        _SUBCLASS_CHECKS_ARMED[0] = False
+        _REGISTRY_ARMED[0] = False
+    assert result == 50.0
+    assert _SUBCLASS_CHECKS == []
+    assert _REGISTRY_HOOKS == []
+
+
+def _remap_armed(value: object) -> None:
+    """Remap ``value`` with the hooks of ``_RegistryHookMeta`` armed."""
+    _REGISTRY_HOOKS.clear()
+    _REGISTRY_ARMED[0] = True
+    try:
+        with pytest.raises(TypeError):
+            _remap(value, 0, 1, 0, 100)
+    finally:
+        _REGISTRY_ARMED[0] = False
+    assert _REGISTRY_HOOKS == []
+
+
+def test_a_registration_through_an_abstract_class_of_the_caller() -> None:
+    """Leave the registry of an abstract class of the caller (CVF-R12-02).
+
+    Reading a registry asks the abstract class for an attribute, so only
+    the registries of the number classes are read. A class registered
+    through an abstract class of the caller is not found, and ``int()``
+    refuses a number with only ``__float__`` as in 4.2.2.
+    """
+    _remap_armed(_RegisteredBelow(0.25))
+
+
+def test_a_registration_without_the_registry_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Find no registration on an interpreter without ``abc._get_dump``."""
+    monkeypatch.setattr(converters, '_abc_registry_of', None)
+    _remap_armed(_RegisteredReal(0.5))
+
+
+class _RecordedRegistry:
+    """A registry attribute of an abstract class that records its reads."""
+
+    def __init__(self, stored: object, calls: list[str]) -> None:
+        self.stored: object = stored
+        self.calls: list[str] = calls
+
+    def __get__(self, instance: object, owner: object = None) -> object:
+        self.calls.append('__get__')
+        return self.stored
+
+
+def test_registries_of_abstract_classes_of_the_caller_are_not_read() -> None:
+    """Read no registry of an abstract class of the caller (CVF-R12-02).
+
+    An abstract class below ``numbers.Real`` can hold its registry under a
+    key that compares itself, or behind a descriptor of its own, and
+    reading the registry runs either. The number of no abstract class is
+    looked for in the registries of the number classes only.
+    """
+    calls: list[str] = []
+    colliding_abstract: typing.Any = colliding.make_class(
+        'CollidingRational',
+        (numbers.Rational,),
+        {},
+        '_abc_impl',
+        calls,
+        metaclass=abc.ABCMeta,
+    )
+
+    class DescribedRational(numbers.Rational):
+        """An abstract class whose registry is behind a descriptor."""
+
+    name: str = next(
+        name
+        for name in ('_abc_impl', '_abc_registry')
+        if name in vars(DescribedRational)
+    )
+    setattr(
+        DescribedRational,
+        name,
+        _RecordedRegistry(vars(DescribedRational)[name], calls),
+    )
+    calls.clear()
+    try:
+        assert _remap(_HashRaisingNumber(), 0, 10, 0, 100) == 50
+        assert calls == []
+    finally:
+        del colliding_abstract, DescribedRational
+        gc.collect()
+
+
 def test_exact_digits_reads_no_digits_of_a_pure_decimal(
     pure_decimal: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4444,3 +4781,196 @@ def test_exact_digits_of_ordinary_decimals(text: str) -> None:
     top: int = max(number.adjusted(), 0)
     bottom: int = min(exponent, 0)
     assert count((number, one)) == 2 * (top - bottom + 2) + 1
+
+
+@pytest.mark.parametrize('target', ['__float__', '__index__'])
+def test_scale_1024_of_a_class_with_a_colliding_key(target: str) -> None:
+    """Ask a namespace as Python asks it, a known limit (CVF-FINAL-01).
+
+    ``scale_1024`` asks the namespace of each class of the number whether
+    it has ``__float__`` or ``__index__``, and that lookup compares a key
+    of a ``str`` subclass with the same hash through the key's ``__eq__``,
+    as Python does when it makes the class. Scanning the keys instead cost
+    up to 1.4 times on ordinary numbers, so the lookup of 4.2.2 stays. The
+    class has neither method, so the number is refused. PyPy stores the
+    key as an exact ``str``, so there nothing compares itself.
+    """
+    calls: list[str] = []
+    kind: typing.Any = colliding.make_class('Spam', (), {}, target, calls)
+    with pytest.raises(TypeError, match=r'^x must be a number, got <Spam'):
+        converters.scale_1024(kind(), 3)
+    assert bool(calls) is colliding.has_colliding_key(kind)
+
+
+class _PlainName(str):
+    """A ``str`` subclass with the hash and equality of ``str``."""
+
+
+def _half(self: object) -> float:
+    return 0.5
+
+
+def _below(self: object, other: object) -> bool:
+    return True
+
+
+def test_scale_1024_of_a_method_under_a_str_subclass_key() -> None:
+    """Count a special method stored under a ``str`` subclass key.
+
+    Python installs ``__float__`` by a lookup that finds a key of a plain
+    ``str`` subclass, so such a class is a number, as in 4.2.2, where
+    ``scale_1024`` gave ``(0.5, 0)``. The scan for the exact name of
+    CVF-FINAL-01 passed the key over and refused the number. The keys are
+    compared as text with ``str.__eq__`` now (review CVF-R20-02). PyPy
+    stores the key as an exact ``str``.
+    """
+    kind: typing.Any = type(
+        'Spam', (), {_PlainName('__float__'): _half, '__le__': _below}
+    )
+    assert converters.scale_1024(kind(), 3) == (0.5, 0)
+
+
+class _OwnHashName(str):
+    """A ``str`` subclass whose hash is not the hash of its text."""
+
+    def __hash__(self) -> int:
+        return str.__hash__(self) + 1
+
+
+def _float_overflow(self: object) -> float:
+    raise OverflowError('too large for a float')
+
+
+def _large_index(self: object) -> int:
+    return 10**400
+
+
+@pytest.mark.parametrize(
+    'name_class', [_OwnHashName, _PlainName], ids=['own hash', 'plain']
+)
+def test_scale_1024_overflow_with_an_index_key_of_a_str_subclass(
+    name_class: type[str],
+) -> None:
+    """Count an ``__index__`` key only when Python installs it (CVF-R21-03).
+
+    ``float()`` overflows and ``<=`` says the number is not above zero. A
+    key with a hash of its own is not found by the lookup with which Python
+    installs ``__index__``, so the sign comes from the comparison, as on
+    94a56d3. A key of a plain ``str`` subclass is found, and the int tells
+    the sign. PyPy stores either key as an exact ``str``, so the test asks
+    Python whether the class has ``__index__``.
+    """
+    kind: typing.Any = type(
+        'Spam',
+        (),
+        {
+            '__float__': _float_overflow,
+            '__le__': _below,
+            name_class('__index__'): _large_index,
+        },
+    )
+    has_index: bool
+    try:
+        operator.index(kind())
+    except TypeError:
+        has_index = False
+    else:
+        has_index = True
+    expected: tuple[float, int] = (math.inf if has_index else -math.inf, 2)
+    scaled: tuple[object, object] = converters.scale_1024(kind(), 3)
+    assert scaled == expected
+
+
+def test_scale_1024_of_a_class_with_a_key_that_is_no_str() -> None:
+    """Pass over a key of a class namespace that is no ``str``.
+
+    CPython keeps such a key, with a warning, and PyPy refuses it, so there
+    the class is made without it.
+    """
+    namespace: dict[typing.Any, object] = {
+        '__float__': _half,
+        '__le__': _below,
+    }
+    kind: typing.Any
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        try:
+            with_number: typing.Any = {1: None, **namespace}
+            kind = type('Spam', (), with_number)
+        except TypeError:
+            kind = type('Spam', (), namespace)
+    assert converters.scale_1024(kind(), 3) == (0.5, 0)
+
+
+class _HookRecordingMeta(type):
+    """A metaclass that records each hook it is asked for, and raises."""
+
+    calls: typing.ClassVar[list[str]] = []
+
+    def __subclasscheck__(cls, subclass: object) -> bool:
+        _HookRecordingMeta.calls.append('__subclasscheck__')
+        raise RuntimeError('__subclasscheck__ was called')
+
+    def __instancecheck__(cls, instance: object) -> bool:
+        _HookRecordingMeta.calls.append('__instancecheck__')
+        raise RuntimeError('__instancecheck__ was called')
+
+    def __getattribute__(cls, name: str) -> typing.Any:
+        _HookRecordingMeta.calls.append(name)
+        return type.__getattribute__(cls, name)
+
+    def __eq__(cls, other: object) -> bool:
+        _HookRecordingMeta.calls.append('__eq__')
+        raise RuntimeError('__eq__ was called')
+
+    def __hash__(cls) -> int:
+        _HookRecordingMeta.calls.append('__hash__')
+        raise RuntimeError('__hash__ was called')
+
+
+def test_type_defines_asks_nothing_of_the_metaclass() -> None:
+    """Find special methods without asking the metaclass anything.
+
+    The order and the namespaces are read with the descriptors of
+    ``type``, so a metaclass of the caller that records every hook sees
+    none of them asked (review R9-ERROR-03).
+    """
+    counted: typing.Any = _HookRecordingMeta('Counted', (int,), {})
+    other: typing.Any = _HookRecordingMeta('Other', (), {'__float__': _half})
+    _HookRecordingMeta.calls.clear()
+    type_defines: typing.Any = vars(converters)['_type_defines']
+    found: list[bool] = [
+        type_defines(counted, '__index__'),
+        type_defines(counted, '__float__'),
+        type_defines(other, '__float__'),
+        type_defines(other, '__index__'),
+    ]
+    assert found == [True, True, True, False]
+    assert _HookRecordingMeta.calls == []
+
+
+@pytest.mark.parametrize(
+    'target', ['__hash__', '__eq__', '__getattribute__', '__getattr__']
+)
+def test_remap_of_a_class_whose_metaclass_has_a_colliding_key(
+    target: str,
+) -> None:
+    """Look the hooks of a metaclass up, a known limit (CVF-FINAL-01).
+
+    The test for the hooks of a metaclass looks each hook up in the
+    namespaces of the metaclass, which runs the ``__eq__`` of a ``str``
+    subclass key with the same hash, as Python does when it fills the
+    slots of the metaclass. Scanning the keys instead cost up to 9% on
+    ``remap`` of an ``IntEnum``, so the lookup of 4.2.2 stays. The key
+    compares unequal, the value is no number, and ``int()`` refuses it as
+    in 4.2.2. PyPy stores the key as an exact ``str``.
+    """
+    calls: list[str] = []
+    meta: typing.Any = colliding.make_class('Meta', (type,), {}, target, calls)
+    value: typing.Any = meta('Spam', (), {})()
+    # Making the class compares names with the key too, which is no call of
+    # this package.
+    calls.clear()
+    with pytest.raises(TypeError):
+        converters.remap(value, 0, 1, 0, 1)
+    assert bool(calls) is colliding.has_colliding_key(meta)

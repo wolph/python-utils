@@ -150,15 +150,22 @@ def to_int(
     ``bytes`` pattern, such as ``re.compile(rb'(\d+)')``, searches
     ``bytes``, and also ``bytearray`` and ``memoryview``. Other input cannot
     be searched: the search raises ``TypeError``, which the default
-    ``exception`` tuple turns into the default. Empty input that the regexp
-    cannot search, such as ``b''`` with ``regexp=True``, is converted
-    without a search, as in 4.2.2, so ``int()`` and the ``exception`` tuple
-    decide. Whether the regexp can search the empty input is decided by the
-    search itself, which raises ``TypeError`` when it cannot. A ``str`` or
-    ``bytes`` in which the regexp finds nothing gives
-    the default, even when the string as a whole is a number. Other input
-    without a match, such as a ``bytearray``, is converted as a whole, as in
-    4.2.2:
+    ``exception`` tuple turns into the default. An empty ``str`` or
+    ``bytes`` that the regexp cannot search, such as ``b''`` with
+    ``regexp=True``, is converted as it is, as in 4.2.2, so ``int()`` and
+    the ``exception`` tuple decide. The search itself tells whether it can
+    search an empty ``str`` or ``bytes``: it is called once and raises
+    ``TypeError`` when it cannot. 4.2.2 did not search empty input at all,
+    so a search object of your own is now called once for an empty ``str``
+    or ``bytes``. This holds whenever the search object is truthy. A
+    pattern string, ``''`` included, is compiled first, and a compiled
+    pattern always is, so ``regexp=''`` searches. Other empty input, such
+    as ``None`` or an empty ``bytearray``, and any input with a search
+    object of your own whose ``bool()`` is false are converted without a
+    search, as in 4.2.2. A ``str`` or ``bytes`` in which the regexp finds
+    nothing gives the default, even when the string as a whole is a number.
+    Other input without a match, such as a ``bytearray``, is converted as a
+    whole, as in 4.2.2:
 
     >>> to_int('42', regexp=r'id=(\d+)', default=-1)
     -1
@@ -540,6 +547,12 @@ def _type_defines(kind: type[object], name: str) -> bool:
     method resolution order, never through the metaclass, and so does this
     test. ``hasattr`` on the class would run a ``__getattr__`` or
     ``__getattribute__`` of the caller's metaclass (review R9-ERROR-03).
+    Each namespace is asked with a lookup, as Python asks it when it fills
+    the slots of a class, so a key of a ``str`` subclass with the hash of
+    ``name`` compares itself with it, as it did there. Reading the keys one
+    by one instead (review CVF-FINAL-01) made ``scale_1024`` and ``remap``
+    of a ``numpy.int64`` or of a plain class with ``__float__`` up to 1.4
+    times slower, so the lookup of 4.2.2 stays.
     """
     # A loop that stops at the first match is faster here than ``any()``.
     found: bool = False
@@ -920,23 +933,86 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     so hashes the class of ``value``, and compares it on a collision. A
     metaclass of the caller with ``__hash__`` or ``__eq__`` of its own runs
     its code there, which can raise anything (review CVF-R9-4 and
-    CVF-R12-02). Such a class is only asked through its bases: every base
-    whose metaclass runs no code of the caller is asked in turn, which
-    finds ``int`` for ``numbers.Integral``. A class with such a metaclass
-    can be registered with an abstract class, but finding that would run
-    its code, so it is not found.
+    CVF-R12-02). Such a class is not asked at all. Its classes, read with
+    the descriptor of ``type`` and not through the metaclass (review
+    CVF-R10-05), are compared with ``class_`` by identity, which finds a
+    subclass, and with what the registries of the number classes hold,
+    which finds ``int`` for ``numbers.Integral`` and a class registered
+    with a number class, see ``_registered``. ``issubclass`` on one of its
+    bases is not called either: on a base it has not seen, ``abc.ABCMeta``
+    asks every class registered with ``class_``, whose metaclass can run
+    code of its own (review CVF-R20-03). A class registered through an
+    abstract class of the caller is not found, and neither is any
+    registration where ``abc._get_dump`` is missing. A class with a plain
+    metaclass is asked with ``issubclass``, as in 4.2.2, which on a class
+    it has not seen asks the classes registered with ``class_`` and so can
+    call a ``__subclasscheck__`` of one of their metaclasses (review
+    CVF-R21-04).
     """
     kind: type[object] = type(value)
     if _plain_metaclass(kind):
         return issubclass(kind, class_)
 
-    # The bases are read with the descriptor of ``type``, not through the
-    # metaclass, whose attribute lookup is the caller's code (review
-    # CVF-R10-05).
-    base: type[object]
-    for base in _type_mro(kind):
-        if _plain_metaclass(base) and issubclass(base, class_):
-            return True
+    return _is_guarded_subclass(kind, class_)
+
+
+def _is_guarded_subclass(kind: type[object], class_: type[object]) -> bool:
+    """Tell whether a class whose metaclass has hooks counts as ``class_``.
+
+    The test of ``_is_instance`` for such a class, kept apart from it: the
+    generator here refers to ``class_``, which makes it a cell of the
+    function that holds it, and making that cell on every call cost
+    ``_is_instance`` about 10 ns on its common path.
+    """
+    mro: tuple[type[object], ...] = _type_mro(kind)
+    return any(base is class_ for base in mro) or _registered(mro, class_)
+
+
+#: The reader of the registry of an abstract class.
+_RegistryReader: typing.TypeAlias = typing.Callable[
+    [type[object]], tuple[typing.Any, ...]
+]
+#: The registry of an abstract class as a set of weak references, read by
+#: ``abc._get_dump``, or ``None`` on an interpreter without it, where a
+#: registration of a class whose metaclass has hooks is not found.
+_abc_registry_of: _RegistryReader | None = vars(abc).get('_get_dump')
+#: The abstract number classes whose registries are read. Reading the
+#: registry of a class asks the class for an attribute, so only these are
+#: opened, never an abstract class of the caller.
+_NUMBER_CLASSES: tuple[type[object], ...] = (
+    numbers.Number,
+    numbers.Complex,
+    numbers.Real,
+    numbers.Rational,
+    numbers.Integral,
+)
+
+
+def _registered(mro: tuple[type[object], ...], class_: type[object]) -> bool:
+    """Tell whether a class of ``mro`` is registered with ``class_``.
+
+    That is what ``issubclass`` finds for a class whose metaclass runs code
+    of its own (review CVF-R12-02), without asking the class: the
+    registries of ``class_`` and of the number classes below it are read
+    as weak references, and what they hold is compared with the classes of
+    ``mro`` by identity. Reading a registry asks the abstract class for an
+    attribute, so an abstract class of the caller is never opened, and a
+    class registered through one, or through ``fractions.Fraction``, is
+    not found. Neither is a ``__subclasshook__`` called, which the number
+    classes do not have.
+    """
+    if _abc_registry_of is None:
+        return False
+
+    abstract: type[object]
+    for abstract in _NUMBER_CLASSES:
+        if not any(base is class_ for base in _type_mro(abstract)):
+            continue
+        reference: typing.Any
+        for reference in _abc_registry_of(abstract)[0]:
+            entry: object = reference()
+            if any(entry is base for base in mro):
+                return True
 
     return False
 
@@ -957,7 +1033,9 @@ def _plain_metaclass(kind: type[object]) -> bool:
 
     That holds for ``type`` and ``abc.ABCMeta``, and for any metaclass
     whose classes other than these and ``object`` define none of
-    ``_METACLASS_HOOKS`` in their namespaces.
+    ``_METACLASS_HOOKS`` in their namespaces. They are looked up as in
+    ``_type_defines``, so a key of a ``str`` subclass with the hash of a
+    hook compares itself with it (review CVF-FINAL-01).
     """
     meta: type[typing.Any] = typing.cast('type[typing.Any]', type(kind))
     if meta is type or meta is abc.ABCMeta:
