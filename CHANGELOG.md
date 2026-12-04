@@ -247,8 +247,8 @@ change that calling code can run into, with its 4.2.2 and 5.0 outcome.
   0.0, 1.0)` returned `nan` in 4.2.2 and
   `remap(decimal.Decimal('0.5'), decimal.Decimal('Infinity'),
   decimal.Decimal('Infinity'), 0, 1)` raised `decimal.InvalidOperation`.
-  Both now raise `ValueError: old_min must be finite`. The same goes for
-  calls that returned a number with such a bound:
+  Both now raise `ValueError: old_min must be finite, got inf`. The same goes
+  for calls that returned a number with such a bound:
   `remap(0.5, 0.0, 1.0, 0.0, float('inf'))` returned `inf` and
   `remap(decimal.Decimal('0.5'), decimal.Decimal('NaN'),
   decimal.Decimal('NaN'), 0, 1)` returned `Decimal('NaN')`. On the Decimal
@@ -563,8 +563,9 @@ change that calling code can run into, with its 4.2.2 and 5.0 outcome.
   any order.
 - Refuse an `on_duplicate` for `UniqueList` that is not `'ignore'` or
   `'raise'`. `UniqueList(1, 2, on_duplicate='Raise')` was accepted in 4.2.2
-  and then ignored duplicates in `append`, `insert` and `extend` while it
-  allowed slice assignment, a mix of both modes. It now raises `ValueError`.
+  and then ignored duplicates in `append`, `insert` and `extend` while slice
+  assignment raised `ValueError: Duplicate values: {2}`, a mix of both modes.
+  It now raises `ValueError`.
   The policy has to be a string, and an object that only compares equal to
   `'ignore'` or `'raise'` is refused as well.
   A subclass that sets an unknown value on the class gets the same
