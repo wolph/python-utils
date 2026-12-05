@@ -5011,3 +5011,46 @@ def test_remap_of_a_class_whose_metaclass_has_a_colliding_key(
     with pytest.raises(TypeError):
         converters.remap(value, 0, 1, 0, 1)
     assert bool(calls) is colliding.has_colliding_key(meta)
+
+
+class _StopPlain:
+    """A number without a numeric base, for the hook below."""
+
+    def __int__(self) -> int:
+        return 5
+
+    def __index__(self) -> int:
+        return 5
+
+
+class _StoppingMeta(abc.ABCMeta):
+    """Raise ``StopIteration`` when asked about ``_StopPlain``."""
+
+    def __subclasscheck__(cls, subclass: type) -> bool:
+        if subclass is _StopPlain:
+            raise StopIteration('stop')
+        return super().__subclasscheck__(subclass)
+
+
+class _StoppingReal(metaclass=_StoppingMeta):
+    """A class registered with ``numbers.Real`` whose check can stop."""
+
+
+numbers.Real.register(_StoppingReal)
+
+
+def test_remap_turns_a_stop_iteration_of_a_hook_into_runtime_error() -> None:
+    """Raise ``RuntimeError`` for a hook that raises ``StopIteration``.
+
+    ``remap`` asks every argument whether it is an inexact real, which asks
+    the classes registered with ``numbers.Real``. The generator that did so
+    turned a ``StopIteration`` into ``RuntimeError``, with the original as
+    its cause, and the loop that replaced it does the same.
+    """
+    with pytest.raises(
+        RuntimeError, match='generator raised StopIteration'
+    ) as raised:
+        value: typing.Any = _StopPlain()
+        converters.remap(value, 0, 10, 0, 100)
+    assert type(raised.value.__cause__) is StopIteration
+    assert str(raised.value.__cause__) == 'stop'
