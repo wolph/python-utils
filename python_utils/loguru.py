@@ -330,6 +330,57 @@ def _rejected(
         return False
 
 
+def _early_verdict(
+    target: object,
+    level: int | str,
+    exc_info: object,
+    keywords: dict[str, typing.Any],
+) -> bool | None:
+    """Return whether `loguru` drops a record, when no code can run for it.
+
+    This is ``_rejected`` for the log methods, which check a translated
+    call before they hand it to ``_emit``. The levels are compared here
+    only when both are of the exact type ``int``, so no ``__lt__`` of a
+    level runs in a frame other than the one of ``_emit``, where it ran
+    before.
+
+    Args:
+        target: The logger of the class.
+        level: The level that the `loguru` method passes on.
+        exc_info: The ``exc_info`` of the log call.
+        keywords: The keyword arguments from ``_log_kwargs``.
+
+    Returns:
+        ``True`` when `loguru` would drop the record unseen, ``False`` when
+        it would not, and ``None`` when ``_emit`` has to decide.
+    """
+    if (
+        type(target) is not _LOGGER_CLASS
+        or type(keywords) is not dict
+        or keywords
+        or not (
+            exc_info is None
+            or type(exc_info) is bool
+            or type(exc_info) is tuple
+        )
+    ):
+        return None
+
+    logger: typing.Any = target
+    try:
+        core: typing.Any = logger._core
+        if not core.handlers:
+            return True
+        number: typing.Any = core.levels_lookup[level][2]
+        minimum: typing.Any = core.min_level
+    except (AttributeError, KeyError, TypeError, IndexError):
+        return None
+
+    if type(number) is not int or type(minimum) is not int:
+        return None
+    return int.__lt__(number, minimum)
+
+
 def _is_forwarded(
     msg: object,
     args: tuple[object, ...],
@@ -972,9 +1023,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.debug(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+            ):
                 # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'debug',
@@ -986,22 +1042,27 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     keywords,
                     _DEPTH,
                 )
-            elif pairs or not _rejected(target, 'DEBUG', exc_info, keywords):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
-                emit(
-                    target,
-                    'debug',
-                    (),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                    checked=not pairs,
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, 'DEBUG', exc_info, keywords
                 )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'debug',
+                        (),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.info)
@@ -1038,9 +1099,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.info(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+            ):
                 # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'info',
@@ -1052,22 +1118,27 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     keywords,
                     _DEPTH,
                 )
-            elif pairs or not _rejected(target, 'INFO', exc_info, keywords):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
-                emit(
-                    target,
-                    'info',
-                    (),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                    checked=not pairs,
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, 'INFO', exc_info, keywords
                 )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'info',
+                        (),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
@@ -1104,9 +1175,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.warning(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+            ):
                 # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'warning',
@@ -1118,22 +1194,27 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     keywords,
                     _DEPTH,
                 )
-            elif pairs or not _rejected(target, 'WARNING', exc_info, keywords):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
-                emit(
-                    target,
-                    'warning',
-                    (),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                    checked=not pairs,
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, 'WARNING', exc_info, keywords
                 )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'warning',
+                        (),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.error)
@@ -1170,9 +1251,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.error(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+            ):
                 # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'error',
@@ -1184,22 +1270,27 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     keywords,
                     _DEPTH,
                 )
-            elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
-                emit(
-                    target,
-                    'error',
-                    (),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                    checked=not pairs,
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, 'ERROR', exc_info, keywords
                 )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'error',
+                        (),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.critical)
@@ -1236,26 +1327,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.critical(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
-                # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
-                emit(
-                    target,
-                    'critical',
-                    (),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                )
-            elif pairs or not _rejected(
-                target, 'CRITICAL', exc_info, keywords
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
             ):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'critical',
@@ -1266,8 +1345,28 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     pairs,
                     keywords,
                     _DEPTH,
-                    checked=not pairs,
                 )
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, 'CRITICAL', exc_info, keywords
+                )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'critical',
+                        (),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.exception)
@@ -1298,9 +1397,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.exception(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+            ):
                 # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'error',
@@ -1312,22 +1416,27 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     keywords,
                     _DEPTH,
                 )
-            elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
-                emit(
-                    target,
-                    'error',
-                    (),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                    checked=not pairs,
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, 'ERROR', exc_info, keywords
                 )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'error',
+                        (),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.log)
@@ -1379,9 +1488,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.log(name, msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+            ):
                 # The `_emit` of a subclass gets every call, with the
-                # arguments that it was always called with.
+                # arguments that it was always called with, and a call with
+                # `extra` keys has them checked there first.
                 emit(
                     target,
                     'log',
@@ -1393,22 +1507,27 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                     keywords,
                     _DEPTH,
                 )
-            elif pairs or not _rejected(target, name, exc_info, keywords):
-                # A call that `loguru` would drop costs no `_emit`. Without
-                # `extra` keys to check first, the check is made here, once,
-                # in place of the one of `_emit`.
-                emit(
-                    target,
-                    'log',
-                    (name,),
-                    msg,
-                    args,
-                    exc_info,
-                    pairs,
-                    keywords,
-                    _DEPTH,
-                    checked=not pairs,
+            else:
+                # A call that `loguru` would drop costs no `_emit`. When the
+                # levels are plain `int`, the check is made here, once, in
+                # place of the one of `_emit`. Any other level is compared
+                # in `_emit`, where its comparison ran before.
+                verdict: bool | None = _early_verdict(
+                    target, name, exc_info, keywords
                 )
+                if verdict is not True:
+                    emit(
+                        target,
+                        'log',
+                        (name,),
+                        msg,
+                        args,
+                        exc_info,
+                        pairs,
+                        keywords,
+                        _DEPTH,
+                        checked=verdict is False,
+                    )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """

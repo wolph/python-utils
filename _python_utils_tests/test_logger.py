@@ -4546,3 +4546,33 @@ def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
     getattr(Spam, method)(*level, 'bacon %s', 'eggs', extra=extra)
     assert calls == ['bacon %s']
     assert messages[-1].startswith('bacon eggs')
+
+
+def test_logurud_compares_a_severity_of_its_own_in_emit() -> None:
+    """Compare a severity of an ``int`` subclass where 5.0 compared it.
+
+    The log methods check for a record that `loguru` would drop only when
+    both levels are plain ``int``. Any other severity is compared in
+    ``_emit``, so its ``__lt__`` runs in the same frame as before.
+    """
+    callers: list[str] = []
+
+    class Severity(int):
+        def __lt__(self, other: object) -> bool:
+            frame: typing.Any = inspect.currentframe()
+            callers.append(frame.f_back.f_back.f_code.co_name)
+            return int.__lt__(self, typing.cast(int, other))
+
+    independent: typing.Any = _independent_logger()
+    independent.level('PYTHON_UTILS_OWN_SEVERITY', no=Severity(25))
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    collected: list[str] = []
+    independent.add(collected.append, format='{message}', level=0)
+    callers.clear()
+    my_class: typing.Any = MyClass
+    my_class.log('PYTHON_UTILS_OWN_SEVERITY', '%s', 'spam')
+    assert callers[0] == '_emit'
+    assert collected == ['spam\n']
