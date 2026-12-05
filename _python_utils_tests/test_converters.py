@@ -4689,6 +4689,43 @@ def test_a_registration_without_the_registry_reader(
     _remap_armed(_RegisteredReal(0.5))
 
 
+class _HookedRealMeta(abc.ABCMeta):
+    """An ``abc.ABCMeta`` with ``__hash__``, which ``remap`` never asks."""
+
+    def __hash__(cls) -> int:
+        return type.__hash__(cls)
+
+
+class _IntNamingReal(int, numbers.Real, metaclass=_HookedRealMeta):  # type: ignore[misc]  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """An int whose class names ``numbers.Real`` among its bases."""
+
+
+@pytest.mark.parametrize(
+    ('reader', 'expected'),
+    [
+        pytest.param(True, 30, id='reader'),
+        pytest.param(False, 30.0, id='none'),
+    ],
+)
+def test_remap_of_an_int_naming_real_without_the_registry_reader(
+    monkeypatch: pytest.MonkeyPatch, reader: bool, expected: float
+) -> None:
+    """Tell an int subclass by its class only where that is exact.
+
+    ``remap`` counts an int of any class as an integer without asking its
+    metaclass, which the number classes say too, through ``int`` registered
+    with ``numbers.Integral``. Without ``abc._get_dump`` that registration
+    is not found for a class whose metaclass has hooks, so one that names
+    ``numbers.Real`` among its bases counts as an inexact real and takes
+    the float path, as it did before the int was told by its class.
+    """
+    if not reader:
+        monkeypatch.setattr(converters, '_abc_registry_of', None)
+    result: object = _remap(_IntNamingReal(3), 0, 10, 0, 100)
+    assert result == expected
+    assert type(result) is type(expected)
+
+
 class _RecordedRegistry:
     """A registry attribute of an abstract class that records its reads."""
 

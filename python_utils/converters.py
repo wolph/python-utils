@@ -1219,7 +1219,23 @@ def _is_inexact_real(number: object) -> bool:
     ``fractions.Fraction`` and the float scalars of numpy, which are not all
     subclasses of ``float``.
     """
-    return issubclass(type(number), float) or (
+    kind: type[object] = type(number)
+    if issubclass(kind, int) and _abc_registry_of is not None:
+        # An int of any class is an integer, which ``remap`` of an
+        # ``IntEnum`` or a ``bool`` asks about every argument. The tests
+        # below would say so too: ``issubclass`` finds ``int`` registered
+        # with ``numbers.Integral``, and so does ``_registered`` for a
+        # metaclass with hooks. Without ``abc._get_dump`` that registration
+        # is not found, and a class with a hooked metaclass that names
+        # ``numbers.Real`` among its bases would count as inexact, so there
+        # the tests below decide. ``issubclass`` against ``int``, as against
+        # ``float``, runs no code of the caller, and skipping the tests
+        # below saves the lookups in the namespaces of the metaclass and the
+        # first ``issubclass`` against a number class, which can ask the
+        # classes registered with it (review CVF-R21-04).
+        return False
+
+    return issubclass(kind, float) or (
         _is_instance(number, numbers.Real)
         and not _is_instance(number, numbers.Integral)
     )
