@@ -4486,3 +4486,63 @@ def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
     assert 'info' not in vars(flip_class)
     factory: object = vars(flip_class)['_create_logger']
     assert factory is vars(loguru.Logurud)['_create_logger']
+
+
+@pytest.mark.parametrize(
+    ('method', 'level'),
+    [
+        ('debug', ()),
+        ('info', ()),
+        ('warning', ()),
+        ('error', ()),
+        ('critical', ()),
+        ('exception', ()),
+        ('log', (20,)),
+    ],
+)
+@pytest.mark.parametrize('extra', [None, {'spam': 'eggs'}])
+def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
+    messages: list[str],
+    method: str,
+    level: tuple[int, ...],
+    extra: dict[str, str] | None,
+) -> None:
+    """Call the ``_emit`` of a subclass with its nine arguments.
+
+    The log methods pass the base ``_emit`` a flag that says the record was
+    already checked. A subclass that overrides ``_emit`` with the arguments
+    it was always called with gets those, every call, as before the flag
+    was added, and its record reaches the sink.
+    """
+    calls: list[str] = []
+
+    class Spam(loguru.Logurud):
+        @classmethod
+        def _emit(  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
+            cls,
+            target: typing.Any,
+            name: typing.Any,
+            lead: typing.Any,
+            msg: object,
+            args: tuple[object, ...],
+            exc_info: typing.Any,
+            pairs: typing.Any,
+            keywords: dict[str, typing.Any],
+            depth: int,
+        ) -> None:
+            calls.append(typing.cast(str, msg))
+            super()._emit(  # pyright: ignore[reportPrivateUsage]
+                target,
+                name,
+                lead,
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                depth + 1,
+            )
+
+    getattr(Spam, method)(*level, 'bacon %s', 'eggs', extra=extra)
+    assert calls == ['bacon %s']
+    assert messages[-1].startswith('bacon eggs')

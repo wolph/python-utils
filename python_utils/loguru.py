@@ -970,22 +970,38 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.debug(msg, *args, **keywords)
-        elif pairs or not _rejected(target, 'DEBUG', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'debug',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'debug',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(target, 'DEBUG', exc_info, keywords):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'debug',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.info)
@@ -1020,22 +1036,38 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.info(msg, *args, **keywords)
-        elif pairs or not _rejected(target, 'INFO', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'info',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'info',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(target, 'INFO', exc_info, keywords):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'info',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
@@ -1070,22 +1102,38 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.warning(msg, *args, **keywords)
-        elif pairs or not _rejected(target, 'WARNING', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'warning',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'warning',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(target, 'WARNING', exc_info, keywords):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'warning',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.error)
@@ -1120,22 +1168,38 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.error(msg, *args, **keywords)
-        elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'error',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.critical)
@@ -1170,22 +1234,40 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.critical(msg, *args, **keywords)
-        elif pairs or not _rejected(target, 'CRITICAL', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'critical',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'critical',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(
+                target, 'CRITICAL', exc_info, keywords
+            ):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'critical',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.exception)
@@ -1214,22 +1296,38 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         )
         if exc_info is True and _is_forwarded(msg, args, None, pairs):
             target.exception(msg, *args, **keywords)
-        elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'error',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.log)
@@ -1279,22 +1377,38 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.log(name, msg, *args, **keywords)
-        elif pairs or not _rejected(target, name, exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`. Without
-            # `extra` keys to check first, the check is made here, once,
-            # in place of the one of `_emit`.
-            cls._emit(
-                target,
-                'log',
-                (name,),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-                checked=not pairs,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if type(emit) is not _MethodType or emit.__func__ is not _EMIT:
+                # The `_emit` of a subclass gets every call, with the
+                # arguments that it was always called with.
+                emit(
+                    target,
+                    'log',
+                    (name,),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
+            elif pairs or not _rejected(target, name, exc_info, keywords):
+                # A call that `loguru` would drop costs no `_emit`. Without
+                # `extra` keys to check first, the check is made here, once,
+                # in place of the one of `_emit`.
+                emit(
+                    target,
+                    'log',
+                    (name,),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                    checked=not pairs,
+                )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
@@ -1310,3 +1424,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         return logger_module._create_instance(  # pyright: ignore[reportPrivateUsage]
             super().__new__, cls, args, kwargs
         )
+
+
+# The function of `Logurud._emit`, which the log methods compare the `_emit`
+# of a class with: a subclass that overrides it is called with the arguments
+# it was always called with.
+_EMIT: typing.Any = vars(Logurud)['_emit'].__func__
