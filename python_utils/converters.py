@@ -2768,14 +2768,20 @@ def _remap_checked(
         if issubclass(type(argument), decimal.Decimal):
             return _remap_decimal(value, old_min, old_max, new_min, new_max)
 
+    inexact: bool = False
     try:
         for argument in arguments:
             if _is_inexact_real(argument):
-                return _remap_float(value, old_min, old_max, new_min, new_max)
+                inexact = True
+                break
     except StopIteration as error:
         # The generator that ``any()`` read here before turned a
         # ``StopIteration`` from a hook of the caller into this error, and
-        # the loop keeps that.
+        # the loop keeps that. The arithmetic below is outside, as it was
+        # outside the generator.
         raise RuntimeError('generator raised StopIteration') from error
+
+    if inexact:
+        return _remap_float(value, old_min, old_max, new_min, new_max)
 
     return _remap_int(value, old_min, old_max, new_min, new_max)

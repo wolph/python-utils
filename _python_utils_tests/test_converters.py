@@ -5054,3 +5054,22 @@ def test_remap_turns_a_stop_iteration_of_a_hook_into_runtime_error() -> None:
         converters.remap(value, 0, 10, 0, 100)
     assert type(raised.value.__cause__) is StopIteration
     assert str(raised.value.__cause__) == 'stop'
+
+
+class _ExhaustedFloat(float):
+    """A float whose conversion raises ``StopIteration``."""
+
+    def __float__(self) -> float:
+        raise StopIteration('exhausted')
+
+
+def test_remap_lets_a_stop_iteration_of_a_conversion_through() -> None:
+    """Raise the ``StopIteration`` of ``__float__`` as it is.
+
+    Only the check of the arguments ran in a generator, so only a
+    ``StopIteration`` from that check became ``RuntimeError``. The
+    arithmetic that follows raises what the conversion raises.
+    """
+    value: typing.Any = _ExhaustedFloat(0.5)
+    with pytest.raises(StopIteration, match='exhausted'):
+        converters.remap(value, 0, 1, 0, 100)
