@@ -1148,6 +1148,42 @@ def early_drops(my_class: typing.Any) -> None:
     my_class.error('spam %s', 1, exc_info=(None, None, None))
 
 
+@pytest.mark.parametrize(
+    ('name', 'level'),
+    [
+        ('debug', 'DEBUG'),
+        ('info', 'INFO'),
+        ('warning', 'WARNING'),
+        ('error', 'ERROR'),
+        ('critical', 'CRITICAL'),
+        ('exception', 'ERROR'),
+    ],
+)
+def test_logurud_every_method_drops_a_translated_call(
+    name: str, level: str
+) -> None:
+    """Drop a ``%`` call of every log method that loguru drops unseen.
+
+    Each log method checks for such a record itself before it hands a
+    translated call on, so the message is never converted. With a sink
+    the same call is formatted and logged.
+    """
+    independent: typing.Any = _independent_logger()
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    method: typing.Any = getattr(MyClass, name)
+    method('%s', Explosive())
+
+    collected: list[str] = []
+    independent.add(collected.append, format='{level} {message}', level=0)
+    method('%s', 'spam')
+    # `exception` adds a traceback line, which is not what is tested.
+    first_lines: list[str] = [text.partition('\n')[0] for text in collected]
+    assert first_lines == [f'{level} spam']
+
+
 def full_calls(my_class: typing.Any, tagged: typing.Any) -> None:
     """Make the calls that go the full way to loguru."""
     my_class.error('spam %s', 1, exc_info=ValueError('eggs'))

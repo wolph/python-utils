@@ -39,13 +39,18 @@ _Later = tuple[
     tuple[type, ...] | None,
     tuple[collections.abc.Mapping[str, object], ...],
 ]
-#: What ``LOGGER_CACHE`` holds: the class that the logger was created for
-#: and the logger.
-_Cached = tuple[type | None, typing.Any]
+#: What ``LOGGER_CACHE`` holds: the class that the logger was created for,
+#: the logger, and the method resolution order of that class when no class
+#: after the holder of the lookup in it can hold a ``logger``, else ``None``.
+#: With that order the logger is the answer for as long as the order stays.
+_Cached = tuple[type | None, typing.Any, tuple[type, ...] | None]
 #: The cache entries that belong to no class: no method resolution order
 #: with no namespaces, and no class with no logger.
 _NO_LATER: _Later = (None, ())
-_NO_LOGGER: _Cached = (None, None)
+_NO_LOGGER: _Cached = (None, None, None)
+#: The metaclass of ``Logged`` and ``Logurud``, whose class attribute lookup
+#: runs no code of the caller.
+_ABC_META: type = abc.ABCMeta
 #: The namespace of a class, read through the descriptor of ``type``, so
 #: that the ``__getattribute__`` of a metaclass does not see the read and
 #: cannot refuse it, as it can for ``vars`` (PR85-R17-CLASS-NAMESPACE-HOOK).
@@ -59,9 +64,13 @@ _namespace: collections.abc.Callable[
 #: whose overrides come before the methods of that base. A subclass
 #: inherits the attribute and a class whose bases change gets a new
 #: order, so the order in it tells whether the class was resolved
-#: itself, as it is now.
+#: itself, as it is now. The last item tells whether the order holds more
+#: than one logging mixin, which a subclass with one base inherits.
 Marker = tuple[
-    tuple[type, ...], type, tuple[collections.abc.Mapping[str, object], ...]
+    tuple[type, ...],
+    type,
+    tuple[collections.abc.Mapping[str, object], ...],
+    bool,
 ]
 
 
@@ -110,13 +119,23 @@ class ClassLogger:
         namespace: collections.abc.Mapping[str, typing.Any] | None = None
         order: tuple[type, ...]
         later: _Later
-        if kind is abc.ABCMeta or kind is type:
+        cached: _Cached
+        if kind is _ABC_META or kind is type:
+            # The logger of a class without a class after the holder that
+            # could hold a `logger`, for the order it was found for. Its
+            # method resolution order is its own, so a subclass that
+            # inherits the entry never matches it.
             order = owner.__mro__
+            cached = owner._python_utils_logger
+            if cached[2] is order:
+                return cached[1]
             later = owner._python_utils_logger_later
         else:
             namespace = _namespace(owner)
             order = owner.__mro__
             later = namespace.get(LATER_CACHE, _NO_LATER)
+            # Read below, once no class after the holder has a `logger`.
+            cached = _NO_LOGGER
 
         if later[0] is not order:
             later = (order, self._later_namespaces(order))
@@ -130,16 +149,23 @@ class ClassLogger:
                     value if binder is None else binder(value, instance, owner)
                 )
 
-        cached: _Cached = (
-            owner._python_utils_logger
-            if namespace is None
-            else namespace.get(LOGGER_CACHE, _NO_LOGGER)
+        # The order that the fast path above may answer for: only for the
+        # metaclasses that it reads, and only when no class after the
+        # holder can hold a `logger`, since those are searched above.
+        steady: tuple[type, ...] | None = (
+            order if namespace is None and not later[1] else None
         )
+        if namespace is not None:
+            cached = namespace.get(LOGGER_CACHE, _NO_LOGGER)
         if cached[0] is not owner:
             # A class whose hook was bypassed is resolved first, so that
             # `_create_logger` is the one of its backend.
             backend(owner)
-            cached = (owner, owner._create_logger())
+            cached = (owner, owner._create_logger(), steady)
+            setattr(owner, LOGGER_CACHE, cached)
+        elif cached[2] is not steady:
+            # The order of the class changed since the logger was created.
+            cached = (owner, cached[1], steady)
             setattr(owner, LOGGER_CACHE, cached)
 
         return cached[1]
@@ -287,16 +313,58 @@ def _resolve(cls: type) -> Marker:
         The new marker of ``cls``.
     """
     order: tuple[type, ...] = cls.__mro__
-    mixins: list[type] = [
-        klass for klass in order if DefaultLogger in klass.__bases__
-    ]
-    if len(mixins) > 1:
-        _copy_methods(cls, order, mixins)
+    found: Marker | None = _inherited(cls, order)
+    if found is None:
+        mixins: list[type] = [
+            klass for klass in order if DefaultLogger in klass.__bases__
+        ]
+        multiple: bool = len(mixins) > 1
+        if multiple:
+            _copy_methods(cls, order, mixins)
 
-    last: type = mixins[-1]
-    found: Marker = (order, last, _between(order, last))
+        last: type = mixins[-1]
+        found = (order, last, _between(order, last), multiple)
+
     setattr(cls, BACKEND, found)
     return found
+
+
+def _inherited(cls: type, order: tuple[type, ...]) -> Marker | None:
+    """Return the marker of ``cls`` from the marker of its only base.
+
+    A class of a plain metaclass with one base has the order of that base
+    after itself, so it has the same logging mixins, the same last one and
+    the same classes between that mixin and its next base. When the base
+    has a current marker with one mixin, which copies nothing, the marker
+    of ``cls`` is that marker for ``order``, which is what ``_resolve``
+    would work out from the order itself, in less time. That is the common
+    case of a class that inherits ``Logged`` or ``Logurud`` or a subclass.
+
+    Args:
+        cls: A subclass of ``DefaultLogger``.
+        order: The method resolution order of ``cls``.
+
+    Returns:
+        The marker of ``cls``, or ``None`` when it has to be worked out
+        from ``order``.
+    """
+    # Other metaclasses can define the order themselves, or see the
+    # lookups below.
+    kind: type = type(cls)
+    if kind is not _ABC_META and kind is not type:
+        return None
+
+    bases: tuple[type, ...] = cls.__bases__
+    if len(bases) != 1:
+        return None
+
+    # `DefaultLogger` itself has no marker.
+    base: type = bases[0]
+    found: Marker | None = getattr(base, BACKEND, None)
+    if found is None or found[0] is not base.__mro__ or found[3]:
+        return None
+
+    return (order, found[1], found[2], False)
 
 
 def _copy_methods(
@@ -813,7 +881,7 @@ def _method_for(klass: type, holder: type, name: str) -> object:
     """
     order: tuple[type, ...]
     last: type
-    order, last, _ = marker(klass)
+    order, last, _, _ = marker(klass)
     found: type | None = _definer(order[order.index(holder) + 1 :], name)
     # The copy of `holder` was made from a class after it in this order,
     # as the method resolution order of `klass` keeps that of `holder`,
@@ -851,6 +919,10 @@ def _between(
     end: int = start
     while order[end] not in own:
         end += 1
+
+    if end == start:
+        # Nothing in between, the case of almost every class.
+        return ()
 
     return tuple(map(vars, order[start:end]))
 

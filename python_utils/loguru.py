@@ -80,14 +80,13 @@ _METHOD_LEVELS: dict[str, str] = {
 }
 #: The class of ``loguru.logger``, whose private state ``_rejected`` reads.
 _LOGGER_CLASS: type = type(loguru.logger)
-#: The readers of ``__func__`` of a bound method and ``__code__`` of a
-#: function, taken from the descriptors of the builtin types once.
-_method_function: collections.abc.Callable[[object], object] = (
-    types.MethodType.__dict__['__func__'].__get__
-)
-_function_code: collections.abc.Callable[[object], object] = (
-    types.FunctionType.__dict__['__code__'].__get__
-)
+#: The types of a bound method, a function and a code object, read once for
+#: the lookup of every log call and the check of every ``extra``.
+_MethodType: type[types.MethodType] = types.MethodType
+_FunctionType: type[types.FunctionType] = types.FunctionType
+_CodeType: type[types.CodeType] = types.CodeType
+#: The entries of an ``extra``, as ``_extra_pairs`` returns them.
+_Pairs: typing.TypeAlias = list[tuple[str, object]]
 #: The last code object of a ``bind`` that ``_bind_parameters`` read, and
 #: the names that it reserves.
 _last_bind_parameters: tuple[types.CodeType | None, frozenset[str]] = (
@@ -151,14 +150,18 @@ def _bind_parameters(bind: object) -> frozenset[str]:
         type, whatever ``__class__`` it reports (PR4-R9-8).
     """
     global _last_bind_parameters
-    # The types decide and their own descriptors are read, so a `__class__`
-    # or `__code__` that an object reports does not count (PR4-R9-8).
-    if issubclass(type(bind), types.MethodType):
-        bind = _method_function(bind)
-    if not issubclass(type(bind), types.FunctionType):
+    # The types decide, so a `__class__` or `__code__` that an object
+    # reports does not count (PR4-R9-8). None of the three types can be
+    # subclassed, so an identity check is the whole test, and an attribute
+    # of an object of exactly that type is read by the descriptor of the
+    # type, which comes before anything else.
+    function: typing.Any = bind
+    if type(function) is _MethodType:
+        function = function.__func__
+    if type(function) is not _FunctionType:
         return frozenset()
-    code: typing.Any = _function_code(bind)
-    if not issubclass(type(code), types.CodeType):
+    code: typing.Any = function.__code__
+    if type(code) is not _CodeType:
         return frozenset()
 
     # A code object never changes, so the names of the last one are kept.
@@ -204,27 +207,37 @@ def _extra_pairs(extra: object) -> list[tuple[str, object]]:
 
     # `Any` instead of a cast, which would cost a call on every use.
     mapping: typing.Any = extra
-    pairs: list[tuple[str, object]] = []
     # A list first, so no key is hashed before it is a plain `str`, and the
     # entries are read once.
-    for key, value in list(mapping.items()):
+    entries: typing.Any = list(mapping.items())
+    if kind is dict:
+        # The entries of a plain `dict` are pairs already, and with keys of
+        # plain `str` they are the answer as they are.
+        for key, _ in entries:
+            if type(key) is not str:
+                break
+        else:
+            return entries  # type: ignore[no-any-return]
+
+    pairs: list[tuple[str, object]] = []
+    for key, value in entries:
         # A plain `str` is the text it stores already.
         if type(key) is str:
             pairs.append((key, value))
             continue
         if not issubclass(type(key), str):
             raise TypeError(f'extra key {shown(key)} is not a str')
-        # The stored text, so the check of `_bind_values` and `bind` see the
+        # The stored text, so the check of `_checked_bind` and `bind` see the
         # same name and no `__hash__` or `__eq__` of a `str` subclass runs.
         pairs.append((str.__add__(key, ''), value))
 
     return pairs
 
 
-def _bind_values(
+def _checked_bind(
     target: loguru.Logger, pairs: list[tuple[str, object]]
-) -> tuple[collections.abc.Callable[..., loguru.Logger], dict[str, object]]:
-    """Return the ``bind`` of ``target`` and the values to bind with it.
+) -> collections.abc.Callable[..., loguru.Logger]:
+    """Return the ``bind`` of ``target`` once the keys of ``pairs`` fit it.
 
     ``bind`` puts the values into the record before any patcher runs, so a
     patcher of the core or of ``target`` sees every one of them and can
@@ -237,8 +250,8 @@ def _bind_values(
         pairs: The entries of ``extra`` from ``_extra_pairs``.
 
     Returns:
-        The ``bind`` method, looked up once, and the keyword arguments for
-        it. ``bind(**values)`` is the logger for this one call.
+        The ``bind`` method, looked up once. ``bind(**dict(pairs))`` is the
+        logger for this one call.
 
     Raises:
         TypeError: When a key is the name of a parameter of ``bind``,
@@ -247,19 +260,22 @@ def _bind_values(
     # One lookup, so the names are those of the method that is called.
     bind: collections.abc.Callable[..., loguru.Logger] = target.bind
     reserved: frozenset[str] = _bind_parameters(bind)
-    values: dict[str, object] = {}
-    for name, value in pairs:
+    for name, _ in pairs:
         if name in reserved:
             raise TypeError(
                 f'extra key {shown(name)} is the name of a parameter of '
                 'the loguru bind method and cannot be bound'
             )
-        values[name] = value
 
-    return bind, values
+    return bind
 
 
-def _rejected(target: object, level: int | str) -> bool:
+def _rejected(
+    target: object,
+    level: int | str,
+    exc_info: object,
+    keywords: dict[str, typing.Any],
+) -> bool:
     """Return whether `loguru` drops a record of ``level`` before building it.
 
     These are the first checks of ``Logger._log`` in `loguru`: no sink at
@@ -267,6 +283,13 @@ def _rejected(target: object, level: int | str) -> bool:
     from them without looking at the message, its arguments, the options
     or the bound values, so a translated call that they reject needs no
     ``bind()`` and no ``opt()`` either.
+
+    Only a call that nothing can change counts. Keywords go to `loguru`,
+    which binds them and can fail on a duplicate argument first
+    (PR85-R16-LOGURU-KEYWORD). The truth test of an ``exc_info`` other
+    than ``None``, a ``bool`` or an exact ``tuple`` can run code, such as
+    adding a sink, before `loguru` checks its sinks
+    (PR85-R16-LOGURU-REENTRANT-SINK).
 
     The checks read private attributes of `loguru`, so they are made only
     for a logger of the exact class of ``loguru.logger``. A level that
@@ -278,11 +301,22 @@ def _rejected(target: object, level: int | str) -> bool:
         target: The logger of the class.
         level: The level that the `loguru` method passes on: the name of
             the level of a severity method, or the level of ``log``.
+        exc_info: The ``exc_info`` of the log call.
+        keywords: The keyword arguments from ``_log_kwargs``.
 
     Returns:
         ``True`` only when `loguru` would drop the record unseen.
     """
-    if type(target) is not _LOGGER_CLASS:
+    if (
+        type(target) is not _LOGGER_CLASS
+        or type(keywords) is not dict
+        or keywords
+        or not (
+            exc_info is None
+            or type(exc_info) is bool
+            or type(exc_info) is tuple
+        )
+    ):
         return False
 
     logger: typing.Any = target
@@ -437,7 +471,7 @@ class _AsideMethod(_ClassMethod):
             # method is bound as `classmethod` binds a function, without
             # the cost of `super()`.
             if not found[2]:
-                return types.MethodType(self.__func__, klass)
+                return _MethodType(self.__func__, klass)
             if not _overridden(found[2], self._name):
                 return super().__get__(instance, klass)
 
@@ -523,7 +557,15 @@ def _level_name(level: object) -> int | str:
     # not the `__class__` that `isinstance` would ask the value for.
     # `Any` instead of casts, which would cost calls on every use.
     supplied: typing.Any = level
-    if not issubclass(type(supplied), (int, str)):
+    kind: type = type(level)
+    # A plain `int` or `str` first, the levels that almost every call has.
+    if kind is int:
+        plain: int = supplied
+        return _LEVEL_NAMES.get(plain, plain)
+    if kind is str:
+        text: str = supplied
+        return text
+    if not issubclass(kind, (int, str)):
         raise TypeError(
             'level must be an int or a str, got '
             f'{type_name(supplied)}: {shown(supplied)}'
@@ -534,21 +576,12 @@ def _level_name(level: object) -> int | str:
     # `int.__add__` and `str.__add__` read the stored value on PyPy
     # too, where `int.__int__` calls the subclass and `str.__str__`
     # gives a `str` with the length that the subclass reports.
-    # A plain `int` or `str` is used as it is, without a copy.
-    name: int | str
-    number: int
-    if type(supplied) is str:
-        name = supplied
-    elif type(supplied) is int:
-        number = supplied
-        name = _LEVEL_NAMES.get(number, number)
-    elif issubclass(type(supplied), int):
-        number = int.__add__(supplied, 0)
-        name = _LEVEL_NAMES.get(number, number)
-    else:
-        name = str.__add__(supplied, '')
+    # A plain `int` or `str` was returned as it is above, without a copy.
+    if issubclass(kind, int):
+        number: int = int.__add__(supplied, 0)
+        return _LEVEL_NAMES.get(number, number)
 
-    return name
+    return str.__add__(supplied, '')
 
 
 def _as_is(value: object) -> collections.abc.Callable[[], object]:
@@ -836,35 +869,24 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 of a parameter of ``bind``.
         """
         bind: collections.abc.Callable[..., loguru.Logger] | None = None
-        values: dict[str, object] = {}
         if pairs:
-            bind, values = _bind_values(target, pairs)
+            bind = _checked_bind(target, pairs)
 
         # A record that `loguru` drops before it builds one needs no
         # `bind()` and no `opt()`, which cost more than the rest of the
         # call. The checks above still run, so the same errors are raised.
-        # Only a call that nothing can change is dropped here. Keywords go
-        # to `loguru`, which binds them and can fail on a duplicate
-        # argument first (PR85-R16-LOGURU-KEYWORD). The truth test of an
-        # `exc_info` other than `None`, a `bool` or an exact `tuple` can run
-        # code, such as adding a sink, before `loguru` checks its sinks
-        # (PR85-R16-LOGURU-REENTRANT-SINK).
-        if (
-            type(keywords) is dict
-            and not keywords
-            and (
-                exc_info is None
-                or type(exc_info) is bool
-                or type(exc_info) is tuple
-            )
-            and _rejected(
-                target, level[0] if level else _METHOD_LEVELS[method]
-            )
+        if _rejected(
+            target,
+            level[0] if level else _METHOD_LEVELS[method],
+            exc_info,
+            keywords,
         ):
             return
 
         if bind is not None:
-            target = bind(**values)
+            # The keys are plain `str`, so the `dict` hashes no code of the
+            # caller, and a later entry of a key wins, as in `extra`.
+            target = bind(**dict(typing.cast(_Pairs, pairs)))
 
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):
@@ -928,9 +950,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None = (
             None if extra is None else _extra_pairs(extra)
         )
-        if _is_forwarded(msg, args, exc_info, pairs):
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is None
+            and not pairs
+            and (
+                not args
+                or (
+                    issubclass(type(text), str) and str.__contains__(text, '{')
+                )
+            )
+        ):
             target.debug(msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, 'DEBUG', exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'debug',
@@ -963,9 +998,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None = (
             None if extra is None else _extra_pairs(extra)
         )
-        if _is_forwarded(msg, args, exc_info, pairs):
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is None
+            and not pairs
+            and (
+                not args
+                or (
+                    issubclass(type(text), str) and str.__contains__(text, '{')
+                )
+            )
+        ):
             target.info(msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, 'INFO', exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'info',
@@ -998,9 +1046,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None = (
             None if extra is None else _extra_pairs(extra)
         )
-        if _is_forwarded(msg, args, exc_info, pairs):
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is None
+            and not pairs
+            and (
+                not args
+                or (
+                    issubclass(type(text), str) and str.__contains__(text, '{')
+                )
+            )
+        ):
             target.warning(msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, 'WARNING', exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'warning',
@@ -1033,9 +1094,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None = (
             None if extra is None else _extra_pairs(extra)
         )
-        if _is_forwarded(msg, args, exc_info, pairs):
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is None
+            and not pairs
+            and (
+                not args
+                or (
+                    issubclass(type(text), str) and str.__contains__(text, '{')
+                )
+            )
+        ):
             target.error(msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'error',
@@ -1068,9 +1142,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None = (
             None if extra is None else _extra_pairs(extra)
         )
-        if _is_forwarded(msg, args, exc_info, pairs):
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is None
+            and not pairs
+            and (
+                not args
+                or (
+                    issubclass(type(text), str) and str.__contains__(text, '{')
+                )
+            )
+        ):
             target.critical(msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, 'CRITICAL', exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'critical',
@@ -1110,7 +1197,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         )
         if exc_info is True and _is_forwarded(msg, args, None, pairs):
             target.exception(msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'error',
@@ -1158,9 +1247,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None = (
             None if extra is None else _extra_pairs(extra)
         )
-        if _is_forwarded(msg, args, exc_info, pairs):
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is None
+            and not pairs
+            and (
+                not args
+                or (
+                    issubclass(type(text), str) and str.__contains__(text, '{')
+                )
+            )
+        ):
             target.log(name, msg, *args, **keywords)
-        else:
+        elif pairs or not _rejected(target, name, exc_info, keywords):
+            # A call that `loguru` would drop costs no `_emit`, which drops
+            # it first thing when there are no `extra` keys to check.
             cls._emit(
                 target,
                 'log',

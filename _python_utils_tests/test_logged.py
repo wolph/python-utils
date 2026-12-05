@@ -1164,6 +1164,35 @@ LOGGER_CACHES: frozenset[str] = frozenset(
 
 
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_default_logger_stays_when_the_bases_change(mixin: type) -> None:
+    """Keep the default logger of a class whose bases are set again.
+
+    New bases give the class a new method resolution order. The logger
+    that the class created stays its logger, and the ``logger`` of a
+    class after the mixin in the new order is still found first, also
+    when it is assigned after the change.
+    """
+
+    class Later:
+        pass
+
+    spam_class: typing.Any = type('Spam', (mixin,), {})
+    first: object = spam_class.logger
+    spam_class.__bases__ = (mixin, Later)
+    second: object = spam_class.logger
+    assert second is first
+    custom: logging.Logger = logging.getLogger('python_utils.tests.later')
+    later_class: typing.Any = Later
+    later_class.logger = custom
+    third: object = spam_class.logger
+    assert third is custom
+    del later_class.logger
+    spam_class.__bases__ = (mixin,)
+    fourth: object = spam_class.logger
+    assert fourth is first
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
 def test_logger_caches_skip_a_metaclass_lookup(mixin: type) -> None:
     """Read the logger caches from the namespace of a custom metaclass.
 
