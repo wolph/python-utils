@@ -1244,8 +1244,7 @@ def test_default_logger_is_created_again_after_a_failure(mixin: type) -> None:
         'Spam', (mixin,), {'_create_logger': classmethod(create)}
     )
     with pytest.raises(RuntimeError, match='no logger yet'):
-        failed: object = spam_class.logger
-        assert failed is None
+        _ = spam_class.logger
     created: object = spam_class.logger
     assert created is not None
     assert spam_class.logger is created
