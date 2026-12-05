@@ -818,6 +818,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         pairs: list[tuple[str, object]] | None,
         keywords: dict[str, typing.Any],
         depth: int,
+        checked: bool = False,
     ) -> None:
         """Log one message on the `loguru` logger of the class.
 
@@ -862,6 +863,12 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 caller that the record should name: ``_DEPTH`` from a
                 ``Logurud`` method, ``_BOTTOM_DEPTH`` from a ``LoggerBase``
                 method after an override.
+            checked: Whether the caller found with ``_rejected`` that
+                `loguru` keeps the record, which it does for a call without
+                ``extra`` keys, so that no level is compared twice. The
+                check reads the severity of the level, which `loguru` keeps
+                as it was given and can be an ``int`` subclass with a
+                ``__lt__`` of its own.
 
         Raises:
             TypeError: When ``args`` do not fit a ``%`` message and the
@@ -875,7 +882,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         # A record that `loguru` drops before it builds one needs no
         # `bind()` and no `opt()`, which cost more than the rest of the
         # call. The checks above still run, so the same errors are raised.
-        if _rejected(
+        if not checked and _rejected(
             target,
             level[0] if level else _METHOD_LEVELS[method],
             exc_info,
@@ -964,8 +971,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ):
             target.debug(msg, *args, **keywords)
         elif pairs or not _rejected(target, 'DEBUG', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'debug',
@@ -976,6 +984,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     @_steps_aside
@@ -1012,8 +1021,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ):
             target.info(msg, *args, **keywords)
         elif pairs or not _rejected(target, 'INFO', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'info',
@@ -1024,6 +1034,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     @_steps_aside
@@ -1060,8 +1071,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ):
             target.warning(msg, *args, **keywords)
         elif pairs or not _rejected(target, 'WARNING', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'warning',
@@ -1072,6 +1084,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     @_steps_aside
@@ -1108,8 +1121,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ):
             target.error(msg, *args, **keywords)
         elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'error',
@@ -1120,6 +1134,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     @_steps_aside
@@ -1156,8 +1171,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ):
             target.critical(msg, *args, **keywords)
         elif pairs or not _rejected(target, 'CRITICAL', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'critical',
@@ -1168,6 +1184,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     @_steps_aside
@@ -1198,8 +1215,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         if exc_info is True and _is_forwarded(msg, args, None, pairs):
             target.exception(msg, *args, **keywords)
         elif pairs or not _rejected(target, 'ERROR', exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'error',
@@ -1210,6 +1228,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     @_steps_aside
@@ -1261,8 +1280,9 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         ):
             target.log(name, msg, *args, **keywords)
         elif pairs or not _rejected(target, name, exc_info, keywords):
-            # A call that `loguru` would drop costs no `_emit`, which drops
-            # it first thing when there are no `extra` keys to check.
+            # A call that `loguru` would drop costs no `_emit`. Without
+            # `extra` keys to check first, the check is made here, once,
+            # in place of the one of `_emit`.
             cls._emit(
                 target,
                 'log',
@@ -1273,6 +1293,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 pairs,
                 keywords,
                 _DEPTH,
+                checked=not pairs,
             )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:

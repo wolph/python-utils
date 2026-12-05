@@ -1184,6 +1184,47 @@ def test_logurud_every_method_drops_a_translated_call(
     assert first_lines == [f'{level} spam']
 
 
+def test_logurud_compares_a_severity_once_before_loguru() -> None:
+    """Compare the severity of a translated call once before `loguru` does.
+
+    `loguru` stores the severity of a level as it was given, which can be
+    an ``int`` subclass with a ``__lt__`` of its own. The check for a
+    record that `loguru` would drop runs once for a call, with ``extra``
+    or without, so that ``__lt__`` runs as often and in the same order as
+    in 5.0 before the message is formatted.
+    """
+    events: list[str] = []
+
+    class Severity(int):
+        def __lt__(self, other: object) -> bool:
+            events.append('lt')
+            return int.__lt__(self, typing.cast(int, other))
+
+    class Message:
+        def __str__(self) -> str:
+            events.append('str')
+            return 'spam'
+
+    independent: typing.Any = _independent_logger()
+    independent.level('PYTHON_UTILS_SEVERITY', no=Severity(25))
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    # The level is a name that `loguru` knows, which `log` takes as well.
+    my_class: typing.Any = MyClass
+    collected: list[str] = []
+    independent.add(collected.append, format='{level} {message}', level=0)
+    # `loguru` compares the severity when it registers the level.
+    for extra in [None, {'eggs': 'bacon'}]:
+        events.clear()
+        my_class.log('PYTHON_UTILS_SEVERITY', '%s', Message(), extra=extra)
+        # One comparison here, then the one of `loguru` before it formats.
+        assert events[: events.index('str') + 1] == ['lt', 'lt', 'str']
+
+    assert collected == ['PYTHON_UTILS_SEVERITY spam\n'] * 2
+
+
 def full_calls(my_class: typing.Any, tagged: typing.Any) -> None:
     """Make the calls that go the full way to loguru."""
     my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
