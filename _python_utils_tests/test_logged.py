@@ -1252,6 +1252,27 @@ def test_default_logger_is_created_again_after_a_failure(mixin: type) -> None:
 
 
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_subclass_creation_reads_no_marker_of_a_colliding_base(
+    mixin: type,
+) -> None:
+    """Make a subclass without comparing a key of the namespace of its base.
+
+    The backend of a new class is worked out from its method resolution
+    order alone. The marker that its base keeps is not read, as that read
+    compares a key of the namespace of the base that collides with the
+    name it is kept under.
+    """
+    calls: list[str] = []
+    base: typing.Any = colliding.make_class(
+        'Base', (mixin,), {}, '_python_utils_backend', calls, abc.ABCMeta
+    )
+    child_class: typing.Any = abc.ABCMeta('Child', (base,), {})
+    assert calls == []
+    assert child_class.__mro__[1] is base
+    assert type(base) is abc.ABCMeta
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
 def test_logger_caches_skip_a_metaclass_lookup(mixin: type) -> None:
     """Read the logger caches from the namespace of a custom metaclass.
 

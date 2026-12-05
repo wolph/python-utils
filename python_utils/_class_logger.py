@@ -62,13 +62,9 @@ _namespace: collections.abc.Callable[
 #: whose overrides come before the methods of that base. A subclass
 #: inherits the attribute and a class whose bases change gets a new
 #: order, so the order in it tells whether the class was resolved
-#: itself, as it is now. The last item tells whether the order holds more
-#: than one logging mixin, which a subclass with one base inherits.
+#: itself, as it is now.
 Marker = tuple[
-    tuple[type, ...],
-    type,
-    tuple[collections.abc.Mapping[str, object], ...],
-    bool,
+    tuple[type, ...], type, tuple[collections.abc.Mapping[str, object], ...]
 ]
 
 
@@ -239,13 +235,6 @@ class DefaultLogger:
         _resolve(cls)
 
 
-#: Whether a read of ``__mro__`` gives the tuple that the class keeps, so
-#: that the marker of a base can name its order by identity. CPython does,
-#: while PyPy builds a new tuple on every read, which no marker matches.
-_STABLE_ORDER: typing.Final[bool] = (
-    DefaultLogger.__mro__ is DefaultLogger.__mro__
-)
-
 #: ``dict.get`` itself, which a subclass of ``dict`` that an instance
 #: dictionary can be does not replace.
 _dict_get: collections.abc.Callable[
@@ -314,60 +303,16 @@ def _resolve(cls: type) -> Marker:
         The new marker of ``cls``.
     """
     order: tuple[type, ...] = cls.__mro__
-    found: Marker | None = _inherited(cls, order)
-    if found is None:
-        mixins: list[type] = [
-            klass for klass in order if DefaultLogger in klass.__bases__
-        ]
-        multiple: bool = len(mixins) > 1
-        if multiple:
-            _copy_methods(cls, order, mixins)
+    mixins: list[type] = [
+        klass for klass in order if DefaultLogger in klass.__bases__
+    ]
+    if len(mixins) > 1:
+        _copy_methods(cls, order, mixins)
 
-        last: type = mixins[-1]
-        found = (order, last, _between(order, last), multiple)
-
+    last: type = mixins[-1]
+    found: Marker = (order, last, _between(order, last))
     setattr(cls, BACKEND, found)
     return found
-
-
-def _inherited(cls: type, order: tuple[type, ...]) -> Marker | None:
-    """Return the marker of ``cls`` from the marker of its only base.
-
-    A class of a plain metaclass with one base has the order of that base
-    after itself, so it has the same logging mixins, the same last one and
-    the same classes between that mixin and its next base. When the base
-    has a current marker with one mixin, which copies nothing, the marker
-    of ``cls`` is that marker for ``order``, which is what ``_resolve``
-    would work out from the order itself, in less time. That is the common
-    case of a class that inherits ``Logged`` or ``Logurud`` or a subclass.
-
-    Args:
-        cls: A subclass of ``DefaultLogger``.
-        order: The method resolution order of ``cls``.
-
-    Returns:
-        The marker of ``cls``, or ``None`` when it has to be worked out
-        from ``order``.
-    """
-    # Other metaclasses can define the order themselves, or see the
-    # lookups below.
-    kind: type = type(cls)
-    # An interpreter that gives a new order on every read never finds the
-    # marker of the base current, as PyPy does.
-    if not _STABLE_ORDER or (kind is not _ABC_META and kind is not type):
-        return None
-
-    bases: tuple[type, ...] = cls.__bases__
-    if len(bases) != 1:
-        return None
-
-    # `DefaultLogger` itself has no marker.
-    base: type = bases[0]
-    found: Marker | None = getattr(base, BACKEND, None)
-    if found is None or found[0] is not base.__mro__ or found[3]:
-        return None
-
-    return (order, found[1], found[2], False)
 
 
 def _copy_methods(
@@ -884,7 +829,7 @@ def _method_for(klass: type, holder: type, name: str) -> object:
     """
     order: tuple[type, ...]
     last: type
-    order, last, _, _ = marker(klass)
+    order, last, _ = marker(klass)
     found: type | None = _definer(order[order.index(holder) + 1 :], name)
     # The copy of `holder` was made from a class after it in this order,
     # as the method resolution order of `klass` keeps that of `holder`,
