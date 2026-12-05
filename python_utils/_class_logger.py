@@ -39,15 +39,13 @@ _Later = tuple[
     tuple[type, ...] | None,
     tuple[collections.abc.Mapping[str, object], ...],
 ]
-#: What ``LOGGER_CACHE`` holds: the class that the logger was created for,
-#: the logger, and the method resolution order of that class when no class
-#: after the holder of the lookup in it can hold a ``logger``, else ``None``.
-#: With that order the logger is the answer for as long as the order stays.
-_Cached = tuple[type | None, typing.Any, tuple[type, ...] | None]
+#: What ``LOGGER_CACHE`` holds: the class that the logger was created for
+#: and the logger.
+_Cached = tuple[type | None, typing.Any]
 #: The cache entries that belong to no class: no method resolution order
 #: with no namespaces, and no class with no logger.
 _NO_LATER: _Later = (None, ())
-_NO_LOGGER: _Cached = (None, None, None)
+_NO_LOGGER: _Cached = (None, None)
 #: The metaclass of ``Logged`` and ``Logurud``, whose class attribute lookup
 #: runs no code of the caller.
 _ABC_META: type = abc.ABCMeta
@@ -119,23 +117,24 @@ class ClassLogger:
         namespace: collections.abc.Mapping[str, typing.Any] | None = None
         order: tuple[type, ...]
         later: _Later
-        cached: _Cached
+        # The logger cache is read once, after the classes after the
+        # holder, as a `logger` of one of them comes first. Until then it
+        # is `None`.
+        read: _Cached | None = None
         if kind is _ABC_META or kind is type:
-            # The logger of a class without a class after the holder that
-            # could hold a `logger`, for the order it was found for. Its
-            # method resolution order is its own, so a subclass that
-            # inherits the entry never matches it.
             order = owner.__mro__
-            cached = owner._python_utils_logger
-            if cached[2] is order:
-                return cached[1]
             later = owner._python_utils_logger_later
+            if later[0] is order and not later[1]:
+                # The classes after the holder are known and hold nothing
+                # to search, so the logger cache decides, as it does below.
+                found: _Cached = owner._python_utils_logger
+                if found[0] is owner:
+                    return found[1]
+                read = found
         else:
             namespace = _namespace(owner)
             order = owner.__mro__
             later = namespace.get(LATER_CACHE, _NO_LATER)
-            # Read below, once no class after the holder has a `logger`.
-            cached = _NO_LOGGER
 
         if later[0] is not order:
             later = (order, self._later_namespaces(order))
@@ -149,27 +148,18 @@ class ClassLogger:
                     value if binder is None else binder(value, instance, owner)
                 )
 
-        # The order that the fast path above may answer for: only for the
-        # metaclasses that it reads, and only when no class after the
-        # holder can hold a `logger`, since those are searched above. An
-        # interpreter that gives a new order on every read never matches
-        # it, so it keeps none instead of writing a new one each time.
-        steady: tuple[type, ...] | None = (
-            order
-            if _STABLE_ORDER and namespace is None and not later[1]
-            else None
-        )
-        if namespace is not None:
+        cached: _Cached
+        if read is not None:
+            cached = read
+        elif namespace is None:
+            cached = owner._python_utils_logger
+        else:
             cached = namespace.get(LOGGER_CACHE, _NO_LOGGER)
         if cached[0] is not owner:
             # A class whose hook was bypassed is resolved first, so that
             # `_create_logger` is the one of its backend.
             backend(owner)
-            cached = (owner, owner._create_logger(), steady)
-            setattr(owner, LOGGER_CACHE, cached)
-        elif cached[2] is not steady:
-            # The order of the class changed since the logger was created.
-            cached = (owner, cached[1], steady)
+            cached = (owner, owner._create_logger())
             setattr(owner, LOGGER_CACHE, cached)
 
         return cached[1]
@@ -250,8 +240,8 @@ class DefaultLogger:
 
 
 #: Whether a read of ``__mro__`` gives the tuple that the class keeps, so
-#: that the caches can name an order by identity. CPython does, while PyPy
-#: builds a new tuple on every read, which no cache entry ever matches.
+#: that the marker of a base can name its order by identity. CPython does,
+#: while PyPy builds a new tuple on every read, which no marker matches.
 _STABLE_ORDER: typing.Final[bool] = (
     DefaultLogger.__mro__ is DefaultLogger.__mro__
 )

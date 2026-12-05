@@ -1193,6 +1193,65 @@ def test_default_logger_stays_when_the_bases_change(mixin: type) -> None:
 
 
 @pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_later_logger_comes_before_the_default_logger_cache(
+    mixin: type,
+) -> None:
+    """Return the ``logger`` of a later mixin before reading the cache.
+
+    The descriptor looks up the classes after the mixin first. A class
+    with one of them holds no default logger, so its cache is not read,
+    and a key in its namespace that collides with the name of the cache
+    is never compared, on the first lookup or on any later one.
+    """
+
+    class Configured:
+        logger: logging.Logger = logging.getLogger(
+            'python_utils.tests.configured'
+        )
+
+    calls: list[str] = []
+    child_class: typing.Any = colliding.make_class(
+        'Child',
+        (mixin, Configured),
+        {},
+        '_python_utils_logger',
+        calls,
+        abc.ABCMeta,
+    )
+    assert child_class.logger is Configured.logger
+    assert child_class.logger is Configured.logger
+    assert calls == []
+    assert type(child_class) is abc.ABCMeta
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
+def test_default_logger_is_created_again_after_a_failure(mixin: type) -> None:
+    """Create the default logger again when the first attempt failed.
+
+    The classes after the mixin are found and kept before the logger is
+    created, so the next lookup finds them current and the logger still
+    missing, and creates it then.
+    """
+    failures: list[RuntimeError] = [RuntimeError('no logger yet')]
+
+    def create(cls: type) -> object:
+        if failures:
+            raise failures.pop()
+        parent: typing.Any = typing.cast(typing.Any, super(spam_class, cls))
+        return parent._create_logger()
+
+    spam_class: typing.Any = type(
+        'Spam', (mixin,), {'_create_logger': classmethod(create)}
+    )
+    with pytest.raises(RuntimeError, match='no logger yet'):
+        failed: object = spam_class.logger
+        assert failed is None
+    created: object = spam_class.logger
+    assert created is not None
+    assert spam_class.logger is created
+
+
+@pytest.mark.parametrize('mixin', [logger.Logged, loguru.Logurud])
 def test_logger_caches_skip_a_metaclass_lookup(mixin: type) -> None:
     """Read the logger caches from the namespace of a custom metaclass.
 
