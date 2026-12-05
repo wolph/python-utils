@@ -151,9 +151,13 @@ class ClassLogger:
 
         # The order that the fast path above may answer for: only for the
         # metaclasses that it reads, and only when no class after the
-        # holder can hold a `logger`, since those are searched above.
+        # holder can hold a `logger`, since those are searched above. An
+        # interpreter that gives a new order on every read never matches
+        # it, so it keeps none instead of writing a new one each time.
         steady: tuple[type, ...] | None = (
-            order if namespace is None and not later[1] else None
+            order
+            if _STABLE_ORDER and namespace is None and not later[1]
+            else None
         )
         if namespace is not None:
             cached = namespace.get(LOGGER_CACHE, _NO_LOGGER)
@@ -244,6 +248,13 @@ class DefaultLogger:
         super().__init_subclass__(**kwargs)
         _resolve(cls)
 
+
+#: Whether a read of ``__mro__`` gives the tuple that the class keeps, so
+#: that the caches can name an order by identity. CPython does, while PyPy
+#: builds a new tuple on every read, which no cache entry ever matches.
+_STABLE_ORDER: typing.Final[bool] = (
+    DefaultLogger.__mro__ is DefaultLogger.__mro__
+)
 
 #: ``dict.get`` itself, which a subclass of ``dict`` that an instance
 #: dictionary can be does not replace.
@@ -351,7 +362,9 @@ def _inherited(cls: type, order: tuple[type, ...]) -> Marker | None:
     # Other metaclasses can define the order themselves, or see the
     # lookups below.
     kind: type = type(cls)
-    if kind is not _ABC_META and kind is not type:
+    # An interpreter that gives a new order on every read never finds the
+    # marker of the base current, as PyPy does.
+    if not _STABLE_ORDER or (kind is not _ABC_META and kind is not type):
         return None
 
     bases: tuple[type, ...] = cls.__bases__
