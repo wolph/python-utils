@@ -4588,3 +4588,96 @@ def test_logurud_sink_check_leaves_a_logger_without_a_core_to_emit() -> None:
     sinkless: typing.Any = vars(loguru)['_sinkless']
     bare: object = object.__new__(type(loguru_lib.logger))
     assert sinkless(bare, None, {}) is False
+
+
+def test_logurud_subclass_emit_that_adds_a_sink_gets_the_call() -> None:
+    """Call an ``_emit`` of a subclass even when `loguru` has no sink yet.
+
+    The early drop of a call without any sink is only for the ``_emit`` of
+    ``Logurud`` itself, so an override that adds a sink first still sees
+    and delivers the record.
+    """
+    independent: typing.Any = _independent_logger()
+    collected: list[str] = []
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+        @classmethod
+        def _emit(cls, *arguments: typing.Any, **keywords: typing.Any) -> None:
+            if not collected:
+                independent.add(collected.append, format='{message}')
+            super()._emit(*arguments, **keywords)
+
+    spam: typing.Any = Spam
+    spam.info('%s', 'eggs')
+    assert collected == ['eggs\n']
+
+
+class _FlakyHandlers(dict[object, object]):
+    """Sinks whose first truth test raises ``KeyError``."""
+
+    raised: bool = False
+
+    def __bool__(self) -> bool:
+        if not self.raised:
+            self.raised = True
+            raise KeyError('flaky')
+        return len(self) > 0
+
+
+def test_logurud_leaves_sinks_of_another_type_to_emit() -> None:
+    """Test only the plain ``dict`` of sinks before ``_emit``.
+
+    ``_emit`` treats an error of that check as a call to deliver, as
+    before, so sinks of another type are not tested early.
+    """
+    independent: typing.Any = _independent_logger()
+    collected: list[str] = []
+    independent.add(collected.append, format='{message}')
+    core: typing.Any = independent._core
+    core.handlers = _FlakyHandlers(core.handlers)
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    spam: typing.Any = Spam
+    spam.info('%s', 'eggs')
+    assert collected == ['eggs\n']
+
+
+def test_logurud_binds_extra_as_it_was_before_the_level_check() -> None:
+    """Bind the ``extra`` values that were checked, whatever runs later.
+
+    The values are taken before the level is compared, so a severity whose
+    comparison changes the entries does not change what is bound.
+    """
+    independent: typing.Any = _independent_logger()
+    held: list[typing.Any] = []
+
+    class Severity(int):
+        def __lt__(self, other: object) -> bool:
+            if held:
+                held[0][0] = ('bacon', 'replaced')
+            return int.__lt__(self, typing.cast(int, other))
+
+    independent.level('PYTHON_UTILS_SWAPPING_SEVERITY', no=Severity(25))
+    collected: list[str] = []
+    independent.add(collected.append, format='{extra[bacon]}', level=0)
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+        @classmethod
+        def _emit(cls, *arguments: typing.Any, **keywords: typing.Any) -> None:
+            held.append(arguments[6])
+            super()._emit(*arguments, **keywords)
+
+    spam: typing.Any = Spam
+    spam.log(
+        'PYTHON_UTILS_SWAPPING_SEVERITY',
+        '%s',
+        'eggs',
+        extra={'bacon': 'original'},
+    )
+    assert collected == ['original\n']

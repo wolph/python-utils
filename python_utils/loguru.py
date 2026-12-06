@@ -85,8 +85,6 @@ _LOGGER_CLASS: type = type(loguru.logger)
 _MethodType: type[types.MethodType] = types.MethodType
 _FunctionType: type[types.FunctionType] = types.FunctionType
 _CodeType: type[types.CodeType] = types.CodeType
-#: The entries of an ``extra``, as ``_extra_pairs`` returns them.
-_Pairs: typing.TypeAlias = list[tuple[str, object]]
 #: The last code object of a ``bind`` that ``_bind_parameters`` read, and
 #: the names that it reserves.
 _last_bind_parameters: tuple[types.CodeType | None, frozenset[str]] = (
@@ -364,9 +362,12 @@ def _sinkless(
 
     logger: typing.Any = target
     try:
-        return not logger._core.handlers
+        handlers: object = logger._core.handlers
     except AttributeError:
         return False
+    # Only the plain `dict` of `loguru` is tested, so its truth test runs no
+    # code. Anything else is left to `_emit`, which handles it as before.
+    return type(handlers) is dict and not handlers
 
 
 def _is_forwarded(
@@ -908,8 +909,14 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 of a parameter of ``bind``.
         """
         bind: collections.abc.Callable[..., loguru.Logger] | None = None
+        values: dict[str, object] = {}
         if pairs:
             bind = _checked_bind(target, pairs)
+            # The keys are plain `str`, so the `dict` hashes no code of the
+            # caller, and a later entry of a key wins, as in `extra`. It is
+            # built before the level is compared, so a comparison that runs
+            # code of the caller cannot change what is bound.
+            values = dict(pairs)
 
         # A record that `loguru` drops before it builds one needs no
         # `bind()` and no `opt()`, which cost more than the rest of the
@@ -923,9 +930,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
 
         if bind is not None:
-            # The keys are plain `str`, so the `dict` hashes no code of the
-            # caller, and a later entry of a key wins, as in `extra`.
-            target = bind(**dict(typing.cast(_Pairs, pairs)))
+            target = bind(**values)
 
         exception: _ExcInfoType = exc_info or None
         if _is_loguru_message(msg, args):
@@ -1002,20 +1007,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.debug(msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'debug',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'debug',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.info)
@@ -1050,20 +1064,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.info(msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'info',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'info',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
@@ -1098,20 +1121,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.warning(msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'warning',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'warning',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.error)
@@ -1146,20 +1178,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.error(msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'error',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.critical)
@@ -1194,20 +1235,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.critical(msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'critical',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'critical',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.exception)
@@ -1236,20 +1286,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         )
         if exc_info is True and _is_forwarded(msg, args, None, pairs):
             target.exception(msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'error',
-                (),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.log)
@@ -1299,20 +1358,29 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
         ):
             target.log(name, msg, *args, **keywords)
-        elif pairs or not _sinkless(target, exc_info, keywords):
-            # A call that `loguru` drops because it has no sink at all costs
-            # no `_emit`. Every other call is checked there, as before.
-            cls._emit(
-                target,
-                'log',
-                (name,),
-                msg,
-                args,
-                exc_info,
-                pairs,
-                keywords,
-                _DEPTH,
-            )
+        else:
+            emit: typing.Any = cls._emit
+            if (
+                pairs
+                or type(emit) is not _MethodType
+                or emit.__func__ is not _EMIT
+                or not _sinkless(target, exc_info, keywords)
+            ):
+                # A call that `loguru` drops because it has no sink at all
+                # costs no `_emit`, unless a subclass has an `_emit` of its
+                # own, which gets every call as before. Every other call is
+                # checked in `_emit`, as before.
+                emit(
+                    target,
+                    'log',
+                    (name,),
+                    msg,
+                    args,
+                    exc_info,
+                    pairs,
+                    keywords,
+                    _DEPTH,
+                )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
@@ -1328,3 +1396,8 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         return logger_module._create_instance(  # pyright: ignore[reportPrivateUsage]
             super().__new__, cls, args, kwargs
         )
+
+
+#: The function of ``Logurud._emit``, so a log method can tell that a class
+#: has no ``_emit`` of its own.
+_EMIT: typing.Any = vars(Logurud)['_emit'].__func__
