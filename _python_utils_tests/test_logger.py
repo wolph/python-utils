@@ -4489,7 +4489,7 @@ def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
 
 
 @pytest.mark.parametrize(
-    ('method', 'level'),
+    ('name', 'arguments'),
     [
         ('debug', ()),
         ('info', ()),
@@ -4503,8 +4503,8 @@ def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
 @pytest.mark.parametrize('extra', [None, {'spam': 'eggs'}])
 def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
     messages: list[str],
-    method: str,
-    level: tuple[int, ...],
+    name: str,
+    arguments: tuple[int, ...],
     extra: dict[str, str] | None,
 ) -> None:
     """Call the ``_emit`` of a subclass with its nine arguments.
@@ -4518,11 +4518,11 @@ def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
 
     class Spam(loguru.Logurud):
         @classmethod
-        def _emit(  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
+        def _emit(
             cls,
             target: typing.Any,
-            name: typing.Any,
-            lead: typing.Any,
+            method: typing.Any,
+            level: typing.Any,
             msg: object,
             args: tuple[object, ...],
             exc_info: typing.Any,
@@ -4533,8 +4533,8 @@ def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
             calls.append(typing.cast(str, msg))
             super()._emit(  # pyright: ignore[reportPrivateUsage]
                 target,
-                name,
-                lead,
+                method,
+                level,
                 msg,
                 args,
                 exc_info,
@@ -4543,7 +4543,7 @@ def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
                 depth + 1,
             )
 
-    getattr(Spam, method)(*level, 'bacon %s', 'eggs', extra=extra)
+    getattr(Spam, name)(*arguments, 'bacon %s', 'eggs', extra=extra)
     assert calls == ['bacon %s']
     assert messages[-1].startswith('bacon eggs')
 
@@ -4576,3 +4576,15 @@ def test_logurud_compares_a_severity_of_its_own_in_emit() -> None:
     my_class.log('PYTHON_UTILS_OWN_SEVERITY', '%s', 'spam')
     assert callers[0] == '_emit'
     assert collected == ['spam\n']
+
+
+def test_logurud_sink_check_leaves_a_logger_without_a_core_to_emit() -> None:
+    """Leave a logger whose private state is missing to the full path.
+
+    The check for a ``loguru`` without any sink reads a private attribute,
+    so a logger of the class of ``loguru.logger`` without it counts as one
+    that has sinks, and ``_emit`` decides.
+    """
+    sinkless: typing.Any = vars(loguru)['_sinkless']
+    bare: object = object.__new__(type(loguru_lib.logger))
+    assert sinkless(bare, None, {}) is False
