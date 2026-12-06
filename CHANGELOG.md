@@ -14,6 +14,11 @@ change that calling code can run into, with its 4.2.2 and 5.0 outcome.
   inputs are computed with `fractions.Fraction`, which `remap` imports on the
   first such call. Ordinary float rounding, integer floor division and
   Decimal arithmetic are unchanged.
+- Bring `remap` of an `int` subclass, `scale_1024`, `raise_exception` and
+  the log calls of `Logged` and `Logurud` closer to their 4.2.2 cost, in
+  PR [#94](https://github.com/wolph/python-utils/pull/94). The calls that
+  stay slower than in 4.2.2, and why, are listed under
+  [Performance](docs/upgrading-5.0.md#performance) in the upgrade guide.
 
 ### Special values in converters and formatters
 

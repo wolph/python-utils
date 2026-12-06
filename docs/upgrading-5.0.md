@@ -1307,11 +1307,41 @@ found('spam') if callable(found) else found
 
 ### Performance
 
-Constructing a logger-mixed class whose base has a Python `__new__(cls)` that
-raises on every construction, the retry path of the allocator, is slower than
-develop before 5.0: own `__init__` +33%, inherited `__init__` +129%, a
-staticmethod `__init__` +59%. `LazyCastedDict[key]` costs about 6 ns more per
-read (1.057x). Ordinary log calls and the other measured rows are within 3%.
+Most calls cost about what they cost in 4.2.2, and a few are much cheaper:
+`get_terminal_size` takes about a tenth of the time because it reads the
+environment and the terminal once, `remap` of plain numbers takes about 0.4
+times as long, and `to_int` about 0.75 times. The calls that stayed slower
+pay for a check that 4.2.2 did not make. The table holds the median of nine
+rounds on CPython 3.13, as a ratio to 4.2.2, measured on a machine with
+other load on it, which slowed both versions alike:
+
+| Call | 4.2.2 | 5.0 |
+|---|---:|---:|
+| `Logurud.info('spam')` with no sink | 171 ns | 2.1x |
+| `Logurud.info('spam', extra=...)` with no sink | 246 ns | 2.9x |
+| `Logurud.log(20, 'spam')` with no sink | 173 ns | 2.3x |
+| `Logged.info('spam')` below the level | 291 ns | 1.3x |
+| Creating a `Logged` subclass | 2.5 us | 1.3x |
+| `import_global('os.path', ...)` | 2.6 us | 1.2x |
+| `raise_exception(ValueError)` | 111 ns | 1.2x |
+| `LazyCastedDict[key]` | 111 ns | 1.07x |
+| `scale_1024(123456789, 1)` | 122 ns | 1.02x |
+| `remap` of an `IntEnum` | 444 ns | 1.03x |
+
+A `Logurud` call that no sink takes is slower because 5.0 translates the
+`logging` style call and checks `extra` before `loguru` drops it. A call
+that reaches a sink spends most of its time in `loguru` itself, so the
+difference is smaller there: `Logurud.info('spam %s', 'eggs')` with one sink
+costs 4.5 us in 4.2.2 and 1.35 times as much in 5.0. `import_global` checks
+the type of every name before it writes the scope.
+
+Constructing an instance of a `Logged` or `Logurud` class whose next
+`__new__` is a Python method that takes no arguments is slower: 1.6 times
+with an `__init__` of its own, 2.7 times with an inherited `__init__` and
+1.8 times with a `staticmethod` as `__init__`. 5.0 passes the constructor
+arguments on to that `__new__`, which a class like `int` needs, and calls it
+again without them when it rejects them, so this case pays for one
+`TypeError`. 4.2.2 never passed the arguments on.
 
 ### `format_time` under freezegun
 
