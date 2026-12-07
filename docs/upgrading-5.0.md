@@ -277,6 +277,22 @@ formatters.camel_to_underscore(['Ab'])
 # 5.0:   TypeError: expected str, got list
 ```
 
+A capital sigma that ends a word now becomes the final form `ς`, as
+`str.lower` writes it, where 4.2.2 lowercased every letter on its own and
+wrote `σ`:
+
+```python
+formatters.camel_to_underscore('ΟΔΟΣ')
+# 4.2.2: 'οδοσ'
+# 5.0:   'οδος'
+
+formatters.camel_to_underscore('ΟΣValue')
+# 4.2.2: 'οσ_value'
+# 5.0:   'ος_value'
+```
+
+No other letter converts differently.
+
 `apply_recursive` changed in three ways. It now converts the keys of dicts
 inside lists and tuples, it raises `ValueError` when two keys of one dict
 convert to the same name, and it passes its keyword arguments on to the

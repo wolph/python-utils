@@ -29,6 +29,12 @@ change that calling code can run into, with its 4.2.2 and 5.0 outcome.
   with `camel_to_underscore` raises the same `TypeError` for a key that is
   not a `str`, where `{1: 'a'}` raised an unrelated `TypeError` and
   `{('A', 'b'): 1}` returned `{'ab': 1}`.
+- Lowercase the whole name at once in `camel_to_underscore`, so a capital
+  sigma that ends a word becomes the final form `ς`, as `str.lower` writes
+  it. `camel_to_underscore('ΟΔΟΣ')` returned `'οδοσ'` in 4.2.2 and now
+  returns `'οδος'`. No other letter converts differently. Reported in
+  [#92](https://github.com/wolph/python-utils/issues/92) and contributed by
+  @GreedyC in PR [#93](https://github.com/wolph/python-utils/pull/93).
 - Pass the keyword arguments of `apply_recursive` on to the function.
   `apply_recursive(f, {'AbC': 1}, extra=5)` called `f('AbC')` in 4.2.2 and
   now calls `f('AbC', extra=5)`. A function that does not accept the
