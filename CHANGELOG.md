@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Upgrading from 4.2? The [upgrade guide](docs/upgrading-5.0.md) lists every
+change that calling code can run into, with its 4.2.2 and 5.0 outcome.
+
 - Keep finite results in `remap` when an intermediate float product overflows
   or rounds to zero, contributed by @fbirds5230 in PR #81. Mapping `1e200` or
   `1e-200` from a range back to itself now returns the original value instead
@@ -11,6 +14,11 @@
   inputs are computed with `fractions.Fraction`, which `remap` imports on the
   first such call. Ordinary float rounding, integer floor division and
   Decimal arithmetic are unchanged.
+- Bring `remap` of an `int` subclass, `scale_1024`, `raise_exception` and
+  the log calls of `Logged` and `Logurud` closer to their 4.2.2 cost, in
+  PR [#94](https://github.com/wolph/python-utils/pull/94). The calls that
+  stay slower than in 4.2.2, and why, are listed under
+  [Performance](docs/upgrading-5.0.md#performance) in the upgrade guide.
 
 ### Special values in converters and formatters
 
@@ -244,8 +252,8 @@
   0.0, 1.0)` returned `nan` in 4.2.2 and
   `remap(decimal.Decimal('0.5'), decimal.Decimal('Infinity'),
   decimal.Decimal('Infinity'), 0, 1)` raised `decimal.InvalidOperation`.
-  Both now raise `ValueError: old_min must be finite`. The same goes for
-  calls that returned a number with such a bound:
+  Both now raise `ValueError: old_min must be finite, got inf`. The same goes
+  for calls that returned a number with such a bound:
   `remap(0.5, 0.0, 1.0, 0.0, float('inf'))` returned `inf` and
   `remap(decimal.Decimal('0.5'), decimal.Decimal('NaN'),
   decimal.Decimal('NaN'), 0, 1)` returned `Decimal('NaN')`. On the Decimal
@@ -560,8 +568,9 @@
   any order.
 - Refuse an `on_duplicate` for `UniqueList` that is not `'ignore'` or
   `'raise'`. `UniqueList(1, 2, on_duplicate='Raise')` was accepted in 4.2.2
-  and then ignored duplicates in `append`, `insert` and `extend` while it
-  allowed slice assignment, a mix of both modes. It now raises `ValueError`.
+  and then ignored duplicates in `append`, `insert` and `extend` while slice
+  assignment raised `ValueError: Duplicate values: {2}`, a mix of both modes.
+  It now raises `ValueError`.
   The policy has to be a string, and an object that only compares equal to
   `'ignore'` or `'raise'` is refused as well.
   A subclass that sets an unknown value on the class gets the same
