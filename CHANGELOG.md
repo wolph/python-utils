@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 5.0.0 - 2026-12-07
 
 Upgrading from 4.2? The [upgrade guide](docs/upgrading-5.0.md) lists every
 change that calling code can run into, with its 4.2.2 and 5.0 outcome.
 
 - Keep finite results in `remap` when an intermediate float product overflows
-  or rounds to zero, contributed by @fbirds5230 in PR #81. Mapping `1e200` or
+  or rounds to zero, contributed by @fbirds5230 in PR
+  [#81](https://github.com/wolph/python-utils/pull/81). Mapping `1e200` or
   `1e-200` from a range back to itself now returns the original value instead
   of infinity or zero, and `remap(1e-200, 0.0, 1e-200, 1e-200, 2e-200)`
   returns `2e-200` where 4.2.2 returned `new_min`. Code that checked for an
@@ -19,6 +20,10 @@ change that calling code can run into, with its 4.2.2 and 5.0 outcome.
   PR [#94](https://github.com/wolph/python-utils/pull/94). The calls that
   stay slower than in 4.2.2, and why, are listed under
   [Performance](docs/upgrading-5.0.md#performance) in the upgrade guide.
+- Remove the Tidelift references from the README and the funding links,
+  in PR [#87](https://github.com/wolph/python-utils/pull/87). Security
+  reports go through the private advisory form that `SECURITY.md`
+  describes.
 
 ### Special values in converters and formatters
 
@@ -1545,8 +1550,9 @@ change that calling code can run into, with its 4.2.2 and 5.0 outcome.
 ### Special values in time, generators, aio and decorators
 
 - Format an aware datetime in `format_time` on its own wall clock, with its
-  offset, as PR #68 proposed. 4.2.2 converted it to the local time zone and
-  dropped the offset. `format_time(datetime.datetime(2000, 1, 2, 3, 4, 5,
+  offset, as @ShahadatTest proposed in PR
+  [#68](https://github.com/wolph/python-utils/pull/68). 4.2.2 converted it
+  to the local time zone and dropped the offset. `format_time(datetime.datetime(2000, 1, 2, 3, 4, 5,
   123456, tzinfo=datetime.timezone.utc))` returned the local wall clock,
   `'2000-01-02 04:04:05'` with `TZ=Europe/Amsterdam`, and now returns
   `'2000-01-02 03:04:05+00:00'` in every zone.
