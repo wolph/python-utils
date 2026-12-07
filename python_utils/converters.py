@@ -892,17 +892,26 @@ def scale_1024(
         # The common case, a plain int or float that is not negative and
         # not infinite, needs none of the checks of ``_scale_checked``. The
         # steps of ``_scale_magnitude`` are repeated here, because a call
-        # costs more than this case takes.
-        if 0 <= x < 1024:
+        # costs more than this case takes. Nan and a negative number fail
+        # both tests below and go on to ``_scale_checked``. An int is never
+        # infinite, so only a float is compared with infinity.
+        if x >= 1024:
+            if kind is int or x < _INFINITY:
+                # The logarithm of a number from 1024 up is at least about
+                # 10, so the power from it is never below zero and only
+                # ``n_prefixes`` can bound it, as ``max(min(...), 0)`` of
+                # ``_scale_magnitude`` does, without the two calls.
+                power: int = int(math.log(x, 2) / 10)
+                if power >= n_prefixes:
+                    power = n_prefixes - 1 if n_prefixes > 0 else 0
+                if power and x < 1 << 10 * power:
+                    power -= 1
+
+                return x / (1 << 10 * power), power
+        elif x >= 0:
             # Below the first prefix the power is 0, whatever the logarithm
             # and ``n_prefixes`` say.
             return float(x), 0
-        elif 1024 <= x < _INFINITY:
-            power: int = max(min(int(math.log(x, 2) / 10), n_prefixes - 1), 0)
-            if power and x < 1 << 10 * power:
-                power -= 1
-
-            return x / (1 << 10 * power), power
 
     return _scale_checked(x, n_prefixes)
 
@@ -923,6 +932,21 @@ _ExactReal: typing.TypeAlias = int | float | numbers.Rational
 #: An argument of the Decimal path of ``remap``: a ``Decimal``, or a
 #: ``fractions.Fraction`` that is divided out in the context of the arithmetic.
 _DecimalOperand: typing.TypeAlias = decimal.Decimal | numbers.Rational
+
+
+#: The special methods of a metaclass that ``issubclass`` against an
+#: abstract class can call: the hash and comparison of its weak set, and
+#: the attribute lookup of the pure Python ``abc`` of PyPy.
+#: ``_is_instance`` spells them out in this order, which is faster than a
+#: loop over this tuple.
+_METACLASS_HOOKS: tuple[str, ...] = (
+    '__hash__',
+    '__eq__',
+    '__getattribute__',
+    '__getattr__',
+)
+#: ``abc.ABCMeta``, a module global for the quick test of ``_is_instance``.
+_ABCMeta: type[abc.ABCMeta] = abc.ABCMeta
 
 
 def _is_instance(value: object, class_: type[object]) -> bool:
@@ -950,10 +974,32 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     CVF-R21-04).
     """
     kind: type[object] = type(value)
-    if _plain_metaclass(kind):
-        return issubclass(kind, class_)
+    # Whether ``issubclass(kind, ...)`` runs only code of Python. That holds
+    # for ``type`` and ``abc.ABCMeta``, and for any metaclass whose classes
+    # other than these and ``object`` define none of ``_METACLASS_HOOKS``
+    # in their namespaces. They are looked up in that order and as in
+    # ``_type_defines``, so a key of a ``str`` subclass with the hash of a
+    # hook compares itself with it (review CVF-FINAL-01). The test is made
+    # here and not in a function of its own, because ``remap`` of an
+    # ``IntEnum`` makes it twice per argument and the call cost about as
+    # much as the test.
+    meta: type[typing.Any] = type(kind)
+    if meta is not type and meta is not _ABCMeta:
+        base: type[object]
+        for base in _type_mro(meta):
+            if base is type or base is _ABCMeta or base is object:
+                continue
 
-    return _is_guarded_subclass(kind, class_)
+            namespace: typing.Mapping[str, object] = _type_namespace(base)
+            if (
+                '__hash__' in namespace
+                or '__eq__' in namespace
+                or '__getattribute__' in namespace
+                or '__getattr__' in namespace
+            ):
+                return _is_guarded_subclass(kind, class_)
+
+    return issubclass(kind, class_)
 
 
 def _is_guarded_subclass(kind: type[object], class_: type[object]) -> bool:
@@ -1015,44 +1061,6 @@ def _registered(mro: tuple[type[object], ...], class_: type[object]) -> bool:
                 return True
 
     return False
-
-
-#: The special methods of a metaclass that ``issubclass`` against an
-#: abstract class can call: the hash and comparison of its weak set, and
-#: the attribute lookup of the pure Python ``abc`` of PyPy.
-_METACLASS_HOOKS: tuple[str, ...] = (
-    '__hash__',
-    '__eq__',
-    '__getattribute__',
-    '__getattr__',
-)
-
-
-def _plain_metaclass(kind: type[object]) -> bool:
-    """Tell whether ``issubclass(kind, ...)`` runs only code of Python.
-
-    That holds for ``type`` and ``abc.ABCMeta``, and for any metaclass
-    whose classes other than these and ``object`` define none of
-    ``_METACLASS_HOOKS`` in their namespaces. They are looked up as in
-    ``_type_defines``, so a key of a ``str`` subclass with the hash of a
-    hook compares itself with it (review CVF-FINAL-01).
-    """
-    meta: type[typing.Any] = typing.cast('type[typing.Any]', type(kind))
-    if meta is type or meta is abc.ABCMeta:
-        return True
-
-    base: type[object]
-    for base in _type_mro(meta):
-        if base is type or base is abc.ABCMeta or base is object:
-            continue
-
-        namespace: typing.Mapping[str, object] = _type_namespace(base)
-        name: str
-        for name in _METACLASS_HOOKS:
-            if name in namespace:
-                return False
-
-    return True
 
 
 def _is_fraction(number: object) -> bool:
@@ -1211,7 +1219,23 @@ def _is_inexact_real(number: object) -> bool:
     ``fractions.Fraction`` and the float scalars of numpy, which are not all
     subclasses of ``float``.
     """
-    return issubclass(type(number), float) or (
+    kind: type[object] = type(number)
+    if issubclass(kind, int) and _abc_registry_of is not None:
+        # An int of any class is an integer, which ``remap`` of an
+        # ``IntEnum`` or a ``bool`` asks about every argument. The tests
+        # below would say so too: ``issubclass`` finds ``int`` registered
+        # with ``numbers.Integral``, and so does ``_registered`` for a
+        # metaclass with hooks. Without ``abc._get_dump`` that registration
+        # is not found, and a class with a hooked metaclass that names
+        # ``numbers.Real`` among its bases would count as inexact, so there
+        # the tests below decide. ``issubclass`` against ``int``, as against
+        # ``float``, runs no code of the caller, and skipping the tests
+        # below saves the lookups in the namespaces of the metaclass and the
+        # first ``issubclass`` against a number class, which can ask the
+        # classes registered with it (review CVF-R21-04).
+        return False
+
+    return issubclass(kind, float) or (
         _is_instance(number, numbers.Real)
         and not _is_instance(number, numbers.Integral)
     )
@@ -2735,11 +2759,29 @@ def _remap_checked(
         new_min,
         new_max,
     )
-    if any(
-        issubclass(type(argument), decimal.Decimal) for argument in arguments
-    ):
-        return _remap_decimal(value, old_min, old_max, new_min, new_max)
-    elif any(_is_inexact_real(argument) for argument in arguments):
+    # Two plain loops instead of ``any()`` over generators, which cost more
+    # than the tests themselves. The order of the tests stays: every
+    # argument is told by its type first, and only without a Decimal among
+    # them is any argument asked whether it is an inexact real.
+    argument: typing.Any
+    for argument in arguments:
+        if issubclass(type(argument), decimal.Decimal):
+            return _remap_decimal(value, old_min, old_max, new_min, new_max)
+
+    inexact: bool = False
+    try:
+        for argument in arguments:
+            if _is_inexact_real(argument):
+                inexact = True
+                break
+    except StopIteration as error:
+        # The generator that ``any()`` read here before turned a
+        # ``StopIteration`` from a hook of the caller into this error, and
+        # the loop keeps that. The arithmetic below is outside, as it was
+        # outside the generator.
+        raise RuntimeError('generator raised StopIteration') from error
+
+    if inexact:
         return _remap_float(value, old_min, old_max, new_min, new_max)
-    else:
-        return _remap_int(value, old_min, old_max, new_min, new_max)
+
+    return _remap_int(value, old_min, old_max, new_min, new_max)

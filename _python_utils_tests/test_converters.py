@@ -4689,6 +4689,43 @@ def test_a_registration_without_the_registry_reader(
     _remap_armed(_RegisteredReal(0.5))
 
 
+class _HookedRealMeta(abc.ABCMeta):
+    """An ``abc.ABCMeta`` with ``__hash__``, which ``remap`` never asks."""
+
+    def __hash__(cls) -> int:
+        return type.__hash__(cls)
+
+
+class _IntNamingReal(int, numbers.Real, metaclass=_HookedRealMeta):  # type: ignore[misc]  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """An int whose class names ``numbers.Real`` among its bases."""
+
+
+@pytest.mark.parametrize(
+    ('reader', 'expected'),
+    [
+        pytest.param(True, 30, id='reader'),
+        pytest.param(False, 30.0, id='none'),
+    ],
+)
+def test_remap_of_an_int_naming_real_without_the_registry_reader(
+    monkeypatch: pytest.MonkeyPatch, reader: bool, expected: float
+) -> None:
+    """Tell an int subclass by its class only where that is exact.
+
+    ``remap`` counts an int of any class as an integer without asking its
+    metaclass, which the number classes say too, through ``int`` registered
+    with ``numbers.Integral``. Without ``abc._get_dump`` that registration
+    is not found for a class whose metaclass has hooks, so one that names
+    ``numbers.Real`` among its bases counts as an inexact real and takes
+    the float path, as it did before the int was told by its class.
+    """
+    if not reader:
+        monkeypatch.setattr(converters, '_abc_registry_of', None)
+    result: object = _remap(_IntNamingReal(3), 0, 10, 0, 100)
+    assert result == expected
+    assert type(result) is type(expected)
+
+
 class _RecordedRegistry:
     """A registry attribute of an abstract class that records its reads."""
 
@@ -4974,3 +5011,65 @@ def test_remap_of_a_class_whose_metaclass_has_a_colliding_key(
     with pytest.raises(TypeError):
         converters.remap(value, 0, 1, 0, 1)
     assert bool(calls) is colliding.has_colliding_key(meta)
+
+
+class _StopPlain:
+    """A number without a numeric base, for the hook below."""
+
+    def __int__(self) -> int:
+        return 5
+
+    def __index__(self) -> int:
+        return 5
+
+
+class _StoppingMeta(abc.ABCMeta):
+    """Raise ``StopIteration`` when asked about ``_StopPlain``."""
+
+    def __subclasscheck__(cls, subclass: type) -> bool:
+        if subclass is _StopPlain:
+            raise StopIteration('stop')
+        return super().__subclasscheck__(subclass)
+
+
+class _StoppingReal(metaclass=_StoppingMeta):
+    """A class registered with ``numbers.Real`` whose check can stop."""
+
+
+numbers.Real.register(_StoppingReal)
+
+
+def test_remap_turns_a_stop_iteration_of_a_hook_into_runtime_error() -> None:
+    """Raise ``RuntimeError`` for a hook that raises ``StopIteration``.
+
+    ``remap`` asks every argument whether it is an inexact real, which asks
+    the classes registered with ``numbers.Real``. The generator that did so
+    turned a ``StopIteration`` into ``RuntimeError``, with the original as
+    its cause, and the loop that replaced it does the same.
+    """
+    with pytest.raises(
+        RuntimeError, match='generator raised StopIteration'
+    ) as raised:
+        value: typing.Any = _StopPlain()
+        converters.remap(value, 0, 10, 0, 100)
+    assert type(raised.value.__cause__) is StopIteration
+    assert str(raised.value.__cause__) == 'stop'
+
+
+class _ExhaustedFloat(float):
+    """A float whose conversion raises ``StopIteration``."""
+
+    def __float__(self) -> float:
+        raise StopIteration('exhausted')
+
+
+def test_remap_lets_a_stop_iteration_of_a_conversion_through() -> None:
+    """Raise the ``StopIteration`` of ``__float__`` as it is.
+
+    Only the check of the arguments ran in a generator, so only a
+    ``StopIteration`` from that check became ``RuntimeError``. The
+    arithmetic that follows raises what the conversion raises.
+    """
+    value: typing.Any = _ExhaustedFloat(0.5)
+    with pytest.raises(StopIteration, match='exhausted'):
+        converters.remap(value, 0, 1, 0, 100)

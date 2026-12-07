@@ -59,9 +59,11 @@ def raise_exception(
     # The type of the value decides, not the `__class__` that it reports,
     # which `isinstance` would ask the value for.
     # `Any` instead of a cast, which would cost a call on every use.
+    # The identity test answers the usual class, whose metaclass is `type`,
+    # without a call, and a metaclass of its own still gets `issubclass`.
     candidate: typing.Any = exception_class
     if not (
-        issubclass(type(candidate), type)
+        (type(candidate) is type or issubclass(type(candidate), type))
         and issubclass(candidate, BaseException)
     ):
         raise TypeError(
