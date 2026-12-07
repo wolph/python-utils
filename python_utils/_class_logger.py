@@ -46,6 +46,9 @@ _Cached = tuple[type | None, typing.Any]
 #: with no namespaces, and no class with no logger.
 _NO_LATER: _Later = (None, ())
 _NO_LOGGER: _Cached = (None, None)
+#: The metaclass of ``Logged`` and ``Logurud``, whose class attribute lookup
+#: runs no code of the caller.
+_ABC_META: type = abc.ABCMeta
 #: The namespace of a class, read through the descriptor of ``type``, so
 #: that the ``__getattribute__`` of a metaclass does not see the read and
 #: cannot refuse it, as it can for ``vars`` (PR85-R17-CLASS-NAMESPACE-HOOK).
@@ -110,9 +113,20 @@ class ClassLogger:
         namespace: collections.abc.Mapping[str, typing.Any] | None = None
         order: tuple[type, ...]
         later: _Later
-        if kind is abc.ABCMeta or kind is type:
+        # The logger cache is read once, after the classes after the
+        # holder, as a `logger` of one of them comes first. Until then it
+        # is `None`.
+        read: _Cached | None = None
+        if kind is _ABC_META or kind is type:
             order = owner.__mro__
             later = owner._python_utils_logger_later
+            if later[0] is order and not later[1]:
+                # The classes after the holder are known and hold nothing
+                # to search, so the logger cache decides, as it does below.
+                found: _Cached = owner._python_utils_logger
+                if found[0] is owner:
+                    return found[1]
+                read = found
         else:
             namespace = _namespace(owner)
             order = owner.__mro__
@@ -130,11 +144,13 @@ class ClassLogger:
                     value if binder is None else binder(value, instance, owner)
                 )
 
-        cached: _Cached = (
-            owner._python_utils_logger
-            if namespace is None
-            else namespace.get(LOGGER_CACHE, _NO_LOGGER)
-        )
+        cached: _Cached
+        if read is not None:
+            cached = read
+        elif namespace is None:
+            cached = owner._python_utils_logger
+        else:
+            cached = namespace.get(LOGGER_CACHE, _NO_LOGGER)
         if cached[0] is not owner:
             # A class whose hook was bypassed is resolved first, so that
             # `_create_logger` is the one of its backend.
@@ -851,6 +867,10 @@ def _between(
     end: int = start
     while order[end] not in own:
         end += 1
+
+    if end == start:
+        # Nothing in between, the case of almost every class.
+        return ()
 
     return tuple(map(vars, order[start:end]))
 

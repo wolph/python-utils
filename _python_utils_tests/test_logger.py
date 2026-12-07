@@ -1148,6 +1148,83 @@ def early_drops(my_class: typing.Any) -> None:
     my_class.error('spam %s', 1, exc_info=(None, None, None))
 
 
+@pytest.mark.parametrize(
+    ('name', 'level'),
+    [
+        ('debug', 'DEBUG'),
+        ('info', 'INFO'),
+        ('warning', 'WARNING'),
+        ('error', 'ERROR'),
+        ('critical', 'CRITICAL'),
+        ('exception', 'ERROR'),
+    ],
+)
+def test_logurud_every_method_drops_a_translated_call(
+    name: str, level: str
+) -> None:
+    """Drop a ``%`` call of every log method that loguru drops unseen.
+
+    Each log method checks for such a record itself before it hands a
+    translated call on, so the message is never converted. With a sink
+    the same call is formatted and logged.
+    """
+    independent: typing.Any = _independent_logger()
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    method: typing.Any = getattr(MyClass, name)
+    method('%s', Explosive())
+
+    collected: list[str] = []
+    independent.add(collected.append, format='{level} {message}', level=0)
+    method('%s', 'spam')
+    # `exception` adds a traceback line, which is not what is tested.
+    first_lines: list[str] = [text.partition('\n')[0] for text in collected]
+    assert first_lines == [f'{level} spam']
+
+
+def test_logurud_compares_a_severity_once_before_loguru() -> None:
+    """Compare the severity of a translated call once before `loguru` does.
+
+    `loguru` stores the severity of a level as it was given, which can be
+    an ``int`` subclass with a ``__lt__`` of its own. The check for a
+    record that `loguru` would drop runs once for a call, with ``extra``
+    or without, so that ``__lt__`` runs as often and in the same order as
+    in 5.0 before the message is formatted.
+    """
+    events: list[str] = []
+
+    class Severity(int):
+        def __lt__(self, other: object) -> bool:
+            events.append('lt')
+            return int.__lt__(self, typing.cast(int, other))
+
+    class Message:
+        def __str__(self) -> str:
+            events.append('str')
+            return 'spam'
+
+    independent: typing.Any = _independent_logger()
+    independent.level('PYTHON_UTILS_SEVERITY', no=Severity(25))
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    # The level is a name that `loguru` knows, which `log` takes as well.
+    my_class: typing.Any = MyClass
+    collected: list[str] = []
+    independent.add(collected.append, format='{level} {message}', level=0)
+    # `loguru` compares the severity when it registers the level.
+    for extra in [None, {'eggs': 'bacon'}]:
+        events.clear()
+        my_class.log('PYTHON_UTILS_SEVERITY', '%s', Message(), extra=extra)
+        # One comparison here, then the one of `loguru` before it formats.
+        assert events[: events.index('str') + 1] == ['lt', 'lt', 'str']
+
+    assert collected == ['PYTHON_UTILS_SEVERITY spam\n'] * 2
+
+
 def full_calls(my_class: typing.Any, tagged: typing.Any) -> None:
     """Make the calls that go the full way to loguru."""
     my_class.error('spam %s', 1, exc_info=ValueError('eggs'))
@@ -4409,3 +4486,198 @@ def test_new_bases_drop_the_copies_that_are_not_needed() -> None:
     assert 'info' not in vars(flip_class)
     factory: object = vars(flip_class)['_create_logger']
     assert factory is vars(loguru.Logurud)['_create_logger']
+
+
+@pytest.mark.parametrize(
+    ('name', 'arguments'),
+    [
+        ('debug', ()),
+        ('info', ()),
+        ('warning', ()),
+        ('error', ()),
+        ('critical', ()),
+        ('exception', ()),
+        ('log', (20,)),
+    ],
+)
+@pytest.mark.parametrize('extra', [None, {'spam': 'eggs'}])
+def test_logurud_subclass_emit_gets_the_arguments_it_always_got(
+    messages: list[str],
+    name: str,
+    arguments: tuple[int, ...],
+    extra: dict[str, str] | None,
+) -> None:
+    """Call the ``_emit`` of a subclass with its nine arguments.
+
+    The log methods pass the base ``_emit`` a flag that says the record was
+    already checked. A subclass that overrides ``_emit`` with the arguments
+    it was always called with gets those, every call, as before the flag
+    was added, and its record reaches the sink.
+    """
+    calls: list[str] = []
+
+    class Spam(loguru.Logurud):
+        @classmethod
+        def _emit(
+            cls,
+            target: typing.Any,
+            method: typing.Any,
+            level: typing.Any,
+            msg: object,
+            args: tuple[object, ...],
+            exc_info: typing.Any,
+            pairs: typing.Any,
+            keywords: dict[str, typing.Any],
+            depth: int,
+        ) -> None:
+            calls.append(typing.cast(str, msg))
+            super()._emit(  # pyright: ignore[reportPrivateUsage]
+                target,
+                method,
+                level,
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                depth + 1,
+            )
+
+    getattr(Spam, name)(*arguments, 'bacon %s', 'eggs', extra=extra)
+    assert calls == ['bacon %s']
+    assert messages[-1].startswith('bacon eggs')
+
+
+def test_logurud_compares_a_severity_of_its_own_in_emit() -> None:
+    """Compare a severity of an ``int`` subclass where 5.0 compared it.
+
+    The log methods check for a record that `loguru` would drop only when
+    both levels are plain ``int``. Any other severity is compared in
+    ``_emit``, so its ``__lt__`` runs in the same frame as before.
+    """
+    callers: list[str] = []
+
+    class Severity(int):
+        def __lt__(self, other: object) -> bool:
+            frame: typing.Any = inspect.currentframe()
+            callers.append(frame.f_back.f_back.f_code.co_name)
+            return int.__lt__(self, typing.cast(int, other))
+
+    independent: typing.Any = _independent_logger()
+    independent.level('PYTHON_UTILS_OWN_SEVERITY', no=Severity(25))
+
+    class MyClass(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    collected: list[str] = []
+    independent.add(collected.append, format='{message}', level=0)
+    callers.clear()
+    my_class: typing.Any = MyClass
+    my_class.log('PYTHON_UTILS_OWN_SEVERITY', '%s', 'spam')
+    assert callers[0] == '_emit'
+    assert collected == ['spam\n']
+
+
+def test_logurud_sink_check_leaves_a_logger_without_a_core_to_emit() -> None:
+    """Leave a logger whose private state is missing to the full path.
+
+    The check for a ``loguru`` without any sink reads a private attribute,
+    so a logger of the class of ``loguru.logger`` without it counts as one
+    that has sinks, and ``_emit`` decides.
+    """
+    sinkless: typing.Any = vars(loguru)['_sinkless']
+    bare: object = object.__new__(type(loguru_lib.logger))
+    assert sinkless(bare, None, {}) is False
+
+
+def test_logurud_subclass_emit_that_adds_a_sink_gets_the_call() -> None:
+    """Call an ``_emit`` of a subclass even when `loguru` has no sink yet.
+
+    The early drop of a call without any sink is only for the ``_emit`` of
+    ``Logurud`` itself, so an override that adds a sink first still sees
+    and delivers the record.
+    """
+    independent: typing.Any = _independent_logger()
+    collected: list[str] = []
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+        @classmethod
+        def _emit(cls, *arguments: typing.Any, **keywords: typing.Any) -> None:
+            if not collected:
+                independent.add(collected.append, format='{message}')
+            super()._emit(*arguments, **keywords)
+
+    spam: typing.Any = Spam
+    spam.info('%s', 'eggs')
+    assert collected == ['eggs\n']
+
+
+class _FlakyHandlers(dict[object, object]):
+    """Sinks whose first truth test raises ``KeyError``."""
+
+    raised: bool = False
+
+    def __bool__(self) -> bool:
+        if not self.raised:
+            self.raised = True
+            raise KeyError('flaky')
+        return len(self) > 0
+
+
+def test_logurud_leaves_sinks_of_another_type_to_emit() -> None:
+    """Test only the plain ``dict`` of sinks before ``_emit``.
+
+    ``_emit`` treats an error of that check as a call to deliver, as
+    before, so sinks of another type are not tested early.
+    """
+    independent: typing.Any = _independent_logger()
+    collected: list[str] = []
+    independent.add(collected.append, format='{message}')
+    core: typing.Any = independent._core
+    core.handlers = _FlakyHandlers(core.handlers)
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    spam: typing.Any = Spam
+    spam.info('%s', 'eggs')
+    assert collected == ['eggs\n']
+
+
+def test_logurud_binds_extra_as_it_was_before_the_level_check() -> None:
+    """Bind the ``extra`` values that were checked, whatever runs later.
+
+    The values are taken before the level is compared, so a severity whose
+    comparison changes the entries does not change what is bound.
+    """
+    independent: typing.Any = _independent_logger()
+    held: list[typing.Any] = []
+
+    class Severity(int):
+        def __lt__(self, other: object) -> bool:
+            if held:
+                held[0][0] = ('bacon', 'replaced')
+            return int.__lt__(self, typing.cast(int, other))
+
+    independent.level('PYTHON_UTILS_SWAPPING_SEVERITY', no=Severity(25))
+    collected: list[str] = []
+    independent.add(collected.append, format='{extra[bacon]}', level=0)
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+        @classmethod
+        def _emit(cls, *arguments: typing.Any, **keywords: typing.Any) -> None:
+            held.append(arguments[6])
+            super()._emit(*arguments, **keywords)
+
+    spam: typing.Any = Spam
+    spam.log(
+        'PYTHON_UTILS_SWAPPING_SEVERITY',
+        '%s',
+        'eggs',
+        extra={'bacon': 'original'},
+    )
+    assert collected == ['original\n']

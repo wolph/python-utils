@@ -6,6 +6,8 @@ raise from it, and each test checks that the record stays empty.
 """
 
 import _pydecimal
+import collections.abc
+import contextlib
 import datetime
 import decimal
 import fractions
@@ -1428,19 +1430,57 @@ def test_fraction_classes_are_not_kept_alive() -> None:
     16 classes (PR85-R21-FRACTION-CACHE-LIFETIME).
     """
     recognised: dict[int, typing.Any] = vars(_shown)['_FRACTION_CLASSES']
-    classes: list[typing.Any] = []
-    for _ in range(20):
-        classes.append(_second_fractions().Fraction)
-        assert shown(classes[-1](1, 2)) == 'Fraction(1, 2)'
-        assert len(recognised) <= 16
+    loads: list[weakref.ref[type]]
+    keys: set[int]
+    with _without_machine_code():
+        loads, keys = _show_fraction_loads(20, recognised)
 
-    loads: list[weakref.ref[type]] = list(map(weakref.ref, classes))
-    keys: set[int] = set(map(id, classes))
-    del classes
     for _ in range(3):
         gc.collect()
     assert [load for load in loads if load() is not None] == []
     assert keys.isdisjoint(recognised)
+
+
+def _show_fraction_loads(
+    count: int, recognised: dict[int, typing.Any]
+) -> tuple[list[weakref.ref[type]], set[int]]:
+    """Show a Fraction of ``count`` loads of ``fractions``.
+
+    Every class stays alive until the size of the cache is checked for
+    all of them, so the limit of 16 is tested against live classes. Only
+    weak references and ids leave this frame.
+
+    Returns:
+        A weak reference to each class and the set of their ids.
+    """
+    classes: list[type] = []
+    for _ in range(count):
+        classes.append(_second_fractions().Fraction)
+        assert shown(classes[-1](1, 2)) == 'Fraction(1, 2)'
+        assert len(recognised) <= 16
+    return list(map(weakref.ref, classes)), set(map(id, classes))
+
+
+@contextlib.contextmanager
+def _without_machine_code() -> collections.abc.Generator[None, None, None]:
+    """Run the block with the JIT of PyPy switched off.
+
+    The machine code that the JIT of PyPy writes for a loop can hold a
+    class it saw as a constant, which kept one of the loaded classes alive
+    in about half the runs. PyPy has no call that reads the JIT settings
+    back, so the defaults are restored afterwards. The test environments
+    run with the defaults.
+    """
+    if sys.implementation.name != 'pypy':
+        yield
+        return
+    jit: typing.Any = importlib.import_module('pypyjit')
+    jit.set_param('off')
+    jit.releaseall()
+    try:
+        yield
+    finally:
+        jit.set_param('default')
 
 
 def test_module_namespace_with_a_colliding_key(
