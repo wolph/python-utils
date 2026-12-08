@@ -84,15 +84,14 @@ def timedelta_to_seconds(delta: datetime.timedelta) -> _aliases.Number:
         # The fields that a subclass stores, which its sums use, and not
         # what its own `days`, `seconds` or `microseconds` say.
         delta = _plain_timedelta(delta)
-    seconds: int = delta.seconds + delta.days * 60 * 60 * 24
 
-    # Only convert to float if needed
+    # Only convert to float if needed. `total_seconds()` of a plain
+    # timedelta divides the whole microseconds by 10**6 once, which is the
+    # one rounding of `(seconds * 10**6 + microseconds) / 10**6`. Adding a
+    # float fraction to a large number of seconds would lose digits.
     if delta.microseconds:
-        # Divide the whole microseconds once, the way `total_seconds()` does.
-        # Adding a float fraction to a large number of seconds loses digits.
-        return (seconds * 10**6 + delta.microseconds) / 10**6
-    else:
-        return seconds
+        return delta.total_seconds()
+    return delta.seconds + delta.days * 86400
 
 
 def delta_to_seconds(interval: _aliases.delta_type) -> _aliases.Number:
@@ -110,9 +109,12 @@ def delta_to_seconds(interval: _aliases.delta_type) -> _aliases.Number:
         ...
     TypeError: Unknown type ...
     """
-    # The common plain values first, before the checks by class.
+    # The common plain values first, before the checks by class. A plain
+    # timedelta is converted here, as `timedelta_to_seconds` converts it.
     if type(interval) is datetime.timedelta:
-        return timedelta_to_seconds(interval)
+        if interval.microseconds:
+            return interval.total_seconds()
+        return interval.seconds + interval.days * 86400
     elif type(interval) is float or type(interval) is int:
         return interval
     elif _special.is_a(interval, datetime.timedelta):
@@ -144,8 +146,13 @@ def delta_to_seconds_or_none(
     """
     if interval is None:
         return None
-    else:
-        return delta_to_seconds(interval)
+    # A plain timedelta is converted here, as `timedelta_to_seconds`
+    # converts it.
+    if type(interval) is datetime.timedelta:
+        if interval.microseconds:
+            return interval.total_seconds()
+        return interval.seconds + interval.days * 86400
+    return delta_to_seconds(interval)
 
 
 def _duration_to_seconds(duration: _aliases.delta_type, name: str) -> float:
@@ -281,6 +288,94 @@ def _backoff_arguments(
     return float_interval, multiplier, float_maximum or None
 
 
+def _plain_generator_arguments(  # noqa: C901 - one flat run of type checks
+    plain_timeout: object,
+    plain_interval: object,
+    plain_multiplier: object,
+    plain_maximum: object,
+) -> tuple[float, float, float, float | None] | None:
+    """Check the plain arguments of the timeout generators at once.
+
+    A plain int, float or timedelta duration and a plain int or float
+    multiplier are read inline, in one call, as the generators run for
+    every call. The checks are those of ``_duration_to_seconds`` and
+    ``_backoff_arguments``, on the same floats.
+
+    Returns:
+        What those return for the arguments: the timeout, the interval,
+        the multiplier and the maximum, as floats. None when an argument
+        is of another type, an int beyond the float range, or is refused,
+        so the caller runs the full checks, which raise the error in
+        their own order.
+    """
+    # The same objects, typed for the plain int, float and timedelta calls.
+    timeout: typing.Any = plain_timeout
+    interval: typing.Any = plain_interval
+    interval_multiplier: typing.Any = plain_multiplier
+    maximum_interval: typing.Any = plain_maximum
+    kind: type[object]
+    try:
+        kind = type(plain_timeout)
+        if kind is _TIMEDELTA:
+            float_timeout: float = timeout.total_seconds()
+        elif kind is float or kind is int:
+            float_timeout = float(timeout)
+        else:
+            return None
+        kind = type(plain_interval)
+        if kind is _TIMEDELTA:
+            float_interval: float = interval.total_seconds()
+        elif kind is float or kind is int:
+            float_interval = float(interval)
+        else:
+            return None
+        kind = type(plain_multiplier)
+        if kind is not float and kind is not int:
+            return None
+        multiplier: float = float(interval_multiplier)
+        kind = type(plain_maximum)
+        float_maximum: float | None = None
+        if kind is _TIMEDELTA:
+            float_maximum = maximum_interval.total_seconds()
+        elif kind is float or kind is int:
+            float_maximum = float(maximum_interval)
+        elif maximum_interval is not None:
+            return None
+    except OverflowError:
+        return None
+    # Each check is false for nan, which compares false with everything.
+    if not (
+        float_timeout == float_timeout
+        and float_interval >= 0
+        and 0 <= multiplier < _durations.INFINITY
+    ):
+        return None
+    if float_maximum is None:
+        return float_timeout, float_interval, multiplier, None
+    if not float_maximum >= 0:
+        return None
+    # Zero is not a maximum here, it means the same as `None`.
+    return float_timeout, float_interval, multiplier, float_maximum or None
+
+
+def _generator_arguments(
+    timeout: _aliases.delta_type,
+    interval: _aliases.delta_type,
+    interval_multiplier: float,
+    maximum_interval: _aliases.delta_type | None,
+) -> tuple[float, float, float, float | None]:
+    """Check and convert every argument of the timeout generators.
+
+    The timeout first, then what ``_backoff_arguments`` checks, in that
+    order, so the first error is the one of 5.0.0.
+    """
+    float_timeout: float = _duration_to_seconds(timeout, 'timeout')
+    return (
+        float_timeout,
+        *_backoff_arguments(interval, interval_multiplier, maximum_interval),
+    )
+
+
 def _sleep_requests(
     sleep: float, end: float
 ) -> collections.abc.Iterator[float]:
@@ -323,9 +418,28 @@ def _sleep_requests(
         yield min(remaining, _MAX_REQUEST)
 
 
+def _long_sleep(sleep: float, end: float) -> None:
+    """Sleep longer than ``_MAX_REQUEST``, in the requests it takes."""
+    request: float
+    for request in _sleep_requests(sleep, end):
+        time.sleep(request)
+
+
+async def _long_async_sleep(sleep: float, end: float) -> None:
+    """Sleep longer than ``_MAX_REQUEST`` on the event loop, in requests."""
+    import asyncio
+
+    request: float
+    for request in _sleep_requests(sleep, end):
+        await asyncio.sleep(request)
+
+
 #: The timedelta class, for the checks of the exact type on the paths that
 #: run for every call.
 _TIMEDELTA: type[datetime.timedelta] = datetime.timedelta
+
+#: The class of a fixed UTC offset. It cannot be subclassed.
+_TIMEZONE: type[datetime.timezone] = datetime.timezone
 
 #: A timedelta of zero, the bound of the checks of the truncation.
 _NO_TIME: datetime.timedelta = datetime.timedelta(0)
@@ -699,35 +813,96 @@ def format_time(
     TypeError: Unknown type ...
 
     """
-    # The default precision needs no check.
-    if precision is not _ONE_SECOND:
+    # The default precision needs no check, and neither does a plain
+    # positive timedelta, which `_check_precision` accepts.
+    if precision is not _ONE_SECOND and (
+        type(precision) is not _TIMEDELTA or precision <= _NO_TIME
+    ):
         _check_precision(precision)
 
-    # The common plain values first, before the checks by class.
-    if type(timestamp) is float or type(timestamp) is int:
-        timestamp = _seconds_to_timedelta(timestamp)
-    elif type(timestamp) is datetime.datetime:
-        return str(_truncate_wall_clock(timestamp, precision))
-    elif type(timestamp) is not datetime.timedelta and timestamp is not None:
+    # The common plain values first, before the checks by class. The type
+    # is read once, and the value is narrowed by it.
+    cls: type = type(timestamp)
+    value: typing.Any = timestamp
+    if cls is _TIMEDELTA and type(precision) is _TIMEDELTA:
+        # The most common call, from progress bars, before the others.
+        return _plain_timedelta_text(value, precision)
+    if cls is float or cls is int:
+        timestamp = _seconds_to_timedelta(value)
+    elif cls is datetime.datetime:
+        return _format_plain_datetime(value, precision)
+    elif cls is datetime.date:
+        return str(timestamp)
+    elif cls is not _TIMEDELTA and timestamp is not None:
         timestamp = _number_to_timedelta(timestamp)
 
     # Truncate the number to the given precision. A timedelta counts in
     # whole microseconds, which keeps the modulo exact. In float seconds
     # `1.0 % 0.1` is just under 0.1 and the result drops a whole step.
     if type(timestamp) is datetime.timedelta and type(precision) is _TIMEDELTA:
-        # Plain values, so the remainder lies from zero to below the
-        # positive precision, and the subtraction of the base class
-        # overflows exactly where the result is below the smallest one.
-        try:
-            return str(timestamp - timestamp % precision)
-        except OverflowError:
-            return str(_TIMEDELTA.min)
+        return _plain_timedelta_text(timestamp, precision)
     elif _special.is_a(timestamp, datetime.timedelta):
         return str(_truncate_timedelta(timestamp, precision))
     elif timestamp is None:
         return '--:--:--'
     else:
         return _format_date(timestamp, precision)
+
+
+def _plain_timedelta_text(
+    timestamp: datetime.timedelta, precision: datetime.timedelta
+) -> str:
+    """Format a plain timedelta truncated to a plain positive precision.
+
+    Truncated to whole seconds, a timedelta keeps its days and seconds,
+    and its text only drops the ``.ffffff`` that a timedelta with
+    microseconds ends with, so that needs no arithmetic and cannot
+    overflow. For another precision the remainder lies from zero to below
+    the precision, and the subtraction of the base class overflows exactly
+    where the result is below the smallest timedelta.
+    """
+    if precision is _ONE_SECOND:
+        text: str = str(timestamp)
+        return text[:-7] if timestamp.microseconds else text
+    try:
+        return str(timestamp - timestamp % precision)
+    except OverflowError:
+        return str(_TIMEDELTA.min)
+
+
+def _format_plain_datetime(
+    timestamp: datetime.datetime, precision: datetime.timedelta
+) -> str:
+    """Format a datetime of the class of the ``datetime`` module.
+
+    Without a ``tzinfo``, or with a fixed ``datetime.timezone``, and with a
+    plain precision, the truncated wall clock is the input less the
+    remainder, as ``_truncate_wall_clock`` computes it, and the ``fold``
+    that it puts back does not show in the text of such a datetime. To
+    whole seconds that is the input without its microseconds, as the naive
+    epoch is a whole second. A subtraction that overflows is one below the
+    first datetime, which is the result then. Any other datetime takes
+    ``_truncate_wall_clock``.
+    """
+    tzinfo: datetime.tzinfo | None = timestamp.tzinfo
+    if type(precision) is not _TIMEDELTA or not (
+        tzinfo is None or type(tzinfo) is _TIMEZONE
+    ):
+        return str(_truncate_wall_clock(timestamp, precision))
+    if precision is _ONE_SECOND:
+        return str(
+            timestamp.replace(microsecond=0)
+            if timestamp.microsecond
+            else timestamp
+        )
+    wall_clock: datetime.datetime = (
+        timestamp if tzinfo is None else timestamp.replace(tzinfo=None)
+    )
+    remainder: datetime.timedelta = (wall_clock - epoch) % precision
+    try:
+        return str(timestamp - remainder)
+    except OverflowError:
+        return str(datetime.datetime.min.replace(tzinfo=tzinfo))
 
 
 def _number_to_timedelta(timestamp: typing.Any) -> typing.Any:
@@ -744,6 +919,9 @@ def _number_to_timedelta(timestamp: typing.Any) -> typing.Any:
     ``__float__`` or an ``__index__`` of its own, is converted by that, as
     ``float()`` did in 4.2.2.
     """
+    if type(timestamp) is str:
+        # Plain text is parsed as it is, which is what the copy below holds.
+        return _seconds_to_timedelta(float(timestamp))
     if _special.is_a(timestamp, str):
         cls: type = type(timestamp)
         timestamp = float(
@@ -760,10 +938,12 @@ def _number_to_timedelta(timestamp: typing.Any) -> typing.Any:
 def _seconds_to_timedelta(seconds: float) -> datetime.timedelta | None:
     """Return a number of seconds as a timedelta.
 
-    None for a number out of the timedelta range, and for nan.
+    None for a number out of the timedelta range, and for nan. The second
+    argument is the ``seconds`` of the constructor, given by position,
+    which is faster than by keyword.
     """
     try:
-        return datetime.timedelta(seconds=seconds)
+        return _TIMEDELTA(0, seconds)
     except (OverflowError, ValueError):
         # Too large for a timedelta, or not a number at all: nan raises a
         # ValueError where infinity raises an OverflowError.
@@ -787,36 +967,7 @@ def _format_date(timestamp: object, precision: datetime.timedelta) -> str:
         )
 
 
-@typing.overload
-def _to_iterable(
-    iterable: collections.abc.Callable[[], collections.abc.AsyncIterable[_T]]
-    | collections.abc.AsyncIterable[_T],
-) -> collections.abc.AsyncIterable[_T]:
-    """Async overload: async iterable or factory in, async iterable out."""
-
-
-@typing.overload
-def _to_iterable(
-    iterable: collections.abc.Callable[[], collections.abc.Iterable[_T]]
-    | collections.abc.Iterable[_T],
-) -> collections.abc.Iterable[_T]:
-    """Sync overload: sync iterable or factory in, sync iterable out."""
-
-
-def _to_iterable(
-    iterable: collections.abc.Iterable[_T]
-    | collections.abc.Callable[[], collections.abc.Iterable[_T]]
-    | collections.abc.AsyncIterable[_T]
-    | collections.abc.Callable[[], collections.abc.AsyncIterable[_T]],
-) -> collections.abc.Iterable[_T] | collections.abc.AsyncIterable[_T]:
-    """Return ``iterable``, calling it first if it is a zero-arg callable."""
-    if callable(iterable):
-        return iterable()
-    else:
-        return iterable
-
-
-def timeout_generator(
+def timeout_generator(  # noqa: C901 - steady and growing intervals are two loops
     timeout: _aliases.delta_type,
     interval: _aliases.delta_type = datetime.timedelta(seconds=1),
     iterable: collections.abc.Iterable[_T]
@@ -887,16 +1038,40 @@ def timeout_generator(
     1
     2
     """
-    float_timeout: float = _duration_to_seconds(timeout, 'timeout')
+    float_timeout: float
     float_interval: float
     multiplier: float
     float_maximum_interval: float | None
-    float_interval, multiplier, float_maximum_interval = _backoff_arguments(
-        interval, interval_multiplier, maximum_interval
+    float_timeout, float_interval, multiplier, float_maximum_interval = (
+        _plain_generator_arguments(
+            timeout, interval, interval_multiplier, maximum_interval
+        )
+        or _generator_arguments(
+            timeout, interval, interval_multiplier, maximum_interval
+        )
     )
-    iterable_ = _to_iterable(iterable)
+    iterable_ = iterable() if callable(iterable) else iterable
 
     end: float = float_timeout + time.perf_counter()
+    if multiplier == 1:
+        # The interval never changes: the product is the interval itself,
+        # and capped once it stays capped. So is the sleep.
+        steady_sleep: float = (
+            float_interval
+            if float_maximum_interval is None
+            or float_interval <= float_maximum_interval
+            else float_maximum_interval
+        )
+        for item in iterable_:
+            yield item
+            if time.perf_counter() >= end:
+                break
+            if steady_sleep <= _MAX_REQUEST:
+                time.sleep(steady_sleep)
+            else:
+                _long_sleep(steady_sleep, end)
+        return
+
     for item in iterable_:
         yield item
 
@@ -914,9 +1089,7 @@ def timeout_generator(
             # One request for exactly that sleep, as `_sleep_requests` asks.
             time.sleep(sleep)
         else:
-            request: float
-            for request in _sleep_requests(sleep, end):
-                time.sleep(request)
+            _long_sleep(sleep, end)
 
         # Multiplied first, capped second. A multiplier of zero gives zero,
         # also for an infinite interval, where the product would be nan.
@@ -928,7 +1101,7 @@ def timeout_generator(
             float_interval = float_maximum_interval
 
 
-async def aio_timeout_generator(
+async def aio_timeout_generator(  # noqa: C901 - steady and growing intervals are two loops
     timeout: _aliases.delta_type,  # noqa: ASYNC109
     interval: _aliases.delta_type = datetime.timedelta(seconds=1),
     iterable: collections.abc.AsyncIterable[_T]
@@ -986,16 +1159,40 @@ async def aio_timeout_generator(
             aio.acount,
         )
 
-    float_timeout: float = _duration_to_seconds(timeout, 'timeout')
+    float_timeout: float
     float_interval: float
     multiplier: float
     float_maximum_interval: float | None
-    float_interval, multiplier, float_maximum_interval = _backoff_arguments(
-        interval, interval_multiplier, maximum_interval
+    float_timeout, float_interval, multiplier, float_maximum_interval = (
+        _plain_generator_arguments(
+            timeout, interval, interval_multiplier, maximum_interval
+        )
+        or _generator_arguments(
+            timeout, interval, interval_multiplier, maximum_interval
+        )
     )
-    iterable_ = _to_iterable(iterable)
+    iterable_ = iterable() if callable(iterable) else iterable
 
     end: float = float_timeout + time.perf_counter()
+    if multiplier == 1:
+        # The interval never changes: the product is the interval itself,
+        # and capped once it stays capped. So is the sleep.
+        steady_sleep: float = (
+            float_interval
+            if float_maximum_interval is None
+            or float_interval <= float_maximum_interval
+            else float_maximum_interval
+        )
+        async for item in iterable_:
+            yield item
+            if time.perf_counter() >= end:
+                break
+            if steady_sleep <= _MAX_REQUEST:
+                await asyncio.sleep(steady_sleep)
+            else:
+                await _long_async_sleep(steady_sleep, end)
+        return
+
     async for item in iterable_:  # pragma: no branch
         yield item
 
@@ -1013,9 +1210,7 @@ async def aio_timeout_generator(
             # One request for exactly that sleep, as `_sleep_requests` asks.
             await asyncio.sleep(sleep)
         else:
-            request: float
-            for request in _sleep_requests(sleep, end):
-                await asyncio.sleep(request)
+            await _long_async_sleep(sleep, end)
 
         # Multiplied first, capped second. A multiplier of zero gives zero,
         # also for an infinite interval, where the product would be nan.

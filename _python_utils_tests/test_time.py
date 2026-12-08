@@ -200,6 +200,27 @@ def test_timeout_generator_rejects_nan_timeout(
 
 
 @pytest.mark.asyncio
+async def test_aio_timeout_generator_steady_loop_ends_with_the_iterable() -> (
+    None
+):
+    """End the steady loop of a multiplier of one when the iterable ends."""
+
+    async def finite() -> types.AsyncIterator[int]:
+        """Yield three items and end."""
+        for item in range(3):
+            yield item
+
+    items: types.List[int] = [
+        item
+        async for item in python_utils.aio_timeout_generator(
+            10, 0, finite(), interval_multiplier=1
+        )
+    ]
+
+    assert items == [0, 1, 2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('timeout', NAN_TIMEOUTS)
 async def test_aio_timeout_generator_rejects_nan_timeout(
     fake_clock: clock.FakeClock,
@@ -2530,6 +2551,26 @@ def test_timedelta_to_seconds_fraction_precision(
 
     assert isinstance(seconds, float)
     assert seconds == delta.total_seconds()
+
+
+def test_delta_to_seconds_plain_timedelta_with_microseconds() -> None:
+    """Return the float of ``total_seconds()`` for a plain timedelta."""
+    delta: datetime.timedelta = datetime.timedelta(microseconds=1500)
+
+    seconds: types.Number = python_utils.delta_to_seconds(delta)
+
+    assert isinstance(seconds, float)
+    assert seconds == 0.0015
+
+
+def test_delta_to_seconds_or_none_plain_timedelta() -> None:
+    """Convert a plain timedelta as ``delta_to_seconds`` does, None stays."""
+    fraction: datetime.timedelta = datetime.timedelta(microseconds=1500)
+    whole: datetime.timedelta = datetime.timedelta(days=1, seconds=2)
+
+    assert python_utils.delta_to_seconds_or_none(fraction) == 0.0015
+    assert python_utils.delta_to_seconds_or_none(whole) == 86402
+    assert python_utils.delta_to_seconds_or_none(None) is None
 
 
 @pytest.mark.parametrize(
@@ -5672,6 +5713,47 @@ def test_time_imports_while_datetime_is_replaced(
     assert formatted == '2001-02-03 04:05:06'
     assert hours == '2001-02-03 04:00:00'
     assert zone is datetime.timezone.utc
+
+
+def test_format_time_of_a_date_is_its_isoformat() -> None:
+    """Return the text of a plain ``date`` untouched, as 5.0.0 does."""
+    assert python_utils.format_time(datetime.date(2026, 12, 8)) == '2026-12-08'
+
+
+def test_format_time_of_a_date_subclass() -> None:
+    """Return the text of a subclass of ``date``, which is no exact date."""
+
+    class Day(datetime.date):
+        """A date of a class of its own."""
+
+    assert python_utils.format_time(Day(2026, 12, 8)) == '2026-12-08'
+
+
+def test_format_time_of_a_frozen_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Format ``datetime.datetime.now()`` while the classes are replaced.
+
+    After the patch, ``datetime.datetime.now()`` returns an instance of
+    the replaced class, so the fast path of ``_format_plain_datetime``
+    runs. The test pins its text to that of 5.0.0. Freezegun is not a
+    dependency, so the replacement is the one of the tests.
+    """
+    frozen_date, frozen_datetime = frozen_classes.classes()
+
+    def now(cls: types.Any, tz: types.Any = None) -> types.Any:
+        """Return a fixed moment, as a frozen clock does."""
+        return cls(2026, 12, 8, 10, 11, 12, 500000)
+
+    monkeypatch.setattr(frozen_datetime, 'now', classmethod(now))
+    monkeypatch.setattr(datetime, 'datetime', frozen_datetime)
+    monkeypatch.setattr(datetime, 'date', frozen_date)
+
+    text: str = python_utils.format_time(datetime.datetime.now())
+    hours: str = python_utils.format_time(
+        datetime.datetime.now(), datetime.timedelta(hours=1)
+    )
+
+    assert text == '2026-12-08 10:11:12'
+    assert hours == '2026-12-08 10:00:00'
 
 
 #: Import the package, replace the date classes as freezegun does, then

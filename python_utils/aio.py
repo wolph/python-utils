@@ -395,6 +395,48 @@ def _float_count(
         if by_fraction
         else _scaled_bound(exact_stop, denominator, descending)
     )
+    return _float_values(
+        start,
+        step,
+        stop,
+        _FloatCount(first, increment, denominator, bound, by_fraction),
+        descending,
+    )
+
+
+class _FloatCount(typing.NamedTuple):
+    """The ints of an exact float count, as ``_float_count`` sets it up.
+
+    The value at ``index`` is ``(first + index * increment) / denominator``,
+    and ``bound`` is what its numerator is compared with: an int, a float
+    infinity, or None for no bound. With ``by_fraction`` the bound is a
+    ``Decimal`` or a ``Fraction`` subclass, compared with the ``Fraction``
+    of each value instead.
+    """
+
+    first: int
+    increment: int
+    denominator: int
+    bound: typing.Any
+    by_fraction: bool
+
+
+def _float_values(
+    start: typing.Any,
+    step: typing.Any,
+    stop: typing.Any,
+    count: _FloatCount,
+    descending: bool,
+) -> collections.abc.Iterator[typing.Any]:
+    """Yield the values of an exact float count, set up by its caller."""
+    # Imported lazily, only a count with a float needs it.
+    import fractions
+
+    first: int = count.first
+    increment: int = count.increment
+    denominator: int = count.denominator
+    bound: typing.Any = count.bound
+    by_fraction: bool = count.by_fraction
     index: int = 0
     while True:
         numerator: int = first + index * increment
@@ -429,6 +471,100 @@ def _float_count(
             item = start
         yield item
         index += 1
+
+
+def _plain_count(
+    first: object, increment: object, bound: object
+) -> collections.abc.Iterator[typing.Any] | None:
+    """Return the values of ``acount`` for plain arguments, or None.
+
+    Plain means a plain ``int`` or ``float`` for ``start`` and ``step``,
+    and None or a plain ``int`` or ``float`` for ``stop``, all finite
+    except an infinite ``stop``. These need none of the checks by class of
+    ``_count``, which gives them the same values, and the ratios of the
+    float count are read from ``as_integer_ratio`` directly, the exact
+    numerator and denominator that ``_exact_fraction`` reads in lowest
+    terms. Any other argument, and one that ``_count`` refuses, gives None,
+    and the caller takes ``_count``, which raises its error.
+    """
+    start_kind: type[object] = type(first)
+    step_kind: type[object] = type(increment)
+    stop_kind: type[object] = type(bound)
+    # The same objects, typed for the plain int and float operations below.
+    start: typing.Any = first
+    step: typing.Any = increment
+    stop: typing.Any = bound
+    if not (
+        (start_kind is int or start_kind is float)
+        and (step_kind is int or step_kind is float)
+        and (stop is None or stop_kind is int or stop_kind is float)
+    ):
+        return None
+    if start_kind is int and step_kind is int and stop_kind is not float:
+        # Exact ints, which `range` counts as the sums do.
+        if stop is None:
+            return itertools.count(start, step)
+        if not step:
+            _refuse_zero_step(step)
+        return iter(range(start, stop, step))
+    if start_kind is int and step_kind is int:
+        # Ints next to a float stop take the checks of `_count`.
+        return None
+    # An int is finite, and `math.isfinite` overflows for a large one.
+    if not (
+        (start_kind is int or math.isfinite(start))
+        and (step_kind is int or math.isfinite(step))
+        and stop == stop
+    ):
+        return None
+    return _plain_float_count(start, step, stop)
+
+
+def _plain_float_count(
+    start: float, step: float, stop: float | None
+) -> collections.abc.Iterator[typing.Any]:
+    """Set up ``_float_values`` as ``_float_count`` does, without a Fraction.
+
+    ``start`` and ``step`` are finite plain ints or floats, at least one a
+    float, and ``stop`` is None or a plain int or float that is no nan.
+    """
+    start_numerator: int
+    start_denominator: int
+    step_numerator: int
+    step_denominator: int
+    start_numerator, start_denominator = start.as_integer_ratio()
+    step_numerator, step_denominator = step.as_integer_ratio()
+    if stop is not None and not step_numerator:
+        _refuse_zero_step(step)
+    descending: bool = step_numerator < 0
+    denominator: int = math.lcm(start_denominator, step_denominator)
+    bound: typing.Any = None
+    if type(stop) is float and not math.isfinite(stop):
+        bound = stop
+    elif stop is not None:
+        stop_numerator: int
+        stop_denominator: int
+        stop_numerator, stop_denominator = stop.as_integer_ratio()
+        scaled: int = stop_numerator * denominator
+        # The floor of the scaled stop for a count down, else its ceiling.
+        bound = (
+            scaled // stop_denominator
+            if descending
+            else -(-scaled // stop_denominator)
+        )
+    return _float_values(
+        start,
+        step,
+        stop,
+        _FloatCount(
+            start_numerator * (denominator // start_denominator),
+            step_numerator * (denominator // step_denominator),
+            denominator,
+            bound,
+            False,
+        ),
+        descending,
+    )
 
 
 def _wide_context(context: decimal.Context) -> decimal.Context:
@@ -743,6 +879,11 @@ def _count(
     of another type the number it converts to, and every value of the
     count is compared with that.
     """
+    plain: collections.abc.Iterator[typing.Any] | None = _plain_count(
+        start, step, stop
+    )
+    if plain is not None:
+        return plain
     _check_number(start, 'start')
     _check_number(step, 'step')
     # One read of each argument for every check and for the bound, so a
