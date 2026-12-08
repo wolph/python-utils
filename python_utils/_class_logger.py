@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import abc
 import collections.abc
+import operator
 import types
 import typing
 
@@ -33,18 +34,24 @@ BACKEND: str = '_python_utils_backend'
 #: (PR85-R15-INHERITED-DISPATCH).
 COPIES: str = '_python_utils_copies'
 
-#: What ``LATER_CACHE`` holds: a method resolution order and the namespaces
-#: of the classes after the holder of the lookup in it.
+#: What ``LATER_CACHE`` holds: a method resolution order, the namespaces
+#: of the classes after the holder of the lookup in it, and the default
+#: logger of the class whose order it is, once that class has one and
+#: those namespaces are none (``_UNSET`` until then). The order is that
+#: of one class only, so the logger in it is the logger of that class.
 _Later = tuple[
     tuple[type, ...] | None,
     tuple[collections.abc.Mapping[str, object], ...],
+    typing.Any,
 ]
 #: What ``LOGGER_CACHE`` holds: the class that the logger was created for
 #: and the logger.
 _Cached = tuple[type | None, typing.Any]
 #: The cache entries that belong to no class: no method resolution order
 #: with no namespaces, and no class with no logger.
-_NO_LATER: _Later = (None, ())
+#: What the third item of ``LATER_CACHE`` holds while no logger is known.
+_UNSET: typing.Final[object] = object()
+_NO_LATER: _Later = (None, (), _UNSET)
 _NO_LOGGER: _Cached = (None, None)
 #: The metaclass of ``Logged`` and ``Logurud``, whose class attribute lookup
 #: runs no code of the caller.
@@ -66,6 +73,21 @@ _namespace: collections.abc.Callable[
 Marker = tuple[
     tuple[type, ...], type, tuple[collections.abc.Mapping[str, object], ...]
 ]
+
+
+def _bind(value: object, instance: object, owner: type) -> typing.Any:
+    """Return ``value`` as an attribute lookup through ``owner`` binds it.
+
+    Args:
+        value: The ``logger`` of a class after the holder of the lookup.
+        instance: The instance of the lookup, or ``None``.
+        owner: The class of the lookup.
+
+    Returns:
+        ``value``, bound by the ``__get__`` of its type if it has one.
+    """
+    binder: typing.Any = getattr(type(value), '__get__', None)
+    return value if binder is None else binder(value, instance, owner)
 
 
 class ClassLogger:
@@ -92,62 +114,88 @@ class ClassLogger:
         """Return the logger of ``owner``, creating it on the first call.
 
         The classes after the holder of this descriptor are found once per
-        method resolution order of ``owner`` and kept on ``owner``, because
-        every log call asks for the logger, and walking the whole order
-        each time made a disabled ``Logged.info`` twice as slow as in
-        4.2.2.
+        method resolution order of ``owner`` and kept on ``owner``, with
+        the default logger of ``owner`` once it has one, because every log
+        call asks for the logger. The common lookup is one read of a class
+        attribute, two identity checks and a look for a ``logger`` in the
+        namespaces of the classes after the holder, if there are any.
         """
-        # Both caches are read as class attributes, which is several times
-        # faster than a read of the namespace. A subclass inherits them, so
-        # each entry names what it belongs to: the method resolution order
-        # of `owner`, which no other class has, and `owner` itself.
-        # `DefaultLogger` holds entries that belong to no class, so the
-        # lookup never misses and never reaches a `__getattr__` of a
-        # metaclass. The names are those of `LATER_CACHE` and
-        # `LOGGER_CACHE`. Another metaclass could see or refuse a class
-        # attribute lookup in its `__getattribute__`, so its classes are
-        # read from their namespace instead (PR85-R16-CLASS-CACHE-LOOKUP),
-        # which the descriptor of `type` reads without asking the metaclass
-        # (PR85-R17-CLASS-NAMESPACE-HOOK).
-        kind: type = type(owner)
-        namespace: collections.abc.Mapping[str, typing.Any] | None = None
-        order: tuple[type, ...]
+        # The cache is read as a class attribute, which is several times
+        # faster than a read of the namespace. A subclass inherits it, so
+        # it names the method resolution order that it belongs to, which
+        # no other class has. `DefaultLogger` holds an entry that belongs
+        # to no class, so the lookup never misses and never reaches a
+        # `__getattr__` of a metaclass. Another metaclass could see or
+        # refuse a class attribute lookup in its `__getattribute__`, so
+        # the entry of its classes is read from their namespace, which the
+        # descriptor of `type` reads without asking the metaclass
+        # (PR85-R16-CLASS-CACHE-LOOKUP, PR85-R17-CLASS-NAMESPACE-HOOK).
+        # `Logged` and `Logurud` are abstract base classes, so the metaclass
+        # of their subclasses is `abc.ABCMeta`, which is checked first.
         later: _Later
-        # The logger cache is read once, after the classes after the
-        # holder, as a `logger` of one of them comes first. Until then it
-        # is `None`.
-        read: _Cached | None = None
-        if kind is _ABC_META or kind is type:
-            order = owner.__mro__
+        if type(owner) is _ABC_META:
             later = owner._python_utils_logger_later
-            if later[0] is order and not later[1]:
-                # The classes after the holder are known and hold nothing
-                # to search, so the logger cache decides, as it does below.
-                found: _Cached = owner._python_utils_logger
-                if found[0] is owner:
-                    return found[1]
-                read = found
+        else:
+            later = _namespace(owner).get(LATER_CACHE, _NO_LATER)
+        order: tuple[type, ...] = owner.__mro__
+        # PyPy builds a new tuple for every read of `__mro__`, so an
+        # equal order counts as the same one.
+        if later[0] is order or same_order(later[0], order):
+            if not later[1]:
+                # Without classes after the holder the entry is only
+                # written together with the logger of the class (`_lookup`).
+                return later[2]
+            # The namespaces are live views, so a `logger` that a class
+            # after the holder got since is found as well. `_bind` is
+            # inlined here, as this runs on every log call of such a class.
+            for space in later[1]:
+                if 'logger' in space:
+                    value: object = space['logger']
+                    binder: typing.Any = getattr(type(value), '__get__', None)
+                    if binder is None:
+                        return value
+                    return binder(value, instance, owner)
+            found: typing.Any = later[2]
+            if found is not _UNSET:
+                return found
+
+        return self._lookup(instance, owner, type(owner))
+
+    def _lookup(
+        self, instance: object, owner: type[typing.Any], kind: type
+    ) -> typing.Any:
+        """Find or create the logger of ``owner`` past the fast path.
+
+        Args:
+            instance: The instance of the lookup, or ``None``.
+            owner: The class of the lookup.
+            kind: The metaclass of ``owner``.
+
+        Returns:
+            The ``logger`` of a class after the holder, bound as an
+            attribute lookup binds it, or the default logger of ``owner``.
+        """
+        namespace: collections.abc.Mapping[str, typing.Any] | None = None
+        later: _Later
+        if kind is _ABC_META or kind is type:
+            later = owner._python_utils_logger_later
         else:
             namespace = _namespace(owner)
-            order = owner.__mro__
             later = namespace.get(LATER_CACHE, _NO_LATER)
+        order: tuple[type, ...] = owner.__mro__
 
-        if later[0] is not order:
-            later = (order, self._later_namespaces(order))
-            setattr(owner, LATER_CACHE, later)
+        fresh: bool = not same_order(later[0], order)
+        if fresh:
+            later = (order, self._later_namespaces(order), _UNSET)
 
         for space in later[1]:
             if 'logger' in space:
-                value: object = space['logger']
-                binder: typing.Any = getattr(type(value), '__get__', None)
-                return (
-                    value if binder is None else binder(value, instance, owner)
-                )
+                if fresh:
+                    setattr(owner, LATER_CACHE, later)
+                return _bind(space['logger'], instance, owner)
 
         cached: _Cached
-        if read is not None:
-            cached = read
-        elif namespace is None:
+        if namespace is None:
             cached = owner._python_utils_logger
         else:
             cached = namespace.get(LOGGER_CACHE, _NO_LOGGER)
@@ -158,6 +206,12 @@ class ClassLogger:
             cached = (owner, owner._create_logger())
             setattr(owner, LOGGER_CACHE, cached)
 
+        if fresh or later[2] is not cached[1]:
+            # The fast path of `__get__` finds the logger from now on. The
+            # entry is written once the logger exists, so a first lookup
+            # writes two class attributes, and one whose logger could not
+            # be created finds the classes after the holder again.
+            setattr(owner, LATER_CACHE, (order, later[1], cached[1]))
         return cached[1]
 
     def _later_namespaces(
@@ -271,6 +325,31 @@ def backend(cls: type) -> type:
     return marker(cls)[1]
 
 
+def same_order(cached: object, order: tuple[type, ...]) -> bool:
+    """Return whether ``cached`` names the method resolution order ``order``.
+
+    PyPy builds a new tuple for every read of ``__mro__``, so an order
+    that holds the same classes counts as the same one. The classes are
+    compared by identity, so no ``__eq__`` of a metaclass runs and two
+    distinct classes never count as the same.
+
+    Args:
+        cached: The order that a cache entry was made for.
+        order: The current method resolution order of the class.
+
+    Returns:
+        Whether both hold the same classes in the same order.
+    """
+    if cached is order:
+        return True
+    if type(cached) is not tuple:
+        return False
+    previous: tuple[object, ...] = typing.cast(tuple[object, ...], cached)
+    return len(previous) == len(order) and all(
+        map(operator.is_, previous, order)
+    )
+
+
 def marker(cls: type) -> Marker:
     """Return the ``Marker`` of ``cls``, resolving the class if needed.
 
@@ -281,7 +360,10 @@ def marker(cls: type) -> Marker:
         The marker for the current method resolution order of ``cls``.
     """
     found: Marker = getattr(cls, BACKEND)
-    if found[0] is cls.__mro__:
+    order: tuple[type, ...] = cls.__mro__
+    # PyPy builds a new tuple for every read of `__mro__`, so an equal
+    # order counts as the same one.
+    if found[0] is order or same_order(found[0], order):
         return found
 
     return _resolve(cls)

@@ -13,6 +13,7 @@ import pytest
 
 from _python_utils_tests import colliding
 from python_utils import logger, loguru
+from python_utils._class_logger import DefaultLogger
 
 
 def records_of(
@@ -1756,3 +1757,130 @@ def test_logger_lookup_reads_no_namespace_through_a_metaclass(
     assert from_instance is warm
     child_class.info('spam')
     instance.warning('eggs')
+
+
+def test_log_kwargs_default_body_returns_the_keywords() -> None:
+    """Build the keywords of 5.0.0, one ``stacklevel`` up for the caller."""
+
+    class Spam(logger.LoggerBase):
+        @classmethod
+        def keywords(cls) -> dict[str, typing.Any]:
+            """Return what ``_log_kwargs`` builds for a plain call."""
+            return cls._log_kwargs(None, False, 1, None)
+
+    assert Spam.keywords() == {
+        'exc_info': None,
+        'stack_info': False,
+        'stacklevel': 2,
+        'extra': None,
+    }
+
+
+#: The arguments that come before the message of every log method.
+LOG_METHOD_LEADS: dict[str, tuple[object, ...]] = {
+    'debug': (),
+    'info': (),
+    'warning': (),
+    'error': (),
+    'critical': (),
+    'exception': (),
+    'log': (logging.WARNING,),
+}
+
+
+@pytest.mark.parametrize('name', list(LOG_METHOD_LEADS))
+def test_logged_override_of_log_kwargs_is_called_by_every_method(
+    caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    """Call a ``_log_kwargs`` override once per record, as 5.0.0 did.
+
+    The log methods pass the keywords themselves when a class keeps the
+    ``_log_kwargs`` of ``LoggerBase``. A class with an override of its own
+    gets it called with the arguments of 5.0.0, and its ``super()`` call
+    still builds a record that names the caller, its line and the extra
+    attributes.
+    """
+    calls: list[tuple[object, ...]] = []
+
+    class Spam(logger.Logged):
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: typing.Any,
+        ) -> dict[str, typing.Any]:
+            """Note the call and build the keywords of ``LoggerBase``."""
+            calls.append((cls, exc_info, stack_info, stacklevel, extra))
+            return super()._log_kwargs(exc_info, stack_info, stacklevel, extra)
+
+    exception: bool = name == 'exception'
+    method: typing.Any = getattr(Spam, name)
+    extra: dict[str, object] = {'spam': 'eggs'}
+    frame: types.FrameType | None = inspect.currentframe()
+    assert frame is not None
+    with caplog.at_level(logging.DEBUG, logger=Spam.logger.name):
+        line: int = frame.f_lineno + 1
+        method(*LOG_METHOD_LEADS[name], 'bacon', extra=extra)
+
+    # `exception` adds a frame of its own before Python 3.11.
+    frames: int = int(exception and sys.version_info < (3, 11))
+    assert calls == [
+        (Spam, True if exception else None, False, 1 + frames, extra)
+    ]
+    records: list[logging.LogRecord] = records_of(caplog, Spam.logger.name)
+    assert [(record.funcName, record.lineno) for record in records] == [
+        ('test_logged_override_of_log_kwargs_is_called_by_every_method', line)
+    ]
+    assert vars(records[0])['spam'] == 'eggs'
+
+
+class LaterMeta(abc.ABCMeta):
+    """A metaclass that the logger caches do not know."""
+
+
+def later_logger_classes(metaclass: type) -> tuple[typing.Any, typing.Any]:
+    """Return a base after ``Logged`` and a class that warmed its logger."""
+    later_class: typing.Any = types.new_class('Later', ())
+    spam_class: typing.Any = types.new_class(
+        'Spam', (logger.Logged, later_class), {'metaclass': metaclass}
+    )
+    assert spam_class.logger is spam_class.logger
+    return later_class, spam_class
+
+
+@pytest.mark.parametrize('metaclass', [abc.ABCMeta, LaterMeta])
+def test_logger_lookup_keeps_a_current_entry(metaclass: type) -> None:
+    """Leave a current cache entry as it is on the slow path.
+
+    The fast path of the descriptor sends a class to the slow path while
+    its entry holds no logger yet. Another thread can write the entry in
+    between, so the slow path finds it current and keeps it.
+    """
+    _, spam_class = later_logger_classes(metaclass)
+    entry: object = spam_class.__dict__['_python_utils_logger_later']
+    descriptor: typing.Any = vars(DefaultLogger)['logger']
+    found: object = descriptor._lookup(None, spam_class, metaclass)
+    assert found is spam_class.logger
+    assert spam_class.__dict__['_python_utils_logger_later'] is entry
+
+
+@pytest.mark.parametrize('metaclass', [abc.ABCMeta, LaterMeta])
+def test_logger_lookup_finds_a_later_logger_with_a_current_entry(
+    metaclass: type,
+) -> None:
+    """Find a ``logger`` that a later class got before the slow path ran.
+
+    The fast path saw no ``logger`` in the classes after ``Logged``, and
+    one of them got one before the slow path looked again. The slow path
+    returns it and keeps the entry, which names those classes already.
+    """
+    later_class, spam_class = later_logger_classes(metaclass)
+    entry: object = spam_class.__dict__['_python_utils_logger_later']
+    later: logging.Logger = logging.getLogger('later')
+    later_class.logger = later
+    descriptor: typing.Any = vars(DefaultLogger)['logger']
+    assert descriptor._lookup(None, spam_class, metaclass) is later
+    assert spam_class.__dict__['_python_utils_logger_later'] is entry
+    assert spam_class.logger is later
