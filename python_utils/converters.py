@@ -426,6 +426,13 @@ def to_float(
         return default
 
 
+#: The types that ``to_unicode`` and ``to_str`` read as bytes: ``bytes``
+#: and the bytes-like types of C13.
+_BYTES_LIKE: tuple[type[object], ...] = (bytearray, memoryview)
+_BINARY: tuple[type[object], ...] = (bytes, bytearray, memoryview)
+_Decimal: type[decimal.Decimal] = decimal.Decimal
+
+
 def to_unicode(
     input_: _aliases.StringTypes,
     encoding: str = 'utf-8',
@@ -531,13 +538,6 @@ def to_str(
         value = str(value)
 
     return typing.cast(bytes, value.encode(encoding, errors))
-
-
-#: The types that ``to_unicode`` and ``to_str`` read as bytes: ``bytes``
-#: and the bytes-like types of C13.
-_BYTES_LIKE: tuple[type[object], ...] = (bytearray, memoryview)
-_BINARY: tuple[type[object], ...] = (bytes, bytearray, memoryview)
-_Decimal: type[decimal.Decimal] = decimal.Decimal
 
 
 #: The descriptors of ``type`` that read the method resolution order and the
