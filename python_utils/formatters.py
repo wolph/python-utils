@@ -15,20 +15,36 @@ code of the caller, as the error messages of ``converters`` do.
 import collections.abc
 import datetime
 import itertools
-import re
 import typing
 
 from python_utils import _aliases, _messages
 
-#: The places where ``camel_to_underscore`` puts an underscore in ASCII
-#: text: before an uppercase letter that follows a character that is no
-#: uppercase letter or underscore, and between two uppercase letters that
-#: are followed by a lowercase letter, unless that is a lone ``s`` that ends
-#: the word, which makes the acronym plural.
-_CAMEL_BOUNDARY: re.Pattern[str] = re.compile(
-    r'(?<=[^A-Z_])(?=[A-Z])|(?<=[A-Z])(?=[A-Z](?:[a-rt-z]|s[a-z]))'
-)
-_camel_boundaries: typing.Callable[[str, str], str] = _CAMEL_BOUNDARY.sub
+#: The pattern of ``camel_to_underscore`` is compiled on first use, because
+#: importing ``re`` costs more than the rest of this module. The holder has
+#: one item, the ``sub`` method of the compiled pattern, or ``None`` until
+#: the first ASCII name of three or more characters needs it.
+_camel_boundaries_holder: list[typing.Callable[[str, str], str] | None] = [
+    None
+]
+
+
+def _compile_camel_boundaries() -> typing.Callable[[str, str], str]:
+    """Compile the pattern and keep its ``sub`` method in the holder.
+
+    The pattern finds the places where ``camel_to_underscore`` puts an
+    underscore in ASCII text: before an uppercase letter that follows a
+    character that is no uppercase letter or underscore, and between two
+    uppercase letters that are followed by a lowercase letter, unless that
+    is a lone ``s`` that ends the word, which makes the acronym plural.
+    """
+    import re
+
+    pattern: re.Pattern[str] = re.compile(
+        r'(?<=[^A-Z_])(?=[A-Z])|(?<=[A-Z])(?=[A-Z](?:[a-rt-z]|s[a-z]))'
+    )
+    sub: typing.Callable[[str, str], str] = pattern.sub
+    _camel_boundaries_holder[0] = sub
+    return sub
 
 
 def camel_to_underscore(name: str) -> str:
@@ -80,7 +96,11 @@ def camel_to_underscore(name: str) -> str:
         # ASCII text, the common case, takes the regular expression, which
         # finds the same places as the loop for ASCII text and runs in C.
         # Text beyond ASCII needs the Unicode case rules of the loop.
-        return _camel_boundaries('_', name).lower()
+        boundaries: typing.Callable[[str, str], str] | None
+        boundaries = _camel_boundaries_holder[0]
+        if boundaries is None:
+            boundaries = _compile_camel_boundaries()
+        return boundaries('_', name).lower()
 
     return _camel_to_underscore(name)
 

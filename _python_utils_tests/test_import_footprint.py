@@ -104,3 +104,50 @@ def test_get_type_hints_still_resolves(module: str, name: str) -> None:
     obj = getattr(importlib.import_module(module), name)
     # Must not raise NameError now that type imports moved/changed.
     typing.get_type_hints(obj)
+
+
+def _modules_listed_before_json(imports: str) -> set[str]:
+    """Return ``sys.modules`` after ``imports``, read before ``json`` loads.
+
+    ``json`` imports ``re`` itself, so the list is taken before it is
+    imported, unlike in ``_modules_after_import``.
+    """
+    code: str = (
+        f'{imports}\n'
+        'import sys\n'
+        'names = sorted(sys.modules)\n'
+        'import json\n'
+        'print(json.dumps(names))\n'
+    )
+    result = subprocess.run(
+        [sys.executable, '-c', code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)},
+    )
+    assert result.returncode == 0, result.stderr
+
+    return set(json.loads(result.stdout))
+
+
+def test_formatters_import_loads_no_re_module() -> None:
+    """Importing ``formatters`` must not import ``re`` or its modules.
+
+    The pattern of ``camel_to_underscore`` is compiled on first use, so the
+    modules that ``re`` brings stay out of the import. The baseline imports
+    what ``formatters`` itself imports (as 5.0.0 did), which keeps an
+    interpreter that loads ``re`` for its own reasons from failing the test.
+    """
+    baseline: set[str] = _modules_listed_before_json(
+        'import collections.abc, datetime, itertools, typing\n'
+        'from python_utils import _aliases, _messages'
+    )
+    present: set[str] = _modules_listed_before_json(
+        'import python_utils.formatters'
+    )
+    leaked: list[str] = sorted(
+        name
+        for name in present - baseline
+        if name == 're' or name.startswith('re.') or name == 'enum'
+    )
+    assert not leaked, f'formatters imported {leaked}'
