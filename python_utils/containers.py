@@ -1896,7 +1896,6 @@ _LIST_CLEAR: typing.Any = vars(list)['clear']
 _LIST_REVERSE: typing.Any = vars(list)['reverse']
 _LIST_SORT: typing.Any = vars(list)['sort']
 _LIST_ITER: typing.Any = vars(list)['__iter__']
-_LIST_INDEX: typing.Any = vars(list)['index']
 _LIST_INIT: typing.Any = vars(list)['__init__']
 #: The number of items that a deque stores, read without the `__len__` of a
 #: subclass.
