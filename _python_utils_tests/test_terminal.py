@@ -9,6 +9,7 @@ The subprocess tests need POSIX pseudo-terminals and carry the
 does not exist, as on native Windows. The tests with stubs run everywhere.
 """
 
+import builtins
 import collections.abc
 import contextlib
 import ctypes
@@ -16,6 +17,7 @@ import importlib.util
 import os
 import pathlib
 import selectors
+import shutil
 import struct
 import subprocess
 import sys
@@ -3360,3 +3362,109 @@ def test_control_reader_stops_without_its_signal(
     finally:
         real_close(control_writer)
         real_close(writer)
+
+
+def test_converters_is_a_lazy_attribute() -> None:
+    """Offer ``terminal.converters`` as 5.0.0 did, imported on first use."""
+    from python_utils import converters
+
+    assert terminal.converters is converters
+    with pytest.raises(AttributeError, match='no_such_name'):
+        _ = terminal.no_such_name
+
+
+def test_failed_blessings_search_is_remembered(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Search for ``blessings`` again only once ``sys.path`` has changed."""
+    monkeypatch.delitem(sys.modules, 'blessings')
+    monkeypatch.setattr(terminal, '_blessings_missing', [None])
+    # Without the directories that hold `blessings`, it is missing even where
+    # it is installed.
+    monkeypatch.setattr(
+        sys,
+        'path',
+        [
+            entry
+            for entry in sys.path
+            if not (pathlib.Path(entry or '.') / 'blessings').exists()
+        ],
+    )
+    searches: list[str] = []
+    real_import: typing.Any = builtins.__import__
+
+    def counting_import(
+        name: str, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        """Count the imports of ``blessings`` that reach the import system."""
+        if name == 'blessings':
+            searches.append(name)
+
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', counting_import)
+
+    assert terminal.get_terminal_size() == (79, 24)
+    assert len(searches) == 1
+    assert terminal.get_terminal_size() == (79, 24)
+    assert len(searches) == 1
+
+    sys.path.append(str(tmp_path))
+    assert terminal.get_terminal_size() == (79, 24)
+    assert len(searches) == 2
+
+
+def test_replaced_converters_attribute_is_used(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read ``converters`` through the module, as 5.0.0 did."""
+    calls: list[str | None] = []
+
+    def to_int(value: str | None) -> int:
+        """Record the value and give a size."""
+        calls.append(value)
+        return 50 if len(calls) == 1 else 20
+
+    monkeypatch.setattr(
+        terminal, 'converters', types.SimpleNamespace(to_int=to_int)
+    )
+
+    def no_size(*args: typing.Any) -> typing.NoReturn:
+        """Fail as `shutil` does when it cannot ask."""
+        raise OSError('no size')
+
+    monkeypatch.setattr(shutil, 'get_terminal_size', no_size)
+    monkeypatch.setenv('COLUMNS', '100')
+    monkeypatch.setenv('LINES', '30')
+    assert terminal.get_terminal_size() == (50, 20)
+    assert calls == ['100', '30']
+
+
+def test_import_hook_after_a_failed_blessings_search(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Search again when ``builtins.__import__`` is replaced."""
+    monkeypatch.delitem(sys.modules, 'blessings')
+    monkeypatch.setattr(terminal, '_blessings_missing', [None])
+    monkeypatch.setattr(
+        sys,
+        'path',
+        [
+            entry
+            for entry in sys.path
+            if not (pathlib.Path(entry or '.') / 'blessings').exists()
+        ],
+    )
+    assert terminal.get_terminal_size() == (79, 24)
+
+    real_import: typing.Any = builtins.__import__
+
+    def hook(name: str, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        """Supply a fake ``blessings``."""
+        if name == 'blessings':
+            return fake_blessings(120, 40)
+
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', hook)
+    assert terminal.get_terminal_size() == (120, 40)

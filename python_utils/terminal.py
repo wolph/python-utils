@@ -14,16 +14,33 @@ Usage example:
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import os
 import sys
 import typing
 
-from . import converters
-
 if typing.TYPE_CHECKING:
     import collections.abc
     import subprocess
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Import ``converters`` on first access, as 5.0.0 offered it (PEP 562).
+
+    ``get_terminal_size`` imports it only in the one probe that needs it,
+    so an import of this module does not load ``re`` and ``decimal``.
+
+    Raises:
+        AttributeError: For any other name.
+    """
+    if name == 'converters':
+        from . import converters
+
+        return converters
+
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 
 #: A terminal size as ``(width, height)`` in character cells.
 Dimensions = tuple[int, int]
@@ -974,9 +991,13 @@ def _from_environment(name: str) -> int:
     Returns:
         The requested number of columns or lines, 0 when there is none.
     """
+    found: str | None = os.environ.get(name)
+    if found is None:
+        return 0
+
     try:
-        value: int = int(os.environ[name])
-    except (KeyError, ValueError):
+        value: int = int(found)
+    except ValueError:
         return 0
 
     return max(value, 0)
@@ -1074,7 +1095,52 @@ def _in_notebook() -> bool:
     return isinstance(shell, zmqshell.ZMQInteractiveShell)
 
 
-def get_terminal_size() -> Dimensions:  # pragma: no cover
+#: The search state, ``sys.path``, ``sys.meta_path``,
+#: ``sys.path_hooks`` and ``builtins.__import__``, under which the import
+#: system last found no ``blessings`` at all, or ``None``, as the one item of
+#: a list.
+_blessings_missing: list[tuple[object, ...] | None] = [None]
+
+
+def _import_blessings() -> typing.Any:
+    """Import the optional ``blessings`` library, or tell it is missing.
+
+    A failed search of the import system costs more than all the other
+    probes of ``get_terminal_size`` together, so a search that found no
+    ``blessings`` is remembered with the search state it ran under, and
+    repeated only once that state changes. ``sys.modules`` is asked first
+    on every call, so a ``blessings`` that is imported, or blocked with
+    ``None``, counts as it does for an ``import`` statement.
+
+    Returns:
+        The module, or ``None`` when an earlier search under the same
+        search state found nothing.
+
+    Raises:
+        ImportError: When the import fails.
+    """
+    state: tuple[object, ...] | None = None
+    if 'blessings' not in sys.modules:
+        state = (
+            tuple(sys.path),
+            tuple(sys.meta_path),
+            tuple(sys.path_hooks),
+            builtins.__import__,
+        )
+        if state == _blessings_missing[0]:
+            return None
+
+    try:
+        import blessings  # type: ignore[import-untyped]
+    except ModuleNotFoundError as error:
+        if state is not None and error.name == 'blessings':
+            _blessings_missing[0] = state
+        raise
+
+    return blessings
+
+
+def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes, each in its own try  # pragma: no cover
     """Get the current size of your terminal.
 
     Multiple returns are not always a good idea, but in this case it greatly
@@ -1126,11 +1192,15 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         _from_environment('LINES'),
     )
 
-    with contextlib.suppress(Exception):
+    # Every probe below is guarded by `try`/`except Exception`, which is what
+    # `contextlib.suppress(Exception)` does without its object and calls.
+    try:
         # Default to 79 characters for IPython notebooks
         if _in_notebook():
             return 79, 24
-    with contextlib.suppress(Exception):
+    except Exception:
+        pass
+    try:
         # This works for Python 3, but not Pypy3. Probably the best method if
         # it's supported so let's always try
         import shutil
@@ -1150,35 +1220,55 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         size = _measured(size, requested)
         if size is not None:
             return size
-    with contextlib.suppress(Exception):
+    except Exception:
+        pass
+    try:
         # Fall back to the COLUMNS/LINES environment variables when set.
-        w = converters.to_int(os.environ.get('COLUMNS'))
-        h = converters.to_int(os.environ.get('LINES'))
-        if _is_usable((w, h)):
-            return w, h
-    with contextlib.suppress(Exception):
+        # `to_int(None)` is 0, so without either variable nothing is usable.
+        columns: str | None = os.environ.get('COLUMNS')
+        lines: str | None = os.environ.get('LINES')
+        if columns is not None or lines is not None:
+            # Imported only here, the one probe that needs it, so an
+            # import of this module does not load `re` and `decimal`.
+            # Read through the module, so a replaced `converters` attribute
+            # wins and `__getattr__` imports it otherwise.
+            module: typing.Any = sys.modules[__name__]
+            converters: typing.Any = module.converters
+            w = converters.to_int(columns)
+            h = converters.to_int(lines)
+            if _is_usable((w, h)):
+                return w, h
+    except Exception:
+        pass
+    try:
         # The method can return None so we don't unpack it
         size = _measured(_get_terminal_size_linux(), requested)
         if size is not None:
             return size
+    except Exception:
+        pass
 
-    with contextlib.suppress(Exception):
+    try:
         # Windows detection doesn't always work, let's try anyhow
         size = _measured(_get_terminal_size_windows(), requested)
         if size is not None:
             return size
+    except Exception:
+        pass
 
-    with contextlib.suppress(Exception):
+    try:
         # Try the optional `blessings` library if it happens to be installed.
         # It comes after the terminals that can be measured, so a redirected
         # standard output gets the size of standard error (S5,
         # PR85-R14-TERMINAL-PROBE-ORDER).
-        import blessings  # type: ignore[import-untyped]
-
-        terminal = blessings.Terminal()
-        size = _as_reported((terminal.width, terminal.height))
-        if size is not None:
-            return size
+        blessings: typing.Any = _import_blessings()
+        if blessings is not None:
+            terminal = blessings.Terminal()
+            size = _as_reported((terminal.width, terminal.height))
+            if size is not None:
+                return size
+    except Exception:
+        pass
 
     if not _has_ioctl() and _may_have_terminal():
         # needed for window's python in cygwin's xterm! Where the ioctl
@@ -1187,10 +1277,12 @@ def get_terminal_size() -> Dimensions:  # pragma: no cover
         # for a process without a terminal on any platform, so it is only
         # asked when a standard stream is a terminal or `TERM` is set. In
         # that xterm the streams can be pipes, and `TERM` is all there is.
-        with contextlib.suppress(Exception):
+        try:
             size = _as_reported(_get_terminal_size_tput())
             if size is not None:
                 return size
+        except Exception:
+            pass
 
     return (
         _without_last_column(requested[0] or _DEFAULT[0]),
@@ -1323,7 +1415,7 @@ def _get_terminal_size_tput() -> OptionalDimensions:  # pragma: no cover
         return w, h
 
 
-def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
+def _get_terminal_size_linux() -> OptionalDimensions:  # noqa: C901 - the probes are a flat chain, split up they lose the fallthrough  # pragma: no cover
     """Return the terminal size on Unix-likes via ``ioctl`` or the environment.
 
     Tries ``TIOCGWINSZ`` on the standard file descriptors, then the controlling
@@ -1335,6 +1427,16 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
     Returns:
         The ``(width, height)`` in cells, or ``None`` if every method fails.
     """
+    modules: tuple[typing.Any, typing.Any, typing.Any] | None
+    try:
+        # Imported once per call, not once per descriptor.
+        import fcntl
+        import struct
+        import termios
+
+        modules = fcntl, struct, termios
+    except Exception:
+        modules = None
 
     def ioctl_gwinsz(fd: int) -> OptionalDimensions:
         """Query ``fd`` for its window size via the ``TIOCGWINSZ`` ioctl.
@@ -1343,11 +1445,14 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
             The usable ``(rows, cols)`` window size, or ``None`` if the
             ioctl fails or reports a size that is not positive.
         """
-        try:
-            import fcntl
-            import struct
-            import termios
+        if modules is None:
+            return None
 
+        fcntl: typing.Any
+        struct: typing.Any
+        termios: typing.Any
+        fcntl, struct, termios = modules
+        try:
             # The kernel writes a `winsize` of four unsigned shorts: rows,
             # columns and the size in pixels. A shorter buffer is an
             # overflow, which Python 3.14 reports as a SystemError.
@@ -1366,7 +1471,7 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
             break
 
     if size is None:
-        with contextlib.suppress(Exception):
+        try:
             fd = os.open(os.ctermid(), os.O_RDONLY)
             try:
                 size = ioctl_gwinsz(fd)
@@ -1379,9 +1484,16 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # pragma: no cover
                     os.close(fd)
                 raise
             os.close(fd)
+        except Exception:
+            pass
     if size is None:
+        lines: str | None = os.environ.get('LINES')
+        columns: str | None = os.environ.get('COLUMNS')
+        if lines is None or columns is None:
+            return None
+
         try:
-            size = int(os.environ['LINES']), int(os.environ['COLUMNS'])
+            size = int(lines), int(columns)
         except Exception:
             return None
 
