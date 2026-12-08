@@ -4923,14 +4923,18 @@ def test_logurud_emit_override_gets_the_5_0_arguments() -> None:
 
 
 def _keywords_logger(
-    keywords: object, calls: list[str]
+    keywords: object, calls: list[str], route: str
 ) -> tuple[typing.Any, typing.Any]:
     """Return a ``Logurud`` subclass with a mock logger and ``keywords``.
 
     Its ``_log_kwargs`` returns ``keywords``, and every ``opt()`` call of
-    the mock logger is recorded in ``calls`` before it returns the mock.
+    the mock logger is recorded in ``calls`` before it returns the mock,
+    which ``bind()`` returns as well. With the route ``super_emit`` the
+    class has an ``_emit`` of its own that hands every call to the
+    ``_emit`` of ``Logurud``.
     """
     target: typing.Any = mock.MagicMock()
+    holder: list[typing.Any] = []
 
     def opt(**options: object) -> typing.Any:
         calls.append('opt')
@@ -4946,29 +4950,42 @@ def _keywords_logger(
     ) -> object:
         return keywords
 
+    def emit(cls: type[typing.Any], /, *arguments: object) -> None:
+        make_proxy: typing.Any = super
+        make_proxy(holder[0], cls)._emit(*arguments)
+
     target.opt.side_effect = opt
+    target.bind.return_value = target
+    namespace: dict[str, object] = {
+        'logger': target,
+        '_log_kwargs': classmethod(log_kwargs),
+    }
+    if route == 'super_emit':
+        namespace['_emit'] = classmethod(emit)
     # Built with `type`, as the annotation of `Logurud.logger` refuses a
     # mock logger.
-    spam: typing.Any = type(
-        'Spam',
-        (loguru.Logurud,),
-        {'logger': target, '_log_kwargs': classmethod(log_kwargs)},
-    )
+    spam: typing.Any = type('Spam', (loguru.Logurud,), namespace)
+    holder.append(spam)
     return spam, target
 
 
+@pytest.mark.parametrize('route', ['translated', 'extra', 'super_emit'])
 @pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
 def test_logurud_reads_the_keywords_before_opt(
     method: str,
     leading: tuple[object, ...],
+    route: str,
 ) -> None:
     """Read the keywords of ``_log_kwargs`` before ``opt()``, as 5.0.0 did.
 
     A logger from the class body that is not a `loguru` logger sees the
     calls of 5.0.0: ``items()`` of the keywords comes first, and keywords
-    that are no mapping raise before the logger is called at all.
+    that are no mapping raise before ``opt()`` is called. That holds for a
+    call that the log method logs itself, for one with ``extra`` and for
+    one that an ``_emit`` of a subclass hands to ``Logurud._emit``.
     """
     calls: list[str] = []
+    extra: dict[str, object] = {'extra': {'a': 1}} if route == 'extra' else {}
 
     class Keywords(dict[str, object]):
         def items(self) -> typing.Any:
@@ -4976,13 +4993,16 @@ def test_logurud_reads_the_keywords_before_opt(
             return super().items()
 
     spam: typing.Any
-    spam, _ = _keywords_logger(Keywords(user='spam'), calls)
-    getattr(spam, method)(*leading, 'x %s', 1)
+    spam, _ = _keywords_logger(Keywords(user='spam'), calls, route)
+    getattr(spam, method)(*leading, 'x %s', 1, **extra)
     assert calls == ['items', 'opt']
 
     eggs: typing.Any
     target: typing.Any
-    eggs, target = _keywords_logger(None, calls)
+    eggs, target = _keywords_logger(None, calls, route)
     with pytest.raises(AttributeError, match='items'):
-        getattr(eggs, method)(*leading, 'x %s', 1)
-    assert target.mock_calls == []
+        getattr(eggs, method)(*leading, 'x %s', 1, **extra)
+    # The `extra` is bound before the keywords are read, as in 5.0.0.
+    assert [name for name, *_ in target.mock_calls] == (
+        ['bind'] if route == 'extra' else []
+    )
