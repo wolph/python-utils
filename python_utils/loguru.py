@@ -28,7 +28,7 @@ from . import (
     decorators,
     logger as logger_module,
 )
-from ._class_logger import DefaultLogger, Marker, marker
+from ._class_logger import DefaultLogger, Marker, marker, same_order
 from ._shown import shown, type_name
 
 __all__ = ['Logurud']
@@ -58,8 +58,8 @@ _LEVEL_NAMES: dict[int, str] = {
 #: ``_log_kwargs``, as ``LoggerBase.exception`` does for `logging`: up to
 #: Python 3.10 ``Logger.exception`` counts its call of ``Logger.error``.
 _EXCEPTION_FRAMES: int = int(sys.version_info < (3, 11))
-#: Frames between the `loguru` call in ``Logurud._emit`` and the caller of a
-#: log method: ``_emit`` itself and the log method.
+#: Frames between the `loguru` call in ``Logurud._emit`` or ``_translated``
+#: and the caller of a log method: that function and the log method.
 _DEPTH: int = 2
 #: The same frames for a call that ``LoggerBase`` translates after an
 #: override: ``_emit``, ``_python_utils_translate`` and the ``LoggerBase``
@@ -85,6 +85,8 @@ _LOGGER_CLASS: type = type(loguru.logger)
 _MethodType: type[types.MethodType] = types.MethodType
 _FunctionType: type[types.FunctionType] = types.FunctionType
 _CodeType: type[types.CodeType] = types.CodeType
+#: The plain ``dict``, typed for the ``extra`` that the log methods check.
+_DictType: type[dict[str, typing.Any]] = dict
 #: The last code object of a ``bind`` that ``_bind_parameters`` read, and
 #: the names that it reserves.
 _last_bind_parameters: tuple[types.CodeType | None, frozenset[str]] = (
@@ -119,12 +121,17 @@ def _render(
 
     # The rule of `logging.LogRecord` for a single mapping argument.
     operand: object = args
-    if (
-        len(args) == 1
-        and isinstance(args[0], collections.abc.Mapping)
-        and args[0]
-    ):
-        (operand,) = args
+    if len(args) == 1:
+        first: object
+        (first,) = args
+        kind: type = type(first)
+        # A plain `dict` is a mapping. Any other type asks the ABC, as a
+        # builtin type can be registered as a mapping as well.
+        if kind is dict:
+            if first:
+                (operand,) = args
+        elif isinstance(first, collections.abc.Mapping) and first:
+            (operand,) = args
 
     return text % operand
 
@@ -260,14 +267,95 @@ def _checked_bind(
     reserved: frozenset[str] = _bind_parameters(bind)
     for name, _ in pairs:
         if name in reserved:
-            raise TypeError(
-                f'extra key {shown(name)} is the name of a parameter of '
-                'the loguru bind method and cannot be bound'
-            )
+            raise _reserved_key_error(name)
 
     return bind
 
 
+def _reserved_key_error(name: str) -> TypeError:
+    """Return the error for a key of ``extra`` that ``bind`` reserves.
+
+    Args:
+        name: The key, the name of a parameter of ``bind``.
+
+    Returns:
+        The ``TypeError`` that the log call raises.
+    """
+    return TypeError(
+        f'extra key {shown(name)} is the name of a parameter of '
+        'the loguru bind method and cannot be bound'
+    )
+
+
+def _plain_entries(
+    extra: dict[str, object],
+) -> list[tuple[str, object]] | None:
+    """Return the entries of a plain ``dict`` when its keys are plain ``str``.
+
+    The log methods call this before they look up ``_emit``, so the
+    entries are taken at the moment ``_extra_pairs`` took them before
+    (PR4-R9-1), and a change to ``extra`` after it is not seen. Only the
+    exact type of each key is tested, so no ``__hash__`` or ``__eq__`` of
+    the caller runs. With keys of plain ``str``, the entries are what
+    ``_extra_pairs`` returns for a plain ``dict``.
+
+    Args:
+        extra: The ``extra`` of the log call, a plain ``dict``.
+
+    Returns:
+        The pairs of ``extra`` in its order, empty for an empty ``dict``,
+        or ``None`` when a key is of another type. The log method hands
+        both of the last two to ``_extra_pairs``.
+    """
+    # The annotation is a promise of the caller, the type of each key
+    # decides.
+    entries: list[tuple[str, object]] = list(extra.items())
+    key: str
+    for key, _ in entries:
+        if type(key) is not str:
+            return None
+    return entries
+
+
+def _checked_extra(
+    target: loguru.Logger,
+    entries: list[tuple[str, object]],
+) -> None:
+    """Make the checks of ``_emit`` for the ``extra`` of a dropped call.
+
+    The log methods call this for the entries from ``_plain_entries``,
+    once ``_dropped`` has found that `loguru` drops the call, so it raises
+    what ``_checked_bind`` raised in ``_emit``. ``target.bind`` is read
+    once, as in ``_checked_bind``.
+
+    Args:
+        target: The logger of the class, of the exact class of
+            ``loguru.logger``, as ``_dropped`` checked.
+        entries: The pairs of ``extra`` from ``_plain_entries``.
+
+    Raises:
+        TypeError: When a key is the name of a parameter of ``bind``.
+    """
+    bind: typing.Any = target.bind
+    # The cache of `_bind_parameters` read here, as a call of it costs more
+    # than the rest of this check.
+    last: tuple[types.CodeType | None, frozenset[str]] = _last_bind_parameters
+    function: typing.Any = bind.__func__ if type(bind) is _MethodType else None
+    reserved: frozenset[str] = (
+        last[1]
+        if type(function) is _FunctionType and function.__code__ is last[0]
+        else _bind_parameters(bind)
+    )
+    # Plain `str` keys and names, so the test runs no code of the caller.
+    key: str
+    for key, _ in entries:
+        if key in reserved:
+            raise _reserved_key_error(key)
+
+
+# `_rejected`, `_dropped` and `_undecided` repeat the same guard and the
+# same private reads on purpose, as a shared helper would cost a call on
+# every log call. A fix to one of them goes to all three.
 def _rejected(
     target: object,
     level: int | str,
@@ -328,20 +416,31 @@ def _rejected(
         return False
 
 
-def _sinkless(
+# `_rejected`, `_dropped` and `_undecided` repeat the same guard and the
+# same private reads on purpose, as a shared helper would cost a call on
+# every log call. A fix to one of them goes to all three.
+def _dropped(
     target: object,
+    level: int | str,
     exc_info: object,
     keywords: dict[str, typing.Any],
 ) -> bool:
-    """Return whether `loguru` drops a record because it has no sink.
+    """Return whether `loguru` drops a translated call, for the plain case.
 
-    This is the first check of ``_rejected``, made by the log methods
-    before they hand a translated call to ``_emit``. It reads only whether
-    `loguru` has a sink at all, so no level is looked up or compared here,
-    and ``_emit`` makes every other check where it made it before.
+    The checks of ``_rejected``, made by the log methods before they hand
+    a translated call to ``_emit``, so a call that `loguru` drops costs no
+    call of ``_emit``. Only the plain case counts: a logger of the exact
+    class of ``loguru.logger``, no keywords, an ``exc_info`` whose truth
+    test runs no code, a plain ``dict`` of sinks and plain ``int`` level
+    numbers. Only the sinks are type-checked: the levels lookup is indexed
+    as it is, as ``_rejected`` indexes it. No truth test or comparison of
+    the caller runs here, so nothing is compared that ``_emit`` would
+    compare in its own frame. Anything else returns ``False`` and
+    ``_emit`` decides, as before.
 
     Args:
         target: The logger of the class.
+        level: The level that the `loguru` method passes on.
         exc_info: The ``exc_info`` of the log call.
         keywords: The keyword arguments from ``_log_kwargs``.
 
@@ -361,13 +460,168 @@ def _sinkless(
         return False
 
     logger: typing.Any = target
+    number: object
+    minimum: object
     try:
-        handlers: object = logger._core.handlers
-    except AttributeError:
+        core: typing.Any = logger._core
+        handlers: object = core.handlers
+        # Only the plain `dict` of `loguru` is tested, so its truth test
+        # runs no code.
+        if type(handlers) is not dict:
+            return False
+        if not handlers:
+            return True
+        # The read of `_rejected`. A level that `loguru` has not seen yet
+        # is left to `loguru`.
+        number = core.levels_lookup[level][2]
+        minimum = core.min_level
+    except (AttributeError, KeyError, TypeError, IndexError):
         return False
-    # Only the plain `dict` of `loguru` is tested, so its truth test runs no
-    # code. Anything else is left to `_emit`, which handles it as before.
-    return type(handlers) is dict and not handlers
+    # Plain numbers only, so no `__lt__` of the caller runs here instead
+    # of in `_emit`.
+    if type(number) is not int or type(minimum) is not int:
+        return False
+    return number < minimum
+
+
+# `_rejected`, `_dropped` and `_undecided` repeat the same guard and the
+# same private reads on purpose, as a shared helper would cost a call on
+# every log call. A fix to one of them goes to all three.
+def _undecided(target: object, level: int | str, keywords: object) -> bool:
+    """Return whether ``_dropped`` could not tell for a plain call.
+
+    That is a call that ``_dropped`` would check, a logger of the exact
+    class of ``loguru.logger`` without keywords, whose sinks or levels are
+    not of the plain types that it compares. ``_emit`` decides such a call
+    in its own frame, as before.
+
+    Args:
+        target: The logger of the class.
+        level: The level that the `loguru` method passes on.
+        keywords: The keyword arguments from ``_log_kwargs``.
+
+    Returns:
+        ``True`` only for a plain call that ``_dropped`` left undecided.
+    """
+    if type(target) is not _LOGGER_CLASS or type(keywords) is not dict:
+        return False
+    if keywords:
+        return False
+
+    logger: typing.Any = target
+    number: object
+    minimum: object
+    try:
+        core: typing.Any = logger._core
+        if type(core.handlers) is not dict:
+            return True
+        number = core.levels_lookup[level][2]
+        minimum = core.min_level
+    except (AttributeError, KeyError, TypeError, IndexError):
+        return True
+    return type(number) is not int or type(minimum) is not int
+
+
+def _translated(
+    target: loguru.Logger,
+    method: _Method,
+    level: tuple[int | str, ...],
+    name: int | str,
+    msg: object,
+    args: tuple[object, ...],
+    exc_info: _ExcInfoType,
+    keywords: dict[str, typing.Any],
+) -> bool:
+    """Log a translated call without ``extra`` as ``Logurud._emit`` does.
+
+    The log methods call this in place of ``_emit`` for a class without
+    an ``_emit`` of its own, once ``_dropped`` has not dropped the call,
+    so the call costs no second check of the sinks in ``_rejected`` and
+    no ``_is_loguru_message``. An ``exc_info`` other than ``None``, a
+    ``bool`` or an exact ``tuple``, which ``_dropped`` leaves alone, is
+    tested for its truth once, as ``_emit`` does, and goes on to
+    ``opt()`` as it did there, so `loguru` looks at its sinks after the
+    truth test (PR85-R16-LOGURU-REENTRANT-SINK). The `loguru` call is
+    made here, one frame below the log method, as in ``_emit``.
+
+    Args:
+        target: The logger of the class, looked up first.
+        method: The name of the `loguru` method to call.
+        level: The level for ``Logger.log``, as its only item, and empty
+            for a severity method.
+        name: The level that the `loguru` method passes on.
+        msg: The message.
+        args: The positional arguments for the message.
+        exc_info: The ``exc_info`` of the log call.
+        keywords: The keyword arguments from ``_log_kwargs``.
+
+    Returns:
+        ``False`` for a call that ``_undecided`` leaves to ``_emit``.
+        ``True`` when the call went to `loguru` here.
+
+    Raises:
+        TypeError: When ``args`` do not fit a ``%`` message and the
+            record is emitted.
+    """
+    # The tail below is also in `Logurud._emit`: a fix to one goes to both.
+    exception: _ExcInfoType
+    if exc_info is None or type(exc_info) is bool or type(exc_info) is tuple:
+        if _undecided(target, name, keywords):
+            return False
+        exception = exc_info or None
+    else:
+        # The truth test runs once, as in `_emit`, and `loguru` checks its
+        # sinks after it, behind the same `opt()` call.
+        exception = exc_info or None
+
+    # The test of `_is_loguru_message`, written out with a plain `str`
+    # first.
+    text: typing.Any = msg
+    braced: bool = (
+        not args or '{' in text
+        if type(text) is str
+        else not args
+        or (issubclass(type(text), str) and str.__contains__(text, '{'))
+    )
+    if braced:
+        log: collections.abc.Callable[..., None] = getattr(
+            target.opt(depth=_DEPTH, exception=exception), method
+        )
+        # A `str` subclass with arguments is formatted from a plain copy of
+        # its stored text, as in `_emit` (PR85-R11-LOGGER-BRACE).
+        message: object = msg
+        if args and type(text) is not str:
+            message = str.__add__(text, '')
+        log(*level, message, *args, **keywords)
+        return True
+
+    def render() -> str:
+        """Return the text of the record, as the ``render`` of ``_emit``.
+
+        A ``str`` subclass gives its stored text, never its own
+        ``__str__`` (PR85-R10-LOGGER-02).
+        """
+        stored: str = (
+            str.__add__(text, '') if issubclass(type(text), str) else str(text)
+        )
+        return _render(stored, args, keywords)
+
+    lazy_log: collections.abc.Callable[..., None]
+    if type(keywords) is dict and not keywords:
+        lazy_log = getattr(
+            target.opt(depth=_DEPTH, exception=exception, lazy=True), method
+        )
+        lazy_log(*level, '{}', render)
+        return True
+    # Any other value reaches `items()` before `opt()`, as in `_emit`.
+    lazy: dict[str, collections.abc.Callable[[], object]] = {
+        key: _as_is(value) for key, value in keywords.items()
+    }
+    lazy_log = getattr(
+        target.opt(depth=_DEPTH, exception=exception, lazy=True), method
+    )
+    lazy_log(*level, '{}', render, **lazy)
+    return True
 
 
 def _is_forwarded(
@@ -504,16 +758,20 @@ class _AsideMethod(_ClassMethod):
         klass: typing.Any = type(instance) if owner is None else owner
         # `marker` inlined: this runs on every log call.
         found: Marker = klass._python_utils_backend
-        if found[0] is not klass.__mro__:
+        order: tuple[type, ...] = klass.__mro__
+        # PyPy builds a new tuple for every read of `__mro__`, so an equal
+        # order counts as the same one.
+        if found[0] is not order and not same_order(found[0], order):
             found = marker(klass)
         if found[1] is Logurud:
             # Mostly no class sits between `Logurud` and `LoggerBase`. The
             # method is bound as `classmethod` binds a function, without
-            # the cost of `super()`.
+            # the cost of `super()`, also when an override in between does
+            # not define it.
             if not found[2]:
                 return _MethodType(self.__func__, klass)
             if not _overridden(found[2], self._name):
-                return super().__get__(instance, klass)
+                return _MethodType(self.__func__, klass)
 
         subject: typing.Any = klass if instance is None else instance
         return _after_logurud(subject, self._name)
@@ -815,36 +1073,56 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """
         return loguru.logger.opt(depth=1)
 
-    @classmethod
-    def _log_kwargs(
-        cls,
-        exc_info: _ExcInfoType,
-        stack_info: bool,
-        stacklevel: int,
-        extra: collections.abc.Mapping[str, object] | None,
-    ) -> dict[str, typing.Any]:
-        """Return the keyword arguments for the `loguru` logger: none.
+    if typing.TYPE_CHECKING:
+        # Type checkers see the classmethod of 5.0.0, so an override as a
+        # classmethod still type checks.
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: _ExcInfoType,
+            stack_info: bool,
+            stacklevel: int,
+            extra: collections.abc.Mapping[str, object] | None,
+        ) -> dict[str, typing.Any]: ...
 
-        Every log method calls this once, with the arguments of the call,
-        and passes what it returns to `loguru` as keyword arguments, which
-        `loguru` formats the message with and adds to the ``extra`` of the
-        record. A subclass can override it to send keywords of its own, as
-        in 4.2.2. The ``exc_info`` and ``extra`` of the caller are
-        translated by the log methods themselves, and `loguru` has no
-        counterpart for ``stack_info`` and ``stacklevel``. The log method
-        looks ``cls.logger`` up before it calls this, as in 4.2.2, so an
-        override that assigns another logger changes the next call.
+    else:
 
-        Args:
-            exc_info: The ``exc_info`` of the log call.
-            stack_info: The ``stack_info`` of the log call.
-            stacklevel: The ``stacklevel`` of the log call.
-            extra: The ``extra`` of the log call.
+        @staticmethod
+        def _log_kwargs(
+            exc_info: _ExcInfoType,
+            stack_info: bool,
+            stacklevel: int,
+            extra: collections.abc.Mapping[str, object] | None,
+        ) -> dict[str, typing.Any]:
+            """Return the keyword arguments for the `loguru` logger: none.
 
-        Returns:
-            An empty dict.
-        """
-        return {}
+            Every log method passes what this returns to `loguru` as keyword
+            arguments, which `loguru` formats the message with and adds to
+            the ``extra`` of the record. A subclass can override it, as a
+            classmethod or a staticmethod, to send keywords of its own, as
+            in 4.2.2, and then every log method calls the override once,
+            with the arguments of the call. The ``exc_info`` and ``extra``
+            of the caller are translated by the log methods themselves, and
+            `loguru` has no counterpart for ``stack_info`` and
+            ``stacklevel``. The log method looks ``cls.logger`` up before it
+            looks this up, as in 4.2.2, so an override that assigns another
+            logger changes the next call.
+
+            It is a staticmethod here, so a log method can tell from one
+            lookup that a class does not override it, without the bound
+            method that a classmethod makes, and then uses no keywords
+            without the call, as this reads nothing and returns none.
+
+            Args:
+                exc_info: The ``exc_info`` of the log call.
+                stack_info: The ``stack_info`` of the log call.
+                stacklevel: The ``stacklevel`` of the log call.
+                extra: The ``extra`` of the log call.
+
+            Returns:
+                An empty dict.
+            """
+            return {}
 
     @classmethod
     def _emit(
@@ -908,6 +1186,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 record is emitted, or when a key of ``extra`` is the name
                 of a parameter of ``bind``.
         """
+        # The tail below is also in `_translated`: a fix to one goes to both.
         bind: collections.abc.Callable[..., loguru.Logger] | None = None
         values: dict[str, object] = {}
         if pairs:
@@ -962,10 +1241,20 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
             return _render(text, args, keywords)
 
+        lazy_log: collections.abc.Callable[..., None]
+        if type(keywords) is dict and not keywords:
+            lazy_log = getattr(
+                target.opt(depth=depth, exception=exception, lazy=True), method
+            )
+            lazy_log(*level, '{}', render)
+            return
+        # Only a plain empty `dict` skips the copy: any other value reaches
+        # `items()` before `opt()`, as in 5.0.0, so a value that is no
+        # mapping raises before the logger is called.
         lazy: dict[str, collections.abc.Callable[[], object]] = {
             key: _as_is(value) for key, value in keywords.items()
         }
-        lazy_log: collections.abc.Callable[..., None] = getattr(
+        lazy_log = getattr(
             target.opt(depth=depth, exception=exception, lazy=True), method
         )
         lazy_log(*level, '{}', render, **lazy)
@@ -988,12 +1277,52 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     ) -> None:
         """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info, stack_info, stacklevel, extra
+        build: typing.Any = cls._log_kwargs
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is None
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.debug(msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, stacklevel, extra)
         )
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
-        )
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
+            if (
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, 'DEBUG', exc_info, keywords)
+            ):
+                _checked_extra(target, entries)
+            else:
+                emitter(
+                    target,
+                    'debug',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    entries,
+                    keywords,
+                    _DEPTH,
+                )
+            return
+        else:
+            pairs = _extra_pairs(extra)
         # `_is_forwarded` written out, as this runs on every log call.
         text: typing.Any = msg
         if (
@@ -1002,34 +1331,53 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             and (
                 not args
                 or (
-                    issubclass(type(text), str) and str.__contains__(text, '{')
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
                 )
             )
         ):
             target.debug(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'DEBUG', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
-            ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'debug',
                     (),
+                    'DEBUG',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
+            ):
+                return
+            emit(
+                target,
+                'debug',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.info)
@@ -1045,12 +1393,52 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     ) -> None:
         """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info, stack_info, stacklevel, extra
+        build: typing.Any = cls._log_kwargs
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is None
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.info(msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, stacklevel, extra)
         )
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
-        )
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
+            if (
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, 'INFO', exc_info, keywords)
+            ):
+                _checked_extra(target, entries)
+            else:
+                emitter(
+                    target,
+                    'info',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    entries,
+                    keywords,
+                    _DEPTH,
+                )
+            return
+        else:
+            pairs = _extra_pairs(extra)
         # `_is_forwarded` written out, as this runs on every log call.
         text: typing.Any = msg
         if (
@@ -1059,34 +1447,53 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             and (
                 not args
                 or (
-                    issubclass(type(text), str) and str.__contains__(text, '{')
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
                 )
             )
         ):
             target.info(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'INFO', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
-            ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'info',
                     (),
+                    'INFO',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
+            ):
+                return
+            emit(
+                target,
+                'info',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
@@ -1102,12 +1509,52 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     ) -> None:
         """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info, stack_info, stacklevel, extra
+        build: typing.Any = cls._log_kwargs
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is None
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.warning(msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, stacklevel, extra)
         )
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
-        )
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
+            if (
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, 'WARNING', exc_info, keywords)
+            ):
+                _checked_extra(target, entries)
+            else:
+                emitter(
+                    target,
+                    'warning',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    entries,
+                    keywords,
+                    _DEPTH,
+                )
+            return
+        else:
+            pairs = _extra_pairs(extra)
         # `_is_forwarded` written out, as this runs on every log call.
         text: typing.Any = msg
         if (
@@ -1116,34 +1563,53 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             and (
                 not args
                 or (
-                    issubclass(type(text), str) and str.__contains__(text, '{')
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
                 )
             )
         ):
             target.warning(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'WARNING', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
-            ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'warning',
                     (),
+                    'WARNING',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
+            ):
+                return
+            emit(
+                target,
+                'warning',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.error)
@@ -1159,12 +1625,52 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     ) -> None:
         """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info, stack_info, stacklevel, extra
+        build: typing.Any = cls._log_kwargs
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is None
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.error(msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, stacklevel, extra)
         )
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
-        )
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
+            if (
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, 'ERROR', exc_info, keywords)
+            ):
+                _checked_extra(target, entries)
+            else:
+                emitter(
+                    target,
+                    'error',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    entries,
+                    keywords,
+                    _DEPTH,
+                )
+            return
+        else:
+            pairs = _extra_pairs(extra)
         # `_is_forwarded` written out, as this runs on every log call.
         text: typing.Any = msg
         if (
@@ -1173,34 +1679,53 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             and (
                 not args
                 or (
-                    issubclass(type(text), str) and str.__contains__(text, '{')
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
                 )
             )
         ):
             target.error(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'ERROR', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
-            ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'error',
                     (),
+                    'ERROR',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
+            ):
+                return
+            emit(
+                target,
+                'error',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.critical)
@@ -1216,12 +1741,52 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
     ) -> None:
         """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info, stack_info, stacklevel, extra
+        build: typing.Any = cls._log_kwargs
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is None
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.critical(msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, stacklevel, extra)
         )
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
-        )
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
+            if (
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, 'CRITICAL', exc_info, keywords)
+            ):
+                _checked_extra(target, entries)
+            else:
+                emitter(
+                    target,
+                    'critical',
+                    (),
+                    msg,
+                    args,
+                    exc_info,
+                    entries,
+                    keywords,
+                    _DEPTH,
+                )
+            return
+        else:
+            pairs = _extra_pairs(extra)
         # `_is_forwarded` written out, as this runs on every log call.
         text: typing.Any = msg
         if (
@@ -1230,34 +1795,53 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             and (
                 not args
                 or (
-                    issubclass(type(text), str) and str.__contains__(text, '{')
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
                 )
             )
         ):
             target.critical(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'CRITICAL', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
-            ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'critical',
                     (),
+                    'CRITICAL',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
+            ):
+                return
+            emit(
+                target,
+                'critical',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.exception)
@@ -1272,43 +1856,113 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         extra: collections.abc.Mapping[str, object] | None = None,
     ) -> None:
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
-        # The ``stacklevel`` that 4.2.2 passed on for `logging`.
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info,
-            stack_info,
-            stacklevel + _EXCEPTION_FRAMES,
-            extra,
-        )
+        build: typing.Any = cls._log_kwargs
+        # The ``stacklevel`` that 4.2.2 passed on for `logging`, added up
+        # where the call of `_log_kwargs` added it up, also when it is not
+        # called.
+        frames: int = stacklevel + _EXCEPTION_FRAMES
         # With its default `exc_info` this is the `exception` of `loguru`.
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is True
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.exception(msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, frames, extra)
         )
-        if exc_info is True and _is_forwarded(msg, args, None, pairs):
-            target.exception(msg, *args, **keywords)
-        else:
-            emit: typing.Any = cls._emit
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, 'ERROR', exc_info, keywords)
             ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                _checked_extra(target, entries)
+            else:
+                emitter(
                     target,
                     'error',
                     (),
                     msg,
                     args,
                     exc_info,
-                    pairs,
+                    entries,
                     keywords,
                     _DEPTH,
                 )
+            return
+        else:
+            pairs = _extra_pairs(extra)
+        # `_is_forwarded` written out, as this runs on every log call.
+        text: typing.Any = msg
+        if (
+            exc_info is True
+            and not pairs
+            and (
+                not args
+                or (
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
+                )
+            )
+        ):
+            target.exception(msg, *args, **keywords)
+        else:
+            emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'ERROR', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
+            if (
+                plain
+                and not pairs
+                and _translated(
+                    target,
+                    'error',
+                    (),
+                    'ERROR',
+                    msg,
+                    args,
+                    exc_info,
+                    keywords,
+                )
+            ):
+                return
+            emit(
+                target,
+                'error',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.log)
@@ -1336,15 +1990,63 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
                 when no sink would take the record. The message shows the
                 level without running any code of it.
         """
-        name: int | str = _level_name(level)
+        # `_level_name` written out for a plain `int`, the level that almost
+        # every call has. The annotation is a promise of the caller, the
+        # type decides.
+        supplied: object = level
+        name: int | str = (
+            _LEVEL_NAMES.get(level, level)
+            if type(supplied) is int
+            else _level_name(level)
+        )
 
         target: loguru.Logger = cls.logger
-        keywords: dict[str, typing.Any] = cls._log_kwargs(
-            exc_info, stack_info, stacklevel, extra
+        build: typing.Any = cls._log_kwargs
+        if (
+            not args
+            and build is _LOG_KWARGS
+            and exc_info is None
+            and extra is None
+        ):
+            # The `_log_kwargs` of `Logurud` itself gives no keywords and
+            # reads nothing, so a call that `loguru` takes as it is goes
+            # there without the call, the dict and the `**`.
+            target.log(name, msg)
+            return
+        keywords: dict[str, typing.Any] = (
+            {}
+            if build is _LOG_KWARGS
+            else build(exc_info, stack_info, stacklevel, extra)
         )
-        pairs: list[tuple[str, object]] | None = (
-            None if extra is None else _extra_pairs(extra)
-        )
+        pairs: list[tuple[str, object]] | None
+        entries: list[tuple[str, object]] | None
+        if extra is None:
+            pairs = None
+        elif type(extra) is _DictType and (entries := _plain_entries(extra)):
+            # A plain `dict` with entries is never forwarded. A call that
+            # `loguru` drops makes only the checks that `_emit` made of it.
+            emitter: typing.Any = cls._emit
+            if (
+                type(emitter) is _MethodType
+                and emitter.__func__ is _EMIT
+                and _dropped(target, name, exc_info, keywords)
+            ):
+                _checked_extra(target, entries)
+            else:
+                emitter(
+                    target,
+                    'log',
+                    (name,),
+                    msg,
+                    args,
+                    exc_info,
+                    entries,
+                    keywords,
+                    _DEPTH,
+                )
+            return
+        else:
+            pairs = _extra_pairs(extra)
         # `_is_forwarded` written out, as this runs on every log call.
         text: typing.Any = msg
         if (
@@ -1353,34 +2055,53 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             and (
                 not args
                 or (
-                    issubclass(type(text), str) and str.__contains__(text, '{')
+                    '{' in text
+                    if type(text) is str
+                    else issubclass(type(text), str)
+                    and str.__contains__(text, '{')
                 )
             )
         ):
             target.log(name, msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, name, exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
+                return
             if (
-                pairs
-                or type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _sinkless(target, exc_info, keywords)
-            ):
-                # A call that `loguru` drops because it has no sink at all
-                # costs no `_emit`, unless a subclass has an `_emit` of its
-                # own, which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'log',
                     (name,),
+                    name,
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
+            ):
+                return
+            emit(
+                target,
+                'log',
+                (name,),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
@@ -1401,3 +2122,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
 #: The function of ``Logurud._emit``, so a log method can tell that a class
 #: has no ``_emit`` of its own.
 _EMIT: typing.Any = vars(Logurud)['_emit'].__func__
+#: The function of ``Logurud._log_kwargs``. A log method whose class finds
+#: exactly that function uses no keywords, without its call.
+_LOG_KWARGS: typing.Any = vars(Logurud)['_log_kwargs'].__func__
