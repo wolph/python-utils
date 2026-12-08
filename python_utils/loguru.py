@@ -122,6 +122,7 @@ def _render(
     # The rule of `logging.LogRecord` for a single mapping argument.
     operand: object = args
     if len(args) == 1:
+        first: object
         (first,) = args
         kind: type = type(first)
         # A plain `dict` is a mapping. Any other type asks the ABC, as a
@@ -309,6 +310,7 @@ def _plain_entries(
     # The annotation is a promise of the caller, the type of each key
     # decides.
     entries: list[tuple[str, object]] = list(extra.items())
+    key: str
     for key, _ in entries:
         if type(key) is not str:
             return None
@@ -345,6 +347,7 @@ def _checked_extra(
         else _bind_parameters(bind)
     )
     # Plain `str` keys and names, so the test runs no code of the caller.
+    key: str
     for key, _ in entries:
         if key in reserved:
             raise _reserved_key_error(key)

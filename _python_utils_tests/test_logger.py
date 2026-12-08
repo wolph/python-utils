@@ -3115,6 +3115,7 @@ def _cooperative(bases: tuple[type, ...], method: str) -> typing.Any:
 
     def override(cls: typing.Any, *args: object) -> None:
         owner: typing.Any = holder[0]
+        # Two-argument `super`, called through a name from a nested function.
         make_proxy: typing.Any = super
         proxy: typing.Any = make_proxy(owner, cls)
         inherited: typing.Any = getattr(proxy, method)
