@@ -10,10 +10,12 @@ import functools
 import inspect
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
 import typing
+from unittest import mock
 
 import loguru as loguru_lib
 import pytest
@@ -4585,9 +4587,9 @@ def test_logurud_sink_check_leaves_a_logger_without_a_core_to_emit() -> None:
     so a logger of the class of ``loguru.logger`` without it counts as one
     that has sinks, and ``_emit`` decides.
     """
-    sinkless: typing.Any = vars(loguru)['_sinkless']
+    dropped: typing.Any = vars(loguru)['_dropped']
     bare: object = object.__new__(type(loguru_lib.logger))
-    assert sinkless(bare, None, {}) is False
+    assert dropped(bare, 'INFO', None, {}) is False
 
 
 def test_logurud_subclass_emit_that_adds_a_sink_gets_the_call() -> None:
@@ -4681,3 +4683,295 @@ def test_logurud_binds_extra_as_it_was_before_the_level_check() -> None:
         extra={'bacon': 'original'},
     )
     assert collected == ['original\n']
+
+
+#: The error of a key of ``extra`` that ``bind`` cannot take.
+RESERVED_KEY_ERROR: str = (
+    "extra key '_Logger__self' is the name of a parameter of the loguru "
+    'bind method and cannot be bound'
+)
+
+
+def _sinks(sink: str, collected: list[str]) -> typing.Any:
+    """Return a logger with a core of its own and the sinks ``sink`` names.
+
+    ``none`` has no sink, ``drop`` one above every standard level, which
+    `loguru` drops every record of unseen, and ``take`` one that takes
+    every record into ``collected``.
+    """
+    independent: typing.Any = _independent_logger()
+    if sink != 'none':
+        level: int = 60 if sink == 'drop' else 0
+        independent.add(collected.append, format='{message}', level=level)
+    return independent.opt(depth=1)
+
+
+@pytest.mark.parametrize('kind', [dict, collections.OrderedDict])
+@pytest.mark.parametrize('sink', ['none', 'drop', 'take'])
+@pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
+def test_logurud_reserved_extra_key_raises_the_bind_error(
+    kind: type[dict[str, object]],
+    sink: str,
+    method: str,
+    leading: tuple[object, ...],
+) -> None:
+    """Raise the error of ``bind`` whether or not `loguru` takes the call.
+
+    A dropped call checks a plain ``dict`` before ``_emit``, and any other
+    mapping as ``_emit`` checked it, so the error and its text are those
+    of 5.0.0 for every sink.
+    """
+    collected: list[str] = []
+
+    class Spam(loguru.Logurud):
+        logger = _sinks(sink, collected)
+
+    extra: dict[str, object] = kind([('_Logger__self', 1)])
+    log: typing.Any = getattr(Spam, method)
+    with pytest.raises(TypeError, match=re.escape(RESERVED_KEY_ERROR)):
+        log(*leading, 'x %s', 1, extra=extra)
+    assert collected == []
+
+
+@pytest.mark.parametrize('kind', [dict, collections.OrderedDict])
+@pytest.mark.parametrize(
+    ('sink', 'expected'), [('none', []), ('drop', []), ('take', ['x 1'])]
+)
+@pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
+def test_logurud_valid_extra_logs_only_what_loguru_takes(
+    kind: type[dict[str, object]],
+    sink: str,
+    expected: list[str],
+    method: str,
+    leading: tuple[object, ...],
+) -> None:
+    """Log a call with a valid ``extra`` only when a sink takes it.
+
+    A dropped call makes the checks of ``extra`` and then returns, and
+    nothing of the message is converted.
+    """
+    collected: list[str] = []
+
+    class Spam(loguru.Logurud):
+        logger = _sinks(sink, collected)
+
+    extra: dict[str, object] = kind([('spam', 1)])
+    log: typing.Any = getattr(Spam, method)
+    log(*leading, 'x %s', 1, extra=extra)
+    # `exception` outside an `except` block adds a line of its own.
+    assert [text.split('\n')[0] for text in collected] == expected
+
+
+def test_logurud_formats_a_single_mapping_of_another_type(
+    messages: list[str],
+) -> None:
+    """Take a single non-``dict`` mapping as the ``%`` operand itself."""
+
+    class MyClass(loguru.Logurud):
+        pass
+
+    my_class: typing.Any = MyClass
+    my_class.info('%(spam)s', types.MappingProxyType({'spam': 1}))
+    assert messages == ['1\n']
+
+
+@pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
+def test_logurud_logging_logger_in_the_class_body_raises_as_before(
+    method: str,
+    leading: tuple[object, ...],
+) -> None:
+    """Leave a logger of another class to ``opt``, which it lacks.
+
+    Only a logger of the exact class of ``loguru.logger`` is checked for
+    its sinks, so a `logging` logger fails at ``opt`` as in 5.0.0.
+    """
+    # Built with `type`, as the annotation of `Logurud.logger` refuses a
+    # `logging` logger.
+    spam: typing.Any = type(
+        'Spam',
+        (loguru.Logurud,),
+        {'logger': logging.getLogger('python_utils_tests.not_loguru')},
+    )
+    log: typing.Any = getattr(spam, method)
+    with pytest.raises(AttributeError, match='opt'):
+        log(*leading, 'x %s', 1)
+
+
+@pytest.mark.parametrize('sink', ['none', 'drop'])
+def test_logurud_super_emit_drops_what_loguru_drops(sink: str) -> None:
+    """Drop a call in ``_emit`` reached from an override of a subclass.
+
+    The log methods hand every call to an ``_emit`` of a subclass, so the
+    ``_emit`` of ``Logurud`` checks the sinks itself and converts nothing
+    of a call that `loguru` drops.
+    """
+    collected: list[str] = []
+    methods: list[str] = []
+
+    class Spam(loguru.Logurud):
+        logger = _sinks(sink, collected)
+
+        @classmethod
+        def _emit(cls, *arguments: typing.Any, **keywords: typing.Any) -> None:
+            methods.append(arguments[1])
+            super()._emit(*arguments, **keywords)
+
+    spam: typing.Any = Spam
+    spam.info('%s', Explosive())
+    assert (methods, collected) == (['info'], [])
+
+
+def _forwarding(method: str) -> typing.Any:
+    """Return a ``LoggerBase`` subclass whose ``method`` passes every argument.
+
+    The override is built with ``type`` and calls ``super()`` with explicit
+    arguments, as ``_prefixing`` does, and passes keyword arguments as
+    well.
+    """
+    holder: list[typing.Any] = []
+
+    def intermediate(
+        cls: typing.Any, *args: typing.Any, **kwargs: typing.Any
+    ) -> None:
+        make_proxy: typing.Any = super
+        proxy: typing.Any = make_proxy(holder[0], cls)
+        getattr(proxy, method)(*args, **kwargs)
+
+    middle: type = type(
+        'Intermediate',
+        (logger_module.LoggerBase,),
+        {method: classmethod(intermediate)},
+    )
+    holder.append(middle)
+    return middle
+
+
+@pytest.mark.parametrize(
+    'arguments',
+    [{'exc_info': False}, {'extra': {'spam': 1}}],
+    ids=['exc_info', 'extra'],
+)
+@pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
+def test_override_below_logurud_translates_exc_info_and_extra(
+    records: list[typing.Any],
+    arguments: dict[str, object],
+    method: str,
+    leading: tuple[object, ...],
+) -> None:
+    """Translate a call with ``exc_info`` or ``extra`` after an override.
+
+    ``LoggerBase`` hands such a call to the translation of ``Logurud``,
+    which logs it through ``_emit``, so the record names the override and
+    carries the ``extra``.
+    """
+    middle: typing.Any = _forwarding(method)
+    both: typing.Any = type('Both', (loguru.Logurud, middle), {})
+    getattr(both, method)(*leading, 'value', **arguments)
+
+    (record,) = records
+    assert record['message'] == 'value'
+    assert record['function'] == 'intermediate'
+    assert dict(record['extra']).get('spam') == (
+        1 if 'extra' in arguments else None
+    )
+
+
+def test_logurud_patch_after_first_call_reaches_subclass() -> None:
+    """Reach a patch of ``Logurud.info`` from a subclass that logged before.
+
+    The mock gets the arguments of the caller, as in 5.0.0, and the
+    subclass logs through ``Logurud`` again once the patch is gone.
+    """
+    collected: list[str] = []
+
+    class Spam(loguru.Logurud):
+        logger = _sinks('take', collected)
+
+    spam: typing.Any = Spam
+    spam.info('x %s', 1)
+    with mock.patch.object(loguru.Logurud, 'info') as patched:
+        spam.info('x %s', 2, extra={'spam': 1})
+    spam.info('x %s', 3)
+    patched.assert_called_once_with('x %s', 2, extra={'spam': 1})
+    assert collected == ['x 1\n', 'x 3\n']
+
+
+def test_logurud_emit_override_gets_the_5_0_arguments() -> None:
+    """Hand an ``_emit`` of a subclass the arguments of 5.0.0.
+
+    The ``extra`` arrives as its pairs and the depth names the caller of
+    the log method.
+    """
+    seen: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    target: typing.Any = _sinks('none', [])
+
+    class Spam(loguru.Logurud):
+        logger = target
+
+        @classmethod
+        def _emit(cls, *arguments: typing.Any, **keywords: typing.Any) -> None:
+            seen.append((arguments, keywords))
+
+    spam: typing.Any = Spam
+    spam.info('%s', 'eggs', exc_info=True, extra={'a': 1})
+    assert seen == [
+        (
+            (target, 'info', (), '%s', ('eggs',), True, [('a', 1)], {}, 2),
+            {},
+        )
+    ]
+
+
+class _OtherHandlers(dict[object, object]):
+    """Sinks in a mapping that is not the plain ``dict`` of `loguru`."""
+
+
+class _EmptyingCore:
+    """A `loguru` core whose sinks are gone from the third read on.
+
+    That is the core of a translated call during which another thread
+    removes the last sink: the first two checks of the log method see
+    sinks of another type and leave the call to ``_emit``, the third sees
+    none.
+    """
+
+    def __init__(self, core: typing.Any) -> None:
+        """Wrap the core ``core``."""
+        self.core: typing.Any = core
+        self.reads: int = 0
+
+    def __getattr__(self, name: str) -> typing.Any:
+        """Return the attribute ``name`` of the wrapped core."""
+        return getattr(self.core, name)
+
+    @property
+    def handlers(self) -> dict[object, object]:
+        """Return the sinks, as another type twice and then none."""
+        self.reads += 1
+        if self.reads < 3:
+            return _OtherHandlers(self.core.handlers)
+        return {}
+
+
+@pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
+def test_logurud_sink_removed_between_the_checks_logs_nothing(
+    method: str,
+    leading: tuple[object, ...],
+) -> None:
+    """Log nothing when the last sink goes away during a translated call.
+
+    The log method finds the call dropped on its last check and returns,
+    and in 5.0.0 `loguru` found no sink left to emit to. Either way no
+    record is written and nothing is raised.
+    """
+    collected: list[str] = []
+    independent: typing.Any = _independent_logger()
+    independent.add(collected.append, format='{message}', level=0)
+    core: _EmptyingCore = _EmptyingCore(independent._core)
+    independent._core = core
+
+    class Spam(loguru.Logurud):
+        logger = independent.opt(depth=1)
+
+    getattr(Spam, method)(*leading, 'x %s', 1)
+    assert (collected, core.reads) == ([], 3)
