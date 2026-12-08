@@ -43,6 +43,11 @@ _RegexpType: typing.TypeAlias = (
 )
 
 
+#: The patterns of ``regexp=True`` for ``to_int`` and ``to_float``, compiled
+#: once instead of being looked up in the cache of ``re`` on every call.
+_INT_DIGITS: re.Pattern[str] = re.compile(r'(\d+)')
+_FLOAT_DIGITS: re.Pattern[str] = re.compile(r'(\d+(\.\d+|))')
+
 #: What ``_search_empty`` returns for input the pattern cannot search.
 _NOT_SEARCHED: object = object()
 
@@ -239,12 +244,12 @@ def to_int(
     # tested without ``isinstance``, which would ask a caller's object for
     # its ``__class__`` (review R9-ERROR-03).
     pattern: typing.Any = regexp
-    if regexp is None:
-        # The common case needs none of the checks below.
+    if regexp is None or type(regexp) is re.Pattern:
+        # The common cases need none of the checks below.
         pass
     elif regexp is True:
-        pattern = re.compile(r'(\d+)')
-    elif issubclass(type(regexp), str):
+        pattern = _INT_DIGITS
+    elif issubclass(type(typing.cast(object, regexp)), str):
         pattern = re.compile(regexp)
     elif hasattr(regexp, 'search'):
         pass
@@ -386,12 +391,12 @@ def to_float(
     """
     # The search object, typed loosely, as in ``to_int``.
     pattern: typing.Any = regexp
-    if regexp is None:
-        # The common case needs none of the checks below.
+    if regexp is None or type(regexp) is re.Pattern:
+        # The common cases need none of the checks below.
         pass
     elif regexp is True:
-        pattern = re.compile(r'(\d+(\.\d+|))')
-    elif issubclass(type(regexp), str):
+        pattern = _FLOAT_DIGITS
+    elif issubclass(type(typing.cast(object, regexp)), str):
         pattern = re.compile(regexp)
     elif hasattr(regexp, 'search'):
         pass
@@ -453,24 +458,28 @@ def to_unicode(
     # is the same object, and a plain number is never bytes-like. The
     # annotation names text, but any object arrives here. The types are
     # compared by identity, because hashing a type, as a set lookup would,
-    # runs the code of its metaclass (review CVF-R9-3).
+    # runs the code of its metaclass (review CVF-R9-3). The type is read
+    # once, and every other type is told by ``issubclass`` alone, which
+    # reads the type itself and never the ``__class__`` of the object
+    # (review CVF-R11-06).
     value: typing.Any = input_
-    if type(input_) is str:
-        return input_
-    elif type(input_) is bytes:
-        return input_.decode(encoding, errors)
-    elif type(value) is int or type(value) is float:
+    kind: type[object] = type(typing.cast(object, value))
+    if kind is str:
+        return typing.cast(str, value)
+    elif kind is bytes:
+        return typing.cast(str, value.decode(encoding, errors))
+    elif (
+        kind is int
+        or kind is float
+        or kind is _Decimal
+        or not issubclass(kind, _BINARY)
+    ):
         return str(value)
-    elif isinstance(input_, bytes):
-        input_ = input_.decode(encoding, errors)
-    elif issubclass(type(value), (bytearray, memoryview)):
-        # The bytes-like types of C13 are told by the type itself, so an
-        # object whose ``__class__`` claims one is written with ``str()``,
-        # as in 4.2.2 (review CVF-R11-06).
-        input_ = bytes(value).decode(encoding, errors)
+    elif issubclass(kind, bytes):
+        return typing.cast(str, value.decode(encoding, errors))
     else:
-        input_ = str(input_)
-    return input_
+        # The bytes-like types of C13.
+        return bytes(value).decode(encoding, errors)
 
 
 def to_str(
@@ -502,24 +511,33 @@ def to_str(
     """
     # The common cases skip the checks below: a plain ``bytes`` is returned
     # as it is, and a plain ``str`` or number is encoded as text. The types
-    # are compared by identity, as in ``to_unicode``.
+    # are compared by identity and the rest is told by ``issubclass``, as
+    # in ``to_unicode``.
     value: typing.Any = input_
-    if type(input_) is bytes:
-        return input_
-    elif type(input_) is str:
-        return input_.encode(encoding, errors)
-    elif type(value) is int or type(value) is float:
+    kind: type[object] = type(typing.cast(object, value))
+    if kind is bytes:
+        return typing.cast(bytes, value)
+    elif kind is str:
+        return typing.cast(bytes, value.encode(encoding, errors))
+    elif kind is int or kind is float or kind is _Decimal:
         return str(value).encode(encoding, errors)
-    elif issubclass(type(value), (bytearray, memoryview)):
+    elif issubclass(kind, bytes):
+        return typing.cast(bytes, value)
+    elif issubclass(kind, _BYTES_LIKE):
         # Told by the type itself, as in ``to_unicode`` (review CVF-R11-06).
         return bytes(value)
 
-    if not isinstance(input_, bytes):
-        if not hasattr(input_, 'encode'):
-            input_ = str(input_)
+    if not hasattr(value, 'encode'):
+        value = str(value)
 
-        input_ = input_.encode(encoding, errors)
-    return input_
+    return typing.cast(bytes, value.encode(encoding, errors))
+
+
+#: The types that ``to_unicode`` and ``to_str`` read as bytes: ``bytes``
+#: and the bytes-like types of C13.
+_BYTES_LIKE: tuple[type[object], ...] = (bytearray, memoryview)
+_BINARY: tuple[type[object], ...] = (bytes, bytearray, memoryview)
+_Decimal: type[decimal.Decimal] = decimal.Decimal
 
 
 #: The descriptors of ``type`` that read the method resolution order and the
@@ -1926,11 +1944,33 @@ def _remap_decimal_terms(
     a Fraction, both ranges, the offset and the product. The empty-range
     check comes after both subtractions, as in 4.2.2.
     """
-    number: decimal.Decimal = _in_context(context, value)
-    low: decimal.Decimal = _in_context(context, old_min)
-    high: decimal.Decimal = _in_context(context, old_max)
-    out_low: decimal.Decimal = _in_context(context, new_min)
-    out_high: decimal.Decimal = _in_context(context, new_max)
+    number: decimal.Decimal
+    low: decimal.Decimal
+    high: decimal.Decimal
+    out_low: decimal.Decimal
+    out_high: decimal.Decimal
+    if (
+        type(value) is _Decimal
+        and type(old_min) is _Decimal
+        and type(old_max) is _Decimal
+        and type(new_min) is _Decimal
+        and type(new_max) is _Decimal
+    ):
+        # Plain Decimals, the common case, are what ``_in_context`` returns.
+        plain: tuple[typing.Any, ...] = (
+            value,
+            old_min,
+            old_max,
+            new_min,
+            new_max,
+        )
+        number, low, high, out_low, out_high = plain
+    else:
+        number = _in_context(context, value)
+        low = _in_context(context, old_min)
+        high = _in_context(context, old_max)
+        out_low = _in_context(context, new_min)
+        out_high = _in_context(context, new_max)
 
     old_range: decimal.Decimal = context.subtract(high, low)
     new_range: decimal.Decimal = context.subtract(out_high, out_low)
@@ -2202,7 +2242,7 @@ def _lost_to_the_exponent_range(
     if trial.flags[decimal.Overflow]:
         return True
 
-    return underflow_counts and bool(trial.flags[decimal.Underflow])
+    return underflow_counts and trial.flags[decimal.Underflow]
 
 
 #: Every signal that has a flag in a ``decimal`` context. Iterating over
@@ -2223,9 +2263,11 @@ _DECIMAL_SIGNALS: tuple[type[decimal.DecimalException], ...] = (
 
 def _raise_flags(source: decimal.Context, target: decimal.Context) -> None:
     """Set every flag that is raised in ``source`` on ``target`` as well."""
+    # The flags are read from the context once, not once per signal.
+    flags: typing.Any = source.flags
     signal: type[decimal.DecimalException]
     for signal in _DECIMAL_SIGNALS:
-        if source.flags[signal]:
+        if flags[signal]:
             target.flags[signal] = True
 
 
@@ -2280,6 +2322,62 @@ def _remap_decimal(
             caller, number, low, high, out_low, out_high
         )
 
+    return _remap_decimal_finite(caller, number, low, high, out_low, out_high)
+
+
+def _remap_plain_decimal(
+    value: typing.Any,
+    old_min: typing.Any,
+    old_max: typing.Any,
+    new_min: typing.Any,
+    new_max: typing.Any,
+) -> decimal.Decimal:
+    """Remap plain Decimals and ints of the C ``decimal``.
+
+    These are the steps of ``_remap_decimal`` for its common case, without
+    its checks: a C Decimal is used as it is, an int is converted exactly
+    and never signals, and both are finite or a Decimal that is not. Any
+    argument that is not finite goes the way of ``_remap_decimal``, which
+    converts the same arguments again and decides about them.
+    """
+    number: decimal.Decimal = (
+        value if type(value) is _Decimal else _Decimal(value)
+    )
+    low: decimal.Decimal = (
+        old_min if type(old_min) is _Decimal else _Decimal(old_min)
+    )
+    high: decimal.Decimal = (
+        old_max if type(old_max) is _Decimal else _Decimal(old_max)
+    )
+    out_high: decimal.Decimal = (
+        new_max if type(new_max) is _Decimal else _Decimal(new_max)
+    )
+    out_low: decimal.Decimal = (
+        new_min if type(new_min) is _Decimal else _Decimal(new_min)
+    )
+    if not (
+        number.is_finite()
+        and low.is_finite()
+        and high.is_finite()
+        and out_low.is_finite()
+        and out_high.is_finite()
+    ):
+        return _remap_decimal(value, old_min, old_max, new_min, new_max)
+
+    return _remap_decimal_finite(
+        decimal.getcontext(), number, low, high, out_low, out_high
+    )
+
+
+def _remap_decimal_finite(
+    caller: decimal.Context,
+    number: _DecimalOperand,
+    low: _DecimalOperand,
+    high: _DecimalOperand,
+    out_low: _DecimalOperand,
+    out_high: _DecimalOperand,
+) -> decimal.Decimal:
+    """Remap converted operands with finite bounds and a finite value."""
     # The arithmetic of 4.2.2 runs first, in a copy of the caller's context,
     # so that the flags of a discarded attempt never reach the caller.
     trial: decimal.Context = caller.copy()
@@ -2292,7 +2390,7 @@ def _remap_decimal(
         product, old_range, minimum = _remap_decimal_terms(
             trial, number, low, high, out_low, out_high
         )
-        early_underflow = bool(trial.flags[decimal.Underflow])
+        early_underflow = trial.flags[decimal.Underflow]
         result = trial.add(trial.divide(product, old_range), minimum)
     except ValueError:
         # Equal bounds are an empty range in any exponent range, so this is
@@ -2638,6 +2736,33 @@ def remap(  # pyright: ignore[reportInconsistentOverload]
     ):
         # Not all of them are ints, so at least one is a float.
         result = _remap_plain_float(value, old_min, old_max, new_min, new_max)
+    elif (
+        not _PURE_DECIMAL
+        and (value_kind is _Decimal or value_kind is int)
+        and (old_min_kind is _Decimal or old_min_kind is int)
+        and (old_max_kind is _Decimal or old_max_kind is int)
+        and (new_min_kind is _Decimal or new_min_kind is int)
+        and (new_max_kind is _Decimal or new_max_kind is int)
+    ):
+        # Not all of them are ints, so at least one is a Decimal, which
+        # ``_remap_checked`` would find first as well.
+        result = _remap_plain_decimal(
+            value, old_min, old_max, new_min, new_max
+        )
+    elif (
+        _abc_registry_of is not None
+        and issubclass(value_kind, int)
+        and issubclass(old_min_kind, int)
+        and issubclass(old_max_kind, int)
+        and issubclass(new_min_kind, int)
+        and issubclass(new_max_kind, int)
+    ):
+        # Ints of any class, such as an ``IntEnum`` or a ``bool``: no int is
+        # a Decimal, and ``_is_inexact_real`` tells every int an integer
+        # where ``_abc_registry_of`` is there, so ``_remap_checked`` would
+        # take the int path. ``issubclass`` against ``int`` runs no code of
+        # the caller.
+        result = _remap_int(value, old_min, old_max, new_min, new_max)
     else:
         # A plain Fraction among plain ints and floats skips the checks of
         # ``_remap_checked`` as well, but is copied like any other Fraction.
