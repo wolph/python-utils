@@ -750,6 +750,7 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
     try:  # noqa: SIM105 - `contextlib.suppress` would bring back the import removed here
         write = _standard_attribute(decimal_class, '__str__', _DECIMAL_MODULES)
     except TypeError:
+        # No native `__str__` of the class is found, so `write` stays `None`.
         pass
     if write is not None and type(write) is not types.FunctionType:
         if _native_decimal_digits(value, kind, decimal_class) > _MAX_LENGTH:

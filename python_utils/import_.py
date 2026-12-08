@@ -939,3 +939,4 @@ def import_global(  # noqa: C901
             globals_,
             frame,
         )
+    return None
