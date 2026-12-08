@@ -12856,3 +12856,409 @@ def test_unique_list_copy_with_its_own_state_keeps_the_order_of_4_2_2(
     assert list(values) == [2, 1]
     assert list(restored) == [1, 2]
     assert_membership_follows(restored)
+
+
+def spying_append(
+    seen: list[typing.Any],
+) -> collections.abc.Callable[[typing.Any, typing.Any], None]:
+    """Return an ``append`` for ``UniqueList`` that records its values."""
+    original: typing.Any = vars(containers.UniqueList)['append']
+
+    def append(owner: typing.Any, value: typing.Any) -> None:
+        seen.append(value)
+        original(owner, value)
+
+    return append
+
+
+class PlainSubclassedList(containers.UniqueList[typing.Any]):
+    """A subclass that adds nothing."""
+
+
+class AppendOverridingList(containers.UniqueList[typing.Any]):
+    """A subclass with an ``append`` of its own that records its values."""
+
+    appended: typing.ClassVar[list[typing.Any]] = []
+
+    def append(self, value: typing.Any) -> None:
+        """Record the value, then append it."""
+        self.appended.append(value)
+        super().append(value)
+
+
+@pytest.mark.parametrize(
+    'where', ['class', 'subclass', 'instance', 'override']
+)
+def test_unique_list_patched_append_is_called_by_init_and_extend(
+    where: str,
+) -> None:
+    """Call a patched or overridden ``append`` for each value that enters."""
+    original: typing.Any = vars(containers.UniqueList)['append']
+    values: containers.UniqueList[typing.Any]
+    calls: int
+    if where == 'class':
+        with unittest.mock.patch.object(
+            containers.UniqueList,
+            'append',
+            autospec=True,
+            side_effect=original,
+        ) as patched:
+            values = containers.UniqueList(1, 2)
+            values.extend([3])
+        calls = patched.call_count
+    elif where == 'subclass':
+        with unittest.mock.patch.object(
+            PlainSubclassedList,
+            'append',
+            autospec=True,
+            side_effect=original,
+            create=True,
+        ) as patched:
+            values = PlainSubclassedList(1, 2)
+            values.extend([3])
+        calls = patched.call_count
+    elif where == 'instance':
+        # A fresh list that is patched after its creation and then extended.
+        values = containers.UniqueList()
+        with unittest.mock.patch.object(
+            values, 'append', wraps=values.append
+        ) as patched:
+            values.extend([1, 2, 3])
+        calls = patched.call_count
+    else:
+        AppendOverridingList.appended.clear()
+        values = AppendOverridingList(1, 2)
+        values.extend([3])
+        calls = len(AppendOverridingList.appended)
+
+    assert calls == 3
+    assert list(values) == [1, 2, 3]
+    assert_membership_follows(values)
+
+
+def test_unique_list_append_on_the_instance_is_called_by_extend() -> None:
+    """Call an ``append`` of the instance for extend but not for init."""
+    seen: list[typing.Any] = []
+    append: typing.Any = spying_append(seen)
+    values: containers.UniqueList[int] = containers.UniqueList()
+
+    def patched(value: int) -> None:
+        append(values, value)
+
+    vars(values)['append'] = patched
+
+    # Running `__init__` again on a list of this class itself does not call
+    # an `append` that the instance holds, which is accepted for 5.0.1.
+    init: typing.Any = containers.UniqueList[int].__init__
+    init(values, 1, 2)
+    assert seen == []
+
+    values.extend([3])
+    assert seen == [3]
+    assert list(values) == [1, 2, 3]
+
+
+class RecordingList(containers.UniqueList[typing.Any]):
+    """A list whose ``append`` records the values that come through it."""
+
+    recorded: typing.ClassVar[list[typing.Any]] = []
+
+    def append(self, value: typing.Any) -> None:
+        """Record the value, then append it."""
+        self.recorded.append(value)
+        super().append(value)
+
+
+class ListSwitchingHash:
+    """An item whose hash changes the class of the list that stores it."""
+
+    def __init__(self) -> None:
+        self.target: containers.UniqueList[typing.Any] | None = None
+
+    def __hash__(self) -> int:
+        if self.target is not None:
+            self.target.__class__ = RecordingList
+        return 1
+
+
+def test_unique_list_extend_follows_a_class_changed_by_an_item() -> None:
+    """Send the values after a class change through the new ``append``."""
+    RecordingList.recorded.clear()
+    values: containers.UniqueList[typing.Any] = containers.UniqueList()
+    switcher: ListSwitchingHash = ListSwitchingHash()
+    switcher.target = values
+
+    values.extend([switcher, 5, 6])
+
+    assert type(values) is RecordingList
+    assert RecordingList.recorded == [5, 6]
+    assert list(values) == [switcher, 5, 6]
+    assert_membership_follows(values)
+
+
+def test_unique_list_init_refuses_a_duplicate_when_raising() -> None:
+    """Raise for a repeated value given to ``__init__`` with ``raise``."""
+    with pytest.raises(ValueError, match='Duplicate value: 1'):
+        containers.UniqueList(1, 1, on_duplicate='raise')
+
+
+class FailingSecondHash:
+    """An item that can be looked up once but not stored."""
+
+    def __init__(self) -> None:
+        self.calls: int = 0
+
+    def __hash__(self) -> int:
+        self.calls += 1
+        if self.calls == 2:
+            raise RuntimeError('second hash')
+        return 7
+
+
+def test_unique_list_extend_takes_back_a_value_that_cannot_enter() -> None:
+    """Leave the list as it was when a value fails to join the membership."""
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(1)
+    failing: FailingSecondHash = FailingSecondHash()
+
+    with pytest.raises(RuntimeError, match='second hash'):
+        values.extend([2, failing])
+
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)
+
+
+class CastedDictSubclass(containers.CastedDict[typing.Any, typing.Any]):
+    """A subclass of ``CastedDict`` that adds nothing."""
+
+
+class LazyCastedDictSubclass(
+    containers.LazyCastedDict[typing.Any, typing.Any]
+):
+    """A subclass of ``LazyCastedDict`` that adds nothing."""
+
+
+@pytest.mark.parametrize(
+    'kind', [CastedDictSubclass, LazyCastedDictSubclass], ids=['eager', 'lazy']
+)
+def test_casted_dict_subclass_setdefault_returns_the_present_value(
+    kind: CastedDictType,
+) -> None:
+    """Return the cast value of a key that a subclass holds already."""
+    values: containers.CastedDictBase[typing.Any, typing.Any] = kind(
+        int, int, {'1': '2'}
+    )
+
+    assert values.setdefault('1', '9') == 2
+    assert dict(values.items()) == {1: 2}
+
+
+def test_lazy_casted_dict_subclass_pop_and_delete_cast_the_key() -> None:
+    """Cast the key and the value of a subclass for ``pop`` and ``del``."""
+    values: LazyCastedDictSubclass = LazyCastedDictSubclass(
+        int, int, {'1': '2', '3': '4', '5': '6'}
+    )
+
+    assert values.pop('1') == 2
+    del values['3']
+    assert values.pop('7', 8) == 8
+    assert len(values) == 1
+    assert 5 in values
+
+
+def test_lazy_casted_dict_without_a_value_cast_compares_to_a_dict() -> None:
+    """Compare the stored values as they are when no value cast is set."""
+    values: containers.LazyCastedDict[int, str] = containers.LazyCastedDict(
+        int, None, {1: 'x'}
+    )
+
+    assert values == {1: 'x'}
+    assert values != {1: 'y'}
+
+
+class SliceClassSwitcher:
+    """A slice bound whose ``__index__`` turns a deque into the plain class."""
+
+    def __init__(self, target: containers.SliceableDeque[int]) -> None:
+        self.target: containers.SliceableDeque[int] = target
+
+    def __index__(self) -> int:
+        self.target.__class__ = containers.SliceableDeque
+        return 1
+
+
+class SliceableDequeSubclass(containers.SliceableDeque[int]):
+    """A subclass of ``SliceableDeque`` that adds nothing."""
+
+
+@pytest.mark.parametrize('with_attribute', [True, False])
+def test_sliceable_deque_slice_follows_a_class_changed_by_an_index(
+    with_attribute: bool,
+) -> None:
+    """Build the slice for the class that the deque has afterwards."""
+    values: SliceableDequeSubclass = SliceableDequeSubclass(range(5))
+    if with_attribute:
+        vars(values)['note'] = 'kept'
+
+    stop: typing.Any = SliceClassSwitcher(values)
+    sliced: containers.SliceableDeque[int] = values[0:stop]
+
+    assert type(sliced) is containers.SliceableDeque
+    assert list(sliced) == [0]
+    assert vars(sliced) == ({'note': 'kept'} if with_attribute else {})
+
+
+class ClassHidingAppend:
+    """An ``append`` that cannot be read on the class, only on an instance."""
+
+    def __get__(
+        self, instance: typing.Any, owner: type | None = None
+    ) -> collections.abc.Callable[[typing.Any], None]:
+        if instance is None:
+            raise RuntimeError('class read')
+
+        def append(value: typing.Any) -> None:
+            vars(containers.UniqueList)['append'](instance, value)
+
+        return append
+
+
+class HiddenAppendList(containers.UniqueList[typing.Any]):
+    """A subclass whose ``append`` raises when it is read on the class."""
+
+    append: typing.Any = ClassHidingAppend()
+
+
+def refuse_dict(owner: object) -> dict[str, typing.Any]:
+    """Raise instead of giving the dictionary of an instance."""
+    raise RuntimeError('no dict')
+
+
+#: A subclass whose ``__dict__`` property raises. It is built with ``type``
+#: because a class statement cannot override the attribute in a typed way.
+RaisingDictList: type[containers.UniqueList[typing.Any]] = typing.cast(
+    'type[containers.UniqueList[typing.Any]]',
+    type(
+        'RaisingDictList',
+        (containers.UniqueList,),
+        {'__dict__': property(refuse_dict)},
+    ),
+)
+
+
+@pytest.mark.parametrize('kind', [HiddenAppendList, RaisingDictList])
+def test_unique_list_fast_paths_do_not_ask_a_subclass_for_hidden_attributes(
+    kind: type[containers.UniqueList[typing.Any]],
+) -> None:
+    """Fill a list of a class that hides its ``append`` or ``__dict__``."""
+    values: containers.UniqueList[typing.Any] = kind(1, 2)
+    values.extend([3, 1])
+    values.append(2)
+
+    assert list(values) == [1, 2, 3]
+
+
+class GrowingHash:
+    """An item whose second hash appends to the list and then raises."""
+
+    def __init__(self, target: containers.UniqueList[typing.Any]) -> None:
+        self.target: containers.UniqueList[typing.Any] = target
+        self.calls: int = 0
+
+    def __hash__(self) -> int:
+        self.calls += 1
+        if self.calls == 2:
+            self.target.append('y')
+            raise RuntimeError('boom')
+        return 13
+
+
+@pytest.mark.parametrize('index', [10, 1, -1, 0])
+def test_unique_list_insert_rolls_back_by_the_length_before_the_insert(
+    index: int,
+) -> None:
+    """Remove the item that ``insert`` put in, also when the hash appends."""
+    values: containers.UniqueList[typing.Any] = containers.UniqueList('a', 'b')
+    growing: GrowingHash = GrowingHash(values)
+
+    with pytest.raises(RuntimeError, match='boom'):
+        values.insert(index, growing)
+
+    assert list(values) == ['a', 'b', 'y']
+    assert_membership_follows(values)
+
+
+class EqualsEverything:
+    """An item that equals every other one and hashes like 2."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __hash__(self) -> int:
+        return hash(2)
+
+
+def test_unique_list_remove_releases_the_item_that_the_list_took_out() -> None:
+    """Keep the membership of the item that stays when equality is loose."""
+    values: containers.UniqueList[typing.Any] = containers.UniqueList(1, 2)
+
+    values.remove(EqualsEverything())
+
+    assert list(values) == [2]
+    assert 2 in values
+    values.append(1)
+    assert list(values) == [2, 1]
+    assert_membership_follows(values)
+
+
+class AssignKnownRecorder(containers.UniqueList[typing.Any]):
+    """A list that records the arguments of ``_assign_known``."""
+
+    def _assign_known(
+        self,
+        index: typing.SupportsIndex,
+        old_value: typing.Any,
+        value: typing.Any,
+    ) -> None:
+        self.calls.append((index, old_value, value))
+        super()._assign_known(index, old_value, value)
+
+    calls: typing.ClassVar[list[tuple[typing.Any, ...]]] = []
+
+
+def test_unique_list_assign_known_gets_the_arguments_of_5_0_0() -> None:
+    """Pass the index, the item and the value to an override."""
+    AssignKnownRecorder.calls.clear()
+    values: AssignKnownRecorder = AssignKnownRecorder(1.0, 2)
+
+    values[0] = 1
+
+    assert AssignKnownRecorder.calls == [(0, 1.0, 1)]
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)
+
+
+class PlainSubclass(containers.UniqueList[typing.Any]):
+    """A subclass that overrides nothing."""
+
+
+def test_unique_list_rerun_init_calls_the_append_of_the_instance() -> None:
+    """Call an ``append`` in the instance dictionary from a rerun ``__init__``.
+
+    As in 5.0.0, a subclass instance with an ``append`` of its own gets that
+    method called for every argument when ``__init__`` runs on it again.
+    """
+    values: PlainSubclass = PlainSubclass()
+    calls: list[typing.Any] = []
+    unique_list: typing.Any = containers.UniqueList
+
+    def own_append(value: typing.Any) -> None:
+        calls.append(value)
+        unique_list.append(values, value)
+
+    vars(values)['append'] = own_append
+
+    unique_list.__init__(values, 1, 2)
+
+    assert calls == [1, 2]
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)

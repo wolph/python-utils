@@ -92,6 +92,16 @@ _DICT_CONTAINS: typing.Any = vars(dict)['__contains__']
 #: The `__getitem__` of `dict` itself, for a `LazyCastedDict` without a
 #: subclass.
 _DICT_GETITEM: typing.Any = vars(dict)['__getitem__']
+#: More methods of `dict` itself, for the fast paths of the exact classes
+#: `CastedDict` and `LazyCastedDict`.
+_DICT_GET: typing.Any = vars(dict)['get']
+_DICT_EQ: typing.Any = vars(dict)['__eq__']
+_DICT_ITEMS: typing.Any = vars(dict)['items']
+_DICT_COPY: typing.Any = vars(dict)['copy']
+_DICT_UPDATE: typing.Any = vars(dict)['update']
+_DICT_NEW: typing.Any = dict.__new__
+_DICT_POP: typing.Any = vars(dict)['pop']
+_DICT_SETDEFAULT: typing.Any = vars(dict)['setdefault']
 
 
 #: The keywords that `list.sort` takes, see `UniqueList.sort`.
@@ -1396,6 +1406,25 @@ def _put_back(
         _chain(error, failure)
 
 
+def _store_again(
+    dictionary: dict[typing.Any, typing.Any],
+    key: object,
+    stored: object,
+    error: BaseException,
+) -> None:
+    """
+    Puts an item that `pop` removed back with `dict.setdefault`.
+
+    Args:
+        dictionary (dict[typing.Any, typing.Any]): The dictionary.
+        key (object): The key, as it was removed.
+        stored (object): The value, as it was stored.
+        error (BaseException): The error of the value cast, see
+            `_put_back`.
+    """
+    _put_back(error, lambda: _DICT_SETDEFAULT(dictionary, key, stored))
+
+
 #: The descriptor that stores the context of an exception. Read and written
 #: through it, a `__getattribute__` or `__setattr__` of an exception class
 #: cannot refuse or change the context.
@@ -1684,14 +1713,8 @@ def _checked_on_duplicate(on_duplicate: object) -> OnDuplicate:
     Raises:
         ValueError: If the policy is neither `'ignore'` nor `'raise'`.
     """
-    # The literals themselves, such as the default of `UniqueList`.
-    if on_duplicate is _IGNORE:
-        return _IGNORE
-
-    if on_duplicate is _RAISE:
-        return _RAISE
-
     # The type itself, as `isinstance` would read a `__class__` attribute.
+    # The callers answer the literals themselves before they get here.
     if _is_text(on_duplicate):
         # Compared as plain text, without the `__eq__` of a subclass.
         if str.__eq__(on_duplicate, _IGNORE):
@@ -1711,7 +1734,7 @@ def _refuse(value: object, policy: object) -> None:
 
     The callers read `on_duplicate` once and skip this call for the literal
     `'ignore'` that `__init__` stores. The literal `'raise'` needs no check
-    either, see `UniqueList._duplicate_policy`.
+    either.
 
     Args:
         value (object): The value that was refused.
@@ -1887,6 +1910,9 @@ _DEQUE_SETITEM: typing.Any = vars(collections.deque)['__setitem__']
 _DEQUE_DELITEM: typing.Any = vars(collections.deque)['__delitem__']
 _DEQUE_INSERT: typing.Any = vars(collections.deque)['insert']
 _DEQUE_MAXLEN: typing.Any = vars(collections.deque)['maxlen']
+_DEQUE_EQ: typing.Any = vars(collections.deque)['__eq__']
+_DEQUE_ITER: typing.Any = vars(collections.deque)['__iter__']
+_DEQUE_REVERSED: typing.Any = vars(collections.deque)['__reversed__']
 
 
 def _sorts_by_position() -> bool:
@@ -2066,10 +2092,15 @@ def _defining_class(klass: type, name: str, after: type | None = None) -> type:
         start += 1
 
     namespace: typing.Any = _CLASS_NAMESPACE.__get__
-    owner: type = next(
-        base for base in chain[start:] if name in namespace(base, type)
-    )
-    return owner
+    # A plain loop: the same lookups as a generator with `next`, without
+    # creating one. Some class holds the name, so the loop ends in a return.
+    base: type
+    while True:
+        base = chain[start]
+        if name in namespace(base, type):
+            return base
+
+        start += 1
 
 
 def _provided_after(klass: type, name: str, after: type) -> bool:
@@ -2127,58 +2158,22 @@ def _base_methods(
     )
 
 
-def _dictionary_member(klass: type) -> object:
-    """
-    Returns what the namespace of a class holds under `__dict__`.
-
-    Args:
-        klass (type): The class to look in.
-
-    Returns:
-        object: The entry, or None when the class itself defines none.
-    """
-    return _class_namespace(klass).get('__dict__')
-
-
-def _is_dictionary_storage(
-    member: object, chain: tuple[type, ...]
-) -> typing.TypeGuard[types.GetSetDescriptorType]:
-    """
-    Tells whether a `__dict__` entry stores the dictionary of an instance.
-
-    The interpreter gives a class whose instances have a dictionary a
-    descriptor of this kind for it. Its `__objclass__` is that class, or
-    `object` from Python 3.15 on, where one descriptor serves every class.
-    A property or any other object that a subclass stores under the name
-    is something else, and so is the descriptor of an unrelated class that
-    a subclass stores under it, which does not apply to its instances.
-
-    Args:
-        member (object): The entry that a class namespace holds.
-        chain (tuple[type, ...]): The method resolution order of the class
-            of the instance.
-
-    Returns:
-        bool: True for a descriptor of a class in `chain`.
-    """
-    # By its exact type, as `isinstance` would read a `__class__` attribute
-    # of an object that a class stores under the name.
-    return type(member) is types.GetSetDescriptorType and any(
-        base is member.__objclass__ for base in chain
-    )
-
-
 def _instance_attributes(instance: object) -> dict[str, typing.Any]:
     """
     Returns the instance dictionary of an object as it is stored.
 
     The dictionary is read through the descriptor that the interpreter
     creates for it, the first one in the method resolution order of the
-    class that belongs to a class in that order, see
-    `_is_dictionary_storage`. Attribute lookup does not run, so neither a
-    `__getattribute__` nor a `__dict__` property of a subclass, which hides
-    that descriptor, can hand out another mapping, as both can for
-    `vars(instance)`.
+    class that belongs to a class in that order. The interpreter gives a
+    class whose instances have a dictionary a descriptor of this kind, and
+    its `__objclass__` is that class, or `object` from Python 3.15 on,
+    where one descriptor serves every class. A property or any other
+    object that a subclass stores under the name is something else, and so
+    is the descriptor of an unrelated class that a subclass stores under
+    it, which does not apply to its instances. Attribute lookup does not
+    run, so neither a `__getattribute__` nor a `__dict__` property of a
+    subclass, which hides that descriptor, can hand out another mapping, as
+    both can for `vars(instance)`.
 
     Args:
         instance (object): An object whose class gives its instances a
@@ -2188,14 +2183,29 @@ def _instance_attributes(instance: object) -> dict[str, typing.Any]:
         dict[str, typing.Any]: The instance dictionary itself.
     """
     owner: type = type(instance)
-    chain: tuple[type, ...] = _class_chain(owner)
-    storage: types.GetSetDescriptorType = next(
-        member
-        for member in map(_dictionary_member, chain)
-        if _is_dictionary_storage(member, chain)
-    )
-    attributes: dict[str, typing.Any] = storage.__get__(instance, owner)
-    return attributes
+    chain: tuple[type, ...] = _CLASS_MRO.__get__(owner, type)
+    namespace: typing.Any = _CLASS_NAMESPACE.__get__
+    # One loop, without a generator or a call per class.
+    klass: type
+    position: int = 0
+    while True:
+        # Some class in the order has the descriptor, so the loop ends in
+        # a return.
+        klass = chain[position]
+        position += 1
+        member: object = namespace(klass, type).get('__dict__')
+        if type(member) is not types.GetSetDescriptorType:
+            continue
+
+        storage: typing.Any = member
+        objclass: typing.Any = storage.__objclass__
+        base: type
+        for base in chain:
+            if base is objclass:
+                attributes: dict[str, typing.Any] = storage.__get__(
+                    instance, owner
+                )
+                return attributes
 
 
 def _copy_attributes(source: object, target: object) -> None:
@@ -2228,6 +2238,11 @@ def _copy_attributes(source: object, target: object) -> None:
     _instance_attributes(target).update(_instance_attributes(source))
     klass: type
     for klass in _class_chain(type(source)):
+        if id(klass) in _SLOTLESS_CLASSES:
+            # No descriptor of a slot of this class exists, see
+            # `_SLOTLESS_CLASSES`.
+            continue
+
         namespace: types.MappingProxyType[str, object] = _class_namespace(
             klass
         )
@@ -2410,13 +2425,18 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
                 mapping in the first position is refused instead of being
                 taken for a cast.
         """
-        name: str
-        cast: object
-        for name, cast in (('key_cast', key_cast), ('value_cast', value_cast)):
-            if cast is not None and not callable(cast):
-                raise TypeError(
-                    f'{name} must be callable or None, got {_label(cast)}'
-                )
+        # Written out for both casts, in this order: a loop over a tuple of
+        # pairs costs more than the check itself.
+        if key_cast is not None and not callable(key_cast):
+            raise TypeError(
+                f'key_cast must be callable or None, got {_label(key_cast)}'
+            )
+
+        if value_cast is not None and not callable(value_cast):
+            raise TypeError(
+                'value_cast must be callable or None, '
+                f'got {_label(value_cast)}'
+            )
 
         self._value_cast = value_cast
         self._key_cast = key_cast
@@ -2480,8 +2500,25 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             through: VT = self._setdefault_through_base(key, default)
             return through
 
-        if super().__contains__(key):
-            found: VT = self._cast_read_value(super().__getitem__(key))
+        # One lookup in `dict` itself, which `super()` reaches here.
+        present: typing.Any = _DICT_GET(self, key, _MISSING)
+        if present is not _MISSING:
+            kind: type[CastedDictBase[KT, VT]] = type(self)
+            if kind is CastedDict:
+                # It reads values as they are stored.
+                stored_value: VT = present
+                return stored_value
+
+            if kind is LazyCastedDict:
+                # As `_cast_read_value` of that class does.
+                if present is None or self._value_cast is None:
+                    unchanged: VT = typing.cast('VT', present)
+                    return unchanged
+
+                cast: VT = self._value_cast(present)
+                return cast
+
+            found: VT = self._cast_read_value(present)
             return found
 
         stored: typing.Any = default
@@ -2650,7 +2687,32 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         Returns:
             typing_extensions.Self: The copy.
         """
-        if 'copy' in type(self)._cooperative:
+        kind: type[CastedDictBase[KT, VT]] = type(self)
+        own: types.MappingProxyType[str, object] | None = None
+        if kind is CastedDict:
+            own = _CASTED_DICT_NAMESPACE
+        elif kind is LazyCastedDict:
+            own = _LAZY_CASTED_DICT_NAMESPACE
+
+        if (
+            own is not None
+            and '__iter__' not in own
+            and '__iter__' not in _CASTED_DICT_BASE_NAMESPACE
+        ):
+            # `_copy_raw` for the exact classes, which have no `copy` of a
+            # base and no slots, and keep their instance dictionary in the
+            # descriptor of `CastedDictBase`. Their storage is copied by
+            # `dict.update`, see `_take_stored`, as long as no `__iter__`
+            # was given to them, which the live namespaces show.
+            exact: typing.Any = _DICT_NEW(kind)
+            _CASTED_DICT_DICT.__get__(exact).update(
+                _CASTED_DICT_DICT.__get__(self)
+            )
+            _DICT_UPDATE(exact, self)
+            result: typing_extensions.Self = exact
+            return result
+
+        if 'copy' in kind._cooperative:
             parent: typing.Any = super()
             copied: typing_extensions.Self = parent.copy()
             return copied
@@ -2777,7 +2839,21 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             bool: True if both hold the same keys and values, False if not,
                 and NotImplemented when `other` is not a mapping.
         """
-        cooperative: frozenset[str] = type(self)._cooperative
+        kind: type[CastedDictBase[KT, VT]] = type(self)
+        other_kind: type[typing.Any] = type(other)
+        if other_kind is dict:
+            # The exact classes with a plain `dict`, as `_equals` compares
+            # them.
+            if kind is CastedDict:
+                same: bool = _DICT_EQ(self, other)
+                return same
+
+            if kind is LazyCastedDict:
+                lazy: typing.Any = self
+                cast: bool = _DICT_EQ(lazy._cast_items(), other)
+                return cast
+
+        cooperative: frozenset[str] = kind._cooperative
         if cooperative and '__eq__' in cooperative:
             return super().__eq__(other)
 
@@ -2795,6 +2871,16 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             typing.Any: True if both hold the same keys and values, False
                 if not, and NotImplemented when `other` is not a mapping.
         """
+        kind: type[CastedDictBase[KT, VT]] = type(self)
+        if type(other) is dict:
+            # As below, for the exact classes and a plain `dict`.
+            if kind is CastedDict:
+                return _DICT_EQ(self, other)
+
+            if kind is LazyCastedDict:
+                lazy: typing.Any = self
+                return _DICT_EQ(lazy._cast_items(), other)
+
         if not isinstance(other, collections.abc.Mapping):
             return NotImplemented
 
@@ -2811,10 +2897,7 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
         # Compared by `dict` itself, so the `__eq__` of a `dict` subclass on
         # the right does not take over a comparison that came here. It
         # returns NotImplemented for a mapping that is no `dict`.
-        compare: collections.abc.Callable[[object, object], typing.Any] = vars(
-            dict
-        )['__eq__']
-        equal: typing.Any = compare(mine, theirs)
+        equal: typing.Any = _DICT_EQ(mine, theirs)
         if equal is NotImplemented and mine is not self:
             # The cast items, compared by that mapping.
             return mine == theirs
@@ -2957,6 +3040,13 @@ class CastedDictBase(dict[KT, VT], abc.ABC):
             _restore_attributes(self, state, inherited)
 
 
+#: The namespace of `CastedDictBase`, a live view, for `_copy_raw`.
+_CASTED_DICT_BASE_NAMESPACE: types.MappingProxyType[str, object] = (
+    _CLASS_NAMESPACE.__get__(CastedDictBase, type)
+)
+#: The descriptor of the instance dictionary of the exact classes
+#: `CastedDict` and `LazyCastedDict`, which neither define, see `_copy_raw`.
+_CASTED_DICT_DICT: typing.Any = _CASTED_DICT_BASE_NAMESPACE['__dict__']
 #: The comparison of `CastedDictBase`, which `__ne__` bypasses for a
 #: class that keeps it, so that the `__eq__` of a base is not asked.
 _BASE_EQ: collections.abc.Callable[..., typing.Any] = vars(CastedDictBase)[
@@ -3197,6 +3287,22 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             dict[KT, VT]: A new dictionary with the stored keys and the
                 values that a read returns.
         """
+        if type(self) is LazyCastedDict:
+            # As `_cast_read_value` does, without a method call per item.
+            cast: typing.Any = self._value_cast
+            if cast is None:
+                plain: dict[KT, VT] = _DICT_COPY(self)
+                return plain
+
+            casted: dict[KT, VT] = typing.cast(
+                'dict[KT, VT]',
+                {
+                    key: value if value is None else cast(value)
+                    for key, value in _DICT_ITEMS(self)
+                },
+            )
+            return casted
+
         stored: collections.abc.ItemsView[KT, typing.Any] = super().items()
         return {key: self._cast_read_value(value) for key, value in stored}
 
@@ -3297,11 +3403,21 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
                 cast rejects the key. The error names the key as it was
                 given.
         """
-        base: type[dict[typing.Any, typing.Any]] = dict
-        lookup: typing.Any = self._cast_lookup_key(key)
+        lookup: typing.Any
+        if type(self) is LazyCastedDict:
+            # As `_cast_lookup_key` does, without the call.
+            lookup = key
+            if self._key_cast is not None:
+                try:
+                    lookup = self._key_cast(key)
+                except (TypeError, ValueError, ArithmeticError):
+                    lookup = _MISSING
+        else:
+            lookup = self._cast_lookup_key(key)
+
         removed: typing.Any = _MISSING
         if lookup is not _MISSING:
-            removed = base.pop(self, lookup, _MISSING)
+            removed = _DICT_POP(self, lookup, _MISSING)
 
         if removed is _MISSING:
             raise KeyError(key)
@@ -3351,11 +3467,21 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             KeyError: If the key is missing or rejected and no default is
                 given. The error names the key as it was given.
         """
-        base: type[dict[typing.Any, typing.Any]] = dict
-        lookup: typing.Any = self._cast_lookup_key(key)
+        lookup: typing.Any
+        if type(self) is LazyCastedDict:
+            # As `_cast_lookup_key` does, without the call.
+            lookup = key
+            if self._key_cast is not None:
+                try:
+                    lookup = self._key_cast(key)
+                except (TypeError, ValueError, ArithmeticError):
+                    lookup = _MISSING
+        else:
+            lookup = self._cast_lookup_key(key)
+
         stored: typing.Any = _MISSING
         if lookup is not _MISSING:
-            stored = base.pop(self, lookup, _MISSING)
+            stored = _DICT_POP(self, lookup, _MISSING)
 
         if stored is _MISSING:
             if default is _MISSING:
@@ -3364,10 +3490,20 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
             return default
 
         try:
-            value: VT = self._cast_read_value(stored)
+            value: VT
+            if type(self) is LazyCastedDict:
+                # As `_cast_read_value` does, resolved after the removal as
+                # there.
+                value = stored
+                if stored is not None and self._value_cast is not None:
+                    value = self._value_cast(stored)
+            else:
+                value = self._cast_read_value(stored)
         except BaseException as error:
-            # A value that the cast stored under the key wins.
-            _put_back(error, lambda: base.setdefault(self, lookup, stored))
+            # A value that the cast stored under the key wins. Put back by
+            # a function of its own, so that the names of this method are
+            # no closure cells.
+            _store_again(self, lookup, stored, error)
             raise
 
         return value
@@ -3432,13 +3568,60 @@ class LazyCastedDict(CastedDictBase[KT, VT]):
         ``__missing__`` is not called, as with ``dict.get``. A stored ``None``
         is returned as it is.
         """
-        lookup: typing.Any = self._cast_lookup_key(key)
-        if lookup is _MISSING:
-            return default
+        lookup: typing.Any
+        if type(self) is LazyCastedDict:
+            # As `_cast_lookup_key` and `_cast_read_value` do, without the
+            # method calls. `super()` reaches `dict` itself.
+            lookup = key
+            if self._key_cast is not None:
+                try:
+                    lookup = self._key_cast(key)
+                except (TypeError, ValueError, ArithmeticError):
+                    return default
 
+            # The marker is missing as a key of its own as well.
+            if lookup is _MISSING:
+                return default
+
+            # The key cast and the hash of the key can change the class,
+            # and the general path resolves `super()` after the first and
+            # `_cast_read_value` after the second, see `__getitem__`.
+            if type(self) is LazyCastedDict:
+                found: typing.Any = _DICT_GET(self, lookup, _MISSING)
+                if found is _MISSING:
+                    return default
+
+                if type(self) is LazyCastedDict:
+                    if found is not None and self._value_cast is not None:
+                        return self._value_cast(found)
+
+                    return found
+
+                return self._cast_read_value(found)
+        else:
+            lookup = self._cast_lookup_key(key)
+            if lookup is _MISSING:
+                return default
+
+        return self._get_cast_key(lookup, default)
+
+    def _get_cast_key(
+        self, lookup: typing.Any, default: typing.Any
+    ) -> typing.Any:
+        """
+        Reads a value by a key that is cast, for the general path of `get`.
+
+        Args:
+            lookup (typing.Any): The key as the key cast returned it.
+            default (typing.Any): The result for a missing key.
+
+        Returns:
+            typing.Any: The cast value, or `default` when it is missing.
+        """
         value: typing.Any = super().get(lookup, _MISSING)
         if value is _MISSING:
             return default
+
         return self._cast_read_value(value)
 
     def items(  # type: ignore[override]
@@ -3669,6 +3852,11 @@ class UniqueList(list[HT]):
     #: The writes that a list base after this class takes over, see
     #: `__init_subclass__`. `UniqueList` itself has no such base.
     _cooperative: typing.ClassVar[frozenset[str]] = frozenset()
+    #: The class itself when its `append` is the one of `UniqueList` and no
+    #: list base after it appends, so that `__init__` and `extend` can run
+    #: the steps of `append` without calling it, see `_append_each`. Set by
+    #: `__init_subclass__`, once per class.
+    _plain_append_class: typing.ClassVar[type | None] = None
 
     def __new__(
         cls, *args: typing.Any, **kwargs: typing.Any
@@ -3716,9 +3904,15 @@ class UniqueList(list[HT]):
         Raises:
             ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
         """
-        self.on_duplicate = _checked_on_duplicate(on_duplicate)
-        if type(self) is not UniqueList and (
-            self._base_defines('__init__') or self._base_defines('append')
+        # The literals themselves, which need no check.
+        if on_duplicate is _IGNORE or on_duplicate is _RAISE:
+            self.on_duplicate = on_duplicate
+        else:
+            self.on_duplicate = _checked_on_duplicate(on_duplicate)
+
+        kind: type[UniqueList[typing.Any]] = type(self)
+        if kind is not UniqueList and (
+            '__init__' in kind._cooperative or 'append' in kind._cooperative
         ):
             # Kept apart, so that the plain path creates no closure.
             self._as_one_write(self._init_through_base, args)
@@ -3726,8 +3920,29 @@ class UniqueList(list[HT]):
 
         _LIST_INIT(self)
         self._set = set()
-        for arg in args:
-            self.append(arg)
+        if not args:
+            return
+
+        # The steps of `append` run inline only while the class and the
+        # instance still find the `append` of this class, so that one
+        # patched or assigned later is called, see `_UNIQUE_LIST_APPEND`.
+        # A list of this class itself only has an `append` of its own
+        # before `__init__` when `__init__` runs again, so only a subclass
+        # reads the instance namespace here, through its descriptor, so that
+        # a `__dict__` property of the subclass is not asked.
+        if kind is UniqueList:
+            plain: bool = _UNIQUE_LIST_CLASS.append is _UNIQUE_LIST_APPEND
+        else:
+            plain = (
+                kind._plain_append_class is kind
+                and typing.cast(typing.Any, kind).append is _UNIQUE_LIST_APPEND
+                and 'append' not in _UNIQUE_LIST_DICT.__get__(self)
+            )
+        if plain:
+            self._append_each(kind, args)
+        else:
+            for arg in args:
+                self.append(arg)
 
     def _init_through_base(self, args: collections.abc.Sequence[HT]) -> None:
         """
@@ -4018,26 +4233,6 @@ class UniqueList(list[HT]):
 
             _chain(error, failure)
 
-    def _duplicate_policy(self) -> OnDuplicate:
-        """
-        Returns the duplicate policy of this list after checking it.
-
-        A subclass can set `on_duplicate` on the class and skip `__init__`,
-        so the policy is checked every time it is read.
-
-        Returns:
-            OnDuplicate: The policy, `'ignore'` or `'raise'`.
-
-        Raises:
-            ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
-        """
-        policy: object = self.on_duplicate
-        # The literals themselves, which `__init__` stores, need no check.
-        if policy is _RAISE or policy is _IGNORE:
-            return policy
-
-        return _checked_on_duplicate(policy)
-
     def _released(self, removed: list[HT]) -> None:
         """
         Takes the items that a removal took out of the list out of the set.
@@ -4125,6 +4320,15 @@ class UniqueList(list[HT]):
         """
         super().__init_subclass__(**kwargs)
         cls._cooperative = _base_methods(cls, UniqueList, _COOPERATIVE_WRITES)
+        # The class itself, so that a class below a base whose
+        # `__init_subclass__` does not get here does not take the record of
+        # its parent.
+        cls._plain_append_class = (
+            cls
+            if 'append' not in cls._cooperative
+            and _defining_class(cls, 'append') is UniqueList
+            else None
+        )
 
     def _base_defines(self, name: str) -> bool:
         """
@@ -4336,15 +4540,15 @@ class UniqueList(list[HT]):
                 to 'raise'.
         """
         # A list base after this class gets the index as it was given, as
-        # in 4.2.2, and reads it itself.
+        # in 4.2.2, and reads it itself. Otherwise the index first, as a
+        # list reads it. Its `__index__` method can change the list, and
+        # the check below has to see the result. An int is its own index,
+        # so whether such a base exists is only asked for another index
+        # and for a value that is no member.
         kind: type[UniqueList[HT]] = type(self)
-        cooperative: bool = kind is not UniqueList and 'insert' in (
-            kind._cooperative
-        )
-        # Otherwise the index first, as a list reads it. Its `__index__`
-        # method can change the list, and the check below has to see the
-        # result.
-        if not cooperative and type(index) is not int:
+        if type(index) is not int and (
+            kind is UniqueList or 'insert' not in kind._cooperative
+        ):
             index = _resolved_index(index)
 
         members: set[HT] = self._set
@@ -4354,7 +4558,7 @@ class UniqueList(list[HT]):
                 _refuse(value, policy)
             return
 
-        if cooperative:
+        if kind is not UniqueList and 'insert' in kind._cooperative:
             self._base_call('insert', index, value)
             return
 
@@ -4365,7 +4569,8 @@ class UniqueList(list[HT]):
         try:
             members.add(value)
         except BaseException:
-            # Where `list.insert` put it, within the bounds of the list.
+            # Where `list.insert` put it, within the bounds of the list as
+            # it was before.
             _LIST_DELITEM(self, len(range(length)[:index]))
             raise
 
@@ -4421,19 +4626,75 @@ class UniqueList(list[HT]):
                 The list is left unchanged in that case.
         """
         new_values: list[HT] = list(values)
-        if self._duplicate_policy() == 'raise':
+        # The literals themselves, which `__init__` stores, need no check.
+        policy: object = self.on_duplicate
+        if policy is not _IGNORE and (
+            policy is _RAISE or _checked_on_duplicate(policy) == _RAISE
+        ):
             duplicates: set[HT] = self._find_duplicates(new_values)
             if duplicates:
                 raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
-        kind: type[UniqueList[HT]] = type(self)
+        kind: type[UniqueList[typing.Any]] = type(self)
         if kind is not UniqueList and 'append' in kind._cooperative:
             self._as_one_write(self._append_all, new_values)
+            return
+
+        # The `append` of the class is read only when the class is not one
+        # that a base after it appends for, as `__init__` does.
+        plain: bool
+        if kind is UniqueList:
+            plain = _UNIQUE_LIST_CLASS.append is _UNIQUE_LIST_APPEND
+        else:
+            plain = (
+                kind._plain_append_class is kind
+                and typing.cast(typing.Any, kind).append is _UNIQUE_LIST_APPEND
+            )
+        if plain and 'append' not in _UNIQUE_LIST_DICT.__get__(self):
+            self._append_each(kind, new_values)
             return
 
         value: HT
         for value in new_values:
             self.append(value)
+
+    def _append_each(
+        self, kind: type, values: collections.abc.Sequence[HT]
+    ) -> None:
+        """
+        Appends the values one by one, as `append` does for each.
+
+        For a list of a class whose `append` is the one of `UniqueList`,
+        without a list base after it that appends, see
+        `_plain_append_class`, the steps of `append` run here for each
+        value without a method call. The membership set and the policy are
+        read for every value, as `append` reads them, and a value whose
+        methods change the class of the list sends the values after it
+        through `append`.
+
+        Args:
+            kind (type): The class of the list, checked for every value.
+            values (Sequence[HT]): The values to append.
+        """
+        value: HT
+        for value in values:
+            if type(self) is not kind:
+                self.append(value)
+                continue
+
+            members: set[HT] = self._set
+            if value in members:
+                policy: object = self.on_duplicate
+                if policy is not _IGNORE:
+                    _refuse(value, policy)
+                continue
+
+            _LIST_APPEND(self, value)
+            try:
+                members.add(value)
+            except BaseException:
+                _LIST_DELITEM(self, -1)
+                raise
 
     def _append_all(self, values: collections.abc.Sequence[HT]) -> None:
         """
@@ -4526,18 +4787,18 @@ class UniqueList(list[HT]):
 
         # As `_released` for one item, written out because `pop` is a
         # frequent write: one write of the list, which raises its own error
-        # for an index it refuses, and one `discard`.
+        # for an index it refuses, and one `set.remove`. Its `KeyError` for
+        # an item it does not find settles the membership as a miss of
+        # `discard` does, and so does a `KeyError` of a method of the item,
+        # which `_release_failed` does not raise either.
         value: HT = _LIST_POP(self, index)
-        members: set[HT] = self._set
-        remaining: int = len(members) - 1
         try:
-            members.discard(value)
+            self._set.remove(value)
+        except KeyError:
+            self._release_failed(None, ())
         except BaseException as error:
             self._release_failed(error, ())
-            return value
 
-        if len(members) != remaining:
-            self._release_failed(None, ())
         return value
 
     def remove(self, value: HT) -> None:
@@ -4706,6 +4967,18 @@ class UniqueList(list[HT]):
             self._sort_through_base(args, kwargs)
             return
 
+        members: set[HT]
+        if not kwargs and not args:
+            # The plain sort, as below without arguments to read.
+            members = self._set
+            self._set = set()
+            try:
+                _LIST_SORT(self)
+            finally:
+                self._set = members
+
+            return
+
         if args or not _SORT_KEYWORDS.issuperset(kwargs):
             self._sort_as_a_list(args, kwargs)
             return
@@ -4722,7 +4995,7 @@ class UniqueList(list[HT]):
         key: collections.abc.Callable[[HT], typing.Any] | None = kwargs.get(
             'key'
         )
-        members: set[HT] = self._set
+        members = self._set
         # What a key function writes goes to the stand-in and is discarded
         # with it, as `list.sort` discards what it writes to the list.
         self._set = set()
@@ -4860,12 +5133,83 @@ class UniqueList(list[HT]):
             self._set_slice(
                 indices, typing.cast(collections.abc.Iterable[HT], values)
             )
-        elif type(self) is not UniqueList and self._base_defines(
-            '__setitem__'
-        ):
+            return
+
+        kind: type[UniqueList[HT]] = type(self)
+        if kind is not UniqueList and '__setitem__' in kind._cooperative:
             self._set_index_through_base(indices, typing.cast(HT, values))
-        else:
-            self._set_index(indices, typing.cast(HT, values))
+            return
+
+        # A single item. A replacement is one write: when the membership
+        # cannot follow it, the list and the membership of before stay and
+        # the first error is raised. Every step is one operation on the
+        # membership set, so it takes the same time on a list of any
+        # length:
+        #
+        # 1. The new value enters the set. When that raises, nothing has
+        #    changed.
+        # 2. The old item leaves it, by the hash it got before anything was
+        #    written. When that raises, the new value leaves the set again,
+        #    see `_withdraw`.
+        # 3. The list is written.
+        #
+        # Every comparison runs before the write, so none of them sees the
+        # list with the new value in it. When the old item cannot be hashed
+        # or is not found, because its hash changed, the list is written and
+        # the membership is built from the stored items instead, see
+        # `_replace_and_rebuild`.
+        index: typing.Any = indices
+        value: typing.Any = values
+        # Read once, so that the lookup and the assignment below use the
+        # same position. The item is read from the list itself, as in
+        # `_set_slice`.
+        if type(index) is not int:
+            resolved: typing.Any = _resolved_index(index)
+            index = resolved
+
+        old_value: HT = _LIST_GETITEM(self, index)
+        # The position of the old item, for taking the write back. It is
+        # taken right after the lookup, before any method of an item runs.
+        # The lookup accepted the index, so it is an int within the list.
+        position: int = index if index >= 0 else index + _LIST_LEN(self)
+        if value in self._set:
+            self._set_member(index, old_value, value)
+            return
+
+        # The old item is hashed before anything is written, so that it
+        # leaves the membership by the hash it had then.
+        leaving: set[HT] | None
+        try:
+            leaving = {old_value}
+        except Exception:
+            leaving = None
+
+        if leaving is None or value is old_value:
+            self._replace_and_rebuild(index, position, old_value, value)
+            return
+
+        members: set[HT] = self._set
+        members.add(value)
+        remaining: int = len(members) - 1
+        try:
+            members.difference_update(leaving)
+        except BaseException as error:
+            self._withdraw(value, error)
+            raise
+
+        if len(members) != remaining:
+            self._replace_and_rebuild(
+                index, position, old_value, value, added=True
+            )
+            return
+
+        try:
+            _LIST_SETITEM(self, index, value)
+        except BaseException as error:
+            # Only when a method of an item that ran above shortened the
+            # list. The list is as it was, so the membership follows it.
+            self._follow_storage(error)
+            raise
 
     def _set_slice(
         self, indices: slice, values: collections.abc.Iterable[HT]
@@ -4895,7 +5239,11 @@ class UniqueList(list[HT]):
             ValueError: If storing the values would create a duplicate, or
                 if the step of the slice is zero.
         """
-        if self._duplicate_policy() == 'ignore':
+        # The literals themselves, which `__init__` stores, need no check.
+        policy: object = self.on_duplicate
+        if policy is _IGNORE or (
+            policy is not _RAISE and _checked_on_duplicate(policy) == _IGNORE
+        ):
             raise RuntimeError(
                 'ignore mode while setting slices introduces ambiguous '
                 'behaviour and is therefore not supported'
@@ -4903,7 +5251,7 @@ class UniqueList(list[HT]):
 
         # A list base after this class gets the slice as it was given, as
         # in 4.2.2, which read its parts for the lookup below as well.
-        cooperative: bool = self._base_defines('__setitem__')
+        cooperative: bool = '__setitem__' in type(self)._cooperative
         # Otherwise the slice first. A list reports a slice it cannot use,
         # a zero step for example, before it looks at the values. Every
         # part of the slice is read once, so that the read and the write
@@ -4917,8 +5265,7 @@ class UniqueList(list[HT]):
         # override it to show other items than the ones the assignment
         # replaces.
         new_values: list[HT] = list(values)
-        lookup: typing.Any = vars(list)['__getitem__']
-        old_values: list[HT] = lookup(self, indices)
+        old_values: list[HT] = _LIST_GETITEM(self, indices)
         replaced: set[HT] = set(old_values)
         duplicates: set[HT] = self._find_duplicates(
             new_values, replaced=replaced
@@ -4982,93 +5329,6 @@ class UniqueList(list[HT]):
 
         self._base_call('__setitem__', index, value)
 
-    def _set_index(self, index: typing.SupportsIndex, value: HT) -> None:
-        """
-        Replaces a single item and keeps the membership in sync.
-
-        A replacement is one write: when the membership cannot follow it,
-        the list and the membership of before stay and the first error is
-        raised. Every step is one operation on the membership set, so it
-        takes the same time on a list of any length:
-
-        1. The new value enters the set. When that raises, nothing has
-           changed.
-        2. The old item leaves it, by the hash it got before anything was
-           written. When that raises, the new value leaves the set again,
-           see `_withdraw`.
-        3. The list is written.
-
-        Every comparison runs before the write, so none of them sees the
-        list with the new value in it. When the old item cannot be hashed
-        or is not found, because its hash changed, the list is written and
-        the membership is built from the stored items instead, see
-        `_replace_and_rebuild`.
-
-        Args:
-            index (typing.SupportsIndex): The index to replace.
-            value (HT): The value to store.
-
-        Raises:
-            ValueError: If the value is a duplicate of another item and
-                `on_duplicate` is set to 'raise'.
-        """
-        # Read once, so that the lookup and the assignment below use the
-        # same position. The item is read from the list itself, as in
-        # `_set_slice`.
-        if type(index) is not int:
-            index = _resolved_index(index)
-
-        old_value: HT = _LIST_GETITEM(self, index)
-        # The position of the old item, for taking the write back. It is
-        # taken right after the lookup, before any method of an item runs.
-        # The lookup accepted the index, so it is an int within the list.
-        accepted: typing.Any = index
-        position: int = (
-            accepted if accepted >= 0 else accepted + _LIST_LEN(self)
-        )
-        known: bool = value in self._set
-        if known and self._duplicate_of_another(old_value, value):
-            return
-
-        if known:
-            self._assign_known(index, old_value, value)
-            return
-
-        # The old item is hashed before anything is written, so that it
-        # leaves the membership by the hash it had then.
-        leaving: set[HT] | None
-        try:
-            leaving = {old_value}
-        except Exception:
-            leaving = None
-
-        if leaving is None or value is old_value:
-            self._replace_and_rebuild(index, position, old_value, value)
-            return
-
-        members: set[HT] = self._set
-        members.add(value)
-        remaining: int = len(members) - 1
-        try:
-            members.difference_update(leaving)
-        except BaseException as error:
-            self._withdraw(value, error)
-            raise
-
-        if len(members) != remaining:
-            self._replace_and_rebuild(
-                index, position, old_value, value, added=True
-            )
-            return
-
-        try:
-            _LIST_SETITEM(self, index, value)
-        except BaseException as error:
-            # Only when a method of an item that ran above shortened the
-            # list. The list is as it was, so the membership follows it.
-            self._follow_storage(error)
-            raise
-
     def _duplicate_of_another(self, old_value: HT, value: HT) -> bool:
         """
         Applies the policy to a member that another item stands for.
@@ -5106,6 +5366,27 @@ class UniqueList(list[HT]):
 
         return False
 
+    def _set_member(
+        self, index: typing.SupportsIndex, old_value: HT, value: HT
+    ) -> None:
+        """
+        Stores a value that the membership holds, unless it is a duplicate.
+
+        Args:
+            index (typing.SupportsIndex): The index to replace.
+            old_value (HT): The item at the index.
+            value (HT): The value, which the membership holds.
+        """
+        if value is old_value:
+            # The item replaces itself and stays a member the whole time.
+            _LIST_SETITEM(self, index, value)
+            return
+
+        if self._duplicate_of_another(old_value, value):
+            return
+
+        self._assign_known(index, old_value, value)
+
     def _assign_known(
         self, index: typing.SupportsIndex, old_value: HT, value: HT
     ) -> None:
@@ -5114,15 +5395,11 @@ class UniqueList(list[HT]):
 
         Args:
             index (typing.SupportsIndex): The index to replace.
-            old_value (HT): The item that is replaced, the value itself or
-                an object equal to it.
+            old_value (HT): The item that is replaced, an object equal to
+                the value. It is not needed to store the value, the
+                parameter keeps the signature of 5.0.0 for an override.
             value (HT): The value to store.
         """
-        if value is old_value:
-            # The item replaces itself and stays a member the whole time.
-            _LIST_SETITEM(self, index, value)
-            return
-
         # An equal object of its own becomes the member that stands for
         # the item, because the list stores it and the old item can change
         # once it has left. The new set is built before the write, as for
@@ -5243,7 +5520,17 @@ class UniqueList(list[HT]):
             if type(index) is not int:
                 index = _resolved_index(index)
 
-            removed = [_LIST_GETITEM(self, index)]
+            # One item leaves as in `pop`, without a list of it.
+            item: HT = _LIST_GETITEM(self, index)
+            _LIST_DELITEM(self, index)
+            try:
+                self._set.remove(item)
+            except KeyError:
+                self._release_failed(None, (item,))
+            except BaseException as error:
+                self._release_failed(error, (item,))
+
+            return
 
         _LIST_DELITEM(self, index)
         self._released(removed)
@@ -5266,6 +5553,18 @@ _LIST_REDUCE_EX: collections.abc.Callable[..., typing.Any] = vars(UniqueList)[
 #: The methods of a `SliceableDeque` that a deque base after it can take
 #: over, see `SliceableDeque.__init_subclass__`.
 _COOPERATIVE_DEQUE_METHODS: frozenset[str] = frozenset(('__getitem__',))
+
+#: The `append` that `UniqueList` defines. `__init__` and `extend` run its
+#: steps inline only while `type(self).append` is still this function and
+#: the instance has no `append` of its own, so an `append` assigned to the
+#: class or the instance later, `mock.patch.object` included, is called as
+#: in 5.0.0.
+_UNIQUE_LIST_APPEND: typing.Any = vars(UniqueList)['append']
+#: `UniqueList` itself, untyped, to read its `append` for the checkers.
+_UNIQUE_LIST_CLASS: typing.Any = UniqueList
+#: The descriptor of the instance dictionary of the lists, which no subclass
+#: can hide as it can `__dict__`.
+_UNIQUE_LIST_DICT: typing.Any = vars(UniqueList)['__dict__']
 
 
 class SliceableDeque(typing.Generic[T], collections.deque[T]):
@@ -5358,6 +5657,11 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             # Its own index, and reading it runs no code.
             position = index
         elif type(index) is slice:
+            if kind is SliceableDeque:
+                # `_slice_items` and `_from_items` for this class itself,
+                # without the calls.
+                return self._exact_slice(index)
+
             # Every part of the slice is read before the length. A part
             # with an `__index__` method can change the deque, and the
             # positions have to fit the deque as it is after that.
@@ -5378,6 +5682,46 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             raise IndexError(str(error)) from error
 
         return found
+
+    def _exact_slice(self, index: slice) -> 'SliceableDeque[T]':
+        """
+        Returns a slice of a deque of this class itself.
+
+        The steps of `__getitem__`, `_slice_items` and `_from_items` for
+        this class, which defines neither `__new__`, `__init__`, `maxlen`
+        nor slots, and whose length is the number of items it stores.
+
+        Args:
+            index (slice): The slice as it was given.
+
+        Returns:
+            SliceableDeque[T]: The new deque.
+        """
+        # Every part of the slice is read before the length, see
+        # `__getitem__`.
+        index = _resolved_slice(index)
+        start: int
+        stop: int
+        step: int
+        start, stop, step = index.indices(len(self))
+        positions: range = range(start, stop, step)
+        items: collections.abc.Iterable[T]
+        if len(positions) <= 1:
+            # The lookup of an index, see `_slice_items`.
+            items = [_DEQUE_GETITEM(self, position) for position in positions]
+        elif step > 0:
+            items = itertools.islice(_DEQUE_ITER(self), start, stop, step)
+        else:
+            last: int = _DEQUE_LEN(self) - 1
+            items = itertools.islice(
+                _DEQUE_REVERSED(self), last - start, last - stop, -step
+            )
+
+        result: SliceableDeque[T] = SliceableDeque(items, self.maxlen)
+        attributes: dict[str, typing.Any] = _DEQUE_DICT.__get__(self)
+        if attributes:
+            _DEQUE_DICT.__get__(result).update(attributes)
+        return result
 
     def _slice_items(
         self, start: int, stop: int, step: int
@@ -5493,7 +5837,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         _copy_attributes(self, result)
         return result
 
-    def __eq__(self, other: typing.Any) -> bool:
+    def __eq__(self, other: object) -> bool:
         """
         Checks equality with another object, allowing for comparison with
         lists, tuples, sets and frozensets.
@@ -5504,7 +5848,7 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         hold the same items.
 
         Args:
-            other (typing.Any): The object to compare with.
+            other (object): The object to compare with.
 
         Returns:
             bool: True if the objects are equal, False otherwise.
@@ -5517,7 +5861,16 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
         """
         if isinstance(other, list):
             return list(self) == other
-        elif isinstance(other, tuple):
+
+        if type(self) is SliceableDeque:
+            kind: type[typing.Any] = type(other)
+            if kind is SliceableDeque or kind is collections.deque:
+                # Neither a tuple nor a set, so `collections.deque`
+                # compares, which `super()` reaches for this class itself.
+                same: bool = _DEQUE_EQ(self, other)
+                return same
+
+        if isinstance(other, tuple):
             return tuple(self) == other
         elif isinstance(other, (set, frozenset)):
             # One pass over the deque for the items and their number. A
@@ -5624,7 +5977,8 @@ class SliceableDeque(typing.Generic[T], collections.deque[T]):
             >>> d.pop(-2)
             2
         """
-        position: int = operator.index(index)
+        # An int is its own index, and reading it runs no code.
+        position: int = index if type(index) is int else operator.index(index)
         # The first item and the default first, as 4.2.2 checked them,
         # without the length. The methods of `collections.deque` itself
         # remove the end that the index names, where a deque base after
@@ -5899,6 +6253,62 @@ _GUARDED_DEQUE_WRITES: dict[str, object] = {
 _DEQUE_DICT: typing.Any = _CLASS_NAMESPACE.__get__(SliceableDeque, type)[
     '__dict__'
 ]
+
+
+def _defines_no_slots(klass: type) -> bool:
+    """
+    Tells whether a class has no descriptor of a slot of its own.
+
+    Such a descriptor is created with the class, for a name in its
+    `__slots__`, and names the class as its `__objclass__`. A class without
+    one when it is checked never gets one.
+
+    Args:
+        klass (type): The class to check.
+
+    Returns:
+        bool: True when the namespace holds no slot of the class itself.
+    """
+    return not any(
+        type(member) is types.MemberDescriptorType
+        and typing.cast(typing.Any, member).__objclass__ is klass
+        for member in _class_namespace(klass).values()
+    )
+
+
+#: The live namespaces of the exact casted dictionaries, see
+#: `CastedDictBase.copy`.
+_CASTED_DICT_NAMESPACE: types.MappingProxyType[str, object] = (
+    _CLASS_NAMESPACE.__get__(CastedDict, type)
+)
+_LAZY_CASTED_DICT_NAMESPACE: types.MappingProxyType[str, object] = (
+    _CLASS_NAMESPACE.__get__(LazyCastedDict, type)
+)
+
+
+#: The identities of the classes that `_copy_attributes` can pass over:
+#: the builtins and the classes of this module in the method resolution
+#: order of the containers, none of which has a slot of its own.
+_SLOTLESS_CLASSES: frozenset[int] = frozenset(
+    id(klass)
+    for klass in typing.cast(
+        'tuple[type[typing.Any], ...]',
+        (
+            object,
+            dict,
+            list,
+            collections.deque,
+            abc.ABC,
+            typing.Generic,
+            CastedDictBase,
+            CastedDict,
+            LazyCastedDict,
+            UniqueList,
+            SliceableDeque,
+        ),
+    )
+    if _defines_no_slots(klass)
+)
 
 
 if __name__ == '__main__':
