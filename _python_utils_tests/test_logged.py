@@ -1875,14 +1875,23 @@ def test_logger_lookup_reads_the_class_order_once() -> None:
     assert seen == ['logger', '__mro__']
 
 
-def reentrant_logger_class(later_class: type) -> typing.Any:
+#: Where a class keeps the cache entry of its classes after ``Logged``.
+LATER_ENTRY: str = '_python_utils_logger_later'
+
+
+def reentrant_logger_class(
+    later_class: type,
+) -> tuple[typing.Any, list[object]]:
     """Return a class whose next ``__mro__`` read looks its logger up.
 
     The lookup inside the read writes the cache entry of the class after
     the outer lookup read it, so the outer lookup goes past the fast path
-    and finds the entry current, as when another thread wrote it.
+    and finds the entry current, as when another thread wrote it. The
+    list holds the entry as the inner lookup left it, or ``None`` without
+    one.
     """
     armed: list[bool] = [False]
+    written: list[object] = []
 
     class Reentrant(abc.ABCMeta):
         def __getattribute__(cls, name: str) -> typing.Any:
@@ -1890,13 +1899,15 @@ def reentrant_logger_class(later_class: type) -> typing.Any:
             if name == '__mro__' and armed[0]:
                 armed[0] = False
                 type.__getattribute__(cls, 'logger')
+                namespace: typing.Any = type.__getattribute__(cls, '__dict__')
+                written.append(namespace.get(LATER_ENTRY))
             return super().__getattribute__(name)
 
     spam_class: typing.Any = types.new_class(
         'Spam', (logger.Logged, later_class), {'metaclass': Reentrant}
     )
     armed[0] = True
-    return spam_class
+    return spam_class, written
 
 
 def test_logger_lookup_keeps_an_entry_that_turned_current() -> None:
@@ -1905,12 +1916,14 @@ def test_logger_lookup_keeps_an_entry_that_turned_current() -> None:
     The slow path finds the entry current and holding the logger, so it
     leaves the entry as it is.
     """
-    spam_class: typing.Any = reentrant_logger_class(
-        types.new_class('Later', ())
-    )
+    spam_class: typing.Any
+    written: list[object]
+    spam_class, written = reentrant_logger_class(types.new_class('Later', ()))
     found: object = spam_class.logger
     assert isinstance(found, logging.Logger)
     assert found.name.endswith('.Spam')
+    assert len(written) == 1
+    assert spam_class.__dict__.get(LATER_ENTRY) is written[0]
     assert spam_class.logger is found
 
 
@@ -1918,11 +1931,16 @@ def test_logger_lookup_finds_a_later_logger_with_a_current_entry() -> None:
     """Return the ``logger`` of a later class from an entry written meanwhile.
 
     The slow path finds the entry current and the ``logger`` in the
-    namespace of a class after ``Logged``, as 4.2.2 did.
+    namespace of a class after ``Logged``, as 4.2.2 did, and leaves the
+    entry as it is.
     """
     later_class: typing.Any = types.new_class('Later', ())
     later: logging.Logger = logging.getLogger('later')
     later_class.logger = later
-    spam_class: typing.Any = reentrant_logger_class(later_class)
+    spam_class: typing.Any
+    written: list[object]
+    spam_class, written = reentrant_logger_class(later_class)
     assert spam_class.logger is later
+    assert len(written) == 1
+    assert spam_class.__dict__.get(LATER_ENTRY) is written[0]
     assert spam_class.logger is later
