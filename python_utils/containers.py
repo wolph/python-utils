@@ -1735,7 +1735,7 @@ def _refuse(value: object, policy: object) -> None:
 
     The callers read `on_duplicate` once and skip this call for the literal
     `'ignore'` that `__init__` stores. The literal `'raise'` needs no check
-    either, see `UniqueList._duplicate_policy`.
+    either.
 
     Args:
         value (object): The value that was refused.
@@ -2008,11 +2008,6 @@ _LIST_ITERATOR_REDUCE: typing.Any = vars(type(iter([])))['__reduce__']
 #: The message of the error that `list.remove` of CPython gives a miss. It
 #: names no value, so no `__repr__` of the value runs for it.
 _REMOVE_MISS: str = 'list.remove(x): x not in list'
-#: `list.remove` itself, which CPython runs with the search and the
-#: message of `UniqueList.remove`, see there.
-_LIST_REMOVE: typing.Any = vars(list)['remove']
-#: Whether `list.remove` is the one of CPython, whose miss names no value.
-_REMOVES_LIKE_CPYTHON: bool = sys.implementation.name == 'cpython'
 
 
 def _searched_to_the_end(iterator: object, items: list[typing.Any]) -> bool:
@@ -3916,7 +3911,6 @@ class UniqueList(list[HT]):
             self.on_duplicate = _checked_on_duplicate(on_duplicate)
 
         kind: type[UniqueList[typing.Any]] = type(self)
-        current: object = kind.append
         if kind is not UniqueList and (
             '__init__' in kind._cooperative or 'append' in kind._cooperative
         ):
@@ -3934,14 +3928,15 @@ class UniqueList(list[HT]):
         # patched or assigned later is called, see `_UNIQUE_LIST_APPEND`.
         # A list of this class itself only has an `append` of its own
         # before `__init__` when `__init__` runs again, so only a subclass
-        # reads the instance namespace here.
+        # reads the instance namespace here, through its descriptor, so that
+        # a `__dict__` property of the subclass is not asked.
         if kind is UniqueList:
-            plain: bool = current is _UNIQUE_LIST_APPEND
+            plain: bool = _UNIQUE_LIST_CLASS.append is _UNIQUE_LIST_APPEND
         else:
             plain = (
                 kind._plain_append_class is kind
-                and current is _UNIQUE_LIST_APPEND
-                and 'append' not in self.__dict__
+                and typing.cast(typing.Any, kind).append is _UNIQUE_LIST_APPEND
+                and 'append' not in _UNIQUE_LIST_DICT.__get__(self)
             )
         if plain:
             self._append_each(kind, args)
@@ -4237,26 +4232,6 @@ class UniqueList(list[HT]):
                 raise
 
             _chain(error, failure)
-
-    def _duplicate_policy(self) -> OnDuplicate:
-        """
-        Returns the duplicate policy of this list after checking it.
-
-        A subclass can set `on_duplicate` on the class and skip `__init__`,
-        so the policy is checked every time it is read.
-
-        Returns:
-            OnDuplicate: The policy, `'ignore'` or `'raise'`.
-
-        Raises:
-            ValueError: If `on_duplicate` is neither 'ignore' nor 'raise'.
-        """
-        policy: object = self.on_duplicate
-        # The literals themselves, which `__init__` stores, need no check.
-        if policy is _RAISE or policy is _IGNORE:
-            return policy
-
-        return _checked_on_duplicate(policy)
 
     def _released(self, removed: list[HT]) -> None:
         """
@@ -4589,13 +4564,14 @@ class UniqueList(list[HT]):
 
         # The list first, the membership after it, and the item goes again
         # when the value cannot enter the membership, as in `append`.
+        length: int = _LIST_LEN(self)
         _LIST_INSERT(self, index, value)
         try:
             members.add(value)
         except BaseException:
             # Where `list.insert` put it, within the bounds of the list as
             # it was before.
-            _LIST_DELITEM(self, len(range(_LIST_LEN(self) - 1)[:index]))
+            _LIST_DELITEM(self, len(range(length)[:index]))
             raise
 
     def append(self, value: HT) -> None:
@@ -4650,7 +4626,7 @@ class UniqueList(list[HT]):
                 The list is left unchanged in that case.
         """
         new_values: list[HT] = list(values)
-        # As `_duplicate_policy`, without the call.
+        # The literals themselves, which `__init__` stores, need no check.
         policy: object = self.on_duplicate
         if policy is not _IGNORE and (
             policy is _RAISE or _checked_on_duplicate(policy) == _RAISE
@@ -4660,16 +4636,21 @@ class UniqueList(list[HT]):
                 raise ValueError(f'Duplicate values: {_label(duplicates)}')
 
         kind: type[UniqueList[typing.Any]] = type(self)
-        current: object = kind.append
         if kind is not UniqueList and 'append' in kind._cooperative:
             self._as_one_write(self._append_all, new_values)
             return
 
-        if (
-            (kind is UniqueList or kind._plain_append_class is kind)
-            and current is _UNIQUE_LIST_APPEND
-            and 'append' not in self.__dict__
-        ):
+        # The `append` of the class is read only when the class is not one
+        # that a base after it appends for, as `__init__` does.
+        plain: bool
+        if kind is UniqueList:
+            plain = _UNIQUE_LIST_CLASS.append is _UNIQUE_LIST_APPEND
+        else:
+            plain = (
+                kind._plain_append_class is kind
+                and typing.cast(typing.Any, kind).append is _UNIQUE_LIST_APPEND
+            )
+        if plain and 'append' not in _UNIQUE_LIST_DICT.__get__(self):
             self._append_each(kind, new_values)
             return
 
@@ -4856,21 +4837,6 @@ class UniqueList(list[HT]):
         kind: type[UniqueList[HT]] = type(self)
         if kind is not UniqueList and 'remove' in kind._cooperative:
             self._base_call('remove', value, removal=True)
-            return
-
-        if _REMOVES_LIKE_CPYTHON:
-            # `list.remove` of CPython searches as described above: in
-            # order, the item itself first, then `item == value`, and its
-            # miss raises `_REMOVE_MISS` without a context. The value leaves
-            # the membership by its own hash, as in 4.2.2.
-            _LIST_REMOVE(self, value)
-            try:
-                self._set.remove(value)
-            except KeyError:
-                self._release_failed(None, ())
-            except BaseException as error:
-                self._release_failed(error, ())
-
             return
 
         position: int
@@ -5273,7 +5239,7 @@ class UniqueList(list[HT]):
             ValueError: If storing the values would create a duplicate, or
                 if the step of the slice is zero.
         """
-        # As `_duplicate_policy`, without the call.
+        # The literals themselves, which `__init__` stores, need no check.
         policy: object = self.on_duplicate
         if policy is _IGNORE or (
             policy is not _RAISE and _checked_on_duplicate(policy) == _IGNORE
@@ -5419,15 +5385,20 @@ class UniqueList(list[HT]):
         if self._duplicate_of_another(old_value, value):
             return
 
-        self._assign_known(index, value)
+        self._assign_known(index, old_value, value)
 
-    def _assign_known(self, index: typing.SupportsIndex, value: HT) -> None:
+    def _assign_known(
+        self, index: typing.SupportsIndex, old_value: HT, value: HT
+    ) -> None:
         """
         Stores a value that the membership holds over the item it equals.
 
         Args:
             index (typing.SupportsIndex): The index to replace.
-            value (HT): The value to store, an object equal to the item.
+            old_value (HT): The item that is replaced, an object equal to
+                the value. It is not needed to store the value, the
+                parameter keeps the signature of 5.0.0 for an override.
+            value (HT): The value to store.
         """
         # An equal object of its own becomes the member that stands for
         # the item, because the list stores it and the old item can change
@@ -5589,6 +5560,11 @@ _COOPERATIVE_DEQUE_METHODS: frozenset[str] = frozenset(('__getitem__',))
 #: class or the instance later, `mock.patch.object` included, is called as
 #: in 5.0.0.
 _UNIQUE_LIST_APPEND: typing.Any = vars(UniqueList)['append']
+#: `UniqueList` itself, untyped, to read its `append` for the checkers.
+_UNIQUE_LIST_CLASS: typing.Any = UniqueList
+#: The descriptor of the instance dictionary of the lists, which no subclass
+#: can hide as it can `__dict__`.
+_UNIQUE_LIST_DICT: typing.Any = vars(UniqueList)['__dict__']
 
 
 class SliceableDeque(typing.Generic[T], collections.deque[T]):
