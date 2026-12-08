@@ -362,6 +362,38 @@ async def test_acount_rejects_nan_and_infinity(
         await first_value(start, step, stop)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'start,step,stop,expected',
+    [
+        (0, 1, 3.5, [0, 1, 2, 3]),
+        (0, 0.5, 2, [0, 0.5, 1.0, 1.5]),
+        (0.5, 1, 3, [0.5, 1.5, 2.5]),
+        (0, 1, float('inf'), [0, 1, 2, 3, 4, 5]),
+        (0.5, 1, float('inf'), [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]),
+        (0, -1, -float('inf'), [0, -1, -2, -3, -4, -5]),
+    ],
+    ids=str,
+)
+async def test_acount_plain_arguments_match_the_exact_count(
+    start: types.Any, step: types.Any, stop: types.Any, expected: list[float]
+) -> None:
+    """Count plain ints and floats as 5.0.0 does, next to a float stop."""
+    items: types.List[types.Any] = await count(start, step, stop, limit=6)
+
+    assert items == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start', [0, 0.0])
+async def test_acount_plain_arguments_reject_a_nan_stop(
+    start: types.Any,
+) -> None:
+    """Raise for a nan stop, as 5.0.0 does, also for plain arguments."""
+    with pytest.raises(ValueError, match='stop must not be nan'):
+        await first_value(start, 1, float('nan'))
+
+
 #: Complex numbers with a nan or an infinite part, real or imaginary.
 NOT_FINITE_COMPLEX: types.List[complex] = [
     complex(float('nan'), 0),

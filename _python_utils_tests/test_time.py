@@ -200,6 +200,27 @@ def test_timeout_generator_rejects_nan_timeout(
 
 
 @pytest.mark.asyncio
+async def test_aio_timeout_generator_steady_loop_ends_with_the_iterable() -> (
+    None
+):
+    """End the steady loop of a multiplier of one when the iterable ends."""
+
+    async def finite() -> types.AsyncIterator[int]:
+        """Yield three items and end."""
+        for item in range(3):
+            yield item
+
+    items: types.List[int] = [
+        item
+        async for item in python_utils.aio_timeout_generator(
+            10, 0, finite(), interval_multiplier=1
+        )
+    ]
+
+    assert items == [0, 1, 2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('timeout', NAN_TIMEOUTS)
 async def test_aio_timeout_generator_rejects_nan_timeout(
     fake_clock: clock.FakeClock,
@@ -5711,9 +5732,10 @@ def test_format_time_of_a_date_subclass() -> None:
 def test_format_time_of_a_frozen_now(monkeypatch: pytest.MonkeyPatch) -> None:
     """Format ``datetime.datetime.now()`` while the classes are replaced.
 
-    The replacement is not of the exact class of the ``datetime`` module,
-    so it takes the general path, with the text of 5.0.0. Freezegun is not
-    a dependency, so the replacement is the one of the tests.
+    After the patch, ``datetime.datetime.now()`` returns an instance of
+    the replaced class, so the fast path of ``_format_plain_datetime``
+    runs. The test pins its text to that of 5.0.0. Freezegun is not a
+    dependency, so the replacement is the one of the tests.
     """
     frozen_date, frozen_datetime = frozen_classes.classes()
 

@@ -1183,7 +1183,7 @@ async def aio_timeout_generator(  # noqa: C901 - steady and growing intervals ar
             or float_interval <= float_maximum_interval
             else float_maximum_interval
         )
-        async for item in iterable_:  # pragma: no branch
+        async for item in iterable_:
             yield item
             if time.perf_counter() >= end:
                 break
