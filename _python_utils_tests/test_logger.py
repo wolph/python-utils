@@ -4922,56 +4922,67 @@ def test_logurud_emit_override_gets_the_5_0_arguments() -> None:
     ]
 
 
-class _OtherHandlers(dict[object, object]):
-    """Sinks in a mapping that is not the plain ``dict`` of `loguru`."""
+def _keywords_logger(
+    keywords: object, calls: list[str]
+) -> tuple[typing.Any, typing.Any]:
+    """Return a ``Logurud`` subclass with a mock logger and ``keywords``.
 
-
-class _EmptyingCore:
-    """A `loguru` core whose sinks are gone from the third read on.
-
-    That is the core of a translated call during which another thread
-    removes the last sink: the first two checks of the log method see
-    sinks of another type and leave the call to ``_emit``, the third sees
-    none.
+    Its ``_log_kwargs`` returns ``keywords``, and every ``opt()`` call of
+    the mock logger is recorded in ``calls`` before it returns the mock.
     """
+    target: typing.Any = mock.MagicMock()
 
-    def __init__(self, core: typing.Any) -> None:
-        """Wrap the core ``core``."""
-        self.core: typing.Any = core
-        self.reads: int = 0
+    def opt(**options: object) -> typing.Any:
+        calls.append('opt')
+        return target
 
-    def __getattr__(self, name: str) -> typing.Any:
-        """Return the attribute ``name`` of the wrapped core."""
-        return getattr(self.core, name)
+    def log_kwargs(
+        cls: type[typing.Any],
+        /,
+        exc_info: object,
+        stack_info: bool,
+        stacklevel: int,
+        extra: object,
+    ) -> object:
+        return keywords
 
-    @property
-    def handlers(self) -> dict[object, object]:
-        """Return the sinks, as another type twice and then none."""
-        self.reads += 1
-        if self.reads < 3:
-            return _OtherHandlers(self.core.handlers)
-        return {}
+    target.opt.side_effect = opt
+    # Built with `type`, as the annotation of `Logurud.logger` refuses a
+    # mock logger.
+    spam: typing.Any = type(
+        'Spam',
+        (loguru.Logurud,),
+        {'logger': target, '_log_kwargs': classmethod(log_kwargs)},
+    )
+    return spam, target
 
 
 @pytest.mark.parametrize(('method', 'leading'), _EXTRA_METHODS)
-def test_logurud_sink_removed_between_the_checks_logs_nothing(
+def test_logurud_reads_the_keywords_before_opt(
     method: str,
     leading: tuple[object, ...],
 ) -> None:
-    """Log nothing when the last sink goes away during a translated call.
+    """Read the keywords of ``_log_kwargs`` before ``opt()``, as 5.0.0 did.
 
-    The log method finds the call dropped on its last check and returns,
-    and in 5.0.0 `loguru` found no sink left to emit to. Either way no
-    record is written and nothing is raised.
+    A logger from the class body that is not a `loguru` logger sees the
+    calls of 5.0.0: ``items()`` of the keywords comes first, and keywords
+    that are no mapping raise before the logger is called at all.
     """
-    collected: list[str] = []
-    independent: typing.Any = _independent_logger()
-    independent.add(collected.append, format='{message}', level=0)
-    core: _EmptyingCore = _EmptyingCore(independent._core)
-    independent._core = core
+    calls: list[str] = []
 
-    class Spam(loguru.Logurud):
-        logger = independent.opt(depth=1)
+    class Keywords(dict[str, object]):
+        def items(self) -> typing.Any:
+            calls.append('items')
+            return super().items()
 
-    getattr(Spam, method)(*leading, 'x %s', 1)
-    assert (collected, core.reads) == ([], 3)
+    spam: typing.Any
+    spam, _ = _keywords_logger(Keywords(user='spam'), calls)
+    getattr(spam, method)(*leading, 'x %s', 1)
+    assert calls == ['items', 'opt']
+
+    eggs: typing.Any
+    target: typing.Any
+    eggs, target = _keywords_logger(None, calls)
+    with pytest.raises(AttributeError, match='items'):
+        getattr(eggs, method)(*leading, 'x %s', 1)
+    assert target.mock_calls == []

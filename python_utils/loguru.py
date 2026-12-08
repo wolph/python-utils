@@ -350,6 +350,9 @@ def _checked_extra(
             raise _reserved_key_error(key)
 
 
+# `_rejected`, `_dropped` and `_undecided` repeat the same guard and the
+# same private reads on purpose, as a shared helper would cost a call on
+# every log call. A fix to one of them goes to all three.
 def _rejected(
     target: object,
     level: int | str,
@@ -410,6 +413,9 @@ def _rejected(
         return False
 
 
+# `_rejected`, `_dropped` and `_undecided` repeat the same guard and the
+# same private reads on purpose, as a shared helper would cost a call on
+# every log call. A fix to one of them goes to all three.
 def _dropped(
     target: object,
     level: int | str,
@@ -422,10 +428,12 @@ def _dropped(
     a translated call to ``_emit``, so a call that `loguru` drops costs no
     call of ``_emit``. Only the plain case counts: a logger of the exact
     class of ``loguru.logger``, no keywords, an ``exc_info`` whose truth
-    test runs no code, a plain ``dict`` of sinks and of levels, and plain
-    ``int`` level numbers, so no code of the caller runs here and nothing
-    is compared that ``_emit`` would compare in its own frame. Anything
-    else returns ``False`` and ``_emit`` decides, as before.
+    test runs no code, a plain ``dict`` of sinks and plain ``int`` level
+    numbers. Only the sinks are type-checked: the levels lookup is indexed
+    as it is, as ``_rejected`` indexes it. No truth test or comparison of
+    the caller runs here, so nothing is compared that ``_emit`` would
+    compare in its own frame. Anything else returns ``False`` and
+    ``_emit`` decides, as before.
 
     Args:
         target: The logger of the class.
@@ -473,6 +481,9 @@ def _dropped(
     return number < minimum
 
 
+# `_rejected`, `_dropped` and `_undecided` repeat the same guard and the
+# same private reads on purpose, as a shared helper would cost a call on
+# every log call. A fix to one of them goes to all three.
 def _undecided(target: object, level: int | str, keywords: object) -> bool:
     """Return whether ``_dropped`` could not tell for a plain call.
 
@@ -592,15 +603,20 @@ def _translated(
         )
         return _render(stored, args, keywords)
 
-    lazy_log: collections.abc.Callable[..., None] = getattr(
-        target.opt(depth=_DEPTH, exception=exception, lazy=True), method
-    )
+    lazy_log: collections.abc.Callable[..., None]
     if type(keywords) is dict and not keywords:
+        lazy_log = getattr(
+            target.opt(depth=_DEPTH, exception=exception, lazy=True), method
+        )
         lazy_log(*level, '{}', render)
         return True
+    # Any other value reaches `items()` before `opt()`, as in `_emit`.
     lazy: dict[str, collections.abc.Callable[[], object]] = {
         key: _as_is(value) for key, value in keywords.items()
     }
+    lazy_log = getattr(
+        target.opt(depth=_DEPTH, exception=exception, lazy=True), method
+    )
     lazy_log(*level, '{}', render, **lazy)
     return True
 
@@ -1222,17 +1238,22 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             )
             return _render(text, args, keywords)
 
-        lazy_log: collections.abc.Callable[..., None] = getattr(
-            target.opt(depth=depth, exception=exception, lazy=True), method
-        )
-        # Only a plain empty `dict` skips the copy: any other value reaches
-        # `items()` as in 5.0.0, which raises for a value that is no mapping.
+        lazy_log: collections.abc.Callable[..., None]
         if type(keywords) is dict and not keywords:
+            lazy_log = getattr(
+                target.opt(depth=depth, exception=exception, lazy=True), method
+            )
             lazy_log(*level, '{}', render)
             return
+        # Only a plain empty `dict` skips the copy: any other value reaches
+        # `items()` before `opt()`, as in 5.0.0, so a value that is no
+        # mapping raises before the logger is called.
         lazy: dict[str, collections.abc.Callable[[], object]] = {
             key: _as_is(value) for key, value in keywords.items()
         }
+        lazy_log = getattr(
+            target.opt(depth=depth, exception=exception, lazy=True), method
+        )
         lazy_log(*level, '{}', render, **lazy)
 
     #: The translation that ``LoggerBase`` asks for after an override. A
@@ -1317,50 +1338,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.debug(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, 'DEBUG', exc_info, keywords)
-                    or _translated(
-                        target,
-                        'debug',
-                        (),
-                        'DEBUG',
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'DEBUG', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, 'DEBUG', exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'debug',
                     (),
+                    'DEBUG',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'debug',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.info)
@@ -1440,50 +1454,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.info(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, 'INFO', exc_info, keywords)
-                    or _translated(
-                        target,
-                        'info',
-                        (),
-                        'INFO',
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'INFO', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, 'INFO', exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'info',
                     (),
+                    'INFO',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'info',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.warning)
@@ -1563,50 +1570,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.warning(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, 'WARNING', exc_info, keywords)
-                    or _translated(
-                        target,
-                        'warning',
-                        (),
-                        'WARNING',
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'WARNING', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, 'WARNING', exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'warning',
                     (),
+                    'WARNING',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'warning',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.error)
@@ -1686,50 +1686,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.error(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, 'ERROR', exc_info, keywords)
-                    or _translated(
-                        target,
-                        'error',
-                        (),
-                        'ERROR',
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'ERROR', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, 'ERROR', exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'error',
                     (),
+                    'ERROR',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'error',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.critical)
@@ -1809,50 +1802,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.critical(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, 'CRITICAL', exc_info, keywords)
-                    or _translated(
-                        target,
-                        'critical',
-                        (),
-                        'CRITICAL',
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'CRITICAL', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, 'CRITICAL', exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'critical',
                     (),
+                    'CRITICAL',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'critical',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.exception)
@@ -1937,50 +1923,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.exception(msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, 'ERROR', exc_info, keywords)
-                    or _translated(
-                        target,
-                        'error',
-                        (),
-                        'ERROR',
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, 'ERROR', exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, 'ERROR', exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'error',
                     (),
+                    'ERROR',
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'error',
+                (),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     @_steps_aside
     @decorators.wraps_classmethod(logging.Logger.log)
@@ -2083,50 +2062,43 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             target.log(name, msg, *args, **keywords)
         else:
             emit: typing.Any = cls._emit
-            # A call without `extra` to a class without an `_emit` of
-            # its own is dropped as before, or logged in one step.
-            if (
-                not pairs
-                and type(emit) is _MethodType
-                and emit.__func__ is _EMIT
-                and (
-                    _dropped(target, name, exc_info, keywords)
-                    or _translated(
-                        target,
-                        'log',
-                        (name,),
-                        name,
-                        msg,
-                        args,
-                        exc_info,
-                        keywords,
-                    )
-                )
-            ):
+            # A call that `loguru` drops before it builds a record costs
+            # no `_emit`, unless a subclass has an `_emit` of its own,
+            # which gets every call as before. A call without `extra` is
+            # then logged in one step, and every other call is checked
+            # in `_emit`, as before.
+            plain: bool = type(emit) is _MethodType and emit.__func__ is _EMIT
+            if plain and _dropped(target, name, exc_info, keywords):
+                if pairs:
+                    # The check that `_emit` made before the level.
+                    _checked_bind(target, pairs)
                 return
             if (
-                type(emit) is not _MethodType
-                or emit.__func__ is not _EMIT
-                or not _dropped(target, name, exc_info, keywords)
-            ):
-                # A call that `loguru` drops before it builds a record costs
-                # no `_emit`, unless a subclass has an `_emit` of its own,
-                # which gets every call as before. Every other call is
-                # checked in `_emit`, as before.
-                emit(
+                plain
+                and not pairs
+                and _translated(
                     target,
                     'log',
                     (name,),
+                    name,
                     msg,
                     args,
                     exc_info,
-                    pairs,
                     keywords,
-                    _DEPTH,
                 )
-            elif pairs:
-                # The check that `_emit` made before the level.
-                _checked_bind(target, pairs)
+            ):
+                return
+            emit(
+                target,
+                'log',
+                (name,),
+                msg,
+                args,
+                exc_info,
+                pairs,
+                keywords,
+                _DEPTH,
+            )
 
     def __new__(cls, *args: typing.Any, **kwargs: typing.Any) -> Logurud:
         """
