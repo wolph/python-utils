@@ -159,10 +159,14 @@ class ClassLogger:
             if found is not _UNSET:
                 return found
 
-        return self._lookup(instance, owner, type(owner))
+        return self._lookup(instance, owner, type(owner), order)
 
     def _lookup(
-        self, instance: object, owner: type[typing.Any], kind: type
+        self,
+        instance: object,
+        owner: type[typing.Any],
+        kind: type,
+        order: tuple[type, ...],
     ) -> typing.Any:
         """Find or create the logger of ``owner`` past the fast path.
 
@@ -170,6 +174,9 @@ class ClassLogger:
             instance: The instance of the lookup, or ``None``.
             owner: The class of the lookup.
             kind: The metaclass of ``owner``.
+            order: The method resolution order of ``owner`` that
+                ``__get__`` read, so that a metaclass sees one read of
+                ``__mro__`` per lookup, as in 5.0.0.
 
         Returns:
             The ``logger`` of a class after the holder, bound as an
@@ -182,7 +189,6 @@ class ClassLogger:
         else:
             namespace = _namespace(owner)
             later = namespace.get(LATER_CACHE, _NO_LATER)
-        order: tuple[type, ...] = owner.__mro__
 
         fresh: bool = not same_order(later[0], order)
         if fresh:

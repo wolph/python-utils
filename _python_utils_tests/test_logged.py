@@ -13,7 +13,6 @@ import pytest
 
 from _python_utils_tests import colliding
 from python_utils import logger, loguru
-from python_utils._class_logger import DefaultLogger
 
 
 def records_of(
@@ -1836,51 +1835,94 @@ def test_logged_override_of_log_kwargs_is_called_by_every_method(
     assert vars(records[0])['spam'] == 'eggs'
 
 
-class LaterMeta(abc.ABCMeta):
-    """A metaclass that the logger caches do not know."""
+def test_logger_lookup_reads_the_class_order_once() -> None:
+    """Ask a metaclass for ``__mro__`` as often as 5.0.0 did.
 
+    The first lookup goes past the fast path, which hands the order that
+    it read on, so a metaclass that sees every class attribute lookup
+    sees the reads of 5.0.0: one ``__mro__`` for the lookup and one for
+    the backend of the class.
+    """
+    seen: list[str] = []
 
-def later_logger_classes(metaclass: type) -> tuple[typing.Any, typing.Any]:
-    """Return a base after ``Logged`` and a class that warmed its logger."""
+    class Counting(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Note every lookup of a name that is not of ``abc``."""
+            if not name.startswith('_abc') and name not in {
+                '__name__',
+                '__qualname__',
+                '__module__',
+            }:
+                seen.append(name)
+            return super().__getattribute__(name)
+
     later_class: typing.Any = types.new_class('Later', ())
     spam_class: typing.Any = types.new_class(
-        'Spam', (logger.Logged, later_class), {'metaclass': metaclass}
+        'Spam', (logger.Logged, later_class), {'metaclass': Counting}
     )
-    assert spam_class.logger is spam_class.logger
-    return later_class, spam_class
+    seen.clear()
+    first: object = spam_class.logger
+    assert seen == [
+        'logger',
+        '__mro__',
+        '_python_utils_backend',
+        '__mro__',
+        '_create_logger',
+        '_Logged__get_name',
+    ]
+    seen.clear()
+    assert spam_class.logger is first
+    assert seen == ['logger', '__mro__']
 
 
-@pytest.mark.parametrize('metaclass', [abc.ABCMeta, LaterMeta])
-def test_logger_lookup_keeps_a_current_entry(metaclass: type) -> None:
-    """Leave a current cache entry as it is on the slow path.
+def reentrant_logger_class(later_class: type) -> typing.Any:
+    """Return a class whose next ``__mro__`` read looks its logger up.
 
-    The fast path of the descriptor sends a class to the slow path while
-    its entry holds no logger yet. Another thread can write the entry in
-    between, so the slow path finds it current and keeps it.
+    The lookup inside the read writes the cache entry of the class after
+    the outer lookup read it, so the outer lookup goes past the fast path
+    and finds the entry current, as when another thread wrote it.
     """
-    _, spam_class = later_logger_classes(metaclass)
-    entry: object = spam_class.__dict__['_python_utils_logger_later']
-    descriptor: typing.Any = vars(DefaultLogger)['logger']
-    found: object = descriptor._lookup(None, spam_class, metaclass)
-    assert found is spam_class.logger
-    assert spam_class.__dict__['_python_utils_logger_later'] is entry
+    armed: list[bool] = [False]
+
+    class Reentrant(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Look the logger up once, inside a read of ``__mro__``."""
+            if name == '__mro__' and armed[0]:
+                armed[0] = False
+                type.__getattribute__(cls, 'logger')
+            return super().__getattribute__(name)
+
+    spam_class: typing.Any = types.new_class(
+        'Spam', (logger.Logged, later_class), {'metaclass': Reentrant}
+    )
+    armed[0] = True
+    return spam_class
 
 
-@pytest.mark.parametrize('metaclass', [abc.ABCMeta, LaterMeta])
-def test_logger_lookup_finds_a_later_logger_with_a_current_entry(
-    metaclass: type,
-) -> None:
-    """Find a ``logger`` that a later class got before the slow path ran.
+def test_logger_lookup_keeps_an_entry_that_turned_current() -> None:
+    """Return the default logger from an entry written meanwhile.
 
-    The fast path saw no ``logger`` in the classes after ``Logged``, and
-    one of them got one before the slow path looked again. The slow path
-    returns it and keeps the entry, which names those classes already.
+    The slow path finds the entry current and holding the logger, so it
+    leaves the entry as it is.
     """
-    later_class, spam_class = later_logger_classes(metaclass)
-    entry: object = spam_class.__dict__['_python_utils_logger_later']
+    spam_class: typing.Any = reentrant_logger_class(
+        types.new_class('Later', ())
+    )
+    found: object = spam_class.logger
+    assert isinstance(found, logging.Logger)
+    assert found.name.endswith('.Spam')
+    assert spam_class.logger is found
+
+
+def test_logger_lookup_finds_a_later_logger_with_a_current_entry() -> None:
+    """Return the ``logger`` of a later class from an entry written meanwhile.
+
+    The slow path finds the entry current and the ``logger`` in the
+    namespace of a class after ``Logged``, as 4.2.2 did.
+    """
+    later_class: typing.Any = types.new_class('Later', ())
     later: logging.Logger = logging.getLogger('later')
     later_class.logger = later
-    descriptor: typing.Any = vars(DefaultLogger)['logger']
-    assert descriptor._lookup(None, spam_class, metaclass) is later
-    assert spam_class.__dict__['_python_utils_logger_later'] is entry
+    spam_class: typing.Any = reentrant_logger_class(later_class)
+    assert spam_class.logger is later
     assert spam_class.logger is later
