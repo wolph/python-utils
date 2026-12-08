@@ -84,8 +84,6 @@ _Translate: typing.TypeAlias = collections.abc.Callable[
     ],
     tuple[int | str, ...] | None,
 ]
-#: Parameter specification capturing a wrapped logger method's arguments.
-_P = typing.ParamSpec('_P')
 #: Covariant return-type variable for wrapped logger methods.
 _T = typing.TypeVar('_T', covariant=True)
 

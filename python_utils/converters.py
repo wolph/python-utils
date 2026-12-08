@@ -551,11 +551,6 @@ _NamespaceOf: typing.TypeAlias = typing.Callable[
     [type[object]], typing.Mapping[str, object]
 ]
 _type_namespace: _NamespaceOf = type.__dict__['__dict__'].__get__
-#: The getter of ``type.__name__``, which reads the name the class was made
-#: with.
-_type_name: typing.Callable[[type[object]], str] = type.__dict__[
-    '__name__'
-].__get__
 
 
 def _type_defines(kind: type[object], name: str) -> bool:
@@ -952,17 +947,6 @@ _ExactReal: typing.TypeAlias = int | float | numbers.Rational
 _DecimalOperand: typing.TypeAlias = decimal.Decimal | numbers.Rational
 
 
-#: The special methods of a metaclass that ``issubclass`` against an
-#: abstract class can call: the hash and comparison of its weak set, and
-#: the attribute lookup of the pure Python ``abc`` of PyPy.
-#: ``_is_instance`` spells them out in this order, which is faster than a
-#: loop over this tuple.
-_METACLASS_HOOKS: tuple[str, ...] = (
-    '__hash__',
-    '__eq__',
-    '__getattribute__',
-    '__getattr__',
-)
 #: ``abc.ABCMeta``, a module global for the quick test of ``_is_instance``.
 _ABCMeta: type[abc.ABCMeta] = abc.ABCMeta
 
@@ -994,8 +978,11 @@ def _is_instance(value: object, class_: type[object]) -> bool:
     kind: type[object] = type(value)
     # Whether ``issubclass(kind, ...)`` runs only code of Python. That holds
     # for ``type`` and ``abc.ABCMeta``, and for any metaclass whose classes
-    # other than these and ``object`` define none of ``_METACLASS_HOOKS``
-    # in their namespaces. They are looked up in that order and as in
+    # other than these and ``object`` define none of the special methods
+    # that ``issubclass`` against an abstract class can call: the hash and
+    # comparison of its weak set (``__hash__``, ``__eq__``), and the attribute
+    # lookup of the pure Python ``abc`` of PyPy (``__getattribute__``,
+    # ``__getattr__``). They are looked up in that order and as in
     # ``_type_defines``, so a key of a ``str`` subclass with the hash of a
     # hook compares itself with it (review CVF-FINAL-01). The test is made
     # here and not in a function of its own, because ``remap`` of an

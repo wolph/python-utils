@@ -48,8 +48,6 @@ Dimensions = tuple[int, int]
 OptionalDimensions = Dimensions | None
 #: A raw terminal size as ``(width, height)`` strings, before ``int`` casting.
 _StrDimensions = tuple[str, str]
-#: A ``_StrDimensions`` tuple, or ``None`` if the size could not be read.
-_OptionalStrDimensions = _StrDimensions | None
 
 
 #: The size that is reported when nothing can be measured, before the last
@@ -1199,6 +1197,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
         if _in_notebook():
             return 79, 24
     except Exception:
+        # This source failed, so the next one is tried.
         pass
     try:
         # This works for Python 3, but not Pypy3. Probably the best method if
@@ -1221,6 +1220,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
         if size is not None:
             return size
     except Exception:
+        # This source failed, so the next one is tried.
         pass
     try:
         # Fall back to the COLUMNS/LINES environment variables when set.
@@ -1239,6 +1239,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
             if _is_usable((w, h)):
                 return w, h
     except Exception:
+        # This source failed, so the next one is tried.
         pass
     try:
         # The method can return None so we don't unpack it
@@ -1246,6 +1247,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
         if size is not None:
             return size
     except Exception:
+        # This source failed, so the next one is tried.
         pass
 
     try:
@@ -1254,6 +1256,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
         if size is not None:
             return size
     except Exception:
+        # This source failed, so the next one is tried.
         pass
 
     try:
@@ -1268,6 +1271,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
             if size is not None:
                 return size
     except Exception:
+        # This source failed, so the next one is tried.
         pass
 
     if not _has_ioctl() and _may_have_terminal():
@@ -1282,6 +1286,7 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
             if size is not None:
                 return size
         except Exception:
+            # This source failed, so the next one is tried.
             pass
 
     return (
@@ -1485,6 +1490,7 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # noqa: C901 - the probes
                 raise
             os.close(fd)
         except Exception:
+            # This source failed, so the next one is tried.
             pass
     if size is None:
         lines: str | None = os.environ.get('LINES')
