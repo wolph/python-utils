@@ -4,6 +4,7 @@ import abc
 import array
 import contextlib
 import decimal
+import enum
 import gc
 import importlib
 import importlib.util
@@ -365,6 +366,151 @@ def test_to_unicode_and_to_str_of_numbers_and_subclasses(
     assert _to_str(input_) == data
     if isinstance(input_, bytes):
         assert _to_str(input_) is input_
+
+
+@pytest.mark.parametrize(
+    ('input_', 'text', 'data'),
+    [
+        (decimal.Decimal('1.5'), '1.5', b'1.5'),
+        (decimal.Decimal('NaN'), 'NaN', b'NaN'),
+        (decimal.Decimal('-0'), '-0', b'-0'),
+        (decimal.Decimal('1e400'), '1E+400', b'1E+400'),
+        (b'ab', 'ab', b'ab'),
+        (bytearray(b'ab'), 'ab', b'ab'),
+        (memoryview(b'ab'), 'ab', b'ab'),
+        (memoryview(bytearray(b'ab')), 'ab', b'ab'),
+    ],
+    ids=lambda value: type(value).__name__,
+)
+def test_to_unicode_and_to_str_fast_paths_match_5_0_0(
+    input_: typing.Any, text: str, data: bytes
+) -> None:
+    """Pin the results of the exact-type paths, taken from 5.0.0."""
+    assert _to_unicode(input_) == text
+    assert type(_to_unicode(input_)) is str
+    assert _to_str(input_) == data
+    assert type(_to_str(input_)) is bytes
+
+
+def test_to_unicode_and_to_str_fast_paths_keep_encoding_and_errors() -> None:
+    """Pass the encoding and errors of the call on, as 5.0.0 did."""
+    assert _to_unicode(b'\xe9', 'latin-1') == '\xe9'
+    with pytest.raises(UnicodeDecodeError):
+        _to_unicode(b'\xff', errors='strict')
+    with pytest.raises(UnicodeEncodeError):
+        _to_str('\xe9', 'ascii', 'strict')
+    assert _to_str('\xe9', 'ascii', 'ignore') == b''
+
+
+class _Number(enum.IntEnum):
+    """An ``IntEnum`` for the remap tests."""
+
+    THREE = 3
+
+
+def _decimal(value: str) -> decimal.Decimal:
+    """Return a Decimal made of ``value``."""
+    return decimal.Decimal(value)
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected'),
+    [
+        (
+            ('5', '0', '10', '0', '100'),
+            decimal.Decimal('50'),
+        ),
+        (
+            ('1', '0', '3', '0', '1'),
+            decimal.Decimal('0.3333333333333333333333333333'),
+        ),
+        (
+            ('2.5', '0', '10', '-1', '1'),
+            decimal.Decimal('-0.5'),
+        ),
+    ],
+)
+def test_remap_plain_decimals_match_5_0_0(
+    arguments: tuple[str, ...], expected: decimal.Decimal
+) -> None:
+    """Give the results that 5.0.0 gave for five plain Decimals."""
+    result = converters.remap(*map(_decimal, arguments))
+    assert result == expected
+    assert str(result) == str(expected)
+    assert type(result) is decimal.Decimal
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'expected_type', 'expected'),
+    [
+        ((_Int(5), _Int(0), _Int(10), _Int(0), _Int(100)), int, 50),
+        ((_Int(5), 0, 10, 0, 100), int, 50),
+        ((True, False, True, 0, 10), int, 10),
+        ((True, 0, True, 0, 10), int, 10),
+        ((_Number.THREE, 0, _Number.THREE, 0, 10), int, 10),
+        ((_Number.THREE, _Number.THREE, 6, 0, 10), int, 0),
+        (
+            (decimal.Decimal('5'), 0, 10, 0, 100),
+            decimal.Decimal,
+            decimal.Decimal('50'),
+        ),
+        (
+            (5, decimal.Decimal('0'), decimal.Decimal('10'), 0, 100),
+            decimal.Decimal,
+            decimal.Decimal('50'),
+        ),
+        (
+            (decimal.Decimal('5'), 0.0, 10, 0, 100),
+            decimal.Decimal,
+            decimal.Decimal('50'),
+        ),
+        (
+            (decimal.Decimal('5'), _Int(0), _Int(10), _Int(0), _Int(100)),
+            decimal.Decimal,
+            decimal.Decimal('50'),
+        ),
+    ],
+    ids=repr,
+)
+def test_remap_mixed_argument_types_match_5_0_0(
+    arguments: tuple[typing.Any, ...],
+    expected_type: type[object],
+    expected: object,
+) -> None:
+    """Keep the result and its type for subclasses and mixed arguments."""
+    result: object = typing.cast(object, converters.remap(*arguments))
+    assert result == expected
+    assert type(result) is expected_type
+
+
+def test_remap_decimal_context_is_left_alone() -> None:
+    """Round in the context of the caller and leave its flags untouched."""
+    context = decimal.Context(prec=4, traps=[])
+    context.clear_flags()
+    with decimal.localcontext(context):
+        third = converters.remap(
+            _decimal('1'), _decimal('0'), _decimal('3'), 0, 1
+        )
+        long = converters.remap(
+            _decimal('1.23456789'), _decimal('0'), _decimal('3'), 0, 1
+        )
+        mixed = converters.remap(1, _decimal('0'), _decimal('3'), 0, 1)
+        with pytest.raises(ValueError, match='empty'):
+            converters.remap(
+                _decimal('5'), _decimal('1'), _decimal('1'), 0, 10
+            )
+    assert str(third) == '0.3333'
+    assert str(long) == '0.4117'
+    assert str(mixed) == '0.3333'
+    assert not any(context.flags.values())
+    assert context.prec == 4
+
+
+def test_remap_decimal_honours_the_trap_of_the_caller() -> None:
+    """Raise ``Inexact`` when the caller's context traps it."""
+    context = decimal.Context(prec=4, traps=[decimal.Inexact])
+    with decimal.localcontext(context), pytest.raises(decimal.Inexact):
+        converters.remap(_decimal('1'), _decimal('0'), _decimal('3'), 0, 1)
 
 
 def test_to_str_keeps_bytes_object() -> None:

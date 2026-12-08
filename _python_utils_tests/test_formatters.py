@@ -396,6 +396,24 @@ def test_camel_to_underscore_preserves_unicode_casing_context(
     assert formatters.camel_to_underscore(name) == expected
 
 
+def test_camel_to_underscore_non_ascii_uppercase_after_lowercase() -> None:
+    """Split a non-ASCII name at an uppercase letter after a lowercase one."""
+    assert formatters.camel_to_underscore('\u00e9A') == '\u00e9_a'
+    assert formatters.camel_to_underscore('\u00e9Ab') == '\u00e9_ab'
+
+
+class _DictSubclass(dict[str, str]):
+    """A ``dict`` subclass to nest inside a list."""
+
+
+def test_apply_recursive_dict_subclass_values() -> None:
+    """Convert the keys of a ``dict`` subclass, alone and inside a list."""
+    alone: dict[str, _DictSubclass] = {'a': _DictSubclass(b='x')}
+    assert formatters.apply_recursive(str.upper, alone) == {'A': {'B': 'x'}}
+    listed: dict[str, list[_DictSubclass]] = {'a': [_DictSubclass(b='x')]}
+    assert formatters.apply_recursive(str.upper, listed) == {'A': [{'B': 'x'}]}
+
+
 def test_timesince_date_raises_type_error() -> None:
     """Keep raising ``TypeError`` for a date, which has no time."""
     today: typing.Any = datetime.date.today()

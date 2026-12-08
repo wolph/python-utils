@@ -14,9 +14,37 @@ code of the caller, as the error messages of ``converters`` do.
 # pyright: reportUnnecessaryIsInstance=false
 import collections.abc
 import datetime
+import itertools
 import typing
 
 from python_utils import _aliases, _messages
+
+#: The pattern of ``camel_to_underscore`` is compiled on first use, because
+#: importing ``re`` costs more than the rest of this module. The holder has
+#: one item, the ``sub`` method of the compiled pattern, or ``None`` until
+#: the first ASCII name of three or more characters needs it.
+_camel_boundaries_holder: list[typing.Callable[[str, str], str] | None] = [
+    None
+]
+
+
+def _compile_camel_boundaries() -> typing.Callable[[str, str], str]:
+    """Compile the pattern and keep its ``sub`` method in the holder.
+
+    The pattern finds the places where ``camel_to_underscore`` puts an
+    underscore in ASCII text: before an uppercase letter that follows a
+    character that is no uppercase letter or underscore, and between two
+    uppercase letters that are followed by a lowercase letter, unless that
+    is a lone ``s`` that ends the word, which makes the acronym plural.
+    """
+    import re
+
+    pattern: re.Pattern[str] = re.compile(
+        r'(?<=[^A-Z_])(?=[A-Z])|(?<=[A-Z])(?=[A-Z](?:[a-rt-z]|s[a-z]))'
+    )
+    sub: typing.Callable[[str, str], str] = pattern.sub
+    _camel_boundaries_holder[0] = sub
+    return sub
 
 
 def camel_to_underscore(name: str) -> str:
@@ -50,6 +78,35 @@ def camel_to_underscore(name: str) -> str:
     if not issubclass(type(name), str):
         raise TypeError(f'expected str, got {_messages.type_name(name)}')
 
+    size: int = len(name)
+    if str.islower(name):
+        # Without an uppercase letter no underscore goes in, in any text.
+        return str.lower(name)
+    elif size < 3:
+        # The loop of ``_camel_to_underscore`` puts an underscore in text
+        # this short only between a first character that is no uppercase
+        # letter or underscore and an uppercase second one.
+        if size == 2:
+            first: str = name[0]
+            second: str = name[1]
+            if second.isupper() and not first.isupper() and first != '_':
+                return f'{first}_{second}'.lower()
+        return str.lower(name)
+    elif str.isascii(name):
+        # ASCII text, the common case, takes the regular expression, which
+        # finds the same places as the loop for ASCII text and runs in C.
+        # Text beyond ASCII needs the Unicode case rules of the loop.
+        boundaries: typing.Callable[[str, str], str] | None
+        boundaries = _camel_boundaries_holder[0]
+        if boundaries is None:
+            boundaries = _compile_camel_boundaries()
+        return boundaries('_', name).lower()
+
+    return _camel_to_underscore(name)
+
+
+def _camel_to_underscore(name: str) -> str:
+    """Convert ``name`` character by character, with the Unicode case rules."""
     output: list[str] = []
     for i, c in enumerate(name):
         if i > 0:
@@ -202,33 +259,33 @@ def _apply_to_dict(
 
     output: _aliases.Scope = {}
     insert: typing.Callable[[str, typing.Any], typing.Any] = output.setdefault
-    #: The source key of every entry of ``output``, in the same order.
-    sources: list[typing.Any] = []
+    #: The number of entries that ``output`` holds after this key.
+    size: int = 0
     for key, value in data.items():
-        name: str = function(key, **kwargs)
+        # Without keyword arguments the plain call is cheaper than
+        # unpacking an empty dict for every key.
+        name: str = function(key, **kwargs) if kwargs else function(key)
         # A dict value is walked from here and any other value that is no
         # list or tuple is kept, without a frame in between, so a chain of
         # dicts costs one frame per level, as 4.2.2 did on CPython 3.12.
-        item: typing.Any
-        if issubclass(type(value), dict):
-            item = _apply_to_dict(function, value, kwargs, converted, shared)
-        elif type(value) is list or type(value) is tuple:
-            # The cast keeps the value untyped after the narrowing above,
-            # and runs only for a list or tuple, not for every key.
-            item = _apply_to_sequence(
-                function, typing.cast(typing.Any, value), kwargs, converted
-            )
-        else:
-            item = value
+        # The type is read once, and a plain dict skips the subclass test.
+        item: typing.Any = value
+        kind: type[object] = type(typing.cast(object, item))
+        if kind is dict:
+            item = _apply_to_dict(function, item, kwargs, converted, shared)
+        elif kind is list or kind is tuple:
+            item = _apply_to_sequence(function, item, kwargs, converted)
+        elif issubclass(kind, dict):
+            item = _apply_to_dict(function, item, kwargs, converted, shared)
 
         # The insertion itself finds a collision: the result does not grow.
         # So every key is hashed once, as in 4.2.2, and a key that
-        # ``items`` gives twice counts twice (review CVF-R11-02).
-        size: int = len(output)
+        # ``items`` gives twice counts twice (review CVF-R11-02). A counter
+        # is cheaper than ``enumerate`` here.
         existing: typing.Any = insert(name, item)
-        if len(output) == size:
-            raise _collision(output, sources, existing, name, key)
-        sources.append(key)
+        size += 1  # noqa: SIM113 - a counter is cheaper than enumerate here
+        if len(output) != size:
+            raise _collision(output, data, existing, name, key)
 
     # Kept only once the walk is complete, so a dict that contains itself
     # still ends in ``RecursionError``.
@@ -239,12 +296,17 @@ def _apply_to_dict(
 
 def _collision(
     output: _aliases.Scope,
-    sources: list[typing.Any],
+    data: dict[typing.Any, typing.Any],
     existing: object,
     name: object,
     key: object,
 ) -> ValueError:
     """Return the error for ``key``, which converts to a key in ``output``.
+
+    Every key that ``data.items()`` gave before ``key`` made one entry of
+    ``output``, in the same order, so the source key of an entry is the key
+    of ``data`` at the same position. They are read again only here, which
+    keeps a list of source keys out of the walk.
 
     The entry that ``name`` collided with is found without hashing or
     comparing ``name`` with its own code, which could raise in place of
@@ -270,9 +332,16 @@ def _collision(
             else []
         )
 
-    if len(candidates) == 1:
+    # A dict gives the same items again. An ``items`` of a subclass that
+    # gives fewer leaves the source unnamed.
+    entry: tuple[object, object] | None = (
+        next(itertools.islice(data.items(), candidates[0], None), None)
+        if len(candidates) == 1
+        else None
+    )
+    if entry is not None:
         return ValueError(
-            f'keys {_messages.shown(sources[candidates[0]])} and '
+            f'keys {_messages.shown(entry[0])} and '
             f'{_messages.shown(key)} both convert to '
             f'{_messages.shown(name)}'
         )
@@ -417,7 +486,8 @@ def timesince(
         diff = abs(now - dt)
 
     # Every unit takes its share from what the larger units left over, so a
-    # day is never counted twice.
+    # day is never counted twice. The days and seconds of a timedelta are
+    # ints, so ``divmod`` gives every count as an int.
     years: int
     months: int
     weeks: int
@@ -426,29 +496,40 @@ def timesince(
     # A year of 365 days is twelve months of 30 days and 5 days more. Twelve
     # months would read as a year that is not there yet, so the months stop
     # at eleven and the rest falls to the weeks and days.
-    months = min(days // 30, 11)
-    days -= months * 30
+    months, days = divmod(days, 30)
+    if months > 11:
+        months = 11
+        days += 30
     weeks, days = divmod(days, 7)
+    hours: int
+    minutes: int
+    seconds: int
+    hours, seconds = divmod(diff.seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
 
     periods = (
         (years, 'year', 'years'),
         (months, 'month', 'months'),
         (weeks, 'week', 'weeks'),
         (days, 'day', 'days'),
-        (diff.seconds / 3600, 'hour', 'hours'),
-        (diff.seconds % 3600 / 60, 'minute', 'minutes'),
-        (diff.seconds % 60, 'second', 'seconds'),
+        (hours, 'hour', 'hours'),
+        (minutes, 'minute', 'minutes'),
+        (seconds, 'second', 'seconds'),
     )
 
+    # Only the two largest units are written, so the walk stops there.
     output: list[str] = []
     for period, singular, plural in periods:
-        int_period = int(period)
-        if int_period == 1:
-            output.append(f'{int_period} {singular}')
-        elif int_period:
-            output.append(f'{int_period} {plural}')
+        if period == 1:
+            output.append(f'1 {singular}')
+        elif period:
+            output.append(f'{period} {plural}')
+        else:
+            continue
+        if len(output) == 2:
+            break
 
     if output:
-        return f'{" and ".join(output[:2])} ago'
+        return f'{" and ".join(output)} ago'
 
     return default
