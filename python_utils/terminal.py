@@ -14,6 +14,7 @@ Usage example:
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import os
 import sys
@@ -1094,10 +1095,11 @@ def _in_notebook() -> bool:
     return isinstance(shell, zmqshell.ZMQInteractiveShell)
 
 
-#: The search state, ``sys.path``, ``sys.meta_path`` and
-#: ``sys.path_hooks``, under which the import system last found no
-#: ``blessings`` at all, or ``None``, as the one item of a list.
-_blessings_missing: list[tuple[tuple[object, ...], ...] | None] = [None]
+#: The search state, ``sys.path``, ``sys.meta_path``,
+#: ``sys.path_hooks`` and ``builtins.__import__``, under which the import
+#: system last found no ``blessings`` at all, or ``None``, as the one item of
+#: a list.
+_blessings_missing: list[tuple[object, ...] | None] = [None]
 
 
 def _import_blessings() -> typing.Any:
@@ -1117,9 +1119,14 @@ def _import_blessings() -> typing.Any:
     Raises:
         ImportError: When the import fails.
     """
-    state: tuple[tuple[object, ...], ...] | None = None
+    state: tuple[object, ...] | None = None
     if 'blessings' not in sys.modules:
-        state = (tuple(sys.path), tuple(sys.meta_path), tuple(sys.path_hooks))
+        state = (
+            tuple(sys.path),
+            tuple(sys.meta_path),
+            tuple(sys.path_hooks),
+            builtins.__import__,
+        )
         if state == _blessings_missing[0]:
             return None
 
@@ -1223,8 +1230,10 @@ def get_terminal_size() -> Dimensions:  # noqa: C901 - one flat chain of probes,
         if columns is not None or lines is not None:
             # Imported only here, the one probe that needs it, so an
             # import of this module does not load `re` and `decimal`.
-            from . import converters
-
+            # Read through the module, so a replaced `converters` attribute
+            # wins and `__getattr__` imports it otherwise.
+            module: typing.Any = sys.modules[__name__]
+            converters: typing.Any = module.converters
             w = converters.to_int(columns)
             h = converters.to_int(lines)
             if _is_usable((w, h)):
