@@ -13058,9 +13058,11 @@ def test_lazy_casted_dict_subclass_pop_and_delete_cast_the_key() -> None:
         int, int, {'1': '2', '3': '4', '5': '6'}
     )
 
-    assert values.pop('1') == 2
+    popped: int = values.pop('1')
     del values['3']
-    assert values.pop('7', 8) == 8
+    missing: int = values.pop('7', 8)
+    assert popped == 2
+    assert missing == 8
     assert len(values) == 1
     assert 5 in values
 
