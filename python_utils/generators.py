@@ -179,6 +179,10 @@ def _abatcher_batch_size(
         ValueError: If the size does not equal an integer of at least 1,
             or if there is neither a size nor an interval.
     """
+    if type(batch_size) is int and batch_size >= 1:
+        # A plain int of at least 1, the usual size, is that size, with an
+        # interval or without one.
+        return batch_size
     number: typing.Any = None
     if batch_size is not None:
         # The type of a size that was passed in is checked before anything
