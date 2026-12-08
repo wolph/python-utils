@@ -97,7 +97,6 @@ _DICT_GETITEM: typing.Any = vars(dict)['__getitem__']
 _DICT_GET: typing.Any = vars(dict)['get']
 _DICT_EQ: typing.Any = vars(dict)['__eq__']
 _DICT_ITEMS: typing.Any = vars(dict)['items']
-_DICT_VALUES: typing.Any = vars(dict)['values']
 _DICT_COPY: typing.Any = vars(dict)['copy']
 _DICT_UPDATE: typing.Any = vars(dict)['update']
 _DICT_NEW: typing.Any = dict.__new__
@@ -2200,6 +2199,7 @@ def _instance_attributes(instance: object) -> dict[str, typing.Any]:
 
         storage: typing.Any = member
         objclass: typing.Any = storage.__objclass__
+        base: type
         for base in chain:
             if base is objclass:
                 attributes: dict[str, typing.Any] = storage.__get__(

@@ -13235,3 +13235,30 @@ def test_unique_list_assign_known_gets_the_arguments_of_5_0_0() -> None:
     assert AssignKnownRecorder.calls == [(0, 1.0, 1)]
     assert list(values) == [1, 2]
     assert_membership_follows(values)
+
+
+class PlainSubclass(containers.UniqueList[typing.Any]):
+    """A subclass that overrides nothing."""
+
+
+def test_unique_list_rerun_init_calls_the_append_of_the_instance() -> None:
+    """Call an ``append`` in the instance dictionary from a rerun ``__init__``.
+
+    As in 5.0.0, a subclass instance with an ``append`` of its own gets that
+    method called for every argument when ``__init__`` runs on it again.
+    """
+    values: PlainSubclass = PlainSubclass()
+    calls: list[typing.Any] = []
+    unique_list: typing.Any = containers.UniqueList
+
+    def own_append(value: typing.Any) -> None:
+        calls.append(value)
+        unique_list.append(values, value)
+
+    vars(values)['append'] = own_append
+
+    unique_list.__init__(values, 1, 2)
+
+    assert calls == [1, 2]
+    assert list(values) == [1, 2]
+    assert_membership_follows(values)
