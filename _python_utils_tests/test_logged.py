@@ -1756,3 +1756,191 @@ def test_logger_lookup_reads_no_namespace_through_a_metaclass(
     assert from_instance is warm
     child_class.info('spam')
     instance.warning('eggs')
+
+
+def test_log_kwargs_default_body_returns_the_keywords() -> None:
+    """Build the keywords of 5.0.0, one ``stacklevel`` up for the caller."""
+
+    class Spam(logger.LoggerBase):
+        @classmethod
+        def keywords(cls) -> dict[str, typing.Any]:
+            """Return what ``_log_kwargs`` builds for a plain call."""
+            return cls._log_kwargs(None, False, 1, None)
+
+    assert Spam.keywords() == {
+        'exc_info': None,
+        'stack_info': False,
+        'stacklevel': 2,
+        'extra': None,
+    }
+
+
+#: The arguments that come before the message of every log method.
+LOG_METHOD_LEADS: dict[str, tuple[object, ...]] = {
+    'debug': (),
+    'info': (),
+    'warning': (),
+    'error': (),
+    'critical': (),
+    'exception': (),
+    'log': (logging.WARNING,),
+}
+
+
+@pytest.mark.parametrize('name', list(LOG_METHOD_LEADS))
+def test_logged_override_of_log_kwargs_is_called_by_every_method(
+    caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    """Call a ``_log_kwargs`` override once per record, as 5.0.0 did.
+
+    The log methods pass the keywords themselves when a class keeps the
+    ``_log_kwargs`` of ``LoggerBase``. A class with an override of its own
+    gets it called with the arguments of 5.0.0, and its ``super()`` call
+    still builds a record that names the caller, its line and the extra
+    attributes.
+    """
+    calls: list[tuple[object, ...]] = []
+
+    class Spam(logger.Logged):
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: typing.Any,
+        ) -> dict[str, typing.Any]:
+            """Note the call and build the keywords of ``LoggerBase``."""
+            calls.append((cls, exc_info, stack_info, stacklevel, extra))
+            return super()._log_kwargs(exc_info, stack_info, stacklevel, extra)
+
+    exception: bool = name == 'exception'
+    method: typing.Any = getattr(Spam, name)
+    extra: dict[str, object] = {'spam': 'eggs'}
+    frame: types.FrameType | None = inspect.currentframe()
+    assert frame is not None
+    with caplog.at_level(logging.DEBUG, logger=Spam.logger.name):
+        line: int = frame.f_lineno + 1
+        method(*LOG_METHOD_LEADS[name], 'bacon', extra=extra)
+
+    # `exception` adds a frame of its own before Python 3.11.
+    frames: int = int(exception and sys.version_info < (3, 11))
+    assert calls == [
+        (Spam, True if exception else None, False, 1 + frames, extra)
+    ]
+    records: list[logging.LogRecord] = records_of(caplog, Spam.logger.name)
+    assert [(record.funcName, record.lineno) for record in records] == [
+        ('test_logged_override_of_log_kwargs_is_called_by_every_method', line)
+    ]
+    assert vars(records[0])['spam'] == 'eggs'
+
+
+def test_logger_lookup_reads_the_class_order_once() -> None:
+    """Ask a metaclass for ``__mro__`` as often as 5.0.0 did.
+
+    The first lookup goes past the fast path, which hands the order that
+    it read on, so a metaclass that sees every class attribute lookup
+    sees the reads of 5.0.0: one ``__mro__`` for the lookup and one for
+    the backend of the class.
+    """
+    seen: list[str] = []
+
+    class Counting(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Note every lookup of a name that is not of ``abc``."""
+            if not name.startswith('_abc') and name not in {
+                '__name__',
+                '__qualname__',
+                '__module__',
+            }:
+                seen.append(name)
+            return super().__getattribute__(name)
+
+    later_class: typing.Any = types.new_class('Later', ())
+    spam_class: typing.Any = types.new_class(
+        'Spam', (logger.Logged, later_class), {'metaclass': Counting}
+    )
+    seen.clear()
+    first: object = spam_class.logger
+    assert seen == [
+        'logger',
+        '__mro__',
+        '_python_utils_backend',
+        '__mro__',
+        '_create_logger',
+        '_Logged__get_name',
+    ]
+    seen.clear()
+    assert spam_class.logger is first
+    assert seen == ['logger', '__mro__']
+
+
+#: Where a class keeps the cache entry of its classes after ``Logged``.
+LATER_ENTRY: str = '_python_utils_logger_later'
+
+
+def reentrant_logger_class(
+    later_class: type,
+) -> tuple[typing.Any, list[object]]:
+    """Return a class whose next ``__mro__`` read looks its logger up.
+
+    The lookup inside the read writes the cache entry of the class after
+    the outer lookup read it, so the outer lookup goes past the fast path
+    and finds the entry current, as when another thread wrote it. The
+    list holds the entry as the inner lookup left it, or ``None`` without
+    one.
+    """
+    armed: list[bool] = [False]
+    written: list[object] = []
+
+    class Reentrant(abc.ABCMeta):
+        def __getattribute__(cls, name: str) -> typing.Any:
+            """Look the logger up once, inside a read of ``__mro__``."""
+            if name == '__mro__' and armed[0]:
+                armed[0] = False
+                type.__getattribute__(cls, 'logger')
+                namespace: typing.Any = type.__getattribute__(cls, '__dict__')
+                written.append(namespace.get(LATER_ENTRY))
+            return super().__getattribute__(name)
+
+    spam_class: typing.Any = types.new_class(
+        'Spam', (logger.Logged, later_class), {'metaclass': Reentrant}
+    )
+    armed[0] = True
+    return spam_class, written
+
+
+def test_logger_lookup_keeps_an_entry_that_turned_current() -> None:
+    """Return the default logger from an entry written meanwhile.
+
+    The slow path finds the entry current and holding the logger, so it
+    leaves the entry as it is.
+    """
+    spam_class: typing.Any
+    written: list[object]
+    spam_class, written = reentrant_logger_class(types.new_class('Later', ()))
+    found: object = spam_class.logger
+    assert isinstance(found, logging.Logger)
+    assert found.name.endswith('.Spam')
+    assert len(written) == 1
+    assert spam_class.__dict__.get(LATER_ENTRY) is written[0]
+    assert spam_class.logger is found
+
+
+def test_logger_lookup_finds_a_later_logger_with_a_current_entry() -> None:
+    """Return the ``logger`` of a later class from an entry written meanwhile.
+
+    The slow path finds the entry current and the ``logger`` in the
+    namespace of a class after ``Logged``, as 4.2.2 did, and leaves the
+    entry as it is.
+    """
+    later_class: typing.Any = types.new_class('Later', ())
+    later: logging.Logger = logging.getLogger('later')
+    later_class.logger = later
+    spam_class: typing.Any
+    written: list[object]
+    spam_class, written = reentrant_logger_class(later_class)
+    assert spam_class.logger is later
+    assert len(written) == 1
+    assert spam_class.__dict__.get(LATER_ENTRY) is written[0]
+    assert spam_class.logger is later
