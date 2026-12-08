@@ -528,6 +528,10 @@ def _plain_float_count(
     ``start`` and ``step`` are finite plain ints or floats, at least one a
     float, and ``stop`` is None or a plain int or float that is no nan.
     """
+    start_numerator: int
+    start_denominator: int
+    step_numerator: int
+    step_denominator: int
     start_numerator, start_denominator = start.as_integer_ratio()
     step_numerator, step_denominator = step.as_integer_ratio()
     if stop is not None and not step_numerator:
@@ -538,6 +542,8 @@ def _plain_float_count(
     if type(stop) is float and not math.isfinite(stop):
         bound = stop
     elif stop is not None:
+        stop_numerator: int
+        stop_denominator: int
         stop_numerator, stop_denominator = stop.as_integer_ratio()
         scaled: int = stop_numerator * denominator
         # The floor of the scaled stop for a count down, else its ceiling.
