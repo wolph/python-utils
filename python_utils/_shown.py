@@ -52,13 +52,18 @@ loaded has no instances to show.
 from __future__ import annotations
 
 import collections.abc
-import contextlib
 import itertools
 import operator
 import sys
 import types
 import typing
-import weakref
+
+# `_weakref` is built in and loaded at start up, `weakref` re-exports its
+# `ref` and costs an import of its own. `contextlib` is not needed either.
+from _weakref import ref as _weak_ref
+
+if typing.TYPE_CHECKING:  # pragma: no cover
+    import weakref
 
 #: The most levels of containers that are opened, counted from the value.
 _MAX_DEPTH: int = 2
@@ -742,8 +747,10 @@ def _decimal_text(value: object, kind: type, decimal_class: type) -> str:
     # no code of the module, leaves the stored fields, which are read only
     # through descriptors of the module (PR85-R20-LABEL-CLASS-IDENTITY).
     write: object = None
-    with contextlib.suppress(TypeError):
+    try:  # noqa: SIM105 - `contextlib.suppress` would bring back the import removed here
         write = _standard_attribute(decimal_class, '__str__', _DECIMAL_MODULES)
+    except TypeError:
+        pass
     if write is not None and type(write) is not types.FunctionType:
         if _native_decimal_digits(value, kind, decimal_class) > _MAX_LENGTH:
             raise TypeError('a Decimal with more digits than a label')
@@ -791,7 +798,7 @@ def _remember_fraction_class(klass: type) -> None:
 
     if len(_FRACTION_CLASSES) >= _FRACTION_CLASSES_LIMIT:
         _FRACTION_CLASSES.clear()
-    _FRACTION_CLASSES[key] = weakref.ref(klass, forget)
+    _FRACTION_CLASSES[key] = _weak_ref(klass, forget)
 
 
 def _fraction_slots(kind: type) -> tuple[typing.Any, typing.Any] | None:

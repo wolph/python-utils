@@ -9,6 +9,7 @@ The subprocess tests need POSIX pseudo-terminals and carry the
 does not exist, as on native Windows. The tests with stubs run everywhere.
 """
 
+import builtins
 import collections.abc
 import contextlib
 import ctypes
@@ -3360,3 +3361,45 @@ def test_control_reader_stops_without_its_signal(
     finally:
         real_close(control_writer)
         real_close(writer)
+
+
+def test_converters_is_a_lazy_attribute() -> None:
+    """Offer ``terminal.converters`` as 5.0.0 did, imported on first use."""
+    from python_utils import converters
+
+    assert terminal.converters is converters
+    with pytest.raises(AttributeError, match='no_such_name'):
+        terminal.no_such_name  # noqa: B018
+
+
+def test_failed_blessings_search_is_remembered(
+    fake: FakeTerminal, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Search for ``blessings`` again only once ``sys.path`` has changed."""
+    monkeypatch.delitem(sys.modules, 'blessings')
+    monkeypatch.setattr(terminal, '_blessings_missing', [None])
+    # No directory to search, so `blessings` is missing even where it is
+    # installed.
+    monkeypatch.setattr(sys, 'path', [])
+    searches: list[str] = []
+    real_import: typing.Any = builtins.__import__
+
+    def counting_import(
+        name: str, *args: typing.Any, **kwargs: typing.Any
+    ) -> typing.Any:
+        """Count the imports of ``blessings`` that reach the import system."""
+        if name == 'blessings':
+            searches.append(name)
+
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', counting_import)
+
+    assert terminal.get_terminal_size() == (79, 24)
+    assert len(searches) == 1
+    assert terminal.get_terminal_size() == (79, 24)
+    assert len(searches) == 1
+
+    sys.path.append(str(tmp_path))
+    assert terminal.get_terminal_size() == (79, 24)
+    assert len(searches) == 2

@@ -14,8 +14,6 @@ Functions::
 import collections.abc
 import typing
 
-from python_utils._shown import shown
-
 
 def raise_exception(
     exception_class: type[BaseException],
@@ -66,6 +64,10 @@ def raise_exception(
         (type(candidate) is type or issubclass(type(candidate), type))
         and issubclass(candidate, BaseException)
     ):
+        # Only this error needs `shown`, so the module of it is imported
+        # here, not by every import of this module.
+        from python_utils._shown import shown
+
         raise TypeError(
             'exception_class is not a BaseException subclass: '
             f'{shown(exception_class)}'
