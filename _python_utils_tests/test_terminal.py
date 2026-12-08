@@ -3370,7 +3370,7 @@ def test_converters_is_a_lazy_attribute() -> None:
 
     assert terminal.converters is converters
     with pytest.raises(AttributeError, match='no_such_name'):
-        terminal.no_such_name  # noqa: B018
+        _ = terminal.no_such_name
 
 
 def test_failed_blessings_search_is_remembered(

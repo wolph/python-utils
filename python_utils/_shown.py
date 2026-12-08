@@ -62,7 +62,7 @@ import typing
 # `ref` and costs an import of its own. `contextlib` is not needed either.
 from _weakref import ref as _weak_ref
 
-if typing.TYPE_CHECKING:  # pragma: no cover
+if typing.TYPE_CHECKING:
     import weakref
 
 #: The most levels of containers that are opened, counted from the value.

@@ -1448,6 +1448,9 @@ def _get_terminal_size_linux() -> OptionalDimensions:  # noqa: C901 - the probes
         if modules is None:
             return None
 
+        fcntl: typing.Any
+        struct: typing.Any
+        termios: typing.Any
         fcntl, struct, termios = modules
         try:
             # The kernel writes a `winsize` of four unsigned shorts: rows,
