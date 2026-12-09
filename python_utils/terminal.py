@@ -46,8 +46,6 @@ def __getattr__(name: str) -> typing.Any:
 Dimensions = tuple[int, int]
 #: A ``Dimensions`` tuple, or ``None`` if the size could not be determined.
 OptionalDimensions = Dimensions | None
-#: A raw terminal size as ``(width, height)`` strings, before ``int`` casting.
-_StrDimensions = tuple[str, str]
 
 
 #: The size that is reported when nothing can be measured, before the last
