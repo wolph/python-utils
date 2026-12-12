@@ -1380,13 +1380,13 @@ def _no_int_calls() -> types.Iterator[None]:
 
 #: Sizes below one whose int has up to a billion digits, or is zero.
 COMPACT_SIZES_BELOW_ONE: list[str] = [
-    '-1e999999999',
+    f'-1e{decimal.MAX_EMAX}',
     '-1e999999',
     '-12345678901234567890.5',
     '-1',
-    '-1e-999999999',
+    f'-1e{decimal.MIN_EMIN}',
     '0.5',
-    '1e-999999999',
+    f'1e{decimal.MIN_EMIN}',
 ]
 
 
@@ -1413,7 +1413,7 @@ async def test_abatcher_size_below_one_is_not_converted(
 
 #: Whole numbers of at least one that no list is ever as long as.
 SIZES_BEYOND_EVERY_LENGTH: list[str] = [
-    '1e999999999',
+    f'1e{decimal.MAX_EMAX}',
     '1e999999',
     '1e19',
     '12345678901234567890',

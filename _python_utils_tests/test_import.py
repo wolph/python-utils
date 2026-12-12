@@ -555,7 +555,7 @@ def test_import_global_name_must_be_a_string(name: object) -> None:
         import_global(name, locals_={}, globals_={'__name__': __name__})
 
 
-@pytest.mark.parametrize('level', [2**31, sys.maxsize, 10**30])
+@pytest.mark.parametrize('level', [2**31, 2**63 - 1, 10**30])
 def test_import_global_level_beyond_c_int(level: int) -> None:
     """Raise ``ValueError`` for a level that no import can use.
 
@@ -575,7 +575,7 @@ def test_import_global_level_beyond_c_int(level: int) -> None:
 
 
 @pytest.mark.parametrize('name', ['.formatters', '..formatters'])
-@pytest.mark.parametrize('level', [2**31, sys.maxsize, 10**30])
+@pytest.mark.parametrize('level', [2**31, 2**63 - 1, 10**30])
 def test_import_global_level_beyond_c_int_with_a_relative_name(
     name: str, level: int
 ) -> None:
