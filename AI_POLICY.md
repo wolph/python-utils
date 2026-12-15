@@ -55,9 +55,10 @@ how it reaches the vulnerable code and what an attacker gains from it.
 
 If your pull request doesn't say whether you used AI, or looks like nobody read
 it, you get one question about it and the pull request gets the
-`needs-author-reply` label. Your answer or a new commit takes the label off
-again. Without either, the pull request closes after 14 days. Leave a comment
-when you have time to continue, and it can be reopened.
+`needs-author-reply` label. Answer in a comment, edit the description or push a
+commit, and the label comes off again. Without any of those, the pull request
+closes after 14 days. Leave a comment when you have time to continue, and it can
+be reopened.
 
 Obvious spam is closed right away, and an account that keeps sending it can be
 blocked.

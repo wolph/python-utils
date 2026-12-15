@@ -18,8 +18,8 @@ jobs:
   # ppt-begin: needs-author-reply
   # Closes pull requests that wait 14 days for an answer from their author.
   # Adding the needs-author-reply label starts the 14 days. A comment or a
-  # review reply by the author takes the label off again, and so does a
-  # commit on the branch that isn't from a bot.
+  # review reply by the author takes the label off again. So does an edit of
+  # the description by the author, or a commit that isn't from a bot.
   needs-author-reply:
     name: Close pull requests without an answer
     runs-on: ubuntu-latest
@@ -64,7 +64,8 @@ jobs:
                   return event['created_at']
               if kind == 'reviewed' and login(event, 'user') == author:
                   return event['submitted_at']
-              if kind == 'head_ref_force_pushed' and login(event, 'actor') == author:
+              by_author: bool = login(event, 'actor') == author
+              if kind in {'head_ref_force_pushed', 'edited'} and by_author:
                   return event['created_at']
               if kind == 'committed' and not event['author']['name'].endswith('[bot]'):
                   return event['committer']['date']
@@ -99,6 +100,34 @@ jobs:
               return [item for page in found for item in page]
 
 
+          def description_edit(number: str) -> list[dict]:
+              """The last edit of the description, which no timeline has."""
+              owner, name = os.environ['GH_REPO'].split('/')
+              query: str = (
+                  'query($owner: String!, $name: String!, $number: Int!) {'
+                  ' repository(owner: $owner, name: $name) {'
+                  ' pullRequest(number: $number) {'
+                  ' lastEditedAt editor { login } } } }'
+              )
+              answer: dict = json.loads(
+                  gh(
+                      *('api', 'graphql', '-f', f'query={query}'),
+                      *('-f', f'owner={owner}', '-f', f'name={name}'),
+                      *('-F', f'number={number}'),
+                  )
+              )
+              pull: dict = answer['data']['repository']['pullRequest']
+              if pull['lastEditedAt'] is None:
+                  return []
+              return [
+                  {
+                      'event': 'edited',
+                      'created_at': pull['lastEditedAt'],
+                      'actor': pull['editor'],
+                  }
+              ]
+
+
           def main() -> None:
               issues: str = f'repos/{os.environ["GH_REPO"]}/issues'
               now: dt.datetime = dt.datetime.now(dt.timezone.utc)
@@ -110,6 +139,7 @@ jobs:
                   timeline: list[dict] = pages(
                       f'{issues}/{number}/timeline?per_page=100'
                   )
+                  timeline += description_edit(number)
                   result: str = decide(timeline, login(item, 'user'), now)
                   print(f'#{number}: {result}')
                   if result == 'waiting':

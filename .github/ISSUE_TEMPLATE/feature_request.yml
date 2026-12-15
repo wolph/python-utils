@@ -27,6 +27,6 @@ body:
       description: >-
         Which AI tool you used, what it did and what you checked yourself.
         Write "none" if you didn't use any. The details are in
-        [AI_POLICY.md](https://github.com/WoLpH/python-utils/blob/develop/AI_POLICY.md).
+        [AI_POLICY.md](https://github.com/wolph/python-utils/blob/develop/AI_POLICY.md).
     validations:
       required: true

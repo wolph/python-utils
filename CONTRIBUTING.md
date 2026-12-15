@@ -6,18 +6,18 @@ project also by using the development version and by reporting any bugs you migh
 <!-- ppt-begin: reporting -->
 ## Reporting bugs
 
-Search the [existing issues](https://github.com/WoLpH/python-utils/issues) first, then open
-a [new issue](https://github.com/WoLpH/python-utils/issues/new/choose) with the bug report
+Search the [existing issues](https://github.com/wolph/python-utils/issues) first, then open
+a [new issue](https://github.com/wolph/python-utils/issues/new/choose) with the bug report
 form. It asks for a reproduction, the real output and your versions, because
 those are needed to find the cause.
 
 Report a vulnerability privately instead, as described in
-[SECURITY.md](https://github.com/WoLpH/python-utils/blob/develop/SECURITY.md).
+[SECURITY.md](https://github.com/wolph/python-utils/blob/develop/SECURITY.md).
 <!-- ppt-end: reporting -->
 
 ## Setting up
 
-Fork [python-utils](https://github.com/WoLpH/python-utils) on GitHub and
+Fork [python-utils](https://github.com/wolph/python-utils) on GitHub and
 install [uv](https://docs.astral.sh/uv/). Then clone your fork and create a
 branch for your changes:
 
@@ -90,7 +90,7 @@ used, what it did and what you checked. Pull requests and issues that an agent
 submits on its own aren't accepted.
 
 The full text is in
-[AI_POLICY.md](https://github.com/WoLpH/python-utils/blob/develop/AI_POLICY.md).
+[AI_POLICY.md](https://github.com/wolph/python-utils/blob/develop/AI_POLICY.md).
 <!-- ppt-end: ai-use -->
 
 <!-- ppt-begin: pull-requests -->

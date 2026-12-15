@@ -23,6 +23,6 @@ issue and a minimal reproduction. Expect an acknowledgement within a week.
 You can use AI tools to find a vulnerability, but run the reproduction yourself
 before you report it. Say which tool you used, and describe who controls the
 input, how it reaches the vulnerable code and what an attacker gains from it.
-[AI_POLICY.md](https://github.com/WoLpH/python-utils/blob/develop/AI_POLICY.md) has the
+[AI_POLICY.md](https://github.com/wolph/python-utils/blob/develop/AI_POLICY.md) has the
 details.
 <!-- ppt-end: ai-reports -->
