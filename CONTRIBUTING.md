@@ -3,99 +3,108 @@
 Bug reports, code and documentation contributions are welcome. You can help this
 project also by using the development version and by reporting any bugs you might encounter
 
-## 1. Reporting bugs
-It's important to provide following details when submitting a bug
-- Python version
-- python-utils version
-- OS details
+<!-- ppt-begin: reporting -->
+## Reporting bugs
 
-If possible also provide a minimum reproducible working code.
-## 2. Contributing Code and Docs
+Search the [existing issues](https://github.com/WoLpH/python-utils/issues) first, then open
+a [new issue](https://github.com/WoLpH/python-utils/issues/new/choose) with the bug report
+form. It asks for a reproduction, the real output and your versions, because
+those are needed to find the cause.
 
-Before working on a new feature or a bug, please browse [existing issues](https://github.com/WoLpH/python-utils/issues)
-to see whether it has previously been discussed.
+Report a vulnerability privately instead, as described in
+[SECURITY.md](https://github.com/WoLpH/python-utils/blob/develop/SECURITY.md).
+<!-- ppt-end: reporting -->
 
-If your change alters python-util's behaviour or interface, it's a good idea to
-discuss it before you start working on it.
+## Setting up
 
-If you are fixing an issue, the first step should be to create a test case that
-reproduces the incorrect behaviour. That will also help you to build an
-understanding of the issue at hand.
-
-Make sure to add relevant tests and update documentation in order to get
-your PRs merged. We strictly adhere to 100% code coverage. 
-
-### Development Environment
-
-#### Getting the code
-
-Go to <https://github.com/WoLpH/python-utils> and fork the project repository.
+Fork [python-utils](https://github.com/WoLpH/python-utils) on GitHub and
+install [uv](https://docs.astral.sh/uv/). Then clone your fork and create a
+branch for your changes:
 
 ```bash
-# Clone your fork
-$ git clone git@github.com:<YOU>/python-utils.git
-
-# Enter the project directory
-$ cd python-utils
-
-# Create a branch for your changes
-$ git checkout -b my_awesome_branch
+git clone git@github.com:<YOU>/python-utils.git
+cd python-utils
+git checkout -b my_awesome_branch
+uv sync --all-extras
 ```
 
-#### Testing
-Before submitting any PR make sure your code passes all the tests.
-
-To run the full test-suite, make sure you have `tox` installed and run the following command:
+The git hooks run Ruff and codespell when you commit, and Ruff, mypy and the
+tests when you push:
 
 ```bash
-$ tox
+uv run lefthook install
 ```
 
-Or to speed it up (replace 8 with your number of cores), run:
-
-```bash
-$ tox -p8
-```
+## Running the tests
 
 During development I recommend using pytest directly and installing the package in development mode.
-
-Create virtual environment and activate
-```bash
-$ python3 -m venv venv
-$ source venv/bin/activate
-```
-Install test requirements
-```bash
-$ cd python-utils
-$ pip install -e ".[tests]"
-```
-Run tests
-```bash
-$ py.test
-```
-
-Note that this won't run `ruff` yet, so once all the tests succeed you can run `ruff check` to check for code style errors.
+`uv sync` has already done the installation, so you can run the tests with:
 
 ```bash
-$ ruff check
+uv run pytest --no-cov
 ```
 
-Lastly we test the types using `pyright`:
+pytest doesn't run the linters or the type checkers. Run those with:
 
 ```bash
-$ pyright
+uv run --group tox tox -m check
 ```
 
+Before you open a pull request, run the tests on every supported Python version
+and build the documentation:
+
+```bash
+uv run --group tox tox -m test
+uv run --group tox tox -e docs
+```
+
+tox skips a Python version that isn't available on your machine, and CI runs
+all of them.
+
+Make sure to add relevant tests and update documentation in order to get
+your PRs merged. We strictly adhere to 100% code coverage. Some lines only run
+on certain Python versions, so CI measures the coverage of all versions
+combined and a run on a single version reports less than 100%.
+
+<!-- ppt-begin: formatting -->
 ## Automatic formatting
 
-Pull requests apply Ruff fixes before the lint check. With the autofix.ci
-app installed for this repository, those fixes are committed to the pull
-request branch, including forks. Findings Ruff cannot fix still fail CI.
-The CI lint job checks committed files on pushes. The separate autofix.ci
-workflow also runs on pushes to develop and master and can commit fixes.
+You don't have to spend time on formatting. On a pull request the autofix.ci
+app applies the fixes Ruff can make and commits them to your branch, also when
+you work from a fork. What Ruff can't fix still fails the lint check and needs
+your attention.
 
 Apply the same fixes locally with:
 
 ```console
 uvx --with tox-uv tox -e ruff-fix
 ```
+<!-- ppt-end: formatting -->
+
+<!-- ppt-begin: ai-use -->
+## AI use
+
+You can use AI tools, as long as you have read and understood every change you
+submit and answer review questions yourself. Say in one sentence which tool you
+used, what it did and what you checked. Pull requests and issues that an agent
+submits on its own aren't accepted.
+
+The full text is in
+[AI_POLICY.md](https://github.com/WoLpH/python-utils/blob/develop/AI_POLICY.md).
+<!-- ppt-end: ai-use -->
+
+<!-- ppt-begin: pull-requests -->
+## Pull requests
+
+1. Create your branch from `develop` and open the pull request against
+   `develop`.
+2. Keep it to one change. For a new feature or a change in behaviour, open an
+   issue first so the design can be discussed before you write the code.
+3. Add tests, and update the documentation if the behaviour changes. A bug fix
+   comes with a test that fails without the fix.
+4. Run the tests locally and list the commands in the pull request.
+
+If a question about your pull request stays open for 14 days, it closes
+automatically. Leave a comment when you have time to continue, and it can be
+reopened.
+<!-- ppt-end: pull-requests -->
