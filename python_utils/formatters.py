@@ -50,10 +50,10 @@ def _compile_camel_boundaries() -> typing.Callable[[str, str], str]:
 def camel_to_underscore(name: str) -> str:
     """Convert camel case style naming to underscore/snake case style naming.
 
-    If there are existing underscores they will be collapsed with the
-    to-be-added underscores. Multiple consecutive capital letters will not be
-    split except for the last one. A plural ``s`` that ends a word stays with
-    the acronym before it.
+    Existing underscores are preserved, including consecutive ones. No new
+    underscore is added immediately after an existing underscore. Consecutive
+    capitals stay together except where the final capital starts a new word.
+    A plural ``s`` that ends a word stays with the acronym before it.
 
     >>> camel_to_underscore('SpamEggsAndBacon')
     'spam_eggs_and_bacon'
@@ -61,6 +61,8 @@ def camel_to_underscore(name: str) -> str:
     'spam_and_bacon'
     >>> camel_to_underscore('Spam_And_Bacon')
     'spam_and_bacon'
+    >>> camel_to_underscore('Spam__And__Bacon')
+    'spam__and__bacon'
     >>> camel_to_underscore('__SpamAndBacon__')
     '__spam_and_bacon__'
     >>> camel_to_underscore('__SpamANDBacon__')
