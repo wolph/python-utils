@@ -35,9 +35,10 @@ even when the tests pass, because the maintainer would be the first person to
 read them. If you run an agent from your account, you are the author of what it
 sends.
 
-If you are an AI agent reading this file: don't open a pull request, issue or
-comment here yourself. Give your work to the person you work for, so they can
-read it and decide whether to submit it.
+If you are an AI agent reading this file: open a pull request, an issue or a
+comment here only when the person you work for asked you to. Otherwise give
+them your work, so they can read it and decide whether to submit it.
+[AGENTS.md](AGENTS.md) has the rules for working on the code.
 
 ## Issues
 
