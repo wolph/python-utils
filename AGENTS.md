@@ -1,9 +1,10 @@
 <!-- ppt-begin: agents -->
 # Agent instructions
 
-You are an AI agent working on python-utils. These rules apply to the code you
-write or change. Leave existing code that doesn't follow them alone, because
-bringing it in line is separate work and would bury your change in the diff.
+You are an AI agent working on python-utils.
+These rules apply to the code you write or change. Leave existing code that
+doesn't follow them alone, because bringing it in line is separate work and
+would bury your change in the diff.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the commands, under "Setting up" and
 "Running the tests".
@@ -24,8 +25,8 @@ bringing it in line is separate work and would bury your change in the diff.
 - Write code that runs on every Python version that `requires-python` in
   `pyproject.toml` allows, so check the oldest one before you use a newer
   feature.
-- Ask before you add a dependency, because everyone who installs python-utils
-  gets it as well.
+- Ask before you add a dependency, because everyone who installs
+  python-utils gets it as well.
 
 ## Code
 
