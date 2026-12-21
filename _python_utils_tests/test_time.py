@@ -2774,7 +2774,7 @@ async def test_aio_timeout_generator_maximum_interval_first_sleep(
     [
         fractions.Fraction(-1, 10**400),
         decimal.Decimal('-1e-400'),
-        decimal.Decimal('-1e-999999999'),
+        decimal.Decimal(f'-1e{decimal.MIN_EMIN}'),
         decimal.Decimal('-1e999999'),
         fractions.Fraction(-(10**400)),
     ],
@@ -2826,10 +2826,10 @@ async def test_timeout_generators_reject_negative_multiplier_without_float(
         fractions.Fraction(0),
         decimal.Decimal(0),
         decimal.Decimal('-0'),
-        decimal.Decimal('0e-999999999'),
+        decimal.Decimal(f'0e{decimal.MIN_EMIN}'),
         # Above zero and too small for a float, so it multiplies as zero.
         fractions.Fraction(1, 10**400),
-        decimal.Decimal('1e-999999999'),
+        decimal.Decimal(f'1e{decimal.MIN_EMIN}'),
     ],
     ids=[
         'int',

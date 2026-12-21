@@ -3233,7 +3233,7 @@ def peek_named_pipe(
 
 def wide_handle(descriptor: int) -> int:
     """Return a handle wider than a C ``int``, as Windows may hand out."""
-    return descriptor + 2**40
+    return descriptor + 2**31
 
 
 @pytest.mark.parametrize('available', [0, 7, None])
@@ -3263,7 +3263,7 @@ def test_pipe_peek_asks_peek_named_pipe(
     )
     peek: typing.Any = vars(terminal)['_pipe_peek'](5)
     assert peek() == available
-    assert handles == [5 + 2**40]
+    assert handles == [wide_handle(5)]
 
 
 def test_pipe_peek_without_windows(monkeypatch: pytest.MonkeyPatch) -> None:

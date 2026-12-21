@@ -229,10 +229,10 @@ class _NoRatio(decimal.Decimal):
 @pytest.mark.parametrize(
     'start,step,stop,expected',
     [
-        (0.0, 1.0, '1e999999999', [0.0, 1.0, 2.0]),
-        (0.0, -1.0, '-1e999999999', [0.0, -1.0, -2.0]),
-        (0.0, 1.0, '1e-999999999', [0.0]),
-        (0.0, -1.0, '-1e-999999999', [0.0]),
+        (0.0, 1.0, f'1e{decimal.MAX_EMAX}', [0.0, 1.0, 2.0]),
+        (0.0, -1.0, f'-1e{decimal.MAX_EMAX}', [0.0, -1.0, -2.0]),
+        (0.0, 1.0, f'1e{decimal.MIN_EMIN}', [0.0]),
+        (0.0, -1.0, f'-1e{decimal.MIN_EMIN}', [0.0]),
         (0.5, 0.5, '1.5', [0.5, 1.0]),
     ],
     ids=['huge', 'negative_huge', 'tiny', 'negative_tiny', 'ordinary'],
@@ -255,11 +255,11 @@ async def test_acount_decimal_stop_is_compared_as_it_is(
 @pytest.mark.parametrize(
     'start,step,stop',
     [
-        (1.0, 1.0, '1e-999999999'),
-        (1.0, 0.5, '9e-999999999999999999'),
-        (-1.0, -1.0, '-1e-999999999'),
-        (1.0, 1.0, '-1e999999999'),
-        (-1.0, -1.0, '1e999999999'),
+        (1.0, 1.0, f'1e{decimal.MIN_EMIN}'),
+        (1.0, 0.5, f'9e{decimal.MIN_ETINY}'),
+        (-1.0, -1.0, f'-1e{decimal.MIN_EMIN}'),
+        (1.0, 1.0, f'-1e{decimal.MAX_EMAX}'),
+        (-1.0, -1.0, f'1e{decimal.MAX_EMAX}'),
     ],
     ids=['tiny', 'tiniest', 'negative_tiny', 'negative_huge', 'huge'],
 )
