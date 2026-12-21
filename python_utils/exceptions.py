@@ -36,6 +36,14 @@ else:
 
         raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
+    def __dir__() -> list[str]:
+        """List the names of this module with ``shown``, as 5.0.0 did.
+
+        Returns:
+            The sorted names, ``shown`` included before its first access.
+        """
+        return sorted({*globals(), 'shown'})
+
 
 def raise_exception(
     exception_class: type[BaseException],

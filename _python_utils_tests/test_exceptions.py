@@ -235,3 +235,11 @@ def test_shown_is_a_lazy_attribute() -> None:
     assert exceptions.shown('spam') == "'spam'"
     with pytest.raises(AttributeError, match='no_such_name'):
         _ = typing.cast(typing.Any, exceptions).no_such_name
+
+
+def test_shown_is_listed_by_dir() -> None:
+    """List ``shown`` in ``dir(exceptions)``, as 5.0.0 did."""
+    names: list[str] = dir(exceptions)
+    assert 'shown' in names
+    assert {'raise_exception', 'reraise', '__getattr__'} <= set(names)
+    assert names == sorted(names)
