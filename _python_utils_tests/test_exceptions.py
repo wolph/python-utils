@@ -220,3 +220,18 @@ def test_raise_exception_label_of_a_class_with_a_lying_module() -> None:
         "exception_class is not a BaseException subclass: <class 'Invalid'>"
     )
     assert calls == []
+
+
+def test_shown_is_a_lazy_attribute() -> None:
+    """Offer ``exceptions.shown`` as 5.0.0 did, imported on first use.
+
+    5.0.0 imported ``shown`` at the top of the module, so
+    ``from python_utils.exceptions import shown`` worked.
+    """
+    from python_utils import _shown
+    from python_utils.exceptions import shown
+
+    assert shown is _shown.shown
+    assert exceptions.shown('spam') == "'spam'"
+    with pytest.raises(AttributeError, match='no_such_name'):
+        _ = typing.cast(typing.Any, exceptions).no_such_name

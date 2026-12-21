@@ -14,6 +14,28 @@ Functions::
 import collections.abc
 import typing
 
+if typing.TYPE_CHECKING:
+    # Type checkers see the import of 5.0.0, which made ``shown`` an
+    # attribute of this module.
+    from python_utils._shown import shown as shown
+else:
+
+    def __getattr__(name: str) -> typing.Any:
+        """Import ``shown`` on first access, as 5.0.0 offered it (PEP 562).
+
+        ``raise_exception`` imports it only for the error that needs it, so
+        an import of this module does not load ``python_utils._shown``.
+
+        Raises:
+            AttributeError: For any other name.
+        """
+        if name == 'shown':
+            from python_utils._shown import shown
+
+            return shown
+
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 
 def raise_exception(
     exception_class: type[BaseException],
