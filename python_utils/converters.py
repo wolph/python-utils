@@ -426,10 +426,9 @@ def to_float(
         return default
 
 
-#: The types that ``to_unicode`` and ``to_str`` read as bytes: ``bytes``
-#: and the bytes-like types of C13.
+#: The bytes-like types of C13 that ``to_unicode`` and ``to_str`` read as
+#: bytes, next to ``bytes`` itself.
 _BYTES_LIKE: tuple[type[object], ...] = (bytearray, memoryview)
-_BINARY: tuple[type[object], ...] = (bytes, bytearray, memoryview)
 _Decimal: type[decimal.Decimal] = decimal.Decimal
 
 
@@ -466,27 +465,27 @@ def to_unicode(
     # annotation names text, but any object arrives here. The types are
     # compared by identity, because hashing a type, as a set lookup would,
     # runs the code of its metaclass (review CVF-R9-3). The type is read
-    # once, and every other type is told by ``issubclass`` alone, which
-    # reads the type itself and never the ``__class__`` of the object
-    # (review CVF-R11-06).
+    # once.
     value: typing.Any = input_
     kind: type[object] = type(typing.cast(object, value))
     if kind is str:
         return typing.cast(str, value)
     elif kind is bytes:
         return typing.cast(str, value.decode(encoding, errors))
-    elif (
-        kind is int
-        or kind is float
-        or kind is _Decimal
-        or not issubclass(kind, _BINARY)
-    ):
+    elif kind is int or kind is float or kind is _Decimal:
         return str(value)
-    elif issubclass(kind, bytes):
-        return typing.cast(str, value.decode(encoding, errors))
-    else:
-        # The bytes-like types of C13.
+    elif isinstance(value, bytes):
+        # ``isinstance`` asks the ``__class__``, so a transparent proxy of
+        # bytes (``wrapt``, ``lazy-object-proxy``, werkzeug, Django) is
+        # decoded too, as in 5.0.0 and 4.2.2.
+        return value.decode(encoding, errors)
+    elif issubclass(kind, _BYTES_LIKE):
+        # The bytes-like types of C13 are told by the type itself, so an
+        # object whose ``__class__`` claims one is written with ``str()``,
+        # as in 4.2.2 (review CVF-R11-06).
         return bytes(value).decode(encoding, errors)
+    else:
+        return str(value)
 
 
 def to_str(
@@ -518,8 +517,7 @@ def to_str(
     """
     # The common cases skip the checks below: a plain ``bytes`` is returned
     # as it is, and a plain ``str`` or number is encoded as text. The types
-    # are compared by identity and the rest is told by ``issubclass``, as
-    # in ``to_unicode``.
+    # are compared by identity, as in ``to_unicode``.
     value: typing.Any = input_
     kind: type[object] = type(typing.cast(object, value))
     if kind is bytes:
@@ -528,11 +526,13 @@ def to_str(
         return typing.cast(bytes, value.encode(encoding, errors))
     elif kind is int or kind is float or kind is _Decimal:
         return str(value).encode(encoding, errors)
-    elif issubclass(kind, bytes):
-        return typing.cast(bytes, value)
     elif issubclass(kind, _BYTES_LIKE):
         # Told by the type itself, as in ``to_unicode`` (review CVF-R11-06).
         return bytes(value)
+    elif isinstance(value, bytes):
+        # A transparent proxy of bytes is returned as it is, as in 5.0.0 and
+        # 4.2.2, because ``isinstance`` asks the ``__class__``.
+        return value
 
     if not hasattr(value, 'encode'):
         value = str(value)

@@ -4132,6 +4132,59 @@ def test_text_of_an_object_posing_as_bytes(kind: type) -> None:
     assert converters.to_str(value) == b'spam'
 
 
+def _bytes_proxy(data: bytes) -> typing.Any:
+    """Return a proxy of ``data`` whose ``__class__`` answers ``bytes``.
+
+    Transparent proxies such as ``wrapt.ObjectProxy``,
+    ``lazy_object_proxy.Proxy``, the ``LocalProxy`` of werkzeug and the
+    ``SimpleLazyObject`` of Django report the type of what they wrap, so
+    ``isinstance(proxy, bytes)`` holds while the type of the proxy is no
+    ``bytes`` subclass. The class is built at run time, because a
+    ``__class__`` property in a class statement is refused by the type
+    checkers.
+    """
+
+    def posed(self: object) -> type:
+        return bytes
+
+    def decode(
+        self: object, encoding: str = 'utf-8', errors: str = 'strict'
+    ) -> str:
+        return data.decode(encoding, errors)
+
+    def text(self: object) -> str:
+        return str(data)
+
+    namespace: dict[str, object] = {
+        '__class__': property(posed),
+        'decode': decode,
+        '__str__': text,
+    }
+    return type('BytesProxy', (), namespace)()
+
+
+def test_text_of_a_proxy_of_bytes() -> None:
+    """Decode a proxy that reports ``bytes``, as 5.0.0 and 4.2.2 did.
+
+    Telling it by its type alone wrote the ``str()`` of the bytes,
+    ``"b'spam'"``, without an error.
+    """
+    assert converters.to_unicode(_bytes_proxy(b'spam')) == 'spam'
+    latin: typing.Any = _bytes_proxy(b'\xffspam')
+    assert converters.to_unicode(latin, 'latin-1') == '\xffspam'
+    assert converters.to_unicode(latin, 'ascii', 'ignore') == 'spam'
+
+
+def test_bytes_of_a_proxy_of_bytes() -> None:
+    """Return a proxy that reports ``bytes`` as it is, as 5.0.0 did.
+
+    Telling it by its type alone encoded its ``str()``, so the result was
+    ``b"b'spam'"`` instead of the bytes the proxy holds.
+    """
+    proxy: typing.Any = _bytes_proxy(b'spam')
+    assert converters.to_str(proxy) is proxy
+
+
 def test_remap_decimal_exact_with_a_subnormal_product() -> None:
     """Keep an exact product below the normal range exact (CVF-R11-01).
 
