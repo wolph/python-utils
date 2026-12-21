@@ -554,6 +554,49 @@ def test_logurud_keywords_of_an_override_format_the_message(
     assert [record['message'] for record in records] == ['for a']
 
 
+def test_logurud_override_calls_the_function_of_log_kwargs(
+    records: list[typing.Any],
+) -> None:
+    """Let an override call ``Logurud._log_kwargs.__func__``, as 5.0.0.
+
+    As a staticmethod it had no ``__func__``, so every log call of such a
+    class raised ``AttributeError``.
+    """
+
+    class Tagged(loguru.Logurud):
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: collections.abc.Mapping[str, object] | None,
+        ) -> dict[str, typing.Any]:
+            """Send the keywords of ``Logurud`` with a tag of ``cls``."""
+            parent: typing.Any = loguru.Logurud._log_kwargs
+            keywords: dict[str, typing.Any] = parent.__func__(
+                cls, exc_info, stack_info, stacklevel, extra
+            )
+            keywords['tag'] = cls.__name__
+            return keywords
+
+    Tagged.info('ready')
+    Tagged.warning('%s ready', 'all')
+    Tagged.log(logging.INFO, 'ready')
+    try:
+        int('eggs')
+    except ValueError:
+        Tagged.exception('ready')
+
+    assert [record['extra']['tag'] for record in records] == ['Tagged'] * 4
+    assert [record['message'] for record in records] == [
+        'ready',
+        'all ready',
+        'ready',
+        'ready',
+    ]
+
+
 def test_logurud_logs_on_the_logger_from_before_the_override(
     records: list[typing.Any],
 ) -> None:

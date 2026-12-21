@@ -187,6 +187,8 @@ _FUNCTION_CODE: collections.abc.Callable[[object], object] = (
 _TRACEBACK: collections.abc.Callable[
     [BaseException], types.TracebackType | None
 ] = BaseException.__dict__['__traceback__'].__get__
+#: The type of a bound method, which a classmethod gives on every lookup.
+_MethodType: type[types.MethodType] = types.MethodType
 
 
 def _is_python_function(function: object) -> bool:
@@ -666,53 +668,39 @@ class LoggerBase(abc.ABC):
         parts: list[str] = [str(part).strip() for part in name_parts]
         return '.'.join(part for part in parts if part)
 
-    if typing.TYPE_CHECKING:
-        # Type checkers see the classmethod of 5.0.0, so an override as a
-        # classmethod (such as `Logurud._log_kwargs`) still type checks.
-        @classmethod
-        def _log_kwargs(
-            cls,
-            exc_info: _ExcInfoType,
-            stack_info: bool,
-            stacklevel: int,
-            extra: collections.abc.Mapping[str, object] | None,
-        ) -> dict[str, typing.Any]: ...
+    @classmethod
+    def _log_kwargs(
+        cls,
+        exc_info: _ExcInfoType,
+        stack_info: bool,
+        stacklevel: int,
+        extra: collections.abc.Mapping[str, object] | None,
+    ) -> dict[str, typing.Any]:
+        """Build the keyword arguments that every log method forwards.
 
-    else:
+        Subclasses with a logger that does not take the ``logging`` keyword
+        arguments can override this method. A log method tells from the
+        function of the bound method that a class keeps this one, and then
+        passes the keywords itself without the call: the class is not
+        needed to build them.
 
-        @staticmethod
-        def _log_kwargs(
-            exc_info: _ExcInfoType,
-            stack_info: bool,
-            stacklevel: int,
-            extra: collections.abc.Mapping[str, object] | None,
-        ) -> dict[str, typing.Any]:
-            """Build the keyword arguments that every log method forwards.
+        Args:
+            exc_info: Exception information to attach to the record.
+            stack_info: Whether to attach the current stack to the record.
+            stacklevel: How many frames up the caller of the log method is.
+            extra: Extra attributes for the record.
 
-            Subclasses with a logger that does not take the ``logging`` keyword
-            arguments can override this method, as a classmethod or a
-            staticmethod. It is a staticmethod here, so the log methods can
-            tell whether a class overrides it from one lookup, without the
-            bound method that a classmethod makes, and skip the call when it
-            does not: the class is not needed to build these keywords.
-
-            Args:
-                exc_info: Exception information to attach to the record.
-                stack_info: Whether to attach the current stack to the record.
-                stacklevel: How many frames up the caller of the log method is.
-                extra: Extra attributes for the record.
-
-            Returns:
-                The keyword arguments for the method of ``cls.logger``.
-            """
-            return {
-                'exc_info': exc_info,
-                'stack_info': stack_info,
-                # One level more, so the record names the caller of the log
-                # method instead of the log method itself.
-                'stacklevel': stacklevel + 1,
-                'extra': extra,
-            }
+        Returns:
+            The keyword arguments for the method of ``cls.logger``.
+        """
+        return {
+            'exc_info': exc_info,
+            'stack_info': stack_info,
+            # One level more, so the record names the caller of the log
+            # method instead of the log method itself.
+            'stacklevel': stacklevel + 1,
+            'extra': extra,
+        }
 
     @decorators.wraps_classmethod(logging.Logger.debug)
     @classmethod
@@ -741,7 +729,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.debug
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 msg,
@@ -783,7 +771,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.info
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 msg,
@@ -833,7 +821,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.warning
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 msg,
@@ -875,7 +863,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.error
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 msg,
@@ -925,7 +913,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.critical
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 msg,
@@ -975,7 +963,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.exception
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 msg,
@@ -1030,7 +1018,7 @@ class LoggerBase(abc.ABC):
 
         method: collections.abc.Callable[..., None] = cls.logger.log
         build: typing.Any = cls._log_kwargs
-        if build is _LOG_KWARGS:
+        if type(build) is _MethodType and build.__func__ is _LOG_KWARGS:
             # The keywords of `_log_kwargs` itself, without its call.
             return method(
                 level,
@@ -1048,8 +1036,8 @@ class LoggerBase(abc.ABC):
 
 
 #: The function of ``LoggerBase._log_kwargs``. A log method whose class
-#: finds exactly that function passes its keywords itself, which saves the
-#: call and the dictionary.
+#: finds a bound method of exactly that function passes its keywords itself,
+#: which saves the call and the dictionary.
 _LOG_KWARGS: typing.Any = vars(LoggerBase)['_log_kwargs'].__func__
 
 

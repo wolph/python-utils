@@ -1073,56 +1073,41 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """
         return loguru.logger.opt(depth=1)
 
-    if typing.TYPE_CHECKING:
-        # Type checkers see the classmethod of 5.0.0, so an override as a
-        # classmethod still type checks.
-        @classmethod
-        def _log_kwargs(
-            cls,
-            exc_info: _ExcInfoType,
-            stack_info: bool,
-            stacklevel: int,
-            extra: collections.abc.Mapping[str, object] | None,
-        ) -> dict[str, typing.Any]: ...
+    @classmethod
+    def _log_kwargs(
+        cls,
+        exc_info: _ExcInfoType,
+        stack_info: bool,
+        stacklevel: int,
+        extra: collections.abc.Mapping[str, object] | None,
+    ) -> dict[str, typing.Any]:
+        """Return the keyword arguments for the `loguru` logger: none.
 
-    else:
+        Every log method passes what this returns to `loguru` as keyword
+        arguments, which `loguru` formats the message with and adds to
+        the ``extra`` of the record. A subclass can override it to send
+        keywords of its own, as in 4.2.2, and then every log method calls
+        the override once, with the arguments of the call. The
+        ``exc_info`` and ``extra`` of the caller are translated by the log
+        methods themselves, and `loguru` has no counterpart for
+        ``stack_info`` and ``stacklevel``. The log method looks
+        ``cls.logger`` up before it looks this up, as in 4.2.2, so an
+        override that assigns another logger changes the next call.
 
-        @staticmethod
-        def _log_kwargs(
-            exc_info: _ExcInfoType,
-            stack_info: bool,
-            stacklevel: int,
-            extra: collections.abc.Mapping[str, object] | None,
-        ) -> dict[str, typing.Any]:
-            """Return the keyword arguments for the `loguru` logger: none.
+        A log method tells from the function of the bound method that a
+        class keeps this one, and then uses no keywords without the call,
+        as this reads nothing and returns none.
 
-            Every log method passes what this returns to `loguru` as keyword
-            arguments, which `loguru` formats the message with and adds to
-            the ``extra`` of the record. A subclass can override it, as a
-            classmethod or a staticmethod, to send keywords of its own, as
-            in 4.2.2, and then every log method calls the override once,
-            with the arguments of the call. The ``exc_info`` and ``extra``
-            of the caller are translated by the log methods themselves, and
-            `loguru` has no counterpart for ``stack_info`` and
-            ``stacklevel``. The log method looks ``cls.logger`` up before it
-            looks this up, as in 4.2.2, so an override that assigns another
-            logger changes the next call.
+        Args:
+            exc_info: The ``exc_info`` of the log call.
+            stack_info: The ``stack_info`` of the log call.
+            stacklevel: The ``stacklevel`` of the log call.
+            extra: The ``extra`` of the log call.
 
-            It is a staticmethod here, so a log method can tell from one
-            lookup that a class does not override it, without the bound
-            method that a classmethod makes, and then uses no keywords
-            without the call, as this reads nothing and returns none.
-
-            Args:
-                exc_info: The ``exc_info`` of the log call.
-                stack_info: The ``stack_info`` of the log call.
-                stacklevel: The ``stacklevel`` of the log call.
-                extra: The ``extra`` of the log call.
-
-            Returns:
-                An empty dict.
-            """
-            return {}
+        Returns:
+            An empty dict.
+        """
+        return {}
 
     @classmethod
     def _emit(
@@ -1278,12 +1263,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """Log ``msg`` at ``DEBUG`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is None
-            and extra is None
-        ):
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
+        if not args and keeps_keywords and exc_info is None and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -1291,7 +1274,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, stacklevel, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -1394,12 +1377,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """Log ``msg`` at ``INFO`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is None
-            and extra is None
-        ):
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
+        if not args and keeps_keywords and exc_info is None and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -1407,7 +1388,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, stacklevel, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -1510,12 +1491,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """Log ``msg`` at ``WARNING`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is None
-            and extra is None
-        ):
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
+        if not args and keeps_keywords and exc_info is None and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -1523,7 +1502,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, stacklevel, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -1626,12 +1605,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """Log ``msg`` at ``ERROR`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is None
-            and extra is None
-        ):
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
+        if not args and keeps_keywords and exc_info is None and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -1639,7 +1616,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, stacklevel, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -1742,12 +1719,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """Log ``msg`` at ``CRITICAL`` level on the `loguru` logger."""
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is None
-            and extra is None
-        ):
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
+        if not args and keeps_keywords and exc_info is None and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -1755,7 +1730,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, stacklevel, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -1858,17 +1833,15 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
         """Log ``msg`` at ``ERROR`` level with exception info attached."""
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
         # The ``stacklevel`` that 4.2.2 passed on for `logging`, added up
         # where the call of `_log_kwargs` added it up, also when it is not
         # called.
         frames: int = stacklevel + _EXCEPTION_FRAMES
         # With its default `exc_info` this is the `exception` of `loguru`.
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is True
-            and extra is None
-        ):
+        if not args and keeps_keywords and exc_info is True and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -1876,7 +1849,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, frames, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -2002,12 +1975,10 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
 
         target: loguru.Logger = cls.logger
         build: typing.Any = cls._log_kwargs
-        if (
-            not args
-            and build is _LOG_KWARGS
-            and exc_info is None
-            and extra is None
-        ):
+        keeps_keywords: bool = (
+            type(build) is _MethodType and build.__func__ is _LOG_KWARGS
+        )
+        if not args and keeps_keywords and exc_info is None and extra is None:
             # The `_log_kwargs` of `Logurud` itself gives no keywords and
             # reads nothing, so a call that `loguru` takes as it is goes
             # there without the call, the dict and the `**`.
@@ -2015,7 +1986,7 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
             return
         keywords: dict[str, typing.Any] = (
             {}
-            if build is _LOG_KWARGS
+            if keeps_keywords
             else build(exc_info, stack_info, stacklevel, extra)
         )
         pairs: list[tuple[str, object]] | None
@@ -2123,5 +2094,6 @@ class Logurud(logger_module.LoggerBase, DefaultLogger):
 #: has no ``_emit`` of its own.
 _EMIT: typing.Any = vars(Logurud)['_emit'].__func__
 #: The function of ``Logurud._log_kwargs``. A log method whose class finds
-#: exactly that function uses no keywords, without its call.
+#: a bound method of exactly that function uses no keywords, without its
+#: call.
 _LOG_KWARGS: typing.Any = vars(Logurud)['_log_kwargs'].__func__

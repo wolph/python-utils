@@ -1835,6 +1835,85 @@ def test_logged_override_of_log_kwargs_is_called_by_every_method(
     assert vars(records[0])['spam'] == 'eggs'
 
 
+@pytest.mark.parametrize(
+    'base', [logger.LoggerBase, logger.Logged, loguru.Logurud]
+)
+def test_log_kwargs_is_a_classmethod(base: type) -> None:
+    """Keep ``_log_kwargs`` a classmethod at run time, as in 5.0.0 and 4.2.2.
+
+    A staticmethod in its place changed what ``inspect`` reports and took
+    away the ``__func__`` of the bound method.
+    """
+    bound: typing.Any = typing.cast(typing.Any, base)._log_kwargs
+    assert inspect.ismethod(bound)
+    assert bound.__self__ is base
+    assert isinstance(inspect.getattr_static(base, '_log_kwargs'), classmethod)
+
+
+@pytest.mark.parametrize('name', list(LOG_METHOD_LEADS))
+def test_logged_override_calls_the_function_of_log_kwargs(
+    caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    """Let an override call ``LoggerBase._log_kwargs.__func__``, as 5.0.0.
+
+    The function of the classmethod takes the class first. As a
+    staticmethod it had no ``__func__``, so every log call of such a class
+    raised ``AttributeError``.
+    """
+
+    class Spam(logger.Logged):
+        @classmethod
+        def _log_kwargs(
+            cls,
+            exc_info: typing.Any,
+            stack_info: bool,
+            stacklevel: int,
+            extra: typing.Any,
+        ) -> dict[str, typing.Any]:
+            """Build the keywords of ``LoggerBase`` with a tag of ``cls``."""
+            parent: typing.Any = logger.LoggerBase._log_kwargs
+            keywords: dict[str, typing.Any] = parent.__func__(
+                cls, exc_info, stack_info, stacklevel, extra
+            )
+            keywords['extra'] = {'tag': cls.__name__}
+            return keywords
+
+    method: typing.Any = getattr(Spam, name)
+    with caplog.at_level(logging.DEBUG, logger=Spam.logger.name):
+        method(*LOG_METHOD_LEADS[name], 'bacon')
+
+    records: list[logging.LogRecord] = records_of(caplog, Spam.logger.name)
+    assert [vars(record)['tag'] for record in records] == ['Spam']
+    assert records[0].funcName == (
+        'test_logged_override_calls_the_function_of_log_kwargs'
+    )
+
+
+def test_logged_keeps_a_bound_log_kwargs_copied_onto_the_class(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Log as before when the bound ``_log_kwargs`` is set on the class.
+
+    A class decorator that copies every attribute of ``dir(Logged)`` onto
+    the class, as numpy-stl does, stores the bound method itself. It is
+    still the ``_log_kwargs`` of ``LoggerBase``.
+    """
+
+    class Spam(logger.Logged):
+        pass
+
+    name: str = '_log_kwargs'
+    setattr(Spam, name, getattr(Spam, name))
+    with caplog.at_level(logging.DEBUG, logger=Spam.logger.name):
+        Spam.info('bacon', extra={'spam': 'eggs'})
+
+    records: list[logging.LogRecord] = records_of(caplog, Spam.logger.name)
+    assert [vars(record)['spam'] for record in records] == ['eggs']
+    assert records[0].funcName == (
+        'test_logged_keeps_a_bound_log_kwargs_copied_onto_the_class'
+    )
+
+
 def test_logger_lookup_reads_the_class_order_once() -> None:
     """Ask a metaclass for ``__mro__`` as often as 5.0.0 did.
 
