@@ -1378,7 +1378,8 @@ def _no_int_calls() -> types.Iterator[None]:
     assert _INT_CALLS == []
 
 
-#: Sizes below one whose int has up to a billion digits, or is zero.
+#: Sizes below one whose int has up to ``decimal.MAX_EMAX + 1`` digits, or
+#: is zero.
 COMPACT_SIZES_BELOW_ONE: list[str] = [
     f'-1e{decimal.MAX_EMAX}',
     '-1e999999',
@@ -1398,7 +1399,7 @@ async def test_abatcher_size_below_one_is_not_converted(
 ) -> None:
     """Read a ``Decimal`` below one as "no size limit" by comparing it."""
     # With an interval such a size is never used as a number of items, so
-    # nothing has to write out `-1e999999999` as an int.
+    # nothing has to write out `-1e{decimal.MAX_EMAX}` as an int.
     batches: list[list[int]] = [
         batch
         async for batch in python_utils.abatcher(
@@ -1428,7 +1429,8 @@ def test_batcher_size_beyond_every_length_is_not_converted(
 ) -> None:
     """Batch by a huge whole ``Decimal`` without writing it out as an int."""
     # No batch ever gets that long, so everything is one batch, as in
-    # 4.2.2. The int of `1e999999999` has a billion digits.
+    # 4.2.2. The int of `1e{decimal.MAX_EMAX}` has `decimal.MAX_EMAX + 1`
+    # digits.
     size: typing.Any = _NoInt(batch_size)
 
     outcome: types.Any = list(python_utils.batcher(range(5), size))

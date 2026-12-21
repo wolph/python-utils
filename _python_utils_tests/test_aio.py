@@ -241,7 +241,8 @@ async def test_acount_decimal_stop_is_compared_as_it_is(
     start: float, step: float, stop: str, expected: types.List[float]
 ) -> None:
     """Compare a ``Decimal`` stop without writing it out as a fraction."""
-    # The ratio of ints of `Decimal('1e999999999')` has a billion digits.
+    # The ratio of ints of `Decimal(f'1e{decimal.MAX_EMAX}')` has
+    # `decimal.MAX_EMAX + 1` digits.
     # A comparison of the exact value with the Decimal itself has no use
     # for them.
     items: types.List[float] = await count(
