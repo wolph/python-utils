@@ -635,6 +635,67 @@ def test_class_logs_before_first_instance(
     }
 
 
+def test_logged_passes_as_logger_protocol(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Accept a ``Logged`` object where a ``LoggerProtocol`` is asked."""
+
+    class Spam(logger.Logged):
+        """A class that logs through `logging`."""
+
+    class Eggs(Spam):
+        """A subclass that overrides one of the log methods."""
+
+        @classmethod
+        def debug(cls, msg: object, *args: object, **kwargs: object) -> None:
+            """Log ``msg`` as a warning instead."""
+            cls.warning(msg, *args)
+
+    def log_through(target: logger.LoggerProtocol) -> None:
+        """Log one line through anything that has the logger methods."""
+        target.debug('bacon')
+
+    # The checkers run over this file as well, and an argument they reject
+    # fails the type check. basedpyright and pyright rejected both objects
+    # in 5.0.0: they compare a protocol with a method as it is declared,
+    # and the log methods were declared as a wrapper type of their own.
+    spam: str = f'{Spam.__module__}.Spam'
+    eggs: str = f'{Eggs.__module__}.Eggs'
+    with caplog.at_level(logging.DEBUG):
+        log_through(Spam())
+        log_through(Eggs())
+
+    assert [
+        (record.levelname, record.getMessage())
+        for record in records_of(caplog, spam)
+    ] == [('DEBUG', 'bacon')]
+    assert [
+        (record.levelname, record.getMessage())
+        for record in records_of(caplog, eggs)
+    ] == [('WARNING', 'bacon')]
+
+
+def test_logurud_passes_as_logger_protocol() -> None:
+    """Accept a ``Logurud`` object where a ``LoggerProtocol`` is asked."""
+
+    class Spam(loguru.Logurud):
+        """A class that logs through `loguru`."""
+
+    # Checked by the type checkers, as in the test above. At run time the
+    # protocol only asks for the methods to be there.
+    target: logger.LoggerProtocol = Spam()
+    names: tuple[str, ...] = (
+        'debug',
+        'info',
+        'warning',
+        'error',
+        'critical',
+        'exception',
+        'log',
+    )
+    assert all(callable(getattr(target, name)) for name in names)
+
+
 def test_subclass_gets_its_own_logger() -> None:
     """Name the logger of a subclass after the subclass at every moment."""
 
